@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Hosted proof plumbing only. All package/compile/extraction logic stays XSH.
+set -euo pipefail
+pin=1686b0f62c31e0207204fd186e3462ca664cea28
+triple=x86_64-unknown-linux-musl
+buildlib_pin=c15befa75a744f5b6f6e3b48de2b0691a8894096
+crabc_sha=2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888
+bootstrap_sha=52b5b07121a97041d2d8781b439dbbaa3a1b1b4e6c5bc966fc69973a67db4c78
+# Set by the job. These are checkout paths on the host; the consumer sees
+# no checkout, .git, producer source, runner credentials or Docker socket.
+: "${KIT_HOST:?}" "${KIT_PROOF:?}" "${KIT_SOURCE:?}" "${KIT_BUILDLIB:?}"
+proof=$KIT_HOST/proof
+modules=$KIT_BUILDLIB/src/buildlib/xsh
+inputs=$KIT_HOST/inputs
+receipts=$KIT_HOST/receipts
+handoff=$KIT_HOST/handoff
+mkdir -p "$receipts" "$handoff"
+hash() { sha256sum "$1" | cut -d ' ' -f 1; }
+tree_hash() (
+    cd "$1"
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf - . | sha256sum | cut -d ' ' -f 1
+)
+fetch() {
+    local url=$1 size=$2 sha=$3 dest=$4
+    [[ "$url" == https://* && "$size" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[a-f0-9]{64}$ ]]
+    test ! -e "$dest"
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --max-filesize "$size" --connect-timeout 20 --max-time 300 --retry 2 --output "$dest" "$url"
+    test "$(wc -c < "$dest")" -eq "$size"
+    test "$(hash "$dest")" = "$sha"
+}
+prepare() {
+    test "$(git -C "$KIT_SOURCE" rev-parse HEAD)" = "$pin"
+    test "$(git -C "$KIT_BUILDLIB" rev-parse HEAD)" = "$buildlib_pin"
+    test "$(uname -s):$(uname -m)" = Linux:x86_64
+    mkdir "$inputs" "$proof"
+    cp "$KIT_PROOF"/*.xsh "$KIT_PROOF"/*.sh "$proof"
+    cp "$KIT_SOURCE"/dev/{images.lock,crabc.lock} "$KIT_SOURCE"/dev/bootstrap/xsh-runtime.lock "$KIT_SOURCE"/Dockerfile.test "$inputs"
+    test "$(hash "$inputs/Dockerfile.test")" = "$(sed -n '2p' "$inputs/images.lock")"
+    image_index=$(sed -n '1p' "$inputs/images.lock")
+    [[ "$image_index" == oci.17166969.xyz/xsh/test@sha256:b95d844cc19c1534c80a0ee1908537fca29b9f972cf1dce8d36491669491d80f ]]
+    docker buildx imagetools inspect --raw "$image_index" > "$receipts/image-index.json"
+    test "$(hash "$receipts/image-index.json")" = "${image_index##*sha256:}"
+    manifest=$(jq -er '[.manifests[]|select(.platform.os=="linux" and .platform.architecture=="amd64")]|if length==1 then .[0].digest else error("ambiguous image") end' "$receipts/image-index.json")
+    [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
+    image="${image_index%@*}@$manifest"
+    docker pull --platform linux/amd64 "$image"
+    test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+    image_id=$(docker image inspect --format '{{.Id}}' "$image")
+    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+    printf '%s\n' "$image" > "$inputs/image"
+    read -r target url size sha revision extra < <(grep "^$triple " "$inputs/xsh-runtime.lock")
+    test "$target" = "$triple" && test "$sha" = "$bootstrap_sha" && test -z "$extra"
+    fetch "$url" "$size" "$sha" "$inputs/xsh"
+    chmod 755 "$inputs/xsh"
+    "$inputs/xsh" --startup
+    "$inputs/xsh" --version > "$receipts/bootstrap-version.txt"
+    read -r target url size sha revision extra < <(grep "^$triple " "$inputs/crabc.lock")
+    test "$target" = "$triple" && test "$sha" = "$crabc_sha" && test "$size" = 2000916 && test -z "$extra"
+    fetch "$url" "$size" "$sha" "$inputs/crabc.tar.xz"
+    XSH_PREPARED_CACHE=off XSH_MODULE_PATH="$modules" "$inputs/xsh" "$proof/prep-crabc.xsh" -- "$inputs/crabc.tar.xz" "$inputs/crabc-extract"
+    mv "$inputs/crabc-extract/crabc-static-$triple" "$inputs/crabc"
+    forge=$(realpath "$(command -v forge)")
+    # Buildlib already verified the selected artifact; use a root-owned copy
+    # like dev/ci_container.xsh so Forge's backend trust check is meaningful.
+    sudo cp -a "$(dirname "$(dirname "$forge")")" "$inputs/forge"
+    sudo chown -R root:root "$inputs/forge"
+    sudo chmod -R go-w "$inputs/forge"
+    test -f "$inputs/forge/lib/librustc_codegen_forge.so"
+    cp "$RUNNER_TEMP/laputa-tools/selected.json" "$receipts/buildlib-selected.json"
+    # Same immutable image, exact pinned modules and actual mounted bytes.
+    # The index and manifest identify the complete immutable Rust/LLVM/mold
+    # sysroot. The stage/replay verify the chosen rustc/backend/mold again.
+    {
+      printf 'revision=%s\nimage-index=%s\nimage=%s\nimage-id=%s\nbuildlib=%s\n' "$pin" "$image_index" "$image" "$image_id" "$buildlib_pin"
+      printf 'buildlib-tree=%s\nbootstrap=%s\ncrabc=%s\nforge-tree=%s\ncrabc-tree=%s\n' \
+        "$(tree_hash "$modules")" "$(hash "$inputs/xsh")" "$(hash "$inputs/crabc.tar.xz")" "$(tree_hash "$inputs/forge")" "$(tree_hash "$inputs/crabc")"
+    } > "$inputs/envelope.txt"
+    cat "$inputs/envelope.txt"
+    hash "$inputs/envelope.txt" > "$inputs/envelope.sha256"
+    printf '%s\n' "$(docker run --rm --network none --platform linux/amd64 "$image" rustup which cargo)" > "$inputs/cargo-path"
+    grep -Eq '^/root/\.rustup/toolchains/[^/]+/bin/cargo$' "$inputs/cargo-path"
+    mkdir "$inputs/empty-cargo"
+    touch "$inputs/no-cargo"
+    chmod 000 "$inputs/no-cargo"
+    df -h "$KIT_HOST"
+    # A full producer build and an archive both need substantial scratch.
+    avail=$(df -Pk "$KIT_HOST" | awk 'END{print $4}')
+    [[ "$avail" -ge 16777216 ]]
+}
+container_common() {
+    image=$(cat "$inputs/image")
+    docker_args=(--rm --init --platform linux/amd64 --cap-drop ALL --security-opt no-new-privileges
+        --mount "type=bind,src=$proof,dst=/proof,readonly"
+        --mount "type=bind,src=$modules,dst=/buildlib,readonly"
+        --mount "type=bind,src=$inputs/forge,dst=/opt/forge,readonly"
+        --mount "type=bind,src=$inputs/crabc,dst=/opt/crabc,readonly"
+        --mount "type=bind,src=$inputs/crabc.tar.xz,dst=/input/crabc.tar.xz,readonly"
+        --mount "type=bind,src=$inputs/xsh,dst=/opt/xsh,readonly"
+        -e XSH_PREPARED_CACHE=off -e LC_ALL=C -e XSH_MODULE_PATH=/buildlib
+        -e FORGE_HOME=/tmp/forge-home)
+}
+produce() {
+    container_common
+    mkdir "$KIT_HOST/producer"
+    docker run "${docker_args[@]}" \
+      --mount "type=bind,src=$KIT_SOURCE,dst=/kit-producer-source" \
+      --mount "type=bind,src=$KIT_HOST/producer,dst=/kit-producer" \
+      --mount "type=bind,src=$handoff,dst=/handoff" \
+      -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/kit-producer-source \
+      -e "ENVELOPE=$(cat "$inputs/envelope.sha256")" \
+      -w /kit-producer-source "$image" /bin/bash -euc '
+        export XSH_MODULE_PATH=/kit-producer-source/dev
+        /opt/xsh /proof/producer.xsh -- /kit-producer-source /kit-producer/work /opt/crabc \
+          /input/crabc.tar.xz /proof /opt/forge/bin/forge /opt/forge/lib/librustc_codegen_forge.so \
+          /opt/xsh "$ENVELOPE" "$(command -v rust-lld)"
+        export XSH_MODULE_PATH=/buildlib
+        /opt/xsh /proof/transit.xsh -- pack /kit-producer/work/kit /handoff/runtime-kit.tar.xz \
+          > /handoff/pack.txt
+        cp /kit-producer/work/kit/manifest.json /handoff/manifest.json
+      ' 2>&1 | tee "$receipts/producer.log"
+    cp "$inputs/envelope.txt" "$handoff/envelope.txt"
+    cp "$inputs/envelope.sha256" "$handoff/envelope.sha256"
+    sha=$(hash "$handoff/runtime-kit.tar.xz")
+    size=$(wc -c < "$handoff/runtime-kit.tar.xz" | tr -d ' ')
+    manifest=$(hash "$handoff/manifest.json")
+    grep -Fx "archive_sha256=$sha archive_size=$size manifest_sha256=$manifest" "$handoff/pack.txt"
+    {
+      printf 'archive_sha256=%s\narchive_size=%s\nmanifest_sha256=%s\nenvelope_sha256=%s\n' \
+        "$sha" "$size" "$manifest" "$(cat "$inputs/envelope.sha256")"
+    } >> "$GITHUB_OUTPUT"
+}
+consume() {
+    : "${KIT_SHA:?}" "${KIT_SIZE:?}" "${KIT_MANIFEST_SHA:?}" "${KIT_ENVELOPE:?}" "${KIT_URL:?}"
+    [[ "$KIT_SHA" =~ ^[0-9a-f]{64}$ && "$KIT_MANIFEST_SHA" =~ ^[0-9a-f]{64}$ && "$KIT_ENVELOPE" =~ ^[0-9a-f]{64}$ && "$KIT_SIZE" =~ ^[1-9][0-9]*$ && "$KIT_URL" == https://* ]]
+    test "$(cat "$inputs/envelope.sha256")" = "$KIT_ENVELOPE"
+    cmp "$inputs/envelope.txt" "$handoff/envelope.txt"
+    test "$(hash "$handoff/envelope.txt")" = "$KIT_ENVELOPE"
+    test "$(hash "$handoff/runtime-kit.tar.xz")" = "$KIT_SHA"
+    test "$(wc -c < "$handoff/runtime-kit.tar.xz")" -eq "$KIT_SIZE"
+    test "$(hash "$handoff/manifest.json")" = "$KIT_MANIFEST_SHA"
+    jq -n --arg pin "$pin" --arg triple "$triple" --arg sha "$KIT_SHA" --arg url "$KIT_URL" --argjson size "$KIT_SIZE" \
+      '{schema_version:1,inputs:[{name:"runtime-kit",version:$pin,target:$triple,sha256:$sha,url:$url,size:$size}]}' > "$inputs/kit.lock.json"
+    container_common
+    mkdir "$KIT_HOST/extract" "$KIT_HOST/consumer"
+    consumer_args=("${docker_args[@]}" --network none --read-only
+       --tmpfs /tmp:rw,nosuid,nodev,exec,size=2g --tmpfs /run:rw,nosuid,nodev,size=64m
+       --mount "type=bind,src=$inputs/empty-cargo,dst=/root/.cargo,readonly"
+       --mount "type=bind,src=$inputs/no-cargo,dst=$(cat "$inputs/cargo-path"),readonly"
+       --mount "type=bind,src=$inputs/kit.lock.json,dst=/input/kit.lock.json,readonly"
+       --mount "type=bind,src=$handoff,dst=/handoff,readonly"
+       -e "KIT_MANIFEST_SHA=$KIT_MANIFEST_SHA" -e "KIT_ENVELOPE=$KIT_ENVELOPE")
+    docker run "${consumer_args[@]}" \
+      --mount "type=bind,src=$KIT_HOST/extract,dst=/extract" "$image" /bin/bash -euc '
+        test ! -e /kit-producer-source && test ! -e /kit-producer
+        ! command -v cargo
+        test ! -e /root/.cargo/registry
+        /opt/xsh /proof/transit.xsh -- unpack /input/kit.lock.json runtime-kit /handoff/runtime-kit.tar.xz \
+          /handoff/manifest.json "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /extract/kit
+        cp /handoff/runtime-kit.tar.xz /extract/corrupt.tar.xz
+        printf x >>/extract/corrupt.tar.xz
+        if /opt/xsh /proof/transit.xsh -- unpack /input/kit.lock.json runtime-kit /extract/corrupt.tar.xz \
+          /handoff/manifest.json "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /extract/refused \
+          > /extract/corrupt.stdout 2>/extract/corrupt.stderr; then exit 1; fi
+        test ! -e /extract/refused
+        rm /extract/corrupt.tar.xz
+      ' 2>&1 | tee "$receipts/extract.log"
+    docker run "${consumer_args[@]}" \
+      --mount "type=bind,src=$KIT_HOST/extract/kit,dst=/relocated-kit,readonly" \
+      --mount "type=bind,src=$KIT_HOST/consumer,dst=/consumer" "$image" /bin/bash -euc '
+        test ! -e /kit-producer-source && test ! -e /kit-producer && test ! -e /extract
+        ! command -v cargo
+        test ! -e /root/.cargo/registry
+        /opt/xsh /proof/consumer.xsh -- /relocated-kit "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /proof /opt/xsh /consumer/smoke-run
+        /opt/xsh /proof/negative.xsh -- /relocated-kit "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /proof /opt/xsh /consumer/negative-run
+      ' 2>&1 | tee "$receipts/consumer.log"
+}
+case "${1:-}" in
+  prepare) prepare ;;
+  produce) produce ;;
+  consume) consume ;;
+  *) exit 2 ;;
+esac
