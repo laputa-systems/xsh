@@ -647,6 +647,7 @@ pure case_str_map(n: Int, text: Str) -> List[Int] {
   let other = counts.get("other") ?? -1
   var empty_counts: Map[Int] = {}
   [present, absent, known, if got { 1 } else { 0 }, count, other, marked.len(), counts.len(), if marked.is_empty() { 1 } else { 0 }, if empty_counts.is_empty() { 1 } else { 0 }]
+}
 # Compound stores into lists: List[Int] `+=`/`-=` and List[List[Int]] `+=` a list.
 pure case_compound_stores(n: Int, text: Str) -> List[Int] {
   var counts = [0, 1, 2, 3]
