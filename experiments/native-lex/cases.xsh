@@ -1051,6 +1051,105 @@ pure case_method_results(n: Int, text: Str) -> Result[List[Int]] {
   Ok(out)
 }
 
+# Recursive helpers are refused by the default translator; hybrid callers reach them through a boundary.
+pure hybrid_countdown(k: Int) -> Int {
+  if k < 1 { 0 } else if k > 17 { 17 } else { hybrid_countdown(k - 1) + 1 }
+}
+
+pure case_hybrid_recursive(n: Int, text: Str) -> Int {
+  hybrid_countdown(if n > 20 { 20 } else { n }) + text.byte_len()
+}
+
+# A refused callee for an uncovered construct: `Str.lines()`.
+pure hybrid_lines_count(text: Str) -> Int {
+  text.lines().len()
+}
+
+pure case_hybrid_construct(n: Int, text: Str) -> Int {
+  hybrid_lines_count(text) * 10 + n
+}
+
+pure hybrid_forward(k: Int, text: Str) -> Int {
+  hybrid_lines_count(text) + k
+}
+
+pure case_hybrid_transitive(n: Int, text: Str) -> Int {
+  hybrid_forward(n, text) * 2
+}
+
+# A refused callee that returns Err.
+pure hybrid_result(k: Int, text: Str) -> Result[Int] {
+  return Err(Case.Failed(message: "hybrid", code: k)) when k < 0 or text == ""
+  Ok(text.lines().len() + k)
+}
+
+pure case_hybrid_result(n: Int, text: Str) -> Result[Int] {
+  if let Ok(value) = hybrid_result(n, text) { Ok(value * 2) } else { Err(Case.Failed(message: "kept", code: n)) }
+}
+
+pure case_hybrid_propagate(n: Int, text: Str) -> Result[Int] {
+  Ok(hybrid_result(n, text)? + 1)
+}
+
+pure hybrid_inner_question(k: Int, text: Str) -> Result[Int] {
+  let extra = text.lines().len()
+  Ok(hybrid_result(k, text)? + extra)
+}
+
+pure case_hybrid_nested(n: Int, text: Str) -> Result[Int] {
+  hybrid_inner_question(n, text)
+}
+
+# A refused callee that handles its own propagated error before returning.
+pure hybrid_handles(k: Int, text: Str) -> Int {
+  let extra = text.lines().len()
+  (hybrid_inner_question(k, text) ?? 11) + extra
+}
+
+pure case_hybrid_handled(n: Int, text: Str) -> Result[Int] {
+  let first = hybrid_handles(n, text)
+  return Err(Case.Failed(message: "later", code: first)) when n < 0
+  Ok(first)
+}
+
+# A refused callee with a defer: a failing deferred action becomes the Result's Err.
+pure hybrid_defer_fails(k: Int) -> Result[Unit] {
+  return Err(Case.Failed(message: "deferred", code: k)) when k < 0
+  Ok(())
+}
+
+proc hybrid_deferred(k: Int, text: Str) [error] -> Result[Int] {
+  var count = text.lines().len()
+  defer hybrid_defer_fails(k)
+  return Err(Case.Failed(message: "body", code: k)) when k == 7
+  Ok(count + k)
+}
+
+proc case_hybrid_defer(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(hybrid_deferred(n, text)? + 1)
+}
+
+test test_hybrid_cases_keep_their_results {
+  assert case_hybrid_recursive(3, "ab") == 5
+  assert case_hybrid_recursive(-2, "") == 0
+  assert case_hybrid_recursive(20, "abcd") == 21
+  assert case_hybrid_construct(3, "abc") == 13
+  assert case_hybrid_construct(1, "a\nb") == 21
+  assert case_hybrid_transitive(2, "a\nb") == 8
+  assert case_hybrid_result(3, "abc")? == 8
+  assert case_hybrid_result(-1, "abc") == Err(Case.Failed(message: "kept", code: -1))
+  assert case_hybrid_result(3, "") == Err(Case.Failed(message: "kept", code: 3))
+  assert case_hybrid_propagate(3, "abc")? == 5
+  assert case_hybrid_propagate(-1, "abc") == Err(Case.Failed(message: "hybrid", code: -1))
+  assert case_hybrid_nested(3, "abc")? == 5
+  assert case_hybrid_nested(-1, "abc") == Err(Case.Failed(message: "hybrid", code: -1))
+  assert case_hybrid_handled(3, "abc")? == 6
+  assert case_hybrid_handled(-1, "abc") == Err(Case.Failed(message: "later", code: 12))
+  assert case_hybrid_defer(3, "abc")? == 5
+  assert case_hybrid_defer(-1, "abc") == Err(Case.Failed(message: "deferred", code: -1))
+  assert case_hybrid_defer(7, "abc") == Err(Case.Failed(message: "body", code: 7))
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]

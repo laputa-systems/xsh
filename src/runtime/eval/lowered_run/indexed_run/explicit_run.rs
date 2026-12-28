@@ -2285,7 +2285,7 @@ impl std::ops::DerefMut for FrameSlots<'_> {
 /// small-stack tests make (20,000 calls); raising it costs memory in
 /// proportion and nothing else, because a call's cost does not depend on
 /// how many are open.
-const MAX_CALL_DEPTH: usize = 100_000;
+pub(in crate::runtime::eval) const MAX_CALL_DEPTH: usize = 100_000;
 
 /// The longest text the fast pattern routes match in one piece. A longer one
 /// takes the search that polls for a deadline or a signal.
@@ -2511,6 +2511,36 @@ impl Evaluator {
         frame.execution = FullExecution::for_function(ProgramOwner::Root(program), view.index())
             .map_err(|error| indexed_error(error, call_span))?;
         frame.applications = invocation;
+        frames.run()
+    }
+
+    /// Runs the function at an index for compiled code that crossed a verified boundary.
+    /// The call is an ordinary interpreter call: its frame, defers, checkpoints and depth limit
+    /// are the interpreter's, with one boundary frame added to the logical call stack.
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn eval_indexed_boundary(
+        &mut self,
+        program: &FullProgram,
+        index: usize,
+        values: Vec<LoweredValue>,
+        call_span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let _machine = self.enter_frame_machine(call_span)?;
+        let _symbols = program.symbol_owner().enter();
+        let (function, kind) = program.function_identity(index).map_err(|error| indexed_error(error, call_span))?;
+        if kind == CallableKind::Stream {
+            return Err(RuntimeError::new("native-boundary", "a stream producer has no interpreted boundary").with_span(call_span));
+        }
+        let view = program.function_view_at(index)
+            .ok_or_else(|| RuntimeError::new("native-boundary", format!("call target {index} is absent")).with_span(call_span))?;
+        if view.callable_kind().map_err(|error| indexed_error(error, call_span))? != kind {
+            return Err(RuntimeError::new("native-boundary", "call target kind disagrees with its executable owner").with_span(call_span));
+        }
+        let mut frames = ExplicitFrames::new(self, program);
+        frames.push_call(function, kind, values, call_span, None)?;
+        let frame = frames.calls.last_mut().expect("a prepared call creates its frame");
+        frame.execution = FullExecution::for_function(ProgramOwner::Borrowed(program), view.index())
+            .map_err(|error| indexed_error(error, call_span))?;
         frames.run()
     }
 

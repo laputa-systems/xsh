@@ -1,5 +1,5 @@
 use xsh::native_lex::{
-    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,
+    At, Boundary, BoundaryReturn, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,
     ord, parse_int, present, raise, raise_value, same, text_in, unwrap,
 };
 
@@ -150,19 +150,19 @@ return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "reposito
 }
 
 pub const NATIVE: &[Native<Image>] = &[
-    Native { index: 0, name: "field", depth: 1, fallible: false, run: |rt, image, args| xsh_0_field(rt, image, args.at(0), args.at(1).text()) },
-    Native { index: 1, name: "object", depth: 1, fallible: true, run: |rt, image, args| xsh_1_object(rt, image, args.at(0)) },
-    Native { index: 2, name: "text", depth: 2, fallible: true, run: |rt, image, args| xsh_2_text(rt, image, args.at(0), args.at(1).text()) },
-    Native { index: 3, name: "optional_text", depth: 2, fallible: true, run: |rt, image, args| xsh_3_optional_text(rt, image, args.at(0), args.at(1).text()) },
-    Native { index: 4, name: "boolean", depth: 2, fallible: true, run: |rt, image, args| xsh_4_boolean(rt, image, args.at(0), args.at(1).text()).map(V::bool) },
-    Native { index: 5, name: "items", depth: 1, fallible: true, run: |rt, image, args| xsh_5_items(rt, image, args.at(0)) },
-    Native { index: 6, name: "choice", depth: 3, fallible: true, run: |rt, image, args| xsh_6_choice(rt, image, args.at(0), args.at(1).text(), args.at(2)) },
-    Native { index: 7, name: "input", depth: 3, fallible: true, run: |rt, image, args| xsh_7_input(rt, image, args.at(0)) },
-    Native { index: 8, name: "project", depth: 4, fallible: true, run: |rt, image, args| xsh_8_project(rt, image, args.at(0)) },
-    Native { index: 9, name: "component", depth: 4, fallible: true, run: |rt, image, args| xsh_9_component(rt, image, args.at(0)) },
-    Native { index: 10, name: "instance", depth: 4, fallible: true, run: |rt, image, args| xsh_10_instance(rt, image, args.at(0)) },
-    Native { index: 11, name: "evidence", depth: 3, fallible: true, run: |rt, image, args| xsh_11_evidence(rt, image, args.at(0)) },
-    Native { index: 12, name: "edge", depth: 4, fallible: true, run: |rt, image, args| xsh_12_edge(rt, image, args.at(0)) },
-    Native { index: 13, name: "issue", depth: 4, fallible: true, run: |rt, image, args| xsh_13_issue(rt, image, args.at(0)) },
-    Native { index: 14, name: "parse_repository", depth: 5, fallible: true, run: |rt, image, args| xsh_14_parse_repository(rt, image, args.at(0)) },
+    Native { index: 0, name: "field", depth: 1, fallible: false, run: |rt, image, args| xsh_0_field(rt, image, args.at(0), args.at(1).text()), boundaries: &[] },
+    Native { index: 1, name: "object", depth: 1, fallible: true, run: |rt, image, args| xsh_1_object(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 2, name: "text", depth: 2, fallible: true, run: |rt, image, args| xsh_2_text(rt, image, args.at(0), args.at(1).text()), boundaries: &[] },
+    Native { index: 3, name: "optional_text", depth: 2, fallible: true, run: |rt, image, args| xsh_3_optional_text(rt, image, args.at(0), args.at(1).text()), boundaries: &[] },
+    Native { index: 4, name: "boolean", depth: 2, fallible: true, run: |rt, image, args| xsh_4_boolean(rt, image, args.at(0), args.at(1).text()).map(V::bool), boundaries: &[] },
+    Native { index: 5, name: "items", depth: 1, fallible: true, run: |rt, image, args| xsh_5_items(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 6, name: "choice", depth: 3, fallible: true, run: |rt, image, args| xsh_6_choice(rt, image, args.at(0), args.at(1).text(), args.at(2)), boundaries: &[] },
+    Native { index: 7, name: "input", depth: 3, fallible: true, run: |rt, image, args| xsh_7_input(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 8, name: "project", depth: 4, fallible: true, run: |rt, image, args| xsh_8_project(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 9, name: "component", depth: 4, fallible: true, run: |rt, image, args| xsh_9_component(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 10, name: "instance", depth: 4, fallible: true, run: |rt, image, args| xsh_10_instance(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 11, name: "evidence", depth: 3, fallible: true, run: |rt, image, args| xsh_11_evidence(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 12, name: "edge", depth: 4, fallible: true, run: |rt, image, args| xsh_12_edge(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 13, name: "issue", depth: 4, fallible: true, run: |rt, image, args| xsh_13_issue(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 14, name: "parse_repository", depth: 5, fallible: true, run: |rt, image, args| xsh_14_parse_repository(rt, image, args.at(0)), boundaries: &[] },
 ];
