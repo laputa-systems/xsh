@@ -769,20 +769,6 @@ pure case_pipelines(n: Int, text: Str) -> List[Int] {
   [ordered[0].at, ordered[2].at, named[0].at, named[2].at, plain[0], plain[2], kept.len(), kept[0].name.byte_len(), indexes[0], indexes[1], indexes[2], chained[0], chained.len(), text.byte_len()]
 }
 
-# List concatenation (`left + right`) of Ints, Strs, and a fallback-filled list.
-pure case_list_concat(n: Int, text: Str) -> List[Int] {
-  let left = [n, n + 1]
-  let right = [-n for _ in range(3)]
-  let joined = left + right
-  let first = [n * 2]
-  let marked = first + joined
-  var words = ["c"]
-  for item in [text, "b"] { let head = [item.upper()]; words = head + words }
-  let optional: List[Int]? = if n > 1 { joined } else { null }
-  let tail = [99]
-  let filled = (optional ?? [-1 for _ in range(2)]) + tail
-  [joined.len(), marked[0], marked[1], words[0].byte_len(), words[2].byte_len(), filled.len(), filled[0], filled[-1]]
-||||||| bba44ad08
 error Problem = Small(value: Int, message: Str) | Big(value: Int, message: Str) | Plain
 
 pure problem_of(n: Int) -> Result[Int, Problem] {
@@ -820,6 +806,23 @@ pure case_error_patterns(n: Int, text: Str) -> List[Int] {
   let missing: Result[Int, Problem] = Err(.Small(value: n + 2, message: "m"))
   [problem_size(small), problem_size(big), problem_size(plain), problem_result_size(problem_of(n)), problem_result_size(problem_of(n + 100)), problem_result_size(problem_of(5)), problem_result_size(Ok(n)), problem_result_size(missing), problem_text(small, "!"), problem_text(big, "")]
 }
+
+# List concatenation (`left + right`) of Ints, Strs, and a fallback-filled list.
+pure case_list_concat(n: Int, text: Str) -> List[Int] {
+  let left = [n, n + 1]
+  let right = [-n for _ in range(3)]
+  let joined = left + right
+  let first = [n * 2]
+  let marked = first + joined
+  var words = ["c"]
+  for item in [text, "b"] { let head = [item.upper()]; words = head + words }
+  let optional: List[Int]? = if n > 1 { joined } else { null }
+  let tail = [99]
+  let base = optional ?? [-1 for _ in range(2)]
+  let filled = base + tail
+  [joined.len(), marked[0], marked[1], words[0].byte_len(), words[2].byte_len(), filled.len(), filled[0], filled[-1]]
+}
+
 
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
@@ -1114,7 +1117,6 @@ test test_long_list_emission_semantic_controls {
   assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
   assert case_list_concat(2, "ab") == [5, 4, 2, 1, 2, 6, 2, 99]
   assert case_list_concat(5, "xyz") == [5, 10, 5, 1, 3, 6, 5, 99]
-||||||| bba44ad08
   assert case_error_patterns(1, "ab") == [4, 11, -1, 2, 202, -7, 1, 9, 5, 2]
   assert case_error_patterns(7, "xy") == [10, 71, -1, 14, 214, -7, 7, 27, 5, 2]
   assert case_error_patterns(11, "z") == [13, 111, -1, 22, 222, -7, 11, 39, 3, 2]

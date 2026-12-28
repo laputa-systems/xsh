@@ -32,7 +32,7 @@ impl Image {
         let shape8 = rt.shape(["byte", "equal", "left", "line", "right"]);
         let shape9 = rt.shape(["offset", "value"]);
         let shape10 = rt.shape(["at", "name"]);
-        let mut constants = Vec::with_capacity(105);
+        let mut constants = Vec::with_capacity(107);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -120,24 +120,26 @@ impl Image {
         constants.push(V::str("five"));
         constants.push(V::str("p"));
         constants.push(V::str("m"));
-        constants.push(rt.prepared(102, 3325)?);
-        constants.push(rt.prepared(102, 3328)?);
-        constants.push(rt.prepared(102, 3340)?);
+        constants.push(V::list(vec![V::str("c")]));
+        constants.push(V::list(vec![V::int(99_i64)]));
+        constants.push(rt.prepared(103, 3422)?);
+        constants.push(rt.prepared(103, 3425)?);
+        constants.push(rt.prepared(103, 3437)?);
         constants.push(V::str("diff"));
-        constants.push(rt.prepared(102, 3350)?);
+        constants.push(rt.prepared(103, 3447)?);
         constants.push(V::bytes(&[120]));
         constants.push(V::bytes(&[97, 98, 99, 100]));
         constants.push(V::list(vec![V::str("ab"), V::str("cd")]));
         constants.push(V::list(vec![V::int(5_i64), V::int(6_i64), V::int(7_i64), V::int(8_i64)]));
-        constants.push(rt.prepared(111, 3730)?);
-        constants.push(rt.prepared(111, 3742)?);
-        constants.push(rt.prepared(111, 3752)?);
-        constants.push(rt.prepared(111, 3758)?);
+        constants.push(rt.prepared(112, 3827)?);
+        constants.push(rt.prepared(112, 3839)?);
+        constants.push(rt.prepared(112, 3849)?);
+        constants.push(rt.prepared(112, 3855)?);
         constants.push(V::bytes(&[100, 101, 102]));
         constants.push(V::bytes(&[122, 122]));
-        constants.push(rt.prepared(112, 3915)?);
-        constants.push(rt.prepared(112, 3924)?);
-        constants.push(rt.prepared(112, 3964)?);
+        constants.push(rt.prepared(113, 4012)?);
+        constants.push(rt.prepared(113, 4021)?);
+        constants.push(rt.prepared(113, 4061)?);
         let mut checks = Vec::with_capacity(3);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
@@ -943,124 +945,141 @@ let mut s10 = { let result = Err::<V, Exit>(raise("Problem", "Problem", "Small",
 return Ok({ let mut items = Vec::with_capacity(10); let item = V::int({ let a0 = s5.borrow(); let prior = rt.enter_call(98, At(0, 28793, 28812)); let result = xsh_98_problem_size(rt, image, a0); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = s8.borrow(); let prior = rt.enter_call(98, At(0, 28814, 28831)); let result = xsh_98_problem_size(rt, image, a0); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = s9.borrow(); let prior = rt.enter_call(98, At(0, 28833, 28852)); let result = xsh_98_problem_size(rt, image, a0); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = { let result = { let a0 = s0; let prior = rt.enter_call(97, At(0, 28874, 28887)); let result = xsh_97_problem_of(rt, image, a0); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 97, At(0, 28874, 28887))) }.map(V::int); rt.settle(result)? }; let prior = rt.enter_call(99, At(0, 28854, 28888)); let result = xsh_99_problem_result_size(rt, image, a0.borrow()); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = { let result = { let a0 = rt.add(s0, (100_i64), At(0, 28921, 28928))?; let prior = rt.enter_call(97, At(0, 28910, 28929)); let result = xsh_97_problem_of(rt, image, a0); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 97, At(0, 28910, 28929))) }.map(V::int); rt.settle(result)? }; let prior = rt.enter_call(99, At(0, 28890, 28930)); let result = xsh_99_problem_result_size(rt, image, a0.borrow()); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = { let result = { let a0 = (5_i64); let prior = rt.enter_call(97, At(0, 28952, 28965)); let result = xsh_97_problem_of(rt, image, a0); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 97, At(0, 28952, 28965))) }.map(V::int); rt.settle(result)? }; let prior = rt.enter_call(99, At(0, 28932, 28966)); let result = xsh_99_problem_result_size(rt, image, a0.borrow()); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = { let result = Ok::<V, Exit>(V::int(s0)); rt.settle(result)? }; let prior = rt.enter_call(99, At(0, 28968, 28994)); let result = xsh_99_problem_result_size(rt, image, a0.borrow()); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = s10.borrow(); let prior = rt.enter_call(99, At(0, 28996, 29024)); let result = xsh_99_problem_result_size(rt, image, a0); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = s5.borrow(); let a1 = "!"; let prior = rt.enter_call(100, At(0, 29026, 29050)); let result = xsh_100_problem_text(rt, image, a0, a1); rt.leave_call(prior); result }?); items.push(item); let item = V::int({ let a0 = s8.borrow(); let a1 = ""; let prior = rt.enter_call(100, At(0, 29052, 29073)); let result = xsh_100_problem_text(rt, image, a0, a1); rt.leave_call(prior); result }?); items.push(item); V::list(items) });
 }
 
-fn xsh_102_case_const_tags(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let mut s3 = (if (s0 > (0_i64)) { { image.constants[87].clone() } } else { { rt.list_at(image.constants[88].borrow(), rt.rem((s1.len() as i64), (2_i64), At(0, 29198, 29217))?, At(0, 29186, 29218))?.to_owned() } });
-let mut s4 = (if same(s3.borrow(), image.constants[89].borrow()) { { image.constants[11].clone() } } else { { image.constants[90].clone() } });
-return Ok(V::list(vec![{ let a0 = image.constants[91].borrow(); let prior = rt.enter_call(27, At(0, 29289, 29311)); let result = xsh_27_size_name(rt, image, a0); rt.leave_call(prior); result }?, { let a0 = s3.borrow(); let prior = rt.enter_call(27, At(0, 29313, 29330)); let result = xsh_27_size_name(rt, image, a0); rt.leave_call(prior); result }?, s4]));
+fn xsh_102_case_list_concat(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s3 = V::list(vec![V::int(s0), V::int(rt.add(s0, (1_i64), At(0, 29232, 29237))?)]);
+let mut s4 = { let mut items = Vec::new(); { let start = (0_i64); let end = (3_i64); let range = rt.range(start, end, At(0, 29266, 29274))?; for _ in range { rt.poll(At(0, 29257, 29274))?; let item = V::int(rt.sub((0_i64), s0, At(0, 29254, 29256))?); items.push(item); } } V::list(items) };
+let mut s5 = rt.list_concat(s3.clone(), s4.borrow());
+let mut s6 = V::list(vec![V::int(rt.mul(s0, (2_i64), At(0, 29319, 29324))?)]);
+let mut s7 = rt.list_concat(s6.clone(), s5.borrow());
+let mut s8 = image.constants[87].clone();
+{ let list = V::list(vec![V::str(s1), image.constants[77].clone()]); let mut position = 0; while let Some(value) = list.borrow().get(position) { rt.poll(At(0, 29378, 29453))?; position += 1; let mut s9 = value; let mut s10 = V::list(vec![{ let a0 = s9.text(); rt.text_upper(a0) }]);
+s8 = rt.list_concat(s10.clone(), s8.borrow());
+ } }
+let mut s11 = (if (s0 > (1_i64)) { { s5.clone() } } else { { V::null() } });
+let mut s12 = image.constants[88].clone();
+let mut s14 = match present(s11.clone()) { None => { let mut items = Vec::new(); { let start = (0_i64); let end = (2_i64); let range = rt.range(start, end, At(0, 29573, 29581))?; for _ in range { rt.poll(At(0, 29564, 29581))?; let item = V::int(rt.sub((0_i64), (1_i64), At(0, 29561, 29563))?); items.push(item); } } V::list(items) }, Some(value) => { let s13 = value; s13.clone() } };
+let mut s15 = rt.list_concat(s14.clone(), s12.borrow());
+return Ok({ let mut items = Vec::with_capacity(8); let item = V::int(s5.borrow().count()); items.push(item); let item = V::int(rt.list_at(s7.borrow(), (0_i64), At(0, 29627, 29636))?.int()); items.push(item); let item = V::int(rt.list_at(s7.borrow(), (1_i64), At(0, 29638, 29647))?.int()); items.push(item); let item = V::int((rt.list_at(s8.borrow(), (0_i64), At(0, 29649, 29657))?.text().len() as i64)); items.push(item); let item = V::int((rt.list_at(s8.borrow(), (2_i64), At(0, 29670, 29678))?.text().len() as i64)); items.push(item); let item = V::int(s15.borrow().count()); items.push(item); let item = V::int(rt.list_at(s15.borrow(), (0_i64), At(0, 29705, 29714))?.int()); items.push(item); let item = V::int(rt.from_end(s15.borrow(), 1, At(0, 29716, 29726))?.int()); items.push(item); V::list(items) });
 }
 
-fn xsh_103_byte_shift(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: i64) -> Result<i64, Exit> {
-return Ok((rt.word_shr(s0, rt.mul(s1, (8_i64), At(0, 29407, 29416))?, At(0, 29392, 29417))? & (255_i64)));
+fn xsh_103_case_const_tags(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s3 = (if (s0 > (0_i64)) { { image.constants[89].clone() } } else { { rt.list_at(image.constants[90].borrow(), rt.rem((s1.len() as i64), (2_i64), At(0, 29852, 29871))?, At(0, 29840, 29872))?.to_owned() } });
+let mut s4 = (if same(s3.borrow(), image.constants[91].borrow()) { { image.constants[11].clone() } } else { { image.constants[92].clone() } });
+return Ok(V::list(vec![{ let a0 = image.constants[93].borrow(); let prior = rt.enter_call(27, At(0, 29943, 29965)); let result = xsh_27_size_name(rt, image, a0); rt.leave_call(prior); result }?, { let a0 = s3.borrow(); let prior = rt.enter_call(27, At(0, 29967, 29984)); let result = xsh_27_size_name(rt, image, a0); rt.leave_call(prior); result }?, s4]));
 }
 
-fn xsh_104_byte_width(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+fn xsh_104_byte_shift(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: i64) -> Result<i64, Exit> {
+return Ok((rt.word_shr(s0, rt.mul(s1, (8_i64), At(0, 30061, 30070))?, At(0, 30046, 30071))? & (255_i64)));
+}
+
+fn xsh_105_byte_width(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
 if (s0 < (0_i64)) { return Ok((1_i64));
  } else { return Ok((2_i64));
  }
 unreachable!("a body without a value")
 }
 
-fn xsh_105_case_bytes_computed(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let mut s4 = match { let a0 = { let mut items = Vec::new(); { let start = (0_i64); let end = (4_i64); let range = rt.range(start, end, At(0, 29726, 29734))?; for value in range { rt.poll(At(0, 29713, 29734))?; let mut s3 = value; let item = V::int({ let a0 = s0; let a1 = s3; let prior = rt.enter_call(103, At(0, 29692, 29712)); let result = xsh_103_byte_shift(rt, image, a0, a1); rt.leave_call(prior); result }?); items.push(item); } } V::list(items) }; rt.bytes_from_ints(a0.borrow(), At(0, 29675, 29736)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[67].clone() } };
-let mut s6 = { let a0 = { let mut items = Vec::new(); { let start = (0_i64); let end = (2_i64); let range = rt.range(start, end, At(0, 29822, 29830))?; for value in range { rt.poll(At(0, 29809, 29830))?; let mut s5 = value; let item = match rt.bytes_pack_le(rt.add(s0, s5, At(0, 29787, 29796))?, (2_i64), At(0, 29773, 29800)) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[92].clone() } }; items.push(item); } } V::list(items) }; rt.bytes_concat(a0.borrow(), At(0, 29759, 29832))? };
-let mut s7 = match { let a0 = { let left = { let a0 = s0; let prior = rt.enter_call(104, At(0, 29859, 29872)); let result = xsh_104_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let right = (1_i64); rt.add(left, right, At(0, 29859, 29876))? }; rt.bytes_zero(a0, At(0, 29848, 29877)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 29848, 29878))) };
-let mut s9 = match { let a0 = s6.clone(); let a1 = { let left = { let a0 = s0; let prior = rt.enter_call(104, At(0, 29920, 29933)); let result = xsh_104_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let right = (1_i64); rt.sub(left, right, At(0, 29920, 29937))? }; let a2 = match rt.bytes_pack_le((1_i64), (1_i64), At(0, 29939, 29958)) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[67].clone() } }; rt.bytes_with(a0.borrow(), a1, a2.borrow(), At(0, 29895, 29966)) } { None => image.constants[67].clone(), Some(value) => { let s8 = value; s8.clone() } };
-let mut s11 = match { let a0 = s6.clone(); let a1 = { let a0 = s0; let prior = rt.enter_call(104, At(0, 30009, 30022)); let result = xsh_104_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let a2 = { let a0 = s0; let prior = rt.enter_call(104, At(0, 30024, 30037)); let result = xsh_104_byte_width(rt, image, a0); rt.leave_call(prior); result }?; rt.bytes_read_le(a0.borrow(), a1, a2) } { None => rt.sub((0_i64), (1_i64), At(0, 30042, 30044))?, Some(value) => { let s10 = value; s10 } };
+fn xsh_106_case_bytes_computed(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s4 = match { let a0 = { let mut items = Vec::new(); { let start = (0_i64); let end = (4_i64); let range = rt.range(start, end, At(0, 30380, 30388))?; for value in range { rt.poll(At(0, 30367, 30388))?; let mut s3 = value; let item = V::int({ let a0 = s0; let a1 = s3; let prior = rt.enter_call(104, At(0, 30346, 30366)); let result = xsh_104_byte_shift(rt, image, a0, a1); rt.leave_call(prior); result }?); items.push(item); } } V::list(items) }; rt.bytes_from_ints(a0.borrow(), At(0, 30329, 30390)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[67].clone() } };
+let mut s6 = { let a0 = { let mut items = Vec::new(); { let start = (0_i64); let end = (2_i64); let range = rt.range(start, end, At(0, 30476, 30484))?; for value in range { rt.poll(At(0, 30463, 30484))?; let mut s5 = value; let item = match rt.bytes_pack_le(rt.add(s0, s5, At(0, 30441, 30450))?, (2_i64), At(0, 30427, 30454)) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[94].clone() } }; items.push(item); } } V::list(items) }; rt.bytes_concat(a0.borrow(), At(0, 30413, 30486))? };
+let mut s7 = match { let a0 = { let left = { let a0 = s0; let prior = rt.enter_call(105, At(0, 30513, 30526)); let result = xsh_105_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let right = (1_i64); rt.add(left, right, At(0, 30513, 30530))? }; rt.bytes_zero(a0, At(0, 30502, 30531)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 30502, 30532))) };
+let mut s9 = match { let a0 = s6.clone(); let a1 = { let left = { let a0 = s0; let prior = rt.enter_call(105, At(0, 30574, 30587)); let result = xsh_105_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let right = (1_i64); rt.sub(left, right, At(0, 30574, 30591))? }; let a2 = match rt.bytes_pack_le((1_i64), (1_i64), At(0, 30593, 30612)) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[67].clone() } }; rt.bytes_with(a0.borrow(), a1, a2.borrow(), At(0, 30549, 30620)) } { None => image.constants[67].clone(), Some(value) => { let s8 = value; s8.clone() } };
+let mut s11 = match { let a0 = s6.clone(); let a1 = { let a0 = s0; let prior = rt.enter_call(105, At(0, 30663, 30676)); let result = xsh_105_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let a2 = { let a0 = s0; let prior = rt.enter_call(105, At(0, 30678, 30691)); let result = xsh_105_byte_width(rt, image, a0); rt.leave_call(prior); result }?; rt.bytes_read_le(a0.borrow(), a1, a2) } { None => rt.sub((0_i64), (1_i64), At(0, 30696, 30698))?, Some(value) => { let s10 = value; s10 } };
 let mut s12 = (if (s1 == "") { { image.constants[36].clone() } } else { { image.constants[37].clone() } });
-let mut s13 = match { let a0 = s0; let a1 = { let a0 = s0; let prior = rt.enter_call(104, At(0, 30137, 30150)); let result = xsh_104_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let a2 = s12.clone(); rt.bytes_pack_signed(a0, a1, a2.text(), At(0, 30116, 30158)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[67].clone() } };
-return Ok::<V, Exit>({ let mut items = Vec::with_capacity(8); let item = V::int(s4.borrow().count()); items.push(item); let item = V::int(s6.borrow().count()); items.push(item); let item = V::int(s7.borrow().count()); items.push(item); let item = V::int(s9.borrow().count()); items.push(item); let item = V::int(s11); items.push(item); let item = V::int(s13.borrow().count()); items.push(item); let item = match rt.byte_at(s4.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (2_i64), At(0, 30270, 30272))?), Some(value) => { let s14 = value; V::int(s14) } }; items.push(item); let item = match rt.byte_at(s9.borrow(), (1_i64)) { None => V::int(rt.sub((0_i64), (3_i64), At(0, 30296, 30298))?), Some(value) => { let s15 = value; V::int(s15) } }; items.push(item); V::list(items) });
+let mut s13 = match { let a0 = s0; let a1 = { let a0 = s0; let prior = rt.enter_call(105, At(0, 30791, 30804)); let result = xsh_105_byte_width(rt, image, a0); rt.leave_call(prior); result }?; let a2 = s12.clone(); rt.bytes_pack_signed(a0, a1, a2.text(), At(0, 30770, 30812)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[67].clone() } };
+return Ok::<V, Exit>({ let mut items = Vec::with_capacity(8); let item = V::int(s4.borrow().count()); items.push(item); let item = V::int(s6.borrow().count()); items.push(item); let item = V::int(s7.borrow().count()); items.push(item); let item = V::int(s9.borrow().count()); items.push(item); let item = V::int(s11); items.push(item); let item = V::int(s13.borrow().count()); items.push(item); let item = match rt.byte_at(s4.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (2_i64), At(0, 30924, 30926))?), Some(value) => { let s14 = value; V::int(s14) } }; items.push(item); let item = match rt.byte_at(s9.borrow(), (1_i64)) { None => V::int(rt.sub((0_i64), (3_i64), At(0, 30950, 30952))?), Some(value) => { let s15 = value; V::int(s15) } }; items.push(item); V::list(items) });
 }
 
-fn xsh_106_case_result_patterns(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let mut s4 = { let subject = rt.parse_int_result(s1, At(0, 30508, 30524)); match subject.borrow().result_ok(false) { Some(value) => { let mut s3 = value.borrow().int(); { s3 } }, None => { { rt.sub((0_i64), (1_i64), At(0, 30542, 30544))? } } } };
-let mut s6 = { let subject = { let result = { let endian = image.constants[36].clone(); rt.bytes_pack_signed(s0, (2_i64), endian.text(), At(0, 30580, 30613)) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s5 = value; { s5.borrow().count() } }, None => { { rt.sub((0_i64), (7_i64), At(0, 30636, 30638))? } } } };
-let mut s7 = rt.sub((0_i64), (8_i64), At(0, 30657, 30659))?;
-{ let subject = { let result = rt.bytes_from_ints((V::list(vec![V::int(s0), V::int((300_i64))])).borrow(), At(0, 30680, 30705)); rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s8 = value; s7 = s8.borrow().count();
+fn xsh_107_case_result_patterns(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s4 = { let subject = rt.parse_int_result(s1, At(0, 31162, 31178)); match subject.borrow().result_ok(false) { Some(value) => { let mut s3 = value.borrow().int(); { s3 } }, None => { { rt.sub((0_i64), (1_i64), At(0, 31196, 31198))? } } } };
+let mut s6 = { let subject = { let result = { let endian = image.constants[36].clone(); rt.bytes_pack_signed(s0, (2_i64), endian.text(), At(0, 31234, 31267)) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s5 = value; { s5.borrow().count() } }, None => { { rt.sub((0_i64), (7_i64), At(0, 31290, 31292))? } } } };
+let mut s7 = rt.sub((0_i64), (8_i64), At(0, 31311, 31313))?;
+{ let subject = { let result = rt.bytes_from_ints((V::list(vec![V::int(s0), V::int((300_i64))])).borrow(), At(0, 31334, 31359)); rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s8 = value; s7 = s8.borrow().count();
  }, None => {  } } }
-let mut s10 = { let subject = { let result = rt.bytes_from_ints((V::list(vec![V::int(rt.add(s0, (1_i64), At(0, 30787, 30792))?), V::int((2_i64))])).borrow(), At(0, 30770, 30797)); rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s9 = value; { s9.borrow().count() } }, None => { { rt.sub((0_i64), (9_i64), At(0, 30820, 30822))? } } } };
-let mut s13 = match present(match rt.bytes_with(image.constants[93].borrow(), (1_i64), image.constants[66].borrow(), At(0, 30839, 30874)) { None => V::null(), Some(value) => { let s11 = value; V::optional(rt.byte_at(s11.borrow(), (1_i64))) } }) { None => rt.sub((0_i64), (10_i64), At(0, 30890, 30893))?, Some(value) => { let s12 = value.borrow().int(); s12 } };
+let mut s10 = { let subject = { let result = rt.bytes_from_ints((V::list(vec![V::int(rt.add(s0, (1_i64), At(0, 31441, 31446))?), V::int((2_i64))])).borrow(), At(0, 31424, 31451)); rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s9 = value; { s9.borrow().count() } }, None => { { rt.sub((0_i64), (9_i64), At(0, 31474, 31476))? } } } };
+let mut s13 = match present(match rt.bytes_with(image.constants[95].borrow(), (1_i64), image.constants[66].borrow(), At(0, 31493, 31528)) { None => V::null(), Some(value) => { let s11 = value; V::optional(rt.byte_at(s11.borrow(), (1_i64))) } }) { None => rt.sub((0_i64), (10_i64), At(0, 31544, 31547))?, Some(value) => { let s12 = value.borrow().int(); s12 } };
 return Ok::<V, Exit>({ let mut items = Vec::with_capacity(5); let item = V::int(s4); items.push(item); let item = V::int(s6); items.push(item); let item = V::int(s7); items.push(item); let item = V::int(s10); items.push(item); let item = V::int(s13); items.push(item); V::list(items) });
 }
 
-fn xsh_107_case_result_propagate(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-return { let subject = { let result = rt.bytes_from_ints((V::list(vec![V::int(s0), V::int((200_i64))])).borrow(), At(0, 31029, 31054)); rt.settle(result)? }; if let Some(value) = subject.borrow().result_ok(false) { let mut s3 = value; { Ok::<V, Exit>(V::list(vec![V::int(s3.borrow().count()), V::int((s1.len() as i64))])) } } else if let Some(value) = subject.borrow().result_err(false) { let mut s4 = value; { Err::<V, Exit>({ let error = s4; raise_value(error) }) } } else { unreachable!("a match that names every variant") } };
+fn xsh_108_case_result_propagate(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+return { let subject = { let result = rt.bytes_from_ints((V::list(vec![V::int(s0), V::int((200_i64))])).borrow(), At(0, 31683, 31708)); rt.settle(result)? }; if let Some(value) = subject.borrow().result_ok(false) { let mut s3 = value; { Ok::<V, Exit>(V::list(vec![V::int(s3.borrow().count()), V::int((s1.len() as i64))])) } } else if let Some(value) = subject.borrow().result_err(false) { let mut s4 = value; { Err::<V, Exit>({ let error = s4; raise_value(error) }) } } else { unreachable!("a match that names every variant") } };
 }
 
-fn xsh_108_case_result_statements(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let mut s5 = { let subject = { let result = { let endian = image.constants[36].clone(); rt.bytes_pack_signed(s0, (2_i64), endian.text(), At(0, 31241, 31274)) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s3 = value; { V::list(vec![V::int(s3.borrow().count()), match rt.byte_at(s3.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (1_i64), At(0, 31309, 31311))?), Some(value) => { let s4 = value; V::int(s4) } }]) } }, None => { { V::list(vec![V::int(rt.sub((0_i64), (1_i64), At(0, 31323, 31325))?)]) } } } };
-{ let subject = rt.parse_int_result(s1, At(0, 31350, 31366)); match subject.borrow().result_ok(false) { Some(value) => { let mut s6 = value.borrow().int(); { let item = V::int(rt.mul(s6, (2_i64), At(0, 31381, 31390))?); rt.list_push(&mut s5, item); }
- }, None => { { let item = V::int(rt.sub((0_i64), (2_i64), At(0, 31415, 31417))?); rt.list_push(&mut s5, item); }
+fn xsh_109_case_result_statements(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s5 = { let subject = { let result = { let endian = image.constants[36].clone(); rt.bytes_pack_signed(s0, (2_i64), endian.text(), At(0, 31895, 31928)) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s3 = value; { V::list(vec![V::int(s3.borrow().count()), match rt.byte_at(s3.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (1_i64), At(0, 31963, 31965))?), Some(value) => { let s4 = value; V::int(s4) } }]) } }, None => { { V::list(vec![V::int(rt.sub((0_i64), (1_i64), At(0, 31977, 31979))?)]) } } } };
+{ let subject = rt.parse_int_result(s1, At(0, 32004, 32020)); match subject.borrow().result_ok(false) { Some(value) => { let mut s6 = value.borrow().int(); { let item = V::int(rt.mul(s6, (2_i64), At(0, 32035, 32044))?); rt.list_push(&mut s5, item); }
+ }, None => { { let item = V::int(rt.sub((0_i64), (2_i64), At(0, 32069, 32071))?); rt.list_push(&mut s5, item); }
  } } }
 { let subject = V::int(s0); if same(subject.borrow(), (V::int((0_i64))).borrow()) { { let item = V::int((100_i64)); rt.list_push(&mut s5, item); }
  } else if same(subject.borrow(), (V::int((1_i64))).borrow()) { { let item = V::int((200_i64)); rt.list_push(&mut s5, item); }
- } else { { let item = V::int(rt.add((300_i64), s0, At(0, 31499, 31506))?); rt.list_push(&mut s5, item); }
+ } else { { let item = V::int(rt.add((300_i64), s0, At(0, 32153, 32160))?); rt.list_push(&mut s5, item); }
  } }
 return Ok(s5);
 }
 
-fn xsh_109_case_for_enumerate(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let mut s4 = { let mut items = Vec::new(); { let start = (0_i64); let end = (4_i64); let range = rt.range(start, end, At(0, 31666, 31674))?; for value in range { rt.poll(At(0, 31653, 31674))?; let mut s3 = value; let item = { let f0 = V::str(s1); let f1 = V::int(rt.add(s0, s3, At(0, 31642, 31651))?); image.shape10.record([f1, f0]) }; items.push(item); } } V::list(items) };
+fn xsh_110_case_for_enumerate(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s4 = { let mut items = Vec::new(); { let start = (0_i64); let end = (4_i64); let range = rt.range(start, end, At(0, 32320, 32328))?; for value in range { rt.poll(At(0, 32307, 32328))?; let mut s3 = value; let item = { let f0 = V::str(s1); let f1 = V::int(rt.add(s0, s3, At(0, 32296, 32305))?); image.shape10.record([f1, f0]) }; items.push(item); } } V::list(items) };
 let mut s5 = V::list(vec![V::int(s0)]);
-{ let list = s4.borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 31694, 31772))?; let mut s6 = position; position += 1; let mut s7 = value.to_owned(); { let item = V::int(rt.add(rt.mul(s6, image.shape10.field(s7.borrow(), 0, At(0, 31739, 31745))?.int(), At(0, 31731, 31745))?, (image.shape10.field(s7.borrow(), 1, At(0, 31748, 31756))?.text().len() as i64), At(0, 31731, 31767))?); rt.list_push(&mut s5, item); }
+{ let list = s4.borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 32348, 32426))?; let mut s6 = position; position += 1; let mut s7 = value.to_owned(); { let item = V::int(rt.add(rt.mul(s6, image.shape10.field(s7.borrow(), 0, At(0, 32393, 32399))?.int(), At(0, 32385, 32399))?, (image.shape10.field(s7.borrow(), 1, At(0, 32402, 32410))?.text().len() as i64), At(0, 32385, 32421))?); rt.list_push(&mut s5, item); }
  } }
-{ let list = image.constants[94].borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 31775, 31849))?; let mut s8 = position; position += 1; let mut s9 = value.to_owned(); { let item = V::int(rt.add(s8, (s9.text().len() as i64), At(0, 31821, 31844))?); rt.list_push(&mut s5, item); }
+{ let list = image.constants[96].borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 32429, 32503))?; let mut s8 = position; position += 1; let mut s9 = value.to_owned(); { let item = V::int(rt.add(s8, (s9.text().len() as i64), At(0, 32475, 32498))?); rt.list_push(&mut s5, item); }
  } }
 return Ok(s5);
 }
 
-fn xsh_110_case_for_enumerate_break(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+fn xsh_111_case_for_enumerate_break(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
 let mut s3 = (s1.len() as i64);
-{ let list = V::list(vec![V::int(s0), V::int(rt.add(s0, (1_i64), At(0, 31973, 31978))?), V::int(rt.add(s0, (2_i64), At(0, 31980, 31985))?), V::int(rt.add(s0, (3_i64), At(0, 31987, 31992))?)]); let mut position = 0; while let Some(value) = list.borrow().get(position) { rt.poll(At(0, 31949, 32055))?; let mut s4 = position; position += 1; let mut s5 = value.int(); if (s4 == (2_i64)) { continue;
+{ let list = V::list(vec![V::int(s0), V::int(rt.add(s0, (1_i64), At(0, 32627, 32632))?), V::int(rt.add(s0, (2_i64), At(0, 32634, 32639))?), V::int(rt.add(s0, (3_i64), At(0, 32641, 32646))?)]); let mut position = 0; while let Some(value) = list.borrow().get(position) { rt.poll(At(0, 32603, 32709))?; let mut s4 = position; position += 1; let mut s5 = value.int(); if (s4 == (2_i64)) { continue;
  }
-s3 = { let value = rt.mul(s4, s5, At(0, 32038, 32051))?; rt.add(s3, value, At(0, 32029, 32052))? };
+s3 = { let value = rt.mul(s4, s5, At(0, 32692, 32705))?; rt.add(s3, value, At(0, 32683, 32706))? };
  } }
-{ let list = image.constants[95].borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 32058, 32149))?; let mut s6 = position; position += 1; let mut s7 = value.int(); if (s6 == (1_i64)) { break;
+{ let list = image.constants[97].borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 32712, 32803))?; let mut s6 = position; position += 1; let mut s7 = value.int(); if (s6 == (1_i64)) { break;
  }
-s3 = { let value = rt.add(s6, s7, At(0, 32132, 32145))?; rt.add(s3, value, At(0, 32123, 32146))? };
+s3 = { let value = rt.add(s6, s7, At(0, 32786, 32799))?; rt.add(s3, value, At(0, 32777, 32800))? };
  } }
 return Ok(s3);
 }
 
-fn xsh_111_case_for_map(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+fn xsh_112_case_for_map(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
 let mut s3 = V::list(vec![V::int(s0), V::int((s1.len() as i64))]);
-{ let entries = rt.map_entries(image.constants[96].borrow()); for (key, value) in entries { rt.poll(At(0, 32248, 32332))?; let mut s4 = key; let mut s5 = value.borrow().int(); { let item = V::int(rt.add(rt.add(rt.mul((s4.text().len() as i64), (100_i64), At(0, 32295, 32315))?, s5, At(0, 32295, 32323))?, s0, At(0, 32295, 32327))?); rt.list_push(&mut s3, item); }
+{ let entries = rt.map_entries(image.constants[98].borrow()); for (key, value) in entries { rt.poll(At(0, 32902, 32986))?; let mut s4 = key; let mut s5 = value.borrow().int(); { let item = V::int(rt.add(rt.add(rt.mul((s4.text().len() as i64), (100_i64), At(0, 32949, 32969))?, s5, At(0, 32949, 32977))?, s0, At(0, 32949, 32981))?); rt.list_push(&mut s3, item); }
  } }
-{ let entries = rt.map_entries(image.constants[97].borrow()); for (key, value) in entries { rt.poll(At(0, 32335, 32418))?; let mut s6 = key; let mut s7 = value.borrow().int(); { let item = V::int(rt.add(rt.mul(s7, (1000_i64), At(0, 32384, 32396))?, (s6.text().len() as i64), At(0, 32384, 32413))?); rt.list_push(&mut s3, item); }
+{ let entries = rt.map_entries(image.constants[99].borrow()); for (key, value) in entries { rt.poll(At(0, 32989, 33072))?; let mut s6 = key; let mut s7 = value.borrow().int(); { let item = V::int(rt.add(rt.mul(s7, (1000_i64), At(0, 33038, 33050))?, (s6.text().len() as i64), At(0, 33038, 33067))?); rt.list_push(&mut s3, item); }
  } }
-{ let entries = rt.map_entries(image.constants[98].borrow()); for (key, value) in entries { rt.poll(At(0, 32421, 32490))?; let mut s8 = key;  { let item = V::int((s8.text().len() as i64)); rt.list_push(&mut s3, item); }
+{ let entries = rt.map_entries(image.constants[100].borrow()); for (key, value) in entries { rt.poll(At(0, 33075, 33144))?; let mut s8 = key;  { let item = V::int((s8.text().len() as i64)); rt.list_push(&mut s3, item); }
  } }
-{ let entries = rt.map_entries(image.constants[99].borrow()); for (key, value) in entries { rt.poll(At(0, 32493, 32555))?;  let mut s9 = value.borrow().int(); { let item = V::int(s9); rt.list_push(&mut s3, item); }
+{ let entries = rt.map_entries(image.constants[101].borrow()); for (key, value) in entries { rt.poll(At(0, 33147, 33209))?;  let mut s9 = value.borrow().int(); { let item = V::int(s9); rt.list_push(&mut s3, item); }
  } }
 return Ok(s3);
 }
 
-fn xsh_112_case_method_results(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+fn xsh_113_case_method_results(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
 let mut s3 = image.constants[60].clone();
 let mut s4 = V::empty_list();
 let mut s5 = image.constants[61].clone();
 { let item = (if { let a0 = s5.borrow(); let a1 = image.constants[74].borrow(); rt.bytes_starts_with(a0, a1) } { { V::int((1_i64)) } } else { { V::int((0_i64)) } }); rt.list_push(&mut s4, item); }
-{ let item = (if { let a0 = s5.borrow(); let a1 = image.constants[100].borrow(); rt.bytes_starts_with(a0, a1) } { { V::int((1_i64)) } } else { { V::int((0_i64)) } }); rt.list_push(&mut s4, item); }
-{ let item = (if { let a0 = s5.borrow(); let a1 = image.constants[100].borrow(); rt.bytes_ends_with(a0, a1) } { { V::int((1_i64)) } } else { { V::int((0_i64)) } }); rt.list_push(&mut s4, item); }
-{ let item = match { let a0 = s5.borrow(); let a1 = image.constants[58].borrow(); rt.bytes_find(a0, a1, 0_i64) } { None => V::int(rt.sub((0_i64), (1_i64), At(0, 32971, 32973))?), Some(value) => { let s6 = value; V::int(s6) } }; rt.list_push(&mut s4, item); }
-{ let item = match { let a0 = s5.borrow(); let a1 = image.constants[58].borrow(); let a2 = (3_i64); rt.bytes_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (1_i64), At(0, 33015, 33017))?), Some(value) => { let s10 = value; V::int(s10) } }; rt.list_push(&mut s4, item); }
-{ let item = match { let a0 = s5.borrow(); let a1 = image.constants[101].borrow(); rt.bytes_find(a0, a1, 0_i64) } { None => V::int(rt.sub((0_i64), (1_i64), At(0, 33049, 33051))?), Some(value) => { let s11 = value; V::int(s11) } }; rt.list_push(&mut s4, item); }
-{ let item = match { let a0 = s5.borrow(); let a1_value = V::bytes(s1.as_bytes()); let a1 = a1_value.borrow(); let a2 = s0; rt.bytes_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (2_i64), At(0, 33109, 33111))?), Some(value) => { let s15 = value; V::int(s15) } }; rt.list_push(&mut s4, item); }
-{ let item = { let subject = { let result = { let a0 = s3.borrow(); let a1 = s0; rt.list_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s16 = value.borrow().int(); { V::int(s16) } }, None => { { V::int(rt.sub((0_i64), (1_i64), At(0, 33172, 33174))?) } } } }; rt.list_push(&mut s4, item); }
-{ let item = { let subject = { let result = { let a0 = s3.borrow(); let a1 = (2_i64); rt.list_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s17 = value.borrow().int(); { V::int(s17) } }, None => { { V::int(rt.sub((0_i64), (1_i64), At(0, 33237, 33239))?) } } } }; rt.list_push(&mut s4, item); }
-{ let subject = { let result = { let a0 = s3.borrow(); let a1 = rt.add(s0, (1_i64), At(0, 33274, 33279))?; rt.list_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s18 = value.borrow().int(); { let item = V::int(s18); rt.list_push(&mut s4, item); }
+{ let item = (if { let a0 = s5.borrow(); let a1 = image.constants[102].borrow(); rt.bytes_starts_with(a0, a1) } { { V::int((1_i64)) } } else { { V::int((0_i64)) } }); rt.list_push(&mut s4, item); }
+{ let item = (if { let a0 = s5.borrow(); let a1 = image.constants[102].borrow(); rt.bytes_ends_with(a0, a1) } { { V::int((1_i64)) } } else { { V::int((0_i64)) } }); rt.list_push(&mut s4, item); }
+{ let item = match { let a0 = s5.borrow(); let a1 = image.constants[58].borrow(); rt.bytes_find(a0, a1, 0_i64) } { None => V::int(rt.sub((0_i64), (1_i64), At(0, 33625, 33627))?), Some(value) => { let s6 = value; V::int(s6) } }; rt.list_push(&mut s4, item); }
+{ let item = match { let a0 = s5.borrow(); let a1 = image.constants[58].borrow(); let a2 = (3_i64); rt.bytes_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (1_i64), At(0, 33669, 33671))?), Some(value) => { let s10 = value; V::int(s10) } }; rt.list_push(&mut s4, item); }
+{ let item = match { let a0 = s5.borrow(); let a1 = image.constants[103].borrow(); rt.bytes_find(a0, a1, 0_i64) } { None => V::int(rt.sub((0_i64), (1_i64), At(0, 33703, 33705))?), Some(value) => { let s11 = value; V::int(s11) } }; rt.list_push(&mut s4, item); }
+{ let item = match { let a0 = s5.borrow(); let a1_value = V::bytes(s1.as_bytes()); let a1 = a1_value.borrow(); let a2 = s0; rt.bytes_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (2_i64), At(0, 33763, 33765))?), Some(value) => { let s15 = value; V::int(s15) } }; rt.list_push(&mut s4, item); }
+{ let item = { let subject = { let result = { let a0 = s3.borrow(); let a1 = s0; rt.list_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s16 = value.borrow().int(); { V::int(s16) } }, None => { { V::int(rt.sub((0_i64), (1_i64), At(0, 33826, 33828))?) } } } }; rt.list_push(&mut s4, item); }
+{ let item = { let subject = { let result = { let a0 = s3.borrow(); let a1 = (2_i64); rt.list_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s17 = value.borrow().int(); { V::int(s17) } }, None => { { V::int(rt.sub((0_i64), (1_i64), At(0, 33891, 33893))?) } } } }; rt.list_push(&mut s4, item); }
+{ let subject = { let result = { let a0 = s3.borrow(); let a1 = rt.add(s0, (1_i64), At(0, 33928, 33933))?; rt.list_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s18 = value.borrow().int(); { let item = V::int(s18); rt.list_push(&mut s4, item); }
  }, None => {  } } }
-let mut s19 = match { let a0 = s3.borrow(); let a1 = (1_i64); rt.list_get(a0, a1) }.map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 33315, 33328))) };
+let mut s19 = match { let a0 = s3.borrow(); let a1 = (1_i64); rt.list_get(a0, a1) }.map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 33969, 33982))) };
 { let item = V::int(s19); rt.list_push(&mut s4, item); }
 let mut s20 = V::empty_map();
 { let key = (1_i64); let value = V::int((7_i64)); rt.int_map_store(&mut s20, key, value); }
 { let key = (2_i64); let value = V::int(s0); rt.int_map_store(&mut s20, key, value); }
-{ let item = match image.constants[102].borrow().text_entry("a") { Some(value) => value.to_owned(), None => V::int(rt.sub((0_i64), (3_i64), At(0, 33447, 33449))?) }; rt.list_push(&mut s4, item); }
-{ let item = { let subject = { let result = { let a0 = image.constants[103].borrow(); let a1 = "zz"; rt.text_map_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s21 = value.borrow().int(); { V::int(s21) } }, None => { { V::int(rt.sub((0_i64), (4_i64), At(0, 33520, 33522))?) } } } }; rt.list_push(&mut s4, item); }
-{ let item = match { let a0 = s20.borrow(); let a1 = (2_i64); rt.int_map_get(a0, a1) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 33536, 33550))) }; rt.list_push(&mut s4, item); }
-{ let item = { let subject = { let result = { let a0 = s20.borrow(); let a1 = (9_i64); rt.int_map_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s22 = value.borrow().int(); { V::int(s22) } }, None => { { V::int(rt.sub((0_i64), (5_i64), At(0, 33612, 33614))?) } } } }; rt.list_push(&mut s4, item); }
-{ let item = V::int(((match { let a0 = image.constants[104].borrow(); let a1 = "ab"; rt.text_map_get(a0, a1) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 33628, 33643))) }).borrow().text().len() as i64)); rt.list_push(&mut s4, item); }
-{ let item = match { let a0 = s1; let a1 = "a"; let a2 = s0; rt.text_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (6_i64), At(0, 33695, 33697))?), Some(value) => { let s26 = value; V::int(s26) } }; rt.list_push(&mut s4, item); }
-{ let item = match { let a0 = s1; let a1 = "a"; let a2 = (2_i64); rt.text_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (6_i64), At(0, 33737, 33739))?), Some(value) => { let s30 = value; V::int(s30) } }; rt.list_push(&mut s4, item); }
+{ let item = match image.constants[104].borrow().text_entry("a") { Some(value) => value.to_owned(), None => V::int(rt.sub((0_i64), (3_i64), At(0, 34101, 34103))?) }; rt.list_push(&mut s4, item); }
+{ let item = { let subject = { let result = { let a0 = image.constants[105].borrow(); let a1 = "zz"; rt.text_map_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s21 = value.borrow().int(); { V::int(s21) } }, None => { { V::int(rt.sub((0_i64), (4_i64), At(0, 34174, 34176))?) } } } }; rt.list_push(&mut s4, item); }
+{ let item = match { let a0 = s20.borrow(); let a1 = (2_i64); rt.int_map_get(a0, a1) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 34190, 34204))) }; rt.list_push(&mut s4, item); }
+{ let item = { let subject = { let result = { let a0 = s20.borrow(); let a1 = (9_i64); rt.int_map_get(a0, a1) }; rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s22 = value.borrow().int(); { V::int(s22) } }, None => { { V::int(rt.sub((0_i64), (5_i64), At(0, 34266, 34268))?) } } } }; rt.list_push(&mut s4, item); }
+{ let item = V::int(((match { let a0 = image.constants[106].borrow(); let a1 = "ab"; rt.text_map_get(a0, a1) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 34282, 34297))) }).borrow().text().len() as i64)); rt.list_push(&mut s4, item); }
+{ let item = match { let a0 = s1; let a1 = "a"; let a2 = s0; rt.text_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (6_i64), At(0, 34349, 34351))?), Some(value) => { let s26 = value; V::int(s26) } }; rt.list_push(&mut s4, item); }
+{ let item = match { let a0 = s1; let a1 = "a"; let a2 = (2_i64); rt.text_find(a0, a1, a2) } { None => V::int(rt.sub((0_i64), (6_i64), At(0, 34391, 34393))?), Some(value) => { let s30 = value; V::int(s30) } }; rt.list_push(&mut s4, item); }
 { let item = V::int((({ let a0 = s5.borrow(); rt.bytes_hex(a0) }).borrow().text().len() as i64)); rt.list_push(&mut s4, item); }
 { let item = V::int((({ let a0 = s1; let a1 = "a"; let a2 = "xy"; rt.text_replace(a0, a1, a2) }).borrow().text().len() as i64)); rt.list_push(&mut s4, item); }
 return Ok::<V, Exit>(s4);
@@ -1167,15 +1186,16 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 99, name: "problem_result_size", depth: 1, fallible: false, run: |rt, image, args| xsh_99_problem_result_size(rt, image, args.at(0)).map(V::int) },
     Native { index: 100, name: "problem_text", depth: 1, fallible: false, run: |rt, image, args| xsh_100_problem_text(rt, image, args.at(0), args.at(1).text()).map(V::int) },
     Native { index: 101, name: "case_error_patterns", depth: 2, fallible: false, run: |rt, image, args| xsh_101_case_error_patterns(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 102, name: "case_const_tags", depth: 2, fallible: false, run: |rt, image, args| xsh_102_case_const_tags(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 103, name: "byte_shift", depth: 1, fallible: false, run: |rt, image, args| xsh_103_byte_shift(rt, image, args.at(0).int(), args.at(1).int()).map(V::int) },
-    Native { index: 104, name: "byte_width", depth: 1, fallible: false, run: |rt, image, args| xsh_104_byte_width(rt, image, args.at(0).int()).map(V::int) },
-    Native { index: 105, name: "case_bytes_computed", depth: 2, fallible: true, run: |rt, image, args| xsh_105_case_bytes_computed(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 106, name: "case_result_patterns", depth: 1, fallible: true, run: |rt, image, args| xsh_106_case_result_patterns(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 107, name: "case_result_propagate", depth: 1, fallible: true, run: |rt, image, args| xsh_107_case_result_propagate(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 108, name: "case_result_statements", depth: 1, fallible: false, run: |rt, image, args| xsh_108_case_result_statements(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 109, name: "case_for_enumerate", depth: 1, fallible: false, run: |rt, image, args| xsh_109_case_for_enumerate(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 110, name: "case_for_enumerate_break", depth: 1, fallible: false, run: |rt, image, args| xsh_110_case_for_enumerate_break(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
-    Native { index: 111, name: "case_for_map", depth: 1, fallible: false, run: |rt, image, args| xsh_111_case_for_map(rt, image, args.at(0).int(), args.at(1).text()) },
-    Native { index: 112, name: "case_method_results", depth: 1, fallible: true, run: |rt, image, args| xsh_112_case_method_results(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 102, name: "case_list_concat", depth: 1, fallible: false, run: |rt, image, args| xsh_102_case_list_concat(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 103, name: "case_const_tags", depth: 2, fallible: false, run: |rt, image, args| xsh_103_case_const_tags(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 104, name: "byte_shift", depth: 1, fallible: false, run: |rt, image, args| xsh_104_byte_shift(rt, image, args.at(0).int(), args.at(1).int()).map(V::int) },
+    Native { index: 105, name: "byte_width", depth: 1, fallible: false, run: |rt, image, args| xsh_105_byte_width(rt, image, args.at(0).int()).map(V::int) },
+    Native { index: 106, name: "case_bytes_computed", depth: 2, fallible: true, run: |rt, image, args| xsh_106_case_bytes_computed(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 107, name: "case_result_patterns", depth: 1, fallible: true, run: |rt, image, args| xsh_107_case_result_patterns(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 108, name: "case_result_propagate", depth: 1, fallible: true, run: |rt, image, args| xsh_108_case_result_propagate(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 109, name: "case_result_statements", depth: 1, fallible: false, run: |rt, image, args| xsh_109_case_result_statements(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 110, name: "case_for_enumerate", depth: 1, fallible: false, run: |rt, image, args| xsh_110_case_for_enumerate(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 111, name: "case_for_enumerate_break", depth: 1, fallible: false, run: |rt, image, args| xsh_111_case_for_enumerate_break(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 112, name: "case_for_map", depth: 1, fallible: false, run: |rt, image, args| xsh_112_case_for_map(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 113, name: "case_method_results", depth: 1, fallible: true, run: |rt, image, args| xsh_113_case_method_results(rt, image, args.at(0).int(), args.at(1).text()) },
 ];
