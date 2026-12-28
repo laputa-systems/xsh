@@ -7301,6 +7301,15 @@ impl Evaluator {
                     span,
                 )?
             }
+            callable; RuntimeOp::CryptoEd25519Public if values.len() == 1 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.ed25519_public", span)?;
+                lowered_runtime_result(crypto_module::ed25519_public(&secret, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoEd25519Sign if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.ed25519_sign", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.ed25519_sign", span)?;
+                lowered_runtime_result(crypto_module::ed25519_sign(&secret, &message, span).map(Value::Bytes), span)?
+            }
             callable; RuntimeOp::CryptoHmacSha256 if values.len() == 2 => {
                 let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha256", span)?;
                 let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha256", span)?;
