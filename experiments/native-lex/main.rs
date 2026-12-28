@@ -52,7 +52,7 @@ const EDITS: [(&str, &str); 22] = [
 ];
 
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 8] = [
+const REFUSED: [(&str, &str); 10] = [
     ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
@@ -61,6 +61,8 @@ const REFUSED: [(&str, &str); 8] = [
     ("pure f(n: Int) -> Int { let all: List[UInt] = [n]; all[0] }", "UInt inside another value"),
     ("pure f(n: Int) -> Int { if n < 1 { 0 } else { f(n - 1) } }", "ExprSelfCall"),
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
+    ("type Narrow = {a: Int}\npure f(left: Narrow, right: Narrow) -> Narrow { {...left, a: 4, ...right, a: 9} }", "a second record spread"),
+    ("type Narrow = {a: Int}\npure f(row: Narrow) -> Narrow { {a: 4, ...row} }", "a record spread after a field"),
 ];
 
 #[derive(Clone, Copy, Debug)]

@@ -210,9 +210,24 @@ fn append_indexed_record_entry(
     span: Span,
 ) -> Result<(), RuntimeError> {
     if let RecordEntryView::Field(name, _) = entry {
-        lowered_record_vec_append_or_replace_unsorted(fields, name, lowered_held_record_field_value(value));
+        append_record_field(fields, name, value);
         return Ok(());
     }
+    append_record_spread(fields, value).map_err(|error| error.with_span(span))
+}
+
+pub(in crate::runtime::eval) fn append_record_field(
+    fields: &mut Vec<(Name, LoweredValue)>,
+    name: Name,
+    value: LoweredValue,
+) {
+    lowered_record_vec_append_or_replace_unsorted(fields, name, lowered_held_record_field_value(value));
+}
+
+pub(in crate::runtime::eval) fn append_record_spread(
+    fields: &mut Vec<(Name, LoweredValue)>,
+    value: LoweredValue,
+) -> Result<(), RuntimeError> {
     match value {
         LoweredValue::Record(record) | LoweredValue::Module(record) => {
             for (key, value) in record.iter() {
@@ -242,11 +257,15 @@ fn append_indexed_record_entry(
             return Err(RuntimeError::new(
                 "type-error",
                 format!("record spread expected Record, found {}", value.type_name()),
-            )
-            .with_span(span));
+            ));
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "native-lex")]
+pub(in crate::runtime::eval) fn finish_spread_record(fields: Vec<(Name, LoweredValue)>) -> LoweredValue {
+    finish_record_entries(fields)
 }
 
 /// A formatted string or path being assembled from its parts.

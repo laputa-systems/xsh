@@ -43,6 +43,19 @@ pub fn native_boundary_stats() -> (u64, u64) {
 #[derive(Clone, Debug)]
 pub struct V(LoweredValue);
 
+/// A record literal under construction; spread fields retain their actual runtime width.
+pub struct RecordSpread(Vec<(Name, LoweredValue)>);
+
+impl RecordSpread {
+    pub fn field(&mut self, name: &str, value: V) {
+        lowered_run::indexed_run::append_record_field(&mut self.0, Name::intern(name), value.0);
+    }
+
+    pub fn finish(self) -> V {
+        V(lowered_run::indexed_run::finish_spread_record(self.0))
+    }
+}
+
 /// A borrowed XSH value.
 #[derive(Clone, Copy, Debug)]
 pub struct R<'a>(ReadValue<'a>);
@@ -489,6 +502,18 @@ impl<'e> Runtime<'e> {
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
+
+    /// Start a checked record literal with every actual field of its leading spread.
+    pub fn record_spread(&self, base: V) -> Result<RecordSpread, Exit> {
+        let mut fields = Vec::new();
+        lowered_run::indexed_run::append_record_spread(&mut fields, base.0).map_err(|error| {
+            Exit::Fault(match self.call_span {
+                Some(span) => error.with_span(span),
+                None => error,
+            })
+        })?;
+        Ok(RecordSpread(fields))
+    }
 
     pub fn requirement(&self, function: usize, id: u32) -> Result<Requirement, String> {
         read::requirement(self.program, function, id).map(Requirement)
