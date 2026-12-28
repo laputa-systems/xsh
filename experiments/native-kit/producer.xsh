@@ -45,7 +45,7 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
     archive.resolve()? == archive and fs.stat(archive)?.size == 2000916 and hash.sha256(archive)?.hex() == crabc_sha else {
     fail "missing locked toolchain envelope or Crabc archive"
   }
-  guard !(crabc.display().starts_with(f"{root}/")) and !(crabc.display().starts_with(f"{work}/")) else {
+  guard !crabc.display().starts_with(f"{root}/") and !crabc.display().starts_with(f"{work}/") else {
     fail "Crabc product must belong to the separate pinned toolchain environment"
   }
   let host = system.uname()?

@@ -98,7 +98,7 @@ proc cargo_outputs(path: Path) [fs, error] -> Result[CargoOutputs, Error] {
       } else if name == "native-lex" {
         guard native == "" else { fail "ambiguous translator artifact" }
         native = row.get("executable")?.require(Str)?
-      } else if name == "xsh" and (row.get("executable")? is Str) {
+      } else if name == "xsh" and row.get("executable")? is Str {
         guard interpreter == "" else { fail "ambiguous interpreter artifact" }
         interpreter = row.get("executable")?.require(Str)?
       }
@@ -272,7 +272,7 @@ proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOut
   guard input == 1 and out_dirs == 1 and own_target == 1 and crate == 1 and backend_count == 1 and linker_count == 1 else {
     fail "capture is not a single selected native-program compile/link"
   }
-  guard (argv |> any { |part| part.starts_with("--emit=") and "link" in part }) else { fail "capture lacks link emission" }
+  guard argv |> any { |part| part.starts_with("--emit=") and "link" in part } else { fail "capture lacks link emission" }
   guard "opt-level=2" in argv and "codegen-units=64" in argv else { fail "not verification profile" }
   let feature_flags = [arg for arg in argv if arg.starts_with("feature=\"")]
   guard (feature_flags |> sort |> collect) == ([f"feature=\"{name}\"" for name in features] |> sort |> collect) else {
