@@ -700,6 +700,18 @@ impl Translator<'_> {
                 let bound = if *ok { (**value).clone() } else { Ty::Error(String::new()) };
                 self.learn_pattern(inner, &bound)
             }
+            Pattern::TagFields { fields, types, .. } => {
+                let mut changed = false;
+                for (index, field) in fields.iter().enumerate() {
+                    let field_ty = types.get(index).and_then(|ty| ty.clone()).unwrap_or(Ty::Any);
+                    match field {
+                        Pattern::Bind(slot) => changed |= self.learn(*slot, &field_ty)?,
+                        Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => {}
+                        nested => changed |= self.learn_pattern(nested, &field_ty)?,
+                    }
+                }
+                Ok(changed)
+            }
             Pattern::Bind(_) | Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => Ok(false),
             Pattern::Refused(construct) => refuse(construct),
         }
@@ -1339,6 +1351,19 @@ impl Translator<'_> {
                 Pattern::Tag(variant) if matches!(ty, Ty::Tag(_)) => {
                     let _ = write!(code, "if subject.borrow().is({variant:?}) {{ {arm} }} else ");
                 }
+                Pattern::TagFields { variant, fields, types } if matches!(ty, Ty::Tag(_)) => {
+                    let mut conds = vec![
+                        format!("subject.borrow().is({variant:?})"),
+                        format!("subject.borrow().tag_arity() == {}", fields.len()),
+                    ];
+                    let mut binds = String::new();
+                    for (index, field) in fields.iter().enumerate() {
+                        let field_ty = types.get(index).and_then(|ty| ty.clone()).unwrap_or(Ty::Any);
+                        let place = format!("subject.borrow().tag_field({index}, {})?", at(At(0, 0, 0)));
+                        self.field_match(&place, &field_ty, field, &mut conds, &mut binds)?;
+                    }
+                    let _ = write!(code, "if {} {{ {binds}{arm} }} else ", conds.join(" && "));
+                }
                 Pattern::Is(literal) => {
                     let _ = write!(code, "if same(subject.borrow(), {}) {{ {arm} }} else ", self.whole(literal)?);
                 }
@@ -1443,6 +1468,50 @@ impl Translator<'_> {
                 }
             }
             _ => return refuse("a nested pattern inside a Result pattern"),
+        }
+        Ok(())
+    }
+
+    /// One field pattern of a `TagFields` arm: conditions on the borrowed `place`
+    /// and the bindings its slots receive when the whole arm matches.
+    fn field_match(
+        &mut self,
+        place: &str,
+        ty: &Ty,
+        pattern: &Pattern,
+        conds: &mut Vec<String>,
+        binds: &mut String,
+    ) -> Emit<()> {
+        match pattern {
+            Pattern::Any => {}
+            Pattern::Bind(slot) => {
+                let want = &self.slots[*slot];
+                if !fits(ty, want) || scalar(want) && ty != want {
+                    return refuse(format!("a lookup of {ty:?} for {want:?}"));
+                }
+                let bound = match scalar(want) {
+                    true => format!("field{slot}{}", part(want)),
+                    false => format!("field{slot}.to_owned()"),
+                };
+                let _ = write!(binds, "let field{slot} = {place}; let mut s{slot} = {bound}; ");
+            }
+            Pattern::Is(literal) => {
+                let whole = self.whole(literal)?;
+                conds.push(format!("same({place}, {whole})"));
+            }
+            Pattern::Tag(variant) if matches!(ty, Ty::Tag(_)) => {
+                conds.push(format!("({place}).is({variant:?})"));
+            }
+            Pattern::TagFields { variant, fields, types } if matches!(ty, Ty::Tag(_)) => {
+                conds.push(format!("({place}).is({variant:?})"));
+                conds.push(format!("({place}).tag_arity() == {}", fields.len()));
+                for (index, field) in fields.iter().enumerate() {
+                    let field_ty = types.get(index).and_then(|ty| ty.clone()).unwrap_or(Ty::Any);
+                    let child = format!("({place}).tag_field({index}, {})?", at(At(0, 0, 0)));
+                    self.field_match(&child, &field_ty, field, conds, binds)?;
+                }
+            }
+            _ => return refuse("a nested pattern inside a variant pattern"),
         }
         Ok(())
     }

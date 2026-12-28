@@ -8967,6 +8967,26 @@ impl<'p> FullExecution<'p> {
         found
     }
 
+    /// The declared field types of a checked enum variant, when the program names
+    /// that variant in a `Tag` or `TagTest` pattern.
+    pub(in crate::runtime::eval) fn pattern_variant_types(
+        &self,
+        owner: &str,
+        variant: &str,
+    ) -> Option<Vec<Type>> {
+        let key = CheckedPatternVariantKey {
+            kind: CheckedPatternVariantKind::Tag,
+            owner: Name::intern(owner),
+            variant: Name::intern(variant),
+        };
+        let schema = self.store().checked_pattern_variants.get(&key)?;
+        let mut types = Vec::with_capacity(schema.fields.len());
+        for field in &schema.fields {
+            types.push(Type::clone(&self.store().semantic.to_type(field.type_id).ok()?));
+        }
+        Some(types)
+    }
+
     pub(in crate::runtime::eval) fn pattern(
         &self,
         raw: u32,
