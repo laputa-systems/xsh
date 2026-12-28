@@ -20,6 +20,7 @@ type Recipe = {
 }
 type CargoOutputs = {files: List[Str], native_dirs: List[Str], program: Str}
 type Plan = {argv: List[Str], output_name: Str, producer_out: Str}
+const features = ["allocator-bun", "native-lex", "net", "ssh", "tools"]
 
 proc identity(path: Path) [fs, error] -> Result[Tool, Error] {
   let real = path.resolve()?
@@ -151,6 +152,28 @@ proc search_path(target: Path, kit: Path, value: Str, outputs: CargoOutputs, cra
   f"{kind}=@KIT@/artifacts/{rel}"
 }
 
+pure plain_value(value: Str) -> Bool {
+  value != "" and "@" not in value and "\n" not in value and "\r" not in value
+}
+
+pure no_path_flag(arg: Str, previous: Str) -> Bool {
+  if previous == "--crate-type" { return arg == "bin" }
+  if previous == "--cfg" { return arg == "rustix_use_libc" or (features |> any { |name| arg == f"feature=\"{name}\"" }) }
+  if previous == "--check-cfg" { return arg.starts_with("cfg(") and arg.ends_with(")") }
+  if previous == "-C" {
+    return arg in ["opt-level=2", "codegen-units=64", "embed-bitcode=no", "debuginfo=0", "debug-assertions=off",
+      "strip=debuginfo", "strip=none", "panic=immediate-abort", "panic=abort", "force-unwind-tables=no",
+      "link-self-contained=no", "target-cpu=x86-64-v3", "target-feature=+crt-static",
+      "link-arg=--defsym=__isoc23_sscanf=sscanf", "link-arg=--defsym=__isoc23_strtol=strtol",
+      "link-arg=--build-id=sha1", "link-arg=--icf=safe"] or rx"^metadata=[0-9a-f]+$".matches(arg)
+  }
+  if previous == "-Z" { return arg in ["unstable-options", "location-detail=none", "force-unstable-if-unmarked"] or rx"^threads=[0-9]+$".matches(arg) }
+  arg in ["--crate-type", "--cfg", "--check-cfg", "-C", "-Z", "--edition=2024", "--error-format=json",
+    "--json=diagnostic-rendered-ansi,artifacts,future-incompat", "--emit=dep-info,link", "--emit=link", "--cap-lints=allow",
+    "-Zlocation-detail=none", "-Zunstable-options", "-Cpanic=immediate-abort", "-Cforce-unwind-tables=no",
+    "-Zforce-unstable-if-unmarked", "--cfg=rustix_use_libc"] or rx"^-Zthreads=[0-9]+$".matches(arg)
+}
+
 ## Record exact selected flags. Known path-bearing forms are relocated, not
 ## reconstructed. Anything unfamiliar fails closed.
 proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOutputs, crabc: Path, backend: Tool) [fs, error] -> Result[Plan, Error] {
@@ -164,14 +187,16 @@ proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOut
   var crate = 0
   var extra = ""
   var producer_dir = ""
+  var previous = ""
   while index < raw.len() {
     let arg = raw[index]
     index += 1
-    guard "@" not in arg and "\n" not in arg else { fail "unsupported response-file or template marker" }
+    guard plain_value(arg) else { fail "unsupported response-file or template marker" }
     if arg in ["--extern", "-L", "--out-dir", "--target", "--crate-name"] {
       guard index < raw.len() else { fail "missing paired compiler argument" }
       let value = raw[index]
       index += 1
+      guard plain_value(value) else { fail "invalid paired compiler value" }
       argv += [arg]
       match arg {
         "--extern" => {
@@ -228,22 +253,41 @@ proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOut
       guard "@" not in parts[1] else { fail "ambiguous remap destination" }
       argv += [f"--remap-path-prefix={base}={parts[1]}"]
     } else {
-      guard "/" not in arg and !arg.starts_with("--sysroot") and !arg.starts_with("--extern") and
-        !arg.starts_with("-L") and !arg.starts_with("--out-dir") and !arg.starts_with("--target") else {
+      guard "/" not in arg and no_path_flag(arg, previous) else {
         fail f"unfamiliar path or compiler option: {arg}"
       }
       argv += [arg]
     }
+    previous = arg
   }
   guard input == 1 and out_dirs == 1 and own_target == 1 and crate == 1 and backend_count == 1 and linker_count == 1 else {
     fail "capture is not a single selected native-program compile/link"
   }
   guard (argv |> any { |part| part.starts_with("--emit=") and "link" in part }) else { fail "capture lacks link emission" }
   guard "opt-level=2" in argv and "codegen-units=64" in argv else { fail "not verification profile" }
-  guard "feature=\"native-lex\"" in argv and "feature=\"allocator-bun\"" in argv and "feature=\"native-tests\"" not in argv else {
+  let feature_flags = [arg for arg in argv if arg.starts_with("feature=\"")]
+  guard (feature_flags |> sort |> collect) == ([f"feature=\"{name}\"" for name in features] |> sort |> collect) else {
     fail "unexpected build feature set"
   }
+  guard "embed-bitcode=no" in argv else { fail "capture lacks native no-LTO library mode" }
   Plan(argv:, output_name: f"native_program{extra}", producer_out: f"{producer_dir}/native_program{extra}")
+}
+
+proc trace_ok(trace: Str, crabc: Str, allowed: List[Str]) -> Result[Unit, Error] {
+  var inputs: List[Str] = []
+  for raw in trace.lines() {
+    let line = raw.trim()
+    continue when line == ""
+    let path = (if line.starts_with("trace: ") { line[7..] } else { line }).split("(")[0]
+    guard path.starts_with(f"{crabc}/") or (allowed |> any { |prefix| path.starts_with(f"{prefix}/") }) else {
+      fail f"link read an unadmitted input: {path}"
+    }
+    inputs += [path] when path not in inputs
+  }
+  for name in ["rcrt1.o", "crti.o", "crtn.o", "libc.a"] {
+    guard f"{crabc}/sysroot/usr/lib/{name}" in inputs else { fail "missing canonical Crabc link input" }
+  }
+  ()
 }
 
 proc captured_tool(path: Str) [fs, error] -> Result[Tool, Error] {
@@ -294,13 +338,11 @@ proc stage(args: List[Str]) [fs, process, env, error, io] {
   }
   fp"{kit}/evidence/producer-elf.txt".write(producer_header)
   let producer_trace = fp"{produced}.crabc-link-trace".read_text()?
-  for name in ["rcrt1.o", "crti.o", "crtn.o", "libc.a"] {
-    guard f"{crabc}/sysroot/usr/lib/{name}" in producer_trace else { fail "producer missing canonical Crabc input" }
-  }
+  trace_ok(producer_trace, crabc.display(), [target.display()])?
   fp"{kit}/evidence/producer-link-trace.txt".write(producer_trace)
   let crabc_rows = [member(crabc, fp"{crabc}/{name}")? for name in crabc_files]
   let manifest = Recipe(source_revision: revision, target: triple, profile: "verification",
-    features: "native-lex,allocator-bun,net,ssh,tools", source_root: root.display(), target_root: target.display(),
+    features: features.join(","), source_root: root.display(), target_root: target.display(),
     crabc_root: crabc.display(), crabc_archive_sha256: crabc_digest,
     compiler:, backend:, linker:, compiler_version:, sysroot:, envelope:,
     argv: selected.argv, output_name: selected.output_name, producer_output_sha256: hash.sha256(produced)?.hex(),
@@ -316,7 +358,7 @@ proc verified(kit: Path, expected: Str, envelope: Str) [fs, process, env, error]
   let manifest = json.read(manifest_path)?.require(Recipe)?
   guard manifest.source_revision == revision and manifest.target == triple and
     manifest.profile == "verification" and manifest.envelope == envelope and
-    manifest.crabc_archive_sha256 == crabc_digest else { fail "kit identity mismatch" }
+    manifest.crabc_archive_sha256 == crabc_digest and manifest.features == features.join(",") else { fail "kit identity mismatch" }
   guard members(kit, omit_manifest: true)? == manifest.members else { fail "kit member identity mismatch" }
   guard !fp"{manifest.source_root}".exists(follow_symlinks: false) and
     !fp"{manifest.target_root}".exists(follow_symlinks: false) else { fail "producer checkout/build path reachable" }
@@ -368,17 +410,7 @@ proc replay(args: List[Str]) [fs, process, env, error, io] {
   }
   fp"{work}/elf.txt".write(header)
   let trace = fp"{built}.crabc-link-trace".read_text()?
-  for name in ["rcrt1.o", "crti.o", "crtn.o", "libc.a"] {
-    guard f"{manifest.crabc_root}/sysroot/usr/lib/{name}" in trace else { fail "missing canonical Crabc link input" }
-  }
-  for raw in trace.lines() {
-    let line = raw.trim()
-    continue when line == ""
-    let path = (if line.starts_with("trace: ") { line[7..] } else { line }).split("(")[0]
-    guard path.starts_with(f"{manifest.crabc_root}/") or path.starts_with(f"{kit}/artifacts/") or path.starts_with(f"{work}/") else {
-      fail f"link read a non-kit/non-Crabc input: {path}"
-    }
-  }
+  trace_ok(trace, manifest.crabc_root, [f"{kit}/artifacts", work.display()])?
   fp"{work}/link-trace.txt".write(trace)
   # Revalidate immutable kit after actual use; this proof assumes snapshots
   # mounted read-only and explicit isolated toolchain envelope.
