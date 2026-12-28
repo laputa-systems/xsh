@@ -86,6 +86,70 @@ test test_crypto_aes128_gcm_matches_nist_vectors {
   test.error_kind(crypto.aes128_gcm_open(key, nonce, aad, sealed[..15]), "crypto-aes-gcm-length")
 }
 
+# RFC 7748 section 6.1 X25519 vectors.
+pure x25519_alice_secret() -> Result[Bytes] { from_b64("dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=") }
+pure x25519_alice_public() -> Result[Bytes] { from_b64("hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=") }
+pure x25519_bob_secret() -> Result[Bytes] { from_b64("XasIfmJKikt54X+Lg4AO5m87sSkmGLb9HC+LJ/+I4Os=") }
+pure x25519_bob_public() -> Result[Bytes] { from_b64("3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08=") }
+pure x25519_shared_secret() -> Result[Bytes] { from_b64("Sl2dW6TOLeFyjjv0gDUPJeB+IclH0Z4zdvCbPB4WF0I=") }
+pure x25519_vec2_scalar() -> Result[Bytes] { from_b64("pUbja/BSfJ07FhVLgkZe3WIUTArB/FoYUGoiRLpEmsQ=") }
+pure x25519_vec2_u() -> Result[Bytes] { from_b64("5ttoZ1gwMNs1lMGkJLFffHJmJOwmszU7EKkDptCrHEw=") }
+pure x25519_vec2_out() -> Result[Bytes] { from_b64("w9pVN53pxpCOlOpN8o0ITzLszwNJHHH3VLQHVXeihVI=") }
+pure x25519_vec3_scalar() -> Result[Bytes] { from_b64("S2bp1NG0Zzxa0iaRlX1q9cEbZCHg6gHULKQWnnkYug0=") }
+pure x25519_vec3_u() -> Result[Bytes] { from_b64("5SEPEnhoEdP0t5WdBTiuLDHb5xBvwDw+/EzVSccVpJM=") }
+pure x25519_vec3_out() -> Result[Bytes] { from_b64("lcvelHbokH16reRctLhz+ItZWmh5n6FS5vj3ZHqseVc=") }
+
+# RFC 8439 section 2.8.2 ChaCha20-Poly1305 AEAD test vector.
+pure chacha_key() -> Result[Bytes] { from_b64("gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8=") }
+pure chacha_nonce() -> Result[Bytes] { from_b64("BwAAAEBBQkNERUZH") }
+pure chacha_aad() -> Result[Bytes] { from_b64("UFFSU8DBwsPExcbH") }
+pure chacha_sealed() -> Result[Bytes] { from_b64("0xqNNGSOYNt7hq+8U+9+wqSt7VEpbgj+qeK1pzbuYtY9vqRejKlnEoL6+2naknKLGnHeCp4GCykF1qW2fs07NpLdvX8td4uMmAOu4ygJG1j6syTk+tZ1lFWFgItIMde8P/Te8I5Lep3ldtJlhs7GS2EWGuELWU8J4mp+kC7L0GAGkQ==") }
+pure rfc8439_plaintext() -> Bytes { bytes.from_text("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.") }
+
+test test_crypto_x25519_matches_rfc7748 {
+  assert crypto.x25519_public(x25519_alice_secret()?)?.hex() == x25519_alice_public()?.hex()
+  assert crypto.x25519_public(x25519_bob_secret()?)?.hex() == x25519_bob_public()?.hex()
+  assert crypto.x25519_shared(x25519_alice_secret()?, x25519_bob_public()?)?.hex() == x25519_shared_secret()?.hex()
+  assert crypto.x25519_shared(x25519_bob_secret()?, x25519_alice_public()?)?.hex() == x25519_shared_secret()?.hex()
+  assert crypto.x25519_shared(x25519_vec2_scalar()?, x25519_vec2_u()?)?.hex() == x25519_vec2_out()?.hex()
+  assert crypto.x25519_shared(x25519_vec3_scalar()?, x25519_vec3_u()?)?.hex() == x25519_vec3_out()?.hex()
+  test.error_kind(crypto.x25519_public(x25519_alice_secret()?[..31]), "crypto-x25519-secret-length")
+  test.error_kind(crypto.x25519_public(bytes.concat([x25519_alice_secret()?, b"\x00"])), "crypto-x25519-secret-length")
+  test.error_kind(crypto.x25519_shared(x25519_alice_secret()?, x25519_bob_public()?[..31]), "crypto-x25519-public-key-length")
+  test.error_kind(crypto.x25519_shared(x25519_alice_secret()?, b"\x00".repeat(32)?), "crypto-x25519-public-key")
+}
+
+test test_crypto_chacha20poly1305_matches_rfc8439 {
+  let sealed = crypto.chacha20poly1305_seal(chacha_key()?, chacha_nonce()?, chacha_aad()?, rfc8439_plaintext())?
+  assert sealed.hex() == chacha_sealed()?.hex()
+  assert (crypto.chacha20poly1305_open(chacha_key()?, chacha_nonce()?, chacha_aad()?, sealed)? ?? b"") == rfc8439_plaintext()
+  assert crypto.chacha20poly1305_open(chacha_key()?, chacha_nonce()?, b"other", sealed)? == null
+  assert crypto.chacha20poly1305_open(chacha_key()?, chacha_nonce()?, b"", sealed)? == null
+  let flipped = if sealed.byte_at(sealed.len() - 1) == 0 { b"\x01" } else { b"\x00" }
+  let changed = bytes.concat([sealed[..sealed.len() - 1], flipped])
+  assert crypto.chacha20poly1305_open(chacha_key()?, chacha_nonce()?, chacha_aad()?, changed)? == null
+  test.error_kind(crypto.chacha20poly1305_seal(chacha_key()?[..31], chacha_nonce()?, chacha_aad()?, rfc8439_plaintext()), "crypto-chacha20poly1305-key-length")
+  test.error_kind(crypto.chacha20poly1305_seal(chacha_key()?, chacha_nonce()?[..11], chacha_aad()?, rfc8439_plaintext()), "crypto-chacha20poly1305-nonce-length")
+  test.error_kind(crypto.chacha20poly1305_open(chacha_key()?, chacha_nonce()?, chacha_aad()?, sealed[..15]), "crypto-chacha20poly1305-length")
+}
+
+test test_crypto_xchacha20poly1305_round_trips {
+  let key = b"\x33".repeat(32)?
+  let nonce = b"\x44".repeat(24)?
+  let aad = b"header"
+  let plaintext = b"xnet control message"
+  let sealed = crypto.xchacha20poly1305_seal(key, nonce, aad, plaintext)?
+  assert (crypto.xchacha20poly1305_open(key, nonce, aad, sealed)? ?? b"") == plaintext
+  assert crypto.xchacha20poly1305_open(key, b"\x45".repeat(24)?, aad, sealed)? == null
+  assert crypto.xchacha20poly1305_open(key, nonce, b"other", sealed)? == null
+  let flipped = if sealed.byte_at(sealed.len() - 1) == 0 { b"\x01" } else { b"\x00" }
+  let changed = bytes.concat([sealed[..sealed.len() - 1], flipped])
+  assert crypto.xchacha20poly1305_open(key, nonce, aad, changed)? == null
+  test.error_kind(crypto.xchacha20poly1305_seal(key, nonce[..23], aad, plaintext), "crypto-chacha20poly1305-nonce-length")
+  test.error_kind(crypto.xchacha20poly1305_seal(key[..31], nonce, aad, plaintext), "crypto-chacha20poly1305-key-length")
+  test.error_kind(crypto.xchacha20poly1305_open(key, nonce, aad, sealed[..15]), "crypto-chacha20poly1305-length")
+}
+
 test test_crypto_hkdf_sha256_matches_rfc5869 {
   let prk = crypto.hkdf_sha256_extract(hkdf_salt()?, hkdf_ikm()?)?
   assert prk.hex() == hkdf_prk()?.hex()
