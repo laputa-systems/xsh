@@ -877,6 +877,17 @@ impl Translator<'_> {
         Ok(format!("({}).borrow(){}", self.value(expr, &ty)?, part(&ty)))
     }
 
+    /// Declares `let bytes` as an R for a loop over a value whose borrow must outlive the
+    /// binding: a slice or `if` expression yields a temporary, so bind it before borrowing.
+    fn bytes_bind(&mut self, expr: &Expr) -> Emit {
+        Ok(if self.place(expr)? {
+            format!("let bytes = {}; ", self.borrow_place(expr, "")?)
+        } else {
+            let value = self.value(expr, &Ty::Bytes)?;
+            format!("let bytes_value = {value}; let bytes = bytes_value.borrow(); ")
+        })
+    }
+
     /// An expression of type R.
     fn whole(&mut self, expr: &Expr) -> Emit {
         let str_param = matches!(expr, Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str);
@@ -1319,8 +1330,15 @@ impl Translator<'_> {
                 _ => return refuse("a text that changes"),
             },
             Expr::Variant { family, variant, fields } => {
-                let fields = fields.iter().map(|field| self.value(field, &Ty::Any)).collect::<Emit<Vec<_>>>()?;
-                format!("rt.tag({family:?}, {variant:?}, vec![{}])", fields.join(", "))
+                // Bind each field first: a field that calls or loops borrows rt mutably,
+                // which conflicts with the receiver borrow of the `rt.tag` call.
+                let values = fields.iter().map(|field| self.value(field, &Ty::Any)).collect::<Emit<Vec<_>>>()?;
+                let mut code = String::from("{ ");
+                for (index, value) in values.iter().enumerate() {
+                    let _ = write!(code, "let f{index} = {value}; ");
+                }
+                let names: Vec<String> = (0..values.len()).map(|index| format!("f{index}")).collect();
+                format!("{code}rt.tag({family:?}, {variant:?}, vec![{}]) }}", names.join(", "))
             }
             Expr::Slice { base, start, end, at: span } => {
                 let start = match start {
@@ -1655,8 +1673,8 @@ impl Translator<'_> {
         if self.ty(iter)? == Ty::Bytes {
             if self.slots[slot] != Ty::Int { return refuse("a loop over bytes into a slot that is not Int"); }
             return Ok(format!(
-                "{{ let bytes = {}; for byte in bytes.bytes() {{ rt.poll({})?; let mut s{slot} = *byte as i64; ",
-                self.read(iter)?, at(span),
+                "{{ {}for byte in bytes.bytes() {{ rt.poll({})?; let mut s{slot} = *byte as i64; ",
+                self.bytes_bind(iter)?, at(span),
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
@@ -1707,8 +1725,8 @@ impl Translator<'_> {
                 None => String::new(),
             };
             return Ok(format!(
-                "{{ {counter}let bytes = {}; for byte in bytes.bytes() {{ rt.poll({})?; {bind} {bump}{value_bind} ",
-                self.read(iter)?, at(span),
+                "{{ {counter}{}for byte in bytes.bytes() {{ rt.poll({})?; {bind} {bump}{value_bind} ",
+                self.bytes_bind(iter)?, at(span),
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse(format!("a counted loop over {:?}", self.ty(iter)?)) };
@@ -1756,7 +1774,7 @@ impl Translator<'_> {
             ));
         }
         if self.ty(iter)? == Ty::Bytes {
-            return Ok(format!("{{ let bytes = {}; for _ in bytes.bytes() {{ rt.poll({})?; ", self.read(iter)?, at(span)));
+            return Ok(format!("{{ {}for _ in bytes.bytes() {{ rt.poll({})?; ", self.bytes_bind(iter)?, at(span)));
         }
         let Ty::List(_) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
         let (list, borrow) = match self.place(iter)? {
