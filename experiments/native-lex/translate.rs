@@ -487,8 +487,8 @@ impl Translator<'_> {
             Expr::Method { receiver, name, args, .. } => match (self.ty(receiver)?, name.as_str(), args.len()) {
                 (Ty::Unknown, ..) => Ty::Unknown,
                 (Ty::Str, "split", 1) => list(Ty::Str),
-                (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_), "len", 0) => Ty::Int,
-                (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_), "is_empty", 0) => Ty::Bool,
+                (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_) | Ty::Map(..), "len", 0) => Ty::Int,
+                (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_) | Ty::Map(..), "is_empty", 0) => Ty::Bool,
                 (Ty::Str, "byte_slice", 1 | 2) | (Ty::Str, "lower", 0) => Ty::Str,
                 (Ty::List(item), "join", 1) if *item == Ty::Str => Ty::Str,
                 (Ty::Str, "find", 1 | 2) | (Ty::Str, "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
@@ -1055,6 +1055,10 @@ impl Translator<'_> {
                 }
                 (_, Ty::Str) if left_ty == Ty::Str => format!("text_in({}, {})", self.read(left)?, self.read(right)?),
                 (_, Ty::List(item)) if left_ty == **item && (scalar(item) || **item == Ty::Str) => {
+                    if calls(left) || calls(right) { return refuse("a call inside an operand"); }
+                    format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
+                }
+                (_, Ty::Map(key, _)) if fits(&left_ty, key) => {
                     if calls(left) || calls(right) { return refuse("a call inside an operand"); }
                     format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
                 }
@@ -2011,14 +2015,29 @@ impl Translator<'_> {
             }
             Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } => {
                 let [Step::Index(index)] = &path[..] else { return refuse("a store through a path") };
-                if self.param(*slot) || self.ty(index)? != Ty::Int { return refuse("a store under a key that is not Int"); }
-                let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
-                let store = match self.slots[*slot] {
-                    Ty::List(_) => format!("rt.list_store(&mut s{slot}, key, value, {})?", at(*span)),
-                    Ty::Map(..) => format!("rt.int_map_store(&mut s{slot}, key, value)"),
-                    _ => return refuse("a store into anything but a list or a map"),
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                let store = match self.slots[*slot].clone() {
+                    Ty::List(_) if self.ty(index)? == Ty::Int => {
+                        let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                        format!("{{ let key = {key}; let value = {value}; rt.list_store(&mut s{slot}, key, value, {})?; }}", at(*span))
+                    }
+                    Ty::Map(key_ty, _) if *key_ty == Ty::Str && self.ty(index)? == Ty::Str => {
+                        let key = if self.place(index)? {
+                            format!("let key = {}; ", self.read(index)?)
+                        } else {
+                            let key_value = self.value(index, &Ty::Str)?;
+                            format!("let key_value = {key_value}; let key = key_value.text(); ")
+                        };
+                        let value = self.value(value, &Ty::Any)?;
+                        format!("{{ {key}let value = {value}; rt.text_map_store(&mut s{slot}, key, value); }}")
+                    }
+                    Ty::Map(key_ty, _) if *key_ty == Ty::Int && self.ty(index)? == Ty::Int => {
+                        let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                        format!("{{ let key = {key}; let value = {value}; rt.int_map_store(&mut s{slot}, key, value); }}")
+                    }
+                    other => return refuse(format!("a store into {other:?}")),
                 };
-                format!("{{ let key = {key}; let value = {value}; {store}; }}")
+                store
             }
             Stmt::Store { slot, path, op, value, check: None, at: span } if matches!(&path[..], [Step::Index(_)]) && *op != AssignOp::Set => {
                 let [Step::Index(index)] = &path[..] else { unreachable!("an index") };
