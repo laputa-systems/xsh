@@ -1161,7 +1161,7 @@ pub(super) fn lowered_find_text_bytes(text: &str, needle: &str, start: i64) -> i
     lowered_find_bytes(text.as_bytes(), needle.as_bytes(), start)
 }
 
-fn lowered_find_bytes(haystack: &[u8], needle: &[u8], start: i64) -> i64 {
+pub(super) fn lowered_find_bytes(haystack: &[u8], needle: &[u8], start: i64) -> i64 {
     let Ok(start) = usize::try_from(start) else {
         return -1;
     };
