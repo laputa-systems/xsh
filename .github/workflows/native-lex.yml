@@ -208,9 +208,13 @@ jobs:
                 .cargo/config.toml .github/tools.lock.json .github/forge.env \
                 Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
             fi
-            if git diff --name-only "$BASE" HEAD | grep -Eq '^(experiments/native-lex/|src/runtime/eval/|src/sema/|dev/ci_native_xld\.xsh$|dev/ci_container\.xsh$|\.github/workflows/native-lex\.yml$)'; then
+            # Capture the whole diff before grep -q can close its input.
+            git diff --name-only "$BASE" HEAD > .work/native-xld/changed-paths.txt
+            if grep -Eq '^(experiments/native-lex/|src/runtime/eval/|src/sema/|dev/ci_native_xld\.xsh$|dev/ci_container\.xsh$|\.github/workflows/native-lex\.yml$)' .work/native-xld/changed-paths.txt; then
               echo "translator=true" >> "$GITHUB_OUTPUT"
             else
+              grep_status=$?
+              test "$grep_status" = 1
               echo "translator=false" >> "$GITHUB_OUTPUT"
               echo "native-xld: no translator change; skipping the generated xld build"
             fi
