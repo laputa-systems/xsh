@@ -76,6 +76,8 @@ pub enum Expr {
     Failure(Box<Expr>),
     /// The variant of an enum, without fields, that instruction `id` of a function names.
     Tag { family: String, variant: String, function: usize, id: u32 },
+    /// A variant of an enum with fields: `Family.Variant(a, b)`.
+    Variant { family: String, variant: String, fields: Vec<Expr> },
     /// The constant that instruction `id` of a function holds.
     Prepared { ty: Ty, function: usize, id: u32 },
     /// The argument that a call leaves to the default of a parameter.
@@ -370,6 +372,11 @@ impl Reader<'_, '_> {
             ExprView::PreparedRegex(_) => Expr::Prepared { ty: Ty::Regex, function: self.function, id: raw },
             ExprView::Tag { type_name, name, fields, .. } if fields.len() == 0 => {
                 Expr::Tag { family: type_name.to_string(), variant: name.to_string(), function: self.function, id: raw }
+            }
+            ExprView::Tag { type_name, name, fields, .. } => {
+                let mut read = Vec::new();
+                for field in fields { read.push(self.expr(field?.raw())?); }
+                Expr::Variant { family: type_name.to_string(), variant: name.to_string(), fields: read }
             }
             ExprView::Slice { base, start, end, span } => Expr::Slice {
                 base: Box::new(self.expr(base.raw())?),
