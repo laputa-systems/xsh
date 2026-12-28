@@ -68,7 +68,7 @@ no automatic artifact release, no source overlap with #1672 owner.
 
 The reviewed detached scripts are not installed as executables or used by
 `cargo dev native`. Run them only after an independent source review. No
-workflow is installed here. A future opt-in job must use distinct isolated
+default workflow or release gate is changed. The separate opt-in proof workflow must use distinct isolated
 producer and consumer containers, both from the exact independently pinned
 host toolchain envelope (include image manifest/architecture and actual
 Rust/Forge/backend/compiler/linker/Crabc/Buildlib/bootstrap identities).
@@ -117,8 +117,7 @@ archiving and extracting, and preserve receipts on failure.
   triple, size and sha256 as recorded, url = actual approved artifact location).
   No invented URL or unverified archive identity. Separately pin the manifest
   bytes/digest. A consumer never derives its expected values from the archive
-  it is verifying. Artifact upload/download and extraction are *not* claimed
-  by this source-only patch.
+  it is verifying. Artifact upload/download and extraction are implemented by the opt-in job, but remain unexecuted until that job qualifies them.
 - `transit.xsh unpack SOURCES_LOCK INPUT_NAME ARCHIVE EXTERNAL_MANIFEST
   MANIFEST_SHA256 ENVELOPE_SHA256 OUT`: verify actual downloaded archive
   size/digest via Buildlib locks, validate the independently supplied manifest,
@@ -138,12 +137,49 @@ archiving and extracting, and preserve receipts on failure.
   and independent interpreted/native/dispatch results. The consumer driver
   contains wrong-manifest, wrong-envelope, synthetic wrong-revision, and
   missing-actual-member controls, all must stop before work/target publication.
-  Also test corrupt archive bytes against the original lock, wrong target,
-  and a corrupt single member on an isolated throwaway copy/overlay of the
-  real kit: no original artifact mutation. These latter controls and the actual
-  container separation remain an external qualification requirement.
+  The hosted job also tests corrupt archive bytes against the original lock,
+  wrong target, and a corrupt single member on an isolated throwaway copy of
+  the real kit: no original artifact mutation. These controls and actual
+  container separation remain unexecuted until qualification.
   Evidence-only generated crate compile stdout/stderr and link trace do not
   establish the ratchets acceptance or cache reuse route.
+
+## Opt-in hosted execution
+
+The separate `.github/workflows/native-kit-proof.yml` only admits a push to
+`research/prebuilt-native-kit-1686b0f6` with the explicit commit-message marker
+`[native-kit-proof]`. Do not arm it until independent review approves the
+exact proof tree. Do not use a pull_request trigger, release event or default
+gate. Producer and consumer are separate jobs on native x86-64 hosts;
+source checkout and build live only in the producer container. The consumer
+host checks out pinned input locks and the reviewed proof, but neither of
+its isolated containers mounts a checkout or producer path. The first
+consumer container verifies/extracts the artifact offline; the second mounts
+the resulting kit read-only and directly compiles the generated program.
+Both consumer containers have no network, no Docker socket, no inherited
+credentials, read-only rootfs, empty /root/.cargo, and the actual pinned
+toolchain cargo binary masked. They explicitly refuse any visible Cargo on
+PATH. No producer registry or runtime build cache is transferred.
+
+Each job independently checks the baseline Dockerfile digest and OCI index,
+selects a unique linux/amd64 manifest, verifies raw manifest SHA and matching
+image config ID, installs the pinned Buildlib tool asset, checks locked
+bootstrap and Crabc download size and SHA, safely extracts Crabc, and hashes
+the exact tool/module trees into its independently computed envelope. The
+producer outputs the actual archive SHA, length, manifest SHA and envelope
+SHA as separate job outputs; the consumer uses these frozen outputs, not
+values from the downloaded archive, and rejects a different independently
+computed envelope. The artifact is named uniquely by the workflow run and
+attempt. No release artifact is published. Raw failed receipts are retained
+where available. The GitHub runner hosts only procurement/transport and
+container setup; compiled products remain the pinned musl/Crabc environment.
+
+Negative controls check wrong manifest, envelope, revision, target, missing
+member, append-corrupted locked archive, and a changed actual member on a
+private full copy. The ordinary smoke requires empty stderr and exact 70 LF;
+a separate run requires actual `xsh-native-dispatch` naming the `sum` function,
+not an inference from aggregate calls. Consumer also verifies the linker
+selected by PATH against the captured exact linker identity.
 
 ## Current evidence (source only)
 
