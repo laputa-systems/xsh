@@ -18,7 +18,7 @@ type Recipe = {
   envelope: Str, argv: List[Str], output_name: Str, producer_output_sha256: Str, members: List[Member],
   crabc: List[Member],
 }
-type CargoOutputs = {files: List[Str], native_dirs: List[Str], program: Str}
+type CargoOutputs = {files: List[Str], native_dirs: List[Str], program: Str, native: Str, interpreter: Str}
 type Plan = {argv: List[Str], output_name: Str, producer_out: Str}
 const features = ["allocator-bun", "native-lex", "net", "ssh", "tools"]
 
@@ -83,15 +83,24 @@ proc cargo_outputs(path: Path) [fs, error] -> Result[CargoOutputs, Error] {
   var files: List[Str] = []
   var dirs: List[Str] = []
   var program = ""
+  var native = ""
+  var interpreter = ""
   var finished = 0
   for line in path.read_lines()? {
     let row = json.decode(line)?.require(Map[Any])?
     let reason = row.get("reason")?.require(Str)?
     if reason == "compiler-artifact" {
       let descriptor = row.get("target")?.require(Map[Any])?
-      if descriptor.get("name")?.require(Str)? == "native-program" {
+      let name = descriptor.get("name")?.require(Str)?
+      if name == "native-program" {
         guard program == "" and !row.get("fresh")?.require(Bool)? else { fail "missing unique actual generated compile" }
         program = row.get("executable")?.require(Str)?
+      } else if name == "native-lex" {
+        guard native == "" else { fail "ambiguous translator artifact" }
+        native = row.get("executable")?.require(Str)?
+      } else if name == "xsh" and (row.get("executable")? is Str) {
+        guard interpreter == "" else { fail "ambiguous interpreter artifact" }
+        interpreter = row.get("executable")?.require(Str)?
       }
       for file in row.get("filenames")?.require(List[Str])? {
         files += [file] when file not in files
@@ -106,8 +115,8 @@ proc cargo_outputs(path: Path) [fs, error] -> Result[CargoOutputs, Error] {
       }
     }
   }
-  guard finished == 1 and program != "" else { fail "producer lacks complete Cargo success evidence" }
-  CargoOutputs(files:, native_dirs: dirs, program:)
+  guard finished == 1 and program != "" and native != "" and interpreter != "" else { fail "producer lacks complete Cargo success evidence" }
+  CargoOutputs(files:, native_dirs: dirs, program:, native:, interpreter:)
 }
 
 pure library(name: Str) -> Bool {
@@ -290,6 +299,19 @@ proc trace_ok(trace: Str, crabc: Str, allowed: List[Str]) -> Result[Unit, Error]
   ()
 }
 
+proc tool_trace(target: Path, product: Path, digest: Str) [fs, error] -> Result[Str, Error] {
+  let suffix = ".crabc-link-trace"
+  var matches: List[Path] = []
+  for item in fs.walk(target, gitignore: false, hidden: true)? {
+    continue unless item.kind == "file" and item.name.ends_with(suffix)
+    let name = item.path.display()
+    let output = fp"{name[..name.byte_len() - suffix.byte_len()]}"
+    if output.exists() and hash.sha256(output)?.hex() == digest { matches += [item.path] }
+  }
+  guard matches.len() == 1 else { fail f"missing or ambiguous matching Crabc trace: {product}" }
+  matches[0].read_text()?
+}
+
 proc captured_tool(path: Str) [fs, error] -> Result[Tool, Error] {
   let tool = identity(fp"{path}")?
   guard tool.path == path else { fail "compiler capture must name the resolved executable" }
@@ -324,7 +346,22 @@ proc stage(args: List[Str]) [fs, process, env, error, io] {
   }
   copy_file(fp"{root}/dev/crabc-linker.sh", fp"{kit}/source/dev/crabc-linker.sh", 0o755)
   for name in ["native-lex", "xsh"] {
-    copy_file(fp"{target}/{triple}/verification/{name}", fp"{kit}/bin/{name}", 0o755)
+    let built_tool = fp"{target}/{triple}/verification/{name}"
+    let cargo_tool = fp"{if name == "native-lex" { outputs.native } else { outputs.interpreter }}"
+    guard hash.sha256(built_tool)? == hash.sha256(cargo_tool)? else { fail "builder tool differs from Cargo output" }
+    let header = run.text readelf -h -lW -dW $built_tool
+    guard "X86-64" in header and "DYN " in header and "INTERP" not in header and "(NEEDED)" not in header else {
+      fail "producer tool is not a static x86-64 PIE"
+    }
+    let trace = tool_trace(target, built_tool, hash.sha256(built_tool)?.hex())?
+    trace_ok(trace, crabc.display(), [target.display()])?
+    fp"{kit}/evidence".mkdir(parents: true)
+    fp"{kit}/evidence/{name}.elf.txt".write(header)
+    fp"{kit}/evidence/{name}.link-trace.txt".write(trace)
+    if name == "xsh" {
+      guard (run.text $built_tool --version).trim().ends_with(f"({revision})") else { fail "interpreter revision mismatch" }
+    }
+    copy_file(built_tool, fp"{kit}/bin/{name}", 0o755)
   }
   copy_file(fp"{args[2]}", fp"{kit}/evidence/rustc-argv.txt")
   copy_file(fp"{args[3]}", fp"{kit}/evidence/cargo.jsonl")
