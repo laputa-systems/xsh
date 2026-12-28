@@ -91,6 +91,13 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
       env ({XSH_NATIVE_PROGRAM: package.display()}) {
         child(forge, [@common, "--bin", "native-program"], root, work, "generated-build")
       }
+      child(fp"{target}/{triple}/verification/native-program", [], root, work, "probe-native")
+      child(fp"{target}/{triple}/verification/xsh", [fp"{proof}/probe.xsh".display()], root, work, "probe-interpreted")
+      for name in ["probe-native", "probe-interpreted"] {
+        guard fp"{work}/{name}.stdout".read_bytes()? == b"6\n" and fp"{work}/{name}.stderr".read_bytes()? == b"" else {
+          fail "producer probe differs from independent oracle"
+        }
+      }
     }
   }
   let kit = fp"{work}/kit"
