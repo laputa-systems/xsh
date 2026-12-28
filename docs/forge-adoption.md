@@ -1,8 +1,8 @@
 # Fleet tool adoption: Forge, kache, Crabc
 
-This page is the reference recipe for moving another laputa-systems Rust repository
-onto Forge codegen, kache, and (where it is realistic) Crabc. XSH is the
-reference implementation; the files named here are the ones to copy from.
+Use this recipe to qualify Forge code generation, Kache and Linux Crabc in a
+Rust repository. The examples use Buildlib v0.17.0. XSH's Test workflow
+currently pins v0.16.1, whose setup action already defaults to XSH.
 
 ## 1. Pin the toolchain
 
@@ -18,11 +18,11 @@ components = ["rust-src", "llvm-tools"]
 
 ## 2. Forge (CI)
 
-Lock the Forge release into `.github/tools.lock.json` (the lock needs Python and
-the buildlib module; see buildlib's README):
+Set `BUILDLIB` to the absolute path of the [Buildlib v0.17.0 checkout](https://github.com/laputa-systems/buildlib/tree/e8fc4e6f1d9f1e1f34ced0924faf5b3fbd363660).
+Run its XSH installer from the consumer root to lock the Forge release.
 
 ```sh
-python -m buildlib tools lock forge --tag release-a64817340a324123b77c432f0c6c04350fe098a2 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock forge --tag release-a64817340a324123b77c432f0c6c04350fe098a2 --lock .github/tools.lock.json
 ```
 
 Put every `FORGE_*` build setting in `.github/forge.env` — at least
@@ -54,8 +54,8 @@ Rules that matter:
 - Run `forge <cargo subcommand>` (`build`, `run`, `test`, `bench`, `check`, `doc`,
   `rustc`) instead of `cargo`. A Forge step is the same argv with `forge` in place
   of `cargo`.
-- A job uses Forge or kache, not both. Forge replaces `RUSTC_WRAPPER` caches for the
-  builds it runs; never stack Forge and kache as wrappers around one another.
+- Forge currently owns the compiler wrapper for its builds. Never stack two
+  `RUSTC_WRAPPER` implementations.
 - Every Rust qualification through Forge sets `FORGE_NO_LLVM_FALLBACK=1`. A
   fallback-capable run does not qualify Forge. The Buildlib-pinned tool install,
   environment and container own the compiler inputs; do not assemble a second
@@ -82,9 +82,14 @@ Rules that matter:
 
 ## 3. Forge (local host)
 
+On Linux musl, use the plugin from the same verified payload. On macOS the
+library suffix is `.dylib`.
+
 ```sh
-python -m buildlib tools install forge --lock .github/tools.lock.json   # prints the bin dir
-forge setup --backend "$(dirname "$(dirname "$(command -v forge)")")/lib/librustc_codegen_forge.dylib"   # .so on Linux
+forge_bin=$(sh "$BUILDLIB/setup/run" tools install forge --lock .github/tools.lock.json)
+export PATH="$forge_bin:$PATH"
+export FORGE_NO_LLVM_FALLBACK=1
+forge setup --backend "$forge_bin/../lib/librustc_codegen_forge.so"
 forge doctor
 ```
 
@@ -116,8 +121,8 @@ CI (for jobs that stay on cargo, i.e. do not run Forge): lock both assets from o
 kache release, select them in `setup`, and wrap the build:
 
 ```sh
-python -m buildlib tools lock kache --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
-python -m buildlib tools lock kache-engine --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock kache --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock kache-engine --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
 ```
 
 ```yaml
