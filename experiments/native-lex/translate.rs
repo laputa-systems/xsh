@@ -145,6 +145,10 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
         Expr::Call { args, .. } => args.iter().collect(),
         Expr::Match { value, arms } => std::iter::once(&**value).chain(arms.iter().map(|(_, value)| value)).collect(),
+        Expr::StrMatch { value, arms, fallback, .. } => std::iter::once(&**value)
+            .chain(arms.iter().map(|(_, value)| value))
+            .chain(fallback.iter().map(|value| &**value))
+            .collect(),
         Expr::Format(parts) => parts.iter().filter_map(|part| match part {
             Part::Value(value, _) => Some(value),
             Part::Text(_) => None,
@@ -197,6 +201,11 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
             Stmt::Match { value, arms, .. } => {
                 walk_expr(value, visit);
                 for (_, body) in arms { walk(body, visit); }
+            }
+            Stmt::StrMatch { value, arms, fallback, .. } => {
+                walk_expr(value, visit);
+                for (_, body) in arms { walk(body, visit); }
+                if let Some(body) = fallback { walk(body, visit); }
             }
             Stmt::While { condition: value, body, .. } | Stmt::For { iter: value, body, .. } => {
                 walk_expr(value, visit);
@@ -541,6 +550,13 @@ impl Translator<'_> {
                 for (_, value) in arms { ty = join(&ty, &self.ty(value)?)?; }
                 ty
             }
+            Expr::StrMatch { value, arms, fallback, .. } => {
+                if self.ty(value)? != Ty::Str { return refuse("a text match of a value that is not Str"); }
+                let mut ty = Ty::Unknown;
+                for (_, arm) in arms { ty = join(&ty, &self.ty(arm)?)?; }
+                if let Some(fallback) = fallback { ty = join(&ty, &self.ty(fallback)?)?; }
+                ty
+            }
             Expr::Checked { check, .. } => match &check.ty {
                 Ty::UInt => Ty::Int,
                 ty if unsigned(ty) => return refuse("a check of a UInt inside another value"),
@@ -624,6 +640,11 @@ impl Translator<'_> {
                     }
                 }
             }
+        }
+        if let Expr::StrMatch { value, arms, fallback, .. } = expr {
+            changed |= self.infer_expr(value)?;
+            for (_, arm) in arms { changed |= self.infer_expr(arm)?; }
+            if let Some(fallback) = fallback { changed |= self.infer_expr(fallback)?; }
         }
         if let Expr::Comprehension { clauses, .. } = expr {
             for clause in clauses {
@@ -803,6 +824,11 @@ impl Translator<'_> {
                         changed |= self.learn_pattern(pattern, &ty)?;
                         changed |= self.infer(body)?;
                     }
+                }
+                Stmt::StrMatch { value, arms, fallback, .. } => {
+                    changed |= self.infer_expr(value)?;
+                    for (_, body) in arms { changed |= self.infer(body)?; }
+                    if let Some(fallback) = fallback { changed |= self.infer(fallback)?; }
                 }
                 Stmt::For { slot, iter, body, .. } => {
                     changed |= self.infer_expr(iter)?;
@@ -1281,6 +1307,16 @@ impl Translator<'_> {
                         self.value(value, &Ty::Any)?,
                     ),
                 }
+            }
+            Expr::StrMatch { value, arms, fallback, at: _ } => {
+                if self.ty(value)? != Ty::Str { return refuse("a text match of a value that is not Str"); }
+                let Some(fallback) = fallback else { return refuse("a text match without an else arm") };
+                let mut code = format!("{{ let subject = {}; match subject.borrow().text() {{ ", self.value(value, &Ty::Any)?);
+                for (key, arm) in arms {
+                    let _ = write!(code, "{key:?} => {{ {} }}, ", self.value(arm, want)?);
+                }
+                let _ = write!(code, "_ => {{ {} }}", self.value(fallback, want)?);
+                format!("{code} }} }}")
             }
             Expr::Block(body) => self.value_block(body, |own, value| own.value(value, want))?,
             Expr::Match { value, arms } => match &arms[..] {
@@ -2498,6 +2534,16 @@ impl Translator<'_> {
             Stmt::Match { value, arms, .. } => {
                 let ty = self.ty(value)?;
                 self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.block(&arms[index].1))?
+            }
+            Stmt::StrMatch { value, arms, fallback, at: _ } => {
+                if self.ty(value)? != Ty::Str { return refuse("a text match of a value that is not Str"); }
+                let Some(fallback) = fallback else { return refuse("a text match without an else arm") };
+                let mut code = format!("{{ let subject = {}; match subject.borrow().text() {{ ", self.value(value, &Ty::Any)?);
+                for (key, body) in arms {
+                    let _ = write!(code, "{key:?} => {{ {} }}, ", self.block(body)?);
+                }
+                let _ = write!(code, "_ => {{ {} }}", self.block(fallback)?);
+                format!("{code} }} }}")
             }
             Stmt::While { condition, body, at: span } => {
                 format!("while {} {{ rt.poll_while({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
