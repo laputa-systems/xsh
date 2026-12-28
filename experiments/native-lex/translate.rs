@@ -506,7 +506,7 @@ impl Translator<'_> {
                     ("byte".into(), Ty::Int), ("equal".into(), Ty::Bool), ("left".into(), Ty::Int),
                     ("line".into(), Ty::Int), ("right".into(), Ty::Int),
                 ]),
-                (Ty::Map(key, _), "keys", 0) => list((**key).clone()),
+                (Ty::Map(key, _), "keys", 0) => list((*key).clone()),
                 (Ty::Bytes, "utf8", 0) => Ty::Result(Box::new(Ty::Str)),
                 (Ty::Bytes, "decode_lossy", 0) => Ty::Str,
                 (Ty::Bytes, "hex", 0) | (Ty::Str, "replace", 2) => Ty::Str,
@@ -1566,7 +1566,7 @@ impl Translator<'_> {
                 }
                 ("fields", []) => {
                     let receiver = self.bind_text("a0", receiver)?;
-                    format!("{{ {receiver}rt.text_fields(a0, "") }}")
+                    format!("{{ {receiver}rt.text_fields(a0, \"\") }}")
                 }
                 ("fields", [delimiter]) => {
                     let receiver = self.bind_text("a0", receiver)?;
