@@ -310,13 +310,26 @@ current baseline or the relevant verifier proof before reuse.
 **Promotion (2026-12-19):** the owner switched the Linux release C library
 to Crabc, and stock musl stays the fallback (`XSH_LIBC=musl`). [Matched run 50409147603](https://github.com/joshuarli/crabc/actions/runs/50409147603)
 tested XSH `2941d0c8`, Crabc `727c97e7d` and Forge `4aafc513` with the
-shipping allocator and no LLVM fallback on native x86-64 and AArch64. Under
-the owner's skip rulings ([crabc #58](https://github.com/joshuarli/crabc/pull/58)),
-both providers had identical outcomes across 17,780 test IDs and no failures
+shipping allocator and strict no-LLVM-fallback codegen on native x86-64 and
+AArch64. The first judgment was NO-GO under the December 18 skip ruling; the
+owner re-judged the same run under the December 19 classes, after which both
+providers had identical outcomes across 17,780 test IDs and no failures
 ([evidence](https://github.com/joshuarli/crabc/blob/main/docs/evidence/xsh-promotion-2941d0c8.md)).
-The release links a Crabc revision with the CRAB-42 fix. RELENG.md lists
-each way the shipped build differs from the qualified one and whether the
-run covers it ([C library](RELENG.md#c-library)).
+This is native qualification, not qualification of the production release's
+exact Crabc archive, codegen or linker. `dev/crabc.lock` pins Crabc release
+`d783a6435c41f0878d7556039c93f2fdb12867ba` for both Linux x86-64 and AArch64;
+the shipped Rust release uses LLVM and links through `dev/crabc-linker.sh`,
+whereas the matched run used Crabc `727c97e7d`, Forge `4aafc513` without LLVM
+fallback, and Crabc's own linker wrapper. Native macOS keeps its native ABI.
+The [adoption recipe](forge-adoption.md) and [release comparison](RELENG.md#c-library)
+list the exact pins and remaining differences.
+
+**P0: maximize fleet dogfooding.** Keep qualified Linux Crabc and strict Forge
+on real consumer workloads, with Buildlib owning the pinned build environment.
+The release-shaped consumer gate and native runtime production gate remain
+first-priority work; route shared runtime defects to Crabc and codegen defects
+to Forge. A green native comparison does not close the guest or exact-production
+artifact gaps below.
 
 Open follow-ups:
 

@@ -26,6 +26,36 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  fleet-policy:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/stuff
+          ref: f161c5cd57f16d38bf6741274823f54b2d55fcc8
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          path: previous
+          persist-credentials: false
+      - name: Check source changes against the pinned Stuff policy
+        working-directory: policy
+        env:
+          POLICY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FLEET_POLICY_BASE_TREE: ${{ github.workspace }}/previous
+        run: fleet/xsh xsh/repomod/convergence_check.xsh -- "$POLICY_BASE" --root "$GITHUB_WORKSPACE/candidate"
+
   # Maps the paths this change touches to job groups from dev/ci-changed-paths.txt.
   # The build, test shards and Lean checks below run only for the `test` group, and
   # the gates report them all, so a change that cannot affect them (a ticket or a
@@ -376,7 +406,7 @@ jobs:
   # when the path filter skipped them all, or when a pull request run already
   # passed this tree.
   test-gate:
-    needs: [changes, reuse, build-lib, build-xsh, test-rust, test-native]
+    needs: [fleet-policy, changes, reuse, build-lib, build-xsh, test-rust, test-native]
     if: ${{ always() && github.event.pull_request.draft != true }}
     name: Test on Ubuntu (${{ matrix.part }})
     runs-on: ubuntu-26.04
@@ -388,6 +418,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Require a fresh policy result even on filtered or reused builds
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          POLICY: ${{ needs.fleet-policy.result }}
+        run: test "$POLICY" = success
+
       - name: Rely on the pull request run that passed this tree
         if: needs.reuse.outputs.run != ''
         env:
