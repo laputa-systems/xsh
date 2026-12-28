@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  KIT_HOST: ${{ runner.temp }}/native-kit-proof
+  KIT_HOST: ${{ github.workspace }}/native-kit-proof
   KIT_PROOF: ${{ github.workspace }}/proof-checkout/experiments/native-kit
   KIT_SOURCE: ${{ github.workspace }}/baseline
   KIT_BUILDLIB: ${{ github.workspace }}/buildlib
