@@ -8079,6 +8079,14 @@ impl Evaluator {
                 let bytes = lowered_bytes_arg(&values[0], "net.parse_request_head", span)?;
                 lowered_runtime_result(net_module::parse_request_head(bytes, span), span)?
             }
+            callable; RuntimeOp::NetParseUrl if (1..=2).contains(&values.len()) => {
+                let text = lowered_str_arg(&values[0], "net.parse_url", span)?;
+                let base = match values.get(1) {
+                    None | Some(LoweredValue::Null) => None,
+                    Some(value) => Some(lowered_str_arg(value, "net.parse_url", span)?),
+                };
+                lowered_runtime_result(net_module::parse_url(text, base, span), span)?
+            }
             callable; RuntimeOp::NetPool if values.len() <= 3 => return self.eval_lowered_net_pool_values(values, span),
             callable; RuntimeOp::NetClosePool if values.len() <= 1 => {
                 let name = lowered_str_arg_owned(values.pop(), "default", "net.close_pool", span)?;

@@ -105,7 +105,7 @@ def moduleCallRows : List ModuleCallRow := [
     linuxOnly := false, effects := [.fs] },
   { modules := ["io"], functions := .any, linuxOnly := false, effects := [.io] },
   { modules := ["tui"], functions := .named ["read_secret"], linuxOnly := false, effects := [.io] },
-  { modules := ["net"], functions := .named ["validate_root_bundle", "parse_request_head"], linuxOnly := false, effects := [] },
+  { modules := ["net"], functions := .named ["validate_root_bundle", "parse_request_head", "parse_url"], linuxOnly := false, effects := [] },
   { modules := ["net", "dns"], functions := .any, linuxOnly := false, effects := [.net] },
   { modules := ["env", "random"], functions := .any, linuxOnly := false, effects := [.env] },
   { modules := ["cpu"], functions := .named ["count"], linuxOnly := false, effects := [.env] },
