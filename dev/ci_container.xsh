@@ -5,7 +5,7 @@
 ##! every Cargo step with Forge and checks with that runtime. CI starts the host half through the pinned
 ##! bootstrap, so no host interpreter is needed:
 ##!
-##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test|native-lex|native-program|native-ratchets
+##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test|native-lex|native-program|native-ratchets|native-xld
 ##!
 ##! A native x86-64 pilot can opt in with XSH_CI_TARGET=x86_64-unknown-linux-musl.
 ##! The target must match the host, the bootstrap binary, and mounted tools.
@@ -13,7 +13,7 @@
 use ci_image
 
 ## The CI suites.
-export enum Suite { Lint, Test, NativeLex, NativeProgram, NativeRatchets }
+export enum Suite { Lint, Test, NativeLex, NativeProgram, NativeRatchets, NativeXld }
 
 ## The pinned test image supports these native Linux hosts.
 export enum NativeTarget { Arm64, X86_64 }
@@ -88,6 +88,7 @@ pure suite_name(suite: Suite) -> Str {
     NativeLex => "native-lex"
     NativeProgram => "native-program"
     NativeRatchets => "native-ratchets"
+    NativeXld => "native-xld"
   }
 }
 
@@ -99,6 +100,7 @@ export pure host_suite(arguments: List[Str]) -> Result[Suite, Error] {
     ["native-lex"] => NativeLex
     ["native-program"] => NativeProgram
     ["native-ratchets"] => NativeRatchets
+    ["native-xld"] => NativeXld
     else => Err(CiContainerError.Usage(arguments:))
   }
 }
@@ -111,6 +113,7 @@ export pure container_suite(arguments: List[Str]) -> Result[Suite, Error] {
     ["--native-lex-container"] => NativeLex
     ["--native-program-container"] => NativeProgram
     ["--native-ratchets-container"] => NativeRatchets
+    ["--native-xld-container"] => NativeXld
     else => Err(CiContainerError.Usage(arguments:))
   }
 }
@@ -136,14 +139,16 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
   } else {
     []
   }
-  let program_environment = if suite in [NativeProgram, NativeRatchets] {
+  let second_safe = if suite == NativeXld { f"{CONTAINER_ROOT}/.work/native-xld/xld" } else { f"{CONTAINER_ROOT}/.work/native-program/xts" }
+  let program_environment = if suite in [NativeProgram, NativeRatchets, NativeXld] {
     [
       "-e", "XSH_SOURCE_REVISION",
+      @if suite == NativeXld { ["-e", "XLD_SOURCE_REVISION"] } else { [] },
       "-e", "GIT_CONFIG_COUNT=2",
       "-e", "GIT_CONFIG_KEY_0=safe.directory",
       "-e", f"GIT_CONFIG_VALUE_0={CONTAINER_ROOT}",
       "-e", "GIT_CONFIG_KEY_1=safe.directory",
-      "-e", f"GIT_CONFIG_VALUE_1={CONTAINER_ROOT}/.work/native-program/xts",
+      "-e", f"GIT_CONFIG_VALUE_1={second_safe}",
     ]
   } else {
     []
@@ -222,6 +227,9 @@ export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[
     NativeRatchets => [
       [CONTAINER_XSH, "dev/ci_native_program_container.xsh", "--", "ratchets", triple],
     ],
+    NativeXld => [
+      [CONTAINER_XSH, "dev/ci_native_xld.xsh", "--", "gate", triple],
+    ],
   }
   [["cp", "-RP", FORGE_MOUNT, FORGE_ROOT], @checks]
 }
@@ -298,7 +306,7 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
       exit code
     }
     Err(CiContainerError.Usage {..}) => {
-      eprint "ci_container: expected lint, test, native-lex, native-program, native-ratchets, or a matching --*-container suite"
+      eprint "ci_container: expected lint, test, native-lex, native-program, native-ratchets, native-xld, or a matching --*-container suite"
       exit 2
     }
     Err(CiContainerError.UnsupportedTarget {target, ..}) => {
