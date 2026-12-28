@@ -2368,8 +2368,8 @@ impl Translator<'_> {
                 };
                 format!("{{ let value = {value}; image.shape{shape}.store(&mut s{slot}, {field}, value, {})?; }}", at(*span))
             }
-            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } => {
-                let [Step::Index(index)] = &path[..] else { return refuse("a store through a path") };
+            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } if matches!(&path[..], [Step::Index(_)]) => {
+                let [Step::Index(index)] = &path[..] else { unreachable!("an index") };
                 if self.param(*slot) { return refuse("a store to a parameter"); }
                 let store = match self.slots[*slot].clone() {
                     Ty::List(_) if self.ty(index)? == Ty::Int => {
@@ -2422,6 +2422,58 @@ impl Translator<'_> {
                     }
                     (element, op, rhs) => return refuse(format!("a compound store of {op:?} to {element:?} of {rhs:?}")),
                 }
+            }
+            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } if matches!(&path[..], [Step::Index(_), Step::Field(_)]) => {
+                let [Step::Index(index), Step::Field(name)] = &path[..] else { unreachable!("an index and a field") };
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                if self.ty(index)? != Ty::Int { return refuse("a field store under a key that is not Int"); }
+                let Ty::List(item) = self.slots[*slot].clone() else { return refuse("a field store through anything but a list of records") };
+                let Ty::Record(fields) = &*item else { return refuse(format!("a field store through a list of {item:?}")) };
+                let (shape, field) = self.field(&item, name)?;
+                let ty = fields[field].1.clone();
+                let found = self.ty(value)?;
+                if !fits(&found, &ty) { return refuse(format!("a store of {found:?} to a field of {ty:?}")); }
+                let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                format!("{{ let key = {key}; let value = {value}; image.shape{shape}.element_store(&mut s{slot}, key, {field}, value, {})?; }}", at(*span))
+            }
+            Stmt::Store { slot, path, op, value, check: None, at: span } if matches!(&path[..], [Step::Index(_), Step::Field(_)]) && *op != AssignOp::Set => {
+                let [Step::Index(index), Step::Field(name)] = &path[..] else { unreachable!("an index and a field") };
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                if self.ty(index)? != Ty::Int { return refuse("a field store under a key that is not Int"); }
+                let Ty::List(item) = self.slots[*slot].clone() else { return refuse("a compound field store through anything but a list of records") };
+                let Ty::Record(fields) = &*item else { return refuse(format!("a compound field store through a list of {item:?}")) };
+                let (shape, field) = self.field(&item, name)?;
+                let field_ty = fields[field].1.clone();
+                let key = self.value(index, &Ty::Int)?;
+                let at = at(*span);
+                match (&field_ty, *op, value) {
+                    (Ty::List(_), AssignOp::Add, Expr::List(items)) if items.len() == 1 => {
+                        let item = self.value(&items[0], &Ty::Any)?;
+                        format!("{{ let key = {key}; let item = {item}; image.shape{shape}.element_push(&mut s{slot}, key, {field}, item, {at})?; }}")
+                    }
+                    (Ty::List(_), AssignOp::Add, _) if matches!(self.ty(value)?, Ty::List(_)) => {
+                        let rhs = self.value(value, &Ty::Any)?;
+                        format!("{{ let key = {key}; let rhs = {rhs}; image.shape{shape}.element_extend(&mut s{slot}, key, {field}, &rhs, {at})?; }}")
+                    }
+                    (Ty::Int, AssignOp::Add | AssignOp::Sub, _) if self.ty(value)? == Ty::Int => {
+                        let name = if *op == AssignOp::Add { "add" } else { "sub" };
+                        let rhs = self.value(value, &Ty::Int)?;
+                        format!("{{ let key = {key}; let rhs = {rhs}; let mut record = rt.list_at(s{slot}.borrow(), key, {at})?.to_owned(); let old = image.shape{shape}.field(record.borrow(), {field}, {at})?.int(); let value = rt.{name}(old, rhs, {at})?; image.shape{shape}.store(&mut record, {field}, V::int(value), {at})?; rt.list_store(&mut s{slot}, key, record, {at})?; }}")
+                    }
+                    (ty, op, rhs) => return refuse(format!("a compound store of {op:?} to field {name} of {ty:?} from {rhs:?}")),
+                }
+            }
+            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } if matches!(&path[..], [Step::Index(_), Step::Index(_)]) => {
+                let [Step::Index(outer), Step::Index(inner)] = &path[..] else { unreachable!("two indexes") };
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                if self.ty(outer)? != Ty::Int || self.ty(inner)? != Ty::Int { return refuse("a nested store under a key that is not Int"); }
+                let Ty::List(item) = self.slots[*slot].clone() else { return refuse("a nested store into anything but a list") };
+                let Ty::List(element) = &*item else { return refuse(format!("a nested store into a list of {item:?}")) };
+                let found = self.ty(value)?;
+                if !fits(&found, element) { return refuse(format!("a store of {found:?} into a list of {element:?}")); }
+                let (outer, inner, value) = (self.value(outer, &Ty::Int)?, self.value(inner, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                let at = at(*span);
+                format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; let mut row = rt.list_at(s{slot}.borrow(), outer, {at})?.to_owned(); rt.list_store(&mut row, inner, value, {at})?; rt.list_store(&mut s{slot}, outer, row, {at})?; }}")
             }
             Stmt::Store { .. } => return refuse("a checked or compound store"),
             Stmt::Expr { value: Expr::Block(body), .. } => format!("{{ {} }}", self.block(body)?),
