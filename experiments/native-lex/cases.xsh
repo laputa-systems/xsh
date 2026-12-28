@@ -598,6 +598,29 @@ pure case_list_slice(n: Int, text: Str) -> List[Int] {
   [from_one.len(), to_two.len(), mid.len(), neg.len(), tail.byte_len(), piece.len(), from_one[0], mid[0], neg[0], piece[0]]
 }
 
+# Loops over Bytes values that are temporaries: slices, `if` results and a `??` fallback.
+pure case_bytes_loop_slice(n: Int, text: Str) -> List[Int] {
+  let data = b"abcdef"
+  var total = 0
+  for byte in data[n..] {
+    total = total * 31 + byte
+  }
+  var count = 0
+  for _ in data[1..3] {
+    count += 1
+  }
+  let chosen = if n > 2 { data[2..4] } else { data }
+  var chosen_total = 0
+  for byte in chosen {
+    chosen_total += byte + text.byte_len()
+  }
+  var patched = 0
+  for byte in bytes.with_bytes(data, 1, b"XY") ?? b"" {
+    patched = patched * 3 + byte
+  }
+  [total, count, chosen_total, patched]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -839,4 +862,6 @@ test test_long_list_emission_semantic_controls {
   assert case_const_spread(7, "z")[1].next == 7
   assert case_list_slice(1, "héllo") == [28, 2, 2, 2, 5, 2, 2, 2, 28, 2]
   assert case_list_slice(-5, "x") == [2, 2, 2, 2, 0, 2, 2, 2, 2, 25]
+  assert case_bytes_loop_slice(2, "x") == [3048642, 2, 603, 34407]
+  assert case_bytes_loop_slice(6, "y") == [0, 2, 201, 34407]
 }
