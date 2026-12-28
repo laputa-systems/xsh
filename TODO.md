@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 727
+Next: 728
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -181,5 +181,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** The test writes `one`, lists the directory, writes `two` and restores the directory mtime to the first listing's stamp, then expects both names. It passes only when the first listing runs in the same wall-clock second as the directory's mtime: if the second ticks before that first listing, `complete_in_dir` caches the listing (`read_started > st_mtime`), the restored stamp matches the cache entry, and the second listing returns one name (`left: 1, right: 2`). Observed once on a PR run (xshi interactive::complete::tests).
 - **Recommendation:** Make the test independent of the clock: set the directory's mtime to a second in the future (now + 5) so a listing is never cached, or inject the clock the cache compares against.
 - **Acceptance:** The test cannot observe a second boundary: it passes with the directory mtime stamped in the future (or a fixed clock) and still fails if the same-second guard is removed.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-727 · P3 · The signalled stage deadline test fails when the stage ends before the signal
+
+- **Area:** Tests / stage deadlines and signals
+- **Where:** `tests/xsh/stage-deadlines.xsh`: `signalled`, `signalled_outcomes`, `test_a_signal_from_another_process_ends_a_stage_before_later_operands`
+- **Problem:** The signal is sent by `sleep 0.05; kill -USR1 $1; : > $2` while a stage runs (`[0] |> repeat(40000000)`). On a loaded host the stage ends before the signal lands: the `sent` marker exists, so the later operand raises division by zero and the hook prints `hook` when USR1 arrives. stdout is `hook\n` rather than the `after 0\n` late marker, so `signalled_outcomes` does not retry, and the assertion expects exit 7 with empty stderr fails (`repeat, default route: hook` plus `runtime.error: division by zero`). Observed once on the Darwin release packaging of `29e03d431` (run 52319190910, job 161820368056, 16:17Z); 17626 other tests passed.
+- **Recommendation:** Treat a run whose `sent` marker exists after the stage ended as a late signal and retry it, regardless of stdout, instead of keying only on the `after 0` line; or make the stage reliably outlast the signal delay.
+- **Acceptance:** A run where the stage finished before the signal (sent marker present) is retried rather than counted as a failure, while a signal delivered during the stage that misses a checkpoint still fails the test.
 - **Fix with:** none
 - **Effort:** S
