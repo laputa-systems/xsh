@@ -682,6 +682,27 @@ pure case_compound_stores(n: Int, text: Str) -> List[Int] {
   [counts[0], counts[1], counts[2], counts[3], groups[0].len(), groups[1].len(), groups[n % 2][0], groups[0][0] + groups[0][1], groups[1][groups[1].len() - 1]]
 }
 
+# Str methods (upper, trim, trim_end, translate, fields, parse_int_decimal, repeat), Map.keys and Bytes.compare/repeat.
+pure case_str_methods(n: Int, text: Str) -> Result[List[Int]] {
+  let upper = text.upper()
+  let trimmed = ("  " + text + "  ").trim()
+  let trimmed_end = (text + "  ").trim_end()
+  let translated = text.translate("a", "XY")
+  let fields = (" " + text + " a b ").fields()
+  let parts = (text + ",a,b").fields(",")
+  let keys = for_text_map.keys()
+  let first = b"abc"
+  let compared = first.compare(b"abd")
+  let same = first.compare(b"abc")
+  let parsed = text.parse_int_decimal() ?? -1
+  let number = "42".parse_int_decimal() ?? -1
+  let doubled = if let Ok(t) = "ab".repeat(n) { t.byte_len() } else { -1 }
+  let pad = " ".repeat(n) ?? ""
+  let zeros = b"\x00".repeat(n) ?? b""
+  let again = b"\x00".repeat(n)?.len()
+  Ok([upper.byte_len(), trimmed.byte_len(), trimmed_end.byte_len(), translated.byte_len(), fields.len(), parts.len(), keys.len(), keys[0].byte_len(), if compared.equal { 1 } else { 0 }, compared.byte, compared.line, compared.left, compared.right, if same.equal { 1 } else { 0 }, parsed, number, doubled, pad.byte_len(), zeros.len(), again])
+}
+
 type Rel = {offset: Int, value: Int}
 
 pure pick_rel(items: List[Rel], n: Int) -> Rel? {
@@ -990,6 +1011,8 @@ test test_long_list_emission_semantic_controls {
   assert case_method_call_args(0, "ab")? == [10, -1, -2, 0, 1, 0, 12, 2, -4]
   assert case_compound_stores(1, "ab") == [-1, 6, 4, 3, 2, 3, 1, 9, 2]
   assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
+  assert case_str_methods(2, "a b")? == [3, 3, 3, 3, 4, 3, 3, 1, 0, 3, 1, 99, 100, 1, -1, 42, 4, 2, 2, 2]
+  assert case_str_methods(0, "zz")? == [2, 2, 2, 2, 3, 3, 3, 1, 0, 3, 1, 99, 100, 1, -1, 42, 0, 0, 0, 0]
   assert case_utf8_nullmatch(1, "héllo")? == [6, 5, -2, 4, 7, 10, 20]
   assert case_utf8_nullmatch(6, "héllo")? == [6, 5, -2, 4, 7, -3, 20]
 }
