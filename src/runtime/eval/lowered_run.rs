@@ -7364,6 +7364,51 @@ impl Evaluator {
                     span,
                 )?
             }
+            callable; RuntimeOp::CryptoX25519Public if values.len() == 1 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.x25519_public", span)?;
+                lowered_runtime_result(crypto_module::x25519_public(&secret, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoX25519Shared if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.x25519_shared", span)?;
+                let peer_public = lowered_bytes_arg(&values[1], "crypto.x25519_shared", span)?;
+                lowered_runtime_result(crypto_module::x25519_shared(&secret, &peer_public, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoChaCha20Poly1305Seal if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.chacha20poly1305_seal", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.chacha20poly1305_seal", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.chacha20poly1305_seal", span)?;
+                let plaintext = lowered_bytes_arg(&values[3], "crypto.chacha20poly1305_seal", span)?;
+                lowered_runtime_result(crypto_module::chacha20poly1305_seal(&key, &nonce, &aad, &plaintext, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoChaCha20Poly1305Open if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.chacha20poly1305_open", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.chacha20poly1305_open", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.chacha20poly1305_open", span)?;
+                let sealed = lowered_bytes_arg(&values[3], "crypto.chacha20poly1305_open", span)?;
+                lowered_runtime_result(
+                    crypto_module::chacha20poly1305_open(&key, &nonce, &aad, &sealed, span)
+                        .map(|plaintext| plaintext.map_or(Value::Null, Value::Bytes)),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoXChaCha20Poly1305Seal if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.xchacha20poly1305_seal", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.xchacha20poly1305_seal", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.xchacha20poly1305_seal", span)?;
+                let plaintext = lowered_bytes_arg(&values[3], "crypto.xchacha20poly1305_seal", span)?;
+                lowered_runtime_result(crypto_module::xchacha20poly1305_seal(&key, &nonce, &aad, &plaintext, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoXChaCha20Poly1305Open if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.xchacha20poly1305_open", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.xchacha20poly1305_open", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.xchacha20poly1305_open", span)?;
+                let sealed = lowered_bytes_arg(&values[3], "crypto.xchacha20poly1305_open", span)?;
+                lowered_runtime_result(
+                    crypto_module::xchacha20poly1305_open(&key, &nonce, &aad, &sealed, span)
+                        .map(|plaintext| plaintext.map_or(Value::Null, Value::Bytes)),
+                    span,
+                )?
+            }
             callable; RuntimeOp::CryptoHkdfSha256Extract if values.len() == 2 => {
                 let salt = lowered_bytes_arg(&values[0], "crypto.hkdf_sha256_extract", span)?;
                 let ikm = lowered_bytes_arg(&values[1], "crypto.hkdf_sha256_extract", span)?;

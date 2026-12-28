@@ -491,10 +491,14 @@ impl Translator<'_> {
                 Ty::Unknown => Ty::Unknown,
                 other => return refuse(format!("an index into {other:?}")),
             },
-            Expr::Field { base, name, .. } => match self.ty(base)? {
+            Expr::Field { base, name, error_ty, .. } => match self.ty(base)? {
                 Ty::Record(fields) => match fields.into_iter().find(|field| field.0 == *name) {
                     Some((_, ty)) => ty,
                     None => return refuse(format!("the undeclared field {name}")),
+                },
+                Ty::Error(_) => match error_ty {
+                    Some(ty) => ty.clone(),
+                    None => return refuse(format!("a field of {name} on an error")),
                 },
                 Ty::Unknown => Ty::Unknown,
                 other => return refuse(format!("a field of {other:?}")),
@@ -677,6 +681,25 @@ impl Translator<'_> {
             Pattern::ResultErr(slot, _) => {
                 let Some(slot) = slot else { return Ok(false) };
                 self.learn(*slot, &Ty::Error(String::new()))
+            }
+            Pattern::ErrorTest { fields, .. } => {
+                let mut changed = false;
+                for (_, field, ty) in fields {
+                    match field {
+                        Pattern::Bind(slot) => {
+                            let field_ty = ty.clone().unwrap_or(Ty::Any);
+                            changed |= self.learn(*slot, &field_ty)?;
+                        }
+                        Pattern::Any | Pattern::Is(_) => {}
+                        nested => changed |= self.learn_pattern(nested, &Ty::Error(String::new()))?,
+                    }
+                }
+                Ok(changed)
+            }
+            Pattern::ResultTest { ok, inner } => {
+                let Ty::Result(value) = ty else { return refuse(format!("a Result pattern on {ty:?}")) };
+                let bound = if *ok { (**value).clone() } else { Ty::Error(String::new()) };
+                self.learn_pattern(inner, &bound)
             }
             Pattern::TagFields { fields, types, .. } => {
                 let mut changed = false;
@@ -861,6 +884,7 @@ impl Translator<'_> {
             Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
             Expr::Variant { .. } => false,
             Expr::List(_) => literal(expr).is_some(),
+            Expr::Field { base, .. } if matches!(self.ty(base)?, Ty::Error(_)) => false,
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. } => self.place(base)?,
             Expr::Checked { value, .. } => self.place(value)?,
             Expr::Fallback { left, right } => match &**left {
@@ -913,7 +937,10 @@ impl Translator<'_> {
             Expr::FromEnd { base, distance, at: span } => {
                 format!("rt.from_end({}, {distance}, {})?{part}", self.operand(base)?, at(*span))
             }
-            Expr::Field { base, name, at: span } => {
+            Expr::Field { base, name, at: span, .. } if matches!(self.ty(base)?, Ty::Error(_)) => {
+                return refuse("a borrowed error field")
+            }
+            Expr::Field { base, name, at: span, .. } => {
                 let (shape, field) = self.field(&self.ty(base)?, name)?;
                 format!("image.shape{shape}.field({}, {field}, {})?{part}", self.operand(base)?, at(*span))
             }
@@ -1344,6 +1371,34 @@ impl Translator<'_> {
                 Pattern::Is(literal) => {
                     let _ = write!(code, "if same(subject.borrow(), {}) {{ {arm} }} else ", self.whole(literal)?);
                 }
+                Pattern::ErrorTest { family, variant, fields } => {
+                    let mut conds = vec![format!("subject.borrow().error_is({family:?}, {variant:?})")];
+                    let mut binds = String::new();
+                    for (name, field, field_ty) in fields {
+                        match field {
+                            Pattern::Any => {}
+                            Pattern::Bind(slot) => {
+                                conds.push(format!("subject.borrow().error_field({name:?}).is_some()"));
+                                let bound = self.bound_field(slot, field_ty)?;
+                                let _ = write!(binds, "let field{slot} = subject.borrow().error_field({name:?}).expect(\"a checked error field\"); let mut s{slot} = {bound}; ");
+                            }
+                            Pattern::Is(literal) => {
+                                let whole = self.whole(literal)?;
+                                conds.push(format!("subject.borrow().error_field({name:?}).is_some_and(|field| same(field.borrow(), {whole}))"));
+                            }
+                            _ => return refuse("a nested pattern inside an error pattern"),
+                        }
+                    }
+                    let _ = write!(code, "if {} {{ {binds}{arm} }} else ", conds.join(" && "));
+                }
+                Pattern::ResultTest { ok, inner } => {
+                    let test = format!("subject.borrow().{}", if *ok { "result_ok(false)" } else { "result_err(false)" });
+                    let mut conds: Vec<String> = Vec::new();
+                    let mut binds = String::new();
+                    self.inner_match("value", inner, &mut conds, &mut binds)?;
+                    let guard = if conds.is_empty() { String::new() } else { format!(" && {}", conds.join(" && ")) };
+                    let _ = write!(code, "if let Some(value) = {test}{guard} {{ {binds}{arm} }} else ");
+                }
                 Pattern::ResultOk(slot, unit_only) if matches!(ty, Ty::Result(_)) => {
                     let Ty::Result(ok) = ty else { unreachable!("a Result subject") };
                     let test = format!("subject.borrow().result_ok({unit_only})");
@@ -1371,6 +1426,54 @@ impl Translator<'_> {
         }
         if !matches!(ty, Ty::Tag(_) | Ty::Result(_)) { return refuse(format!("a match on {ty:?} without a last arm")); }
         Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
+    }
+
+    /// The value bound from the owned `field{slot}` of an error payload to the slot's type.
+    fn bound_field(&mut self, slot: &usize, field_ty: &Option<Ty>) -> Emit<String> {
+        let field_ty = field_ty.clone().unwrap_or(Ty::Any);
+        let want = &self.slots[*slot];
+        if !fits(&field_ty, want) || scalar(want) && field_ty != *want {
+            return refuse(format!("an error field of {field_ty:?} for {want:?}"));
+        }
+        Ok(match scalar(want) {
+            true => format!("field{slot}.borrow(){}", part(want)),
+            false => format!("field{slot}"),
+        })
+    }
+
+    /// Conditions and bindings that match `pattern` against the owned `place` of a
+    /// nested Result or error value (an `R`-borrowed check on `place.borrow()`).
+    fn inner_match(&mut self, place: &str, pattern: &Pattern, conds: &mut Vec<String>, binds: &mut String) -> Emit<()> {
+        match pattern {
+            Pattern::Any => {}
+            Pattern::Bind(slot) => {
+                let _ = write!(binds, "let mut s{slot} = {place}; ");
+            }
+            Pattern::Is(literal) => {
+                let whole = self.whole(literal)?;
+                conds.push(format!("same({place}.borrow(), {whole})"));
+            }
+            Pattern::ErrorTest { family, variant, fields } => {
+                conds.push(format!("{place}.borrow().error_is({family:?}, {variant:?})"));
+                for (name, field, field_ty) in fields {
+                    match field {
+                        Pattern::Any => {}
+                        Pattern::Bind(slot) => {
+                            conds.push(format!("{place}.borrow().error_field({name:?}).is_some()"));
+                            let bound = self.bound_field(slot, field_ty)?;
+                            let _ = write!(binds, "let field{slot} = {place}.borrow().error_field({name:?}).expect(\"a checked error field\"); let mut s{slot} = {bound}; ");
+                        }
+                        Pattern::Is(literal) => {
+                            let whole = self.whole(literal)?;
+                            conds.push(format!("{place}.borrow().error_field({name:?}).is_some_and(|field| same(field.borrow(), {whole}))"));
+                        }
+                        _ => return refuse("a nested pattern inside an error pattern"),
+                    }
+                }
+            }
+            _ => return refuse("a nested pattern inside a Result pattern"),
+        }
+        Ok(())
     }
 
     /// One field pattern of a `TagFields` arm: conditions on the borrowed `place`
@@ -1521,10 +1624,15 @@ impl Translator<'_> {
     fn element(&mut self, expr: &Expr, part: &str) -> Emit {
         let part = if part.is_empty() { ".to_owned()" } else { part };
         let (Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. }) = expr else { return refuse("an element of nothing") };
-        if self.place(base)? { return self.borrow_place(expr, part); }
+        // An error payload field is returned owned by the runtime, never borrowed in place.
+        let owned_error_field = matches!(expr, Expr::Field { .. }) && matches!(self.ty(base)?, Ty::Error(_));
+        if !owned_error_field && self.place(base)? { return self.borrow_place(expr, part); }
         let ty = self.ty(base)?;
         let base = self.value(base, &ty)?;
         let element = match expr {
+            Expr::Field { name, at: span, .. } if matches!(ty, Ty::Error(_)) => {
+                format!("rt.error_field(base.borrow(), {name:?}, {})", at(*span))
+            }
             Expr::Field { name, at: span, .. } => {
                 let (shape, field) = self.field(&ty, name)?;
                 format!("image.shape{shape}.field(base.borrow(), {field}, {})", at(*span))

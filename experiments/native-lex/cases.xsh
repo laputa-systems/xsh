@@ -808,6 +808,43 @@ pure early(n: Int) -> Result[Int] {
 
 pure case_loops(n: Int, text: Str) -> List[Int] {
   [find_limit(n, 10), count_bytes(text), early(n) ?? -1]
+||||||| bba44ad08
+error Problem = Small(value: Int, message: Str) | Big(value: Int, message: Str) | Plain
+
+pure problem_of(n: Int) -> Result[Int, Problem] {
+  if n < 0 { Err(.Small(value: -n, message: "negative")) } else if n > 10 { Err(.Big(value: n, message: "big")) } else if n == 5 { Err(.Plain("five")) } else { Ok(n * 2) }
+}
+
+pure problem_size(problem: Problem) -> Int {
+  match problem {
+    Problem.Small {value: value, message: label, ..} => value + label.byte_len()
+    Problem.Big {value: value, message: label, ..} => value * 10 + label.byte_len()
+    else => -1
+  }
+}
+
+pure problem_result_size(result: Result[Int, Problem]) -> Int {
+  match result {
+    Ok(value) => value
+    Err(.Small {value: value, ..}) => value * 3
+    Err(.Big {value: value, ..}) => value * 2
+    Err(_) => -7
+  }
+}
+
+pure problem_text(problem: Problem, extra: Str) -> Int {
+  let message = problem.message
+  let shown = f"{problem.message}{extra}"
+  message.byte_len() + shown.byte_len()
+}
+
+# Statement and expression matches on error families: variant tests, named field bindings, Err(...) over a Result, and field reads.
+pure case_error_patterns(n: Int, text: Str) -> List[Int] {
+  let small = Problem.Small(value: n + 1, message: text)
+  let big = Problem.Big(value: n, message: "b")
+  let plain: Problem = .Plain("p")
+  let missing: Result[Int, Problem] = Err(.Small(value: n + 2, message: "m"))
+  [problem_size(small), problem_size(big), problem_size(plain), problem_result_size(problem_of(n)), problem_result_size(problem_of(n + 100)), problem_result_size(problem_of(5)), problem_result_size(Ok(n)), problem_result_size(missing), problem_text(small, "!"), problem_text(big, "")]
 }
 
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
@@ -1104,4 +1141,9 @@ test test_long_list_emission_semantic_controls {
   assert case_loops(5, "a b") == [11, 203, 14]
   assert case_loops(12, "hello") == [26, 505, 14]
   assert case_loops(0, "") == [2, 0, 16]
+||||||| bba44ad08
+  assert case_error_patterns(1, "ab") == [4, 11, -1, 2, 202, -7, 1, 9, 5, 2]
+  assert case_error_patterns(7, "xy") == [10, 71, -1, 14, 214, -7, 7, 27, 5, 2]
+  assert case_error_patterns(11, "z") == [13, 111, -1, 22, 222, -7, 11, 39, 3, 2]
+  assert case_error_patterns(13, "wxyz") == [18, 131, -1, 26, 226, -7, 13, 45, 9, 2]
 }

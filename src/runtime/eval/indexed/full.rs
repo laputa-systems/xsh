@@ -8928,6 +8928,45 @@ impl<'p> FullExecution<'p> {
         ))
     }
 
+    /// The declared payload fields of a checked error variant, when the program
+    /// names that variant in an error pattern.
+    pub(in crate::runtime::eval) fn error_pattern_field_types(
+        &self,
+        owner: &str,
+        variant: &str,
+    ) -> Option<Vec<(String, Type)>> {
+        let key = CheckedPatternVariantKey {
+            kind: CheckedPatternVariantKind::Error,
+            owner: Name::intern(owner),
+            variant: Name::intern(variant),
+        };
+        let schema = self.store().checked_pattern_variants.get(&key)?;
+        let mut fields = Vec::with_capacity(schema.fields.len());
+        for field in &schema.fields {
+            let name = field.name?.to_string();
+            fields.push((name, Type::clone(&self.store().semantic.to_type(field.type_id).ok()?)));
+        }
+        Some(fields)
+    }
+
+    /// The declared type of a named error payload field across the checked error
+    /// variants of `owner` (or every family when `owner` is empty), when they agree.
+    pub(in crate::runtime::eval) fn error_field_type(&self, owner: &str, field: &str) -> Option<Type> {
+        let field = Name::intern(field);
+        let mut found: Option<Type> = None;
+        for (key, schema) in &self.store().checked_pattern_variants {
+            if key.kind != CheckedPatternVariantKind::Error { continue; }
+            if !owner.is_empty() && key.owner.as_str().as_str() != owner { continue; }
+            let Some(entry) = schema.fields.iter().find(|entry| entry.name == Some(field)) else { continue };
+            let ty = Type::clone(&self.store().semantic.to_type(entry.type_id).ok()?);
+            match &found {
+                Some(known) if *known != ty => return None,
+                _ => found = Some(ty),
+            }
+        }
+        found
+    }
+
     /// The declared field types of a checked enum variant, when the program names
     /// that variant in a `Tag` or `TagTest` pattern.
     pub(in crate::runtime::eval) fn pattern_variant_types(

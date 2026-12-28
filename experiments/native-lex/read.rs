@@ -64,7 +64,7 @@ pub enum Expr {
     /// `{...base, name: value, ...}`: the base's fields, then the named fields over them.
     RecordSpread { base: Box<Expr>, fields: Vec<(String, Expr)> },
     Index { base: Box<Expr>, index: Box<Expr>, at: At },
-    Field { base: Box<Expr>, name: String, at: At },
+    Field { base: Box<Expr>, name: String, at: At, error_ty: Option<Ty> },
     Method { receiver: Box<Expr>, name: String, args: Vec<Expr>, at: At },
     /// A call of the function at an index of the program.
     Call { function: usize, args: Vec<Expr>, at: At },
@@ -149,6 +149,10 @@ pub enum Pattern {
     Bind(usize),
     Is(Expr),
     Tag(String),
+    /// `ErrorFamily.Variant {field: pattern, ..}`: named field patterns and their declared types.
+    ErrorTest { family: String, variant: String, fields: Vec<(String, Pattern, Option<Ty>)> },
+    /// `Ok(pattern)` or `Err(pattern)` over a Result subject.
+    ResultTest { ok: bool, inner: Box<Pattern> },
     /// `Enum.Variant(a, b)`: the field patterns in order, each with the declared field type.
     TagFields { variant: String, fields: Vec<Pattern>, types: Vec<Option<Ty>> },
     /// `Ok(value)` or `Ok`: the slot of the bound value, and whether the value must be unit.
@@ -449,7 +453,9 @@ impl Reader<'_, '_> {
                 Expr::List(items)
             }
             ExprView::Field { base, name, span } => {
-                Expr::Field { base: Box::new(self.expr(base.raw())?), name: name.to_string(), at: at(span) }
+                let name = name.to_string();
+                let error_ty = self.execution.error_field_type("", &name).map(|declared| ty(&declared));
+                Expr::Field { base: Box::new(self.expr(base.raw())?), name, at: at(span), error_ty }
             }
             ExprView::Index { base, index: IndexOperand::Ordinary(index), span, .. } => Expr::Index {
                 base: Box::new(self.expr(base.raw())?),
@@ -718,6 +724,21 @@ impl Reader<'_, '_> {
                 }
                 self.tag_fields(type_name.as_str().as_str(), name.as_str().as_str(), read)?
             }
+            PatternView::ErrorTest { family, variant, fields } => {
+                let declared = self.execution.error_pattern_field_types(family.as_str().as_str(), variant.as_str().as_str());
+                let mut read = Vec::new();
+                for field in fields {
+                    let (name, pattern) = field?;
+                    let name = name.to_string();
+                    let pattern = self.pattern(pattern.raw())?;
+                    let field_ty = declared.as_ref().and_then(|types| types.iter().find(|(field, _)| *field == name).map(|(_, declared_ty)| ty(declared_ty)));
+                    read.push((name, pattern, field_ty));
+                }
+                Pattern::ErrorTest { family: family.to_string(), variant: variant.to_string(), fields: read }
+            }
+            PatternView::ResultTest { ok, inner } => {
+                Pattern::ResultTest { ok, inner: Box::new(self.pattern(inner.raw())?) }
+            }
             PatternView::ResultOk { slot, unit_only } => Pattern::ResultOk(slot, unit_only),
             PatternView::ResultErr { slot, unit_only } => Pattern::ResultErr(slot, unit_only),
             _ => Pattern::Refused(format!("pattern {tag:?}")),
@@ -738,7 +759,7 @@ impl Reader<'_, '_> {
                 }
             }
             IntView::FieldSlot { slot, field, span } => {
-                Expr::Field { base: Box::new(Expr::Slot(slot)), name: field.to_string(), at: at(span) }
+                Expr::Field { base: Box::new(Expr::Slot(slot)), name: field.to_string(), at: at(span), error_ty: None }
             }
             IntView::ListIndexSlot { slot, index, span } => Expr::Index {
                 base: Box::new(Expr::Slot(slot)),
