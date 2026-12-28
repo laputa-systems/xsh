@@ -1330,8 +1330,15 @@ impl Translator<'_> {
                 _ => return refuse("a text that changes"),
             },
             Expr::Variant { family, variant, fields } => {
-                let fields = fields.iter().map(|field| self.value(field, &Ty::Any)).collect::<Emit<Vec<_>>>()?;
-                format!("rt.tag({family:?}, {variant:?}, vec![{}])", fields.join(", "))
+                // Bind each field first: a field that calls or loops borrows rt mutably,
+                // which conflicts with the receiver borrow of the `rt.tag` call.
+                let values = fields.iter().map(|field| self.value(field, &Ty::Any)).collect::<Emit<Vec<_>>>()?;
+                let mut code = String::from("{ ");
+                for (index, value) in values.iter().enumerate() {
+                    let _ = write!(code, "let f{index} = {value}; ");
+                }
+                let names: Vec<String> = (0..values.len()).map(|index| format!("f{index}")).collect();
+                format!("{code}rt.tag({family:?}, {variant:?}, vec![{}]) }}", names.join(", "))
             }
             Expr::Slice { base, start, end, at: span } => {
                 let start = match start {
