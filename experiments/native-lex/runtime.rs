@@ -912,6 +912,13 @@ impl<'e> Runtime<'e> {
         Ok(())
     }
 
+    /// `left + right` for lists: the items of `left` followed by the items of `right`.
+    pub fn list_concat(&self, left: V, right: R<'_>) -> V {
+        let mut left = left;
+        extend(&mut left.0, &right.to_owned());
+        left
+    }
+
     /// `list += [value]`
     #[inline]
     pub fn list_push(&self, list: &mut V, value: V) { push(&mut list.0, value); }

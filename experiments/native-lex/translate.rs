@@ -1599,6 +1599,16 @@ impl Translator<'_> {
                 format!("error_value({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", "))
             }
             Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, "")?,
+            Expr::Binary { op: BinaryOp::Add, left, right, .. } if matches!(ty, Ty::List(_)) => {
+                if !matches!(self.ty(right)?, Ty::List(_)) { return refuse("a sum of a list and another value"); }
+                let left = self.value(left, &ty)?;
+                let right = self.whole(right)?;
+                if calls(expr) {
+                    format!("{{ let a0 = {left}; rt.list_concat(a0, {right}) }}")
+                } else {
+                    format!("rt.list_concat({left}, {right})")
+                }
+            }
             Expr::Binary { op: BinaryOp::Add, .. } if ty == Ty::Str => {
                 let mut texts = Vec::new();
                 for text in Self::texts(expr) {
