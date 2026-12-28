@@ -5722,8 +5722,14 @@ impl Evaluator {
 
     #[inline]
     pub(super) fn shutdown_abort(&self, span: Span) -> Result<(), RuntimeError> {
+        self.shutdown_abort_at(|| span)
+    }
+
+    /// `shutdown_abort` with its span built only when the shutdown is reported.
+    #[inline(always)]
+    pub(super) fn shutdown_abort_at(&self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
         if self.shutting_down() {
-            return Err(self.shutdown_abort_error(span));
+            return Err(self.shutdown_abort_error(span()));
         }
         Ok(())
     }
@@ -6004,26 +6010,32 @@ impl Evaluator {
     /// prefix small so a compiled loop can inline it without the signal hook
     /// and shutdown machinery. The order and the single signal snapshot are
     /// shared with the interpreter, including at a native back edge.
-    #[inline]
+    #[inline(always)]
     pub(super) fn service_pending_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal_at(|| span)
+    }
+
+    /// `service_pending_signal` with its span built only when an interruption is delivered.
+    #[inline(always)]
+    pub(super) fn service_pending_signal_at(&mut self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
         if self.stage_abandonment_pending() {
-            return Err(self.deliver_stage_abandonment(span));
+            return Err(self.deliver_stage_abandonment(span()));
         }
         if !self.within_deadlines.is_empty() {
-            self.check_within_deadline(span)?;
+            self.check_within_deadline(span())?;
         }
         if !self.process_handles.is_empty() {
             self.drive_checkpoint_input();
         }
         let test_cancel = self.test_cancel_request();
         if test_cancel != TestCancelRequest::None {
-            return self.deliver_test_cancel(test_cancel, span);
+            return self.deliver_test_cancel(test_cancel, span());
         }
         let snapshot = signal_snapshot();
         let Some(primary_number) = snapshot.primary else {
             return Ok(());
         };
-        self.service_recorded_signal(primary_number, snapshot.escalation, span)
+        self.service_recorded_signal(primary_number, snapshot.escalation, span())
     }
 
     #[cold]
