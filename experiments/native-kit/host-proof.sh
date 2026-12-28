@@ -133,11 +133,11 @@ prepare() {
       return "$rc"
     }
     guard_digest image-id-digest "$image_id"
-    # Docker 29's containerd image store reports the manifest digest as `.Id`;
-    # the classic graph driver reports the config digest. Either identifies the
-    # image pulled from the manifest verified above; the envelope records the
-    # manifest's config digest on both stores.
-    if test "$image_id" != "$config_digest" && test "$image_id" != "$manifest"; then
+    # Docker 29's containerd image store reports the manifest digest as `.Id`,
+    # the classic graph driver the config digest, and ctrs the index digest.
+    # All identify the image derived from the index and manifest verified above;
+    # the envelope records the manifest's config digest on every store.
+    if test "$image_id" != "$config_digest" && test "$image_id" != "$manifest" && test "$image_id" != "${image_index#*@}"; then
       guard_eq image-id-vs-manifest-config "$image_id" "$config_digest"
       return $?
     fi
