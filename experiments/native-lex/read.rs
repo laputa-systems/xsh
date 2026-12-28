@@ -3,7 +3,7 @@
 //! Whatever the reader does not cover becomes a `Refused` node that names the construct.
 
 use super::super::indexed::IrVerifyError;
-use super::super::indexed::full::{FullExecution, FullStageTag};
+use super::super::indexed::full::{FullExecution, StageView};
 use super::super::indexed::full::decode::{
     AssignStepView, CallArgView, CompQualifierView, CompTargetView, ErrorExprView, FmtPartView, RecordEntryView, TypeRef,
     TypeCheckView, ValueCheckView,
@@ -96,6 +96,8 @@ pub enum Expr {
     PackBytes { value: Box<Expr>, width: Box<Expr>, endian: PackEndian, at: At },
     /// `data |> enumerate()`, the iterable of `for index, item in data`
     Enumerate { input: Box<Expr> },
+    /// `input |> where … |> sort-by … |> sort`: list stages applied in order.
+    Pipeline { input: Box<Expr>, stages: Vec<Stage>, at: At },
     /// `bytes.zero(length)`
     ZeroBytes { length: Box<Expr>, at: At },
     /// `bytes.from_ints(values)`
@@ -152,6 +154,17 @@ pub enum Pattern {
     /// `Err(value)` or `Err`: the slot of the bound error, and whether the error must be unit.
     ResultErr(Option<usize>, bool),
     Refused(String),
+}
+
+/// One list pipeline stage.
+#[derive(Clone, Debug)]
+pub enum Stage {
+    /// `|> where <predicate>`
+    Where { slot: usize, predicate: Expr },
+    /// `|> sort-by <key>` (`descending` is the optional Bool argument)
+    SortBy { slot: usize, key: Expr, descending: Option<Expr> },
+    /// `|> sort()`
+    Sort { descending: Option<Expr> },
 }
 
 /// What a call hands back.
@@ -595,15 +608,34 @@ impl Reader<'_, '_> {
                 }
                 Expr::Comprehension { value: Box::new(self.expr(value.raw())?), clauses }
             }
-            ExprView::ListPipeline { input, stages, .. } => {
-                let mut tags = Vec::new();
+            ExprView::ListPipeline { input, stages, span } => {
+                let mut views = Vec::new();
                 for stage in stages {
-                    tags.push(stage?.tag());
+                    views.push(stage?);
                 }
-                match &tags[..] {
-                    [FullStageTag::Enumerate] => Expr::Enumerate { input: Box::new(self.expr(input.raw())?) },
-                    _ => Expr::Refused("a pipeline whose stages are not enumerate".into()),
+                if matches!(&views[..], [StageView::Enumerate]) {
+                    return Ok(Expr::Enumerate { input: Box::new(self.expr(input.raw())?) });
                 }
+                let mut read = Vec::new();
+                for view in &views {
+                    match view {
+                        StageView::Where { slot, predicate } => read.push(Stage::Where {
+                            slot: *slot,
+                            predicate: self.expr(predicate.raw())?,
+                        }),
+                        StageView::SortBy { slot, key, descending } => {
+                            let key = self.expr(key.raw())?;
+                            let descending = descending.map(|descending| self.expr(descending.raw())).transpose()?;
+                            read.push(Stage::SortBy { slot: *slot, key, descending });
+                        }
+                        StageView::Sort { descending } => {
+                            let descending = descending.map(|descending| self.expr(descending.raw())).transpose()?;
+                            read.push(Stage::Sort { descending });
+                        }
+                        other => return Ok(Expr::Refused(format!("a pipeline stage {:?}", other.tag()))),
+                    }
+                }
+                Expr::Pipeline { input: Box::new(self.expr(input.raw())?), stages: read, at: at(span) }
             }
             ExprView::Error(ErrorExprView::Structured { family, family_identity, variant, fields, facets }) => {
                 if facets.len() != 0 { return Ok(Expr::Refused("error facets".into())); }
