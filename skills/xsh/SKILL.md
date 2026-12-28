@@ -53,6 +53,7 @@ fixtures and a plan-only mode for initial tests.
   investigate behavior rather than adding incidental parsers.
 - Preserve the caller's behavior when porting. Read the
   [shell](../../docs/shell-porting-guide.md),
+  [Rust](../../docs/rust-porting-guide.md),
   [Python](../../docs/python-porting-guide.md) or
   [TypeScript](../../docs/typescript-porting-guide.md) guide as appropriate.
 - Report unsupported behavior instead of inventing APIs. Consult the

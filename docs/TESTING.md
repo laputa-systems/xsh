@@ -1824,7 +1824,7 @@ qualified, and live battery readings are tested only with fixtures.
 
 `make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
 `docs/getting-started.md`, `docs/agent-context.md`, and the
-[shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
+[Rust](rust-porting-guide.md), [shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
 [TypeScript](typescript-porting-guide.md) porting guides, with the
 [Python cases](python-porting-cases.md), from `docs/templates/`,
 the snippets under `docs/snippets/` (`tour`, `spec`, and `guide`), and the
