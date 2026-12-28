@@ -80,7 +80,7 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
                 "--message-format=json"]
   let overlay = selected.require(CrabcEnv)?
   env (overlay) {
-    env ({CARGO_TARGET_DIR: target.display(), CARGO_INCREMENTAL: "0", RUSTC_WORKSPACE_WRAPPER: wrapper.display(),
+    env ({CARGO_TARGET_DIR: target.display(), CARGO_INCREMENTAL: "0", TARGET: triple, RUSTC_WORKSPACE_WRAPPER: wrapper.display(),
           XSH_KIT_CAPTURE: capture.display(), XSH_SOURCE_REVISION: revision, XSH_SOURCE_DIRTY: "",
           FORGE_NO_LLVM_FALLBACK: "1", FORGE_BACKEND: backend.display(), FORGE_STORE: store.display(),
           FORGE_TURBO: "0", FORGE_LTO: "0", FORGE_LAZY_LIBS: "0", FORGE_CGU_CACHE: "0", FORGE_FAST_NOOP: "0",
