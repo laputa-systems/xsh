@@ -103,6 +103,7 @@ container_common() {
 produce() {
     container_common
     mkdir "$KIT_HOST/producer"
+    sudo chown -R root:root "$KIT_HOST/producer" "$KIT_SOURCE" "$handoff"
     docker run "${docker_args[@]}" \
       --mount "type=bind,src=$KIT_SOURCE,dst=/kit-producer-source" \
       --mount "type=bind,src=$KIT_HOST/producer,dst=/kit-producer" \
@@ -119,6 +120,7 @@ produce() {
           > /handoff/pack.txt
         cp /kit-producer/work/kit/manifest.json /handoff/manifest.json
       ' 2>&1 | tee "$receipts/producer.log"
+    sudo chown -R "$(id -u):$(id -g)" "$handoff"
     cp "$inputs/envelope.txt" "$handoff/envelope.txt"
     cp "$inputs/envelope.sha256" "$handoff/envelope.sha256"
     sha=$(hash "$handoff/runtime-kit.tar.xz")
@@ -143,6 +145,7 @@ consume() {
       '{schema_version:1,inputs:[{name:"runtime-kit",version:$pin,target:$triple,sha256:$sha,url:$url,size:$size}]}' > "$inputs/kit.lock.json"
     container_common
     mkdir "$KIT_HOST/extract" "$KIT_HOST/consumer"
+    sudo chown root:root "$KIT_HOST/extract" "$KIT_HOST/consumer"
     consumer_args=("${docker_args[@]}" --network none --read-only
        --tmpfs /tmp:rw,nosuid,nodev,exec,size=2g --tmpfs /run:rw,nosuid,nodev,size=64m
        --mount "type=bind,src=$inputs/empty-cargo,dst=/root/.cargo,readonly"
