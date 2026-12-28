@@ -29,6 +29,7 @@
 
 */
 
+#include <stdint.h>
 #include <regex.h>
 #include <wchar.h>
 #include <wctype.h>
@@ -98,6 +99,7 @@ struct tnfa_transition {
   tre_tnfa_transition_t *state;
   /* ID number of the destination state. */
   int state_id;
+  uint32_t excluded_contexts;
   /* -1 terminated array of tags (or NULL). */
   int *tags;
   /* Assertion bitmap. */
@@ -125,6 +127,18 @@ struct tnfa_transition {
 #define ASSERT_AT_WB_NEG	128   /* Not a word boundary. */
 #define ASSERT_BACKREF		256   /* A back reference in `backref'. */
 #define ASSERT_LAST		256
+
+/* A context selects a zero-width boundary: BOL, EOL, previous word,
+   next word, and start/end of input. Each bit in a mask corresponds to
+   one combination of these five facts. */
+enum {
+  TRE_CONTEXT_BOL = 1,
+  TRE_CONTEXT_EOL = 2,
+  TRE_CONTEXT_PREV_WORD = 4,
+  TRE_CONTEXT_NEXT_WORD = 8,
+  TRE_CONTEXT_OUTER = 16,
+  TRE_CONTEXT_COUNT = 32
+};
 
 /* Tag directions. */
 typedef enum {

@@ -61,6 +61,29 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 
 #define IS_WORD_CHAR(c)	 ((c) == L'_' || tre_isalnum(c))
 
+static unsigned int
+tre_boundary_context(regoff_t pos, tre_cint_t prev, tre_cint_t next,
+		     int reg_notbol, int reg_noteol, int reg_newline)
+{
+  unsigned int context = 0;
+  if ((pos == 0 && !reg_notbol) || (prev == L'\n' && reg_newline))
+    context |= TRE_CONTEXT_BOL;
+  if ((next == L'\0' && !reg_noteol) || (next == L'\n' && reg_newline))
+    context |= TRE_CONTEXT_EOL;
+  if (IS_WORD_CHAR(prev))
+    context |= TRE_CONTEXT_PREV_WORD;
+  if (IS_WORD_CHAR(next))
+    context |= TRE_CONTEXT_NEXT_WORD;
+  if (pos == 0 || next == L'\0')
+    context |= TRE_CONTEXT_OUTER;
+  return context;
+}
+
+#define CHECK_CONTEXT(trans) \
+  ((trans)->excluded_contexts && ((trans)->excluded_contexts & \
+    (UINT32_C(1) << tre_boundary_context(pos, prev_c, next_c, \
+				       reg_notbol, reg_noteol, reg_newline))))
+
 #define CHECK_ASSERTIONS(assertions)					      \
   (((assertions & ASSERT_AT_BOL)					      \
     && (pos > 0 || reg_notbol)						      \
@@ -300,8 +323,8 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 	    {
 	      if (reach_pos[trans_i->state_id].pos < pos)
 		{
-		  if (trans_i->assertions
-		      && CHECK_ASSERTIONS(trans_i->assertions))
+		  if (CHECK_CONTEXT(trans_i) || (trans_i->assertions
+		      && CHECK_ASSERTIONS(trans_i->assertions)))
 		    {
 		      trans_i++;
 		      continue;
@@ -404,9 +427,9 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 	      if (trans_i->code_min <= (tre_cint_t)prev_c &&
 		  trans_i->code_max >= (tre_cint_t)prev_c)
 		{
-		  if (trans_i->assertions
+		  if (CHECK_CONTEXT(trans_i) || (trans_i->assertions
 		      && (CHECK_ASSERTIONS(trans_i->assertions)
-			  || CHECK_CHAR_CLASSES(trans_i, tnfa, eflags)))
+			  || CHECK_CHAR_CLASSES(trans_i, tnfa, eflags))))
 		    {
 		      continue;
 		    }
@@ -728,7 +751,8 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
   next_tags = NULL;
   for (trans_i = tnfa->initial; trans_i->state; trans_i++)
     {
-      if (trans_i->assertions && CHECK_ASSERTIONS(trans_i->assertions))
+      if (CHECK_CONTEXT(trans_i) || (trans_i->assertions
+		      && CHECK_ASSERTIONS(trans_i->assertions)))
 	{
 	  continue;
 	}
@@ -848,9 +872,9 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	  if (trans_i->code_min <= (tre_cint_t)prev_c
 	      && trans_i->code_max >= (tre_cint_t)prev_c)
 	    {
-	      if (trans_i->assertions
-		  && (CHECK_ASSERTIONS(trans_i->assertions)
-		      || CHECK_CHAR_CLASSES(trans_i, tnfa, eflags)))
+	      if (CHECK_CONTEXT(trans_i) || (trans_i->assertions
+		      && (CHECK_ASSERTIONS(trans_i->assertions)
+			  || CHECK_CHAR_CLASSES(trans_i, tnfa, eflags))))
 		{
 		  continue;
 		}
