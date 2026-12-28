@@ -89,6 +89,36 @@ test test_crypto_ed25519_rejects_malformed_keys_and_lengths {
   )
 }
 
+const rfc8032_vector_one_seed = b"\x9d\x61\xb1\x9d\xef\xfd\x5a\x60\xba\x84\x4a\xf4\x92\xec\x2c\xc4\x44\x49\xc5\x69\x7b\x32\x69\x19\x70\x3b\xac\x03\x1c\xae\x7f\x60"
+const rfc8032_vector_two_seed = b"\x4c\xcd\x08\x9b\x28\xff\x96\xda\x9d\xb6\xc3\x46\xec\x11\x4e\x0f\x5b\x8a\x31\x9f\x35\xab\xa6\x24\xda\x8c\xf6\xed\x4f\xb8\xa6\xfb"
+const rfc8032_vector_three_seed = b"\xc5\xaa\x8d\xf4\x3f\x9f\x83\x7b\xed\xb7\x44\x2f\x31\xdc\xb7\xb1\x66\xd3\x85\x35\x07\x6f\x09\x4b\x85\xce\x3a\x2e\x0b\x44\x58\xf7"
+const rfc8032_vector_three_public_key = b"\xfc\x51\xcd\x8e\x62\x18\xa1\xa3\x8d\xa4\x7e\xd0\x02\x30\xf0\x58\x08\x16\xed\x13\xba\x33\x03\xac\x5d\xeb\x91\x15\x48\x90\x80\x25"
+const rfc8032_vector_three_signature = b"\x62\x91\xd6\x57\xde\xec\x24\x02\x48\x27\xe6\x9c\x3a\xbe\x01\xa3\x0c\xe5\x48\xa2\x84\x74\x3a\x44\x5e\x36\x80\xd7\xdb\x5a\xc3\xac\x18\xff\x9b\x53\x8d\x16\xf2\x90\xae\x67\xf7\x60\x98\x4d\xc6\x59\x4a\x7c\x15\xe9\x71\x6e\xd2\x8d\xc0\x27\xbe\xce\xea\x1e\xc4\x0a"
+
+test test_crypto_ed25519_signs_rfc8032_vectors {
+  assert crypto.ed25519_public(rfc8032_vector_one_seed)?.hex() == rfc8032_vector_one_public_key.hex()
+  assert crypto.ed25519_public(rfc8032_vector_two_seed)?.hex() == rfc8032_vector_two_public_key.hex()
+  assert crypto.ed25519_public(rfc8032_vector_three_seed)?.hex() == rfc8032_vector_three_public_key.hex()
+  assert crypto.ed25519_sign(rfc8032_vector_one_seed, b"")?.hex() == rfc8032_vector_one_signature.hex()
+  assert crypto.ed25519_sign(rfc8032_vector_two_seed, b"\x72")?.hex() == rfc8032_vector_two_signature.hex()
+  assert crypto.ed25519_sign(rfc8032_vector_three_seed, b"\xaf\x82")?.hex() == rfc8032_vector_three_signature.hex()
+  let public_key = crypto.ed25519_public(rfc8032_vector_one_seed)?
+  let signature = crypto.ed25519_sign(rfc8032_vector_one_seed, b"challenge")?
+  assert crypto.ed25519_verify(b"challenge", public_key, signature)?
+  assert !crypto.ed25519_verify(b"challengf", public_key, signature)?
+  assert !crypto.ed25519_verify(b"challenge", rfc8032_vector_two_public_key, signature)?
+  let flipped = if signature.byte_at(signature.len() - 1) == 0 { b"\x01" } else { b"\x00" }
+  let changed = bytes.concat([signature[..signature.len() - 1], flipped])
+  assert !crypto.ed25519_verify(b"challenge", public_key, changed)?
+}
+
+test test_crypto_ed25519_sign_rejects_malformed_seeds {
+  test.error_kind(crypto.ed25519_public(rfc8032_vector_one_seed[..31]), "crypto-ed25519-secret-length")
+  test.error_kind(crypto.ed25519_public(bytes.concat([rfc8032_vector_one_seed, b"\x00"])), "crypto-ed25519-secret-length")
+  test.error_kind(crypto.ed25519_sign(rfc8032_vector_one_seed[..31], b"message"), "crypto-ed25519-secret-length")
+  test.error_kind(crypto.ed25519_sign(bytes.concat([rfc8032_vector_one_seed, b"\x00"]), b"message"), "crypto-ed25519-secret-length")
+}
+
 type HmacVector = {key: Bytes, message: Bytes, tag: Str}
 
 pure rfc4231_vectors() -> Result[List[HmacVector]] {

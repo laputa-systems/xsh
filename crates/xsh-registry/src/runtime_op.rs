@@ -149,6 +149,8 @@ pub enum RuntimeOp {
     CompressionCompress,
     CompressionDecompress,
     CryptoEd25519Verify,
+    CryptoEd25519Public,
+    CryptoEd25519Sign,
     LinuxModulePlan,
     LinuxBlockSignatures,
     LinuxWipeBlockSignatures,

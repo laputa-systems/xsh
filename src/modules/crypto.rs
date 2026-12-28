@@ -5,7 +5,7 @@ use graviola::aead::AesGcm;
 use graviola::hashing::{HashOutput, Sha256, hmac::Hmac};
 use graviola::key_agreement::p256 as p256_agreement;
 use graviola::signing::ecdsa::{P256, SigningKey, VerifyingKey};
-use graviola::signing::eddsa::Ed25519VerifyingKey;
+use graviola::signing::eddsa::{Ed25519SigningKey, Ed25519VerifyingKey};
 use graviola::signing::rsa::VerifyingKey as RsaVerifyingKey;
 
 fn hmac_sha256_of(key: &[u8], message: &[u8], span: Span) -> Result<Hmac<Sha256>, RuntimeError> {
@@ -129,6 +129,42 @@ pub(crate) fn ed25519_verify(
         )
         .with_span(span)),
     }
+}
+
+/// The Ed25519 signing key of a 32-byte RFC 8032 seed.
+fn ed25519_signing_key(secret: &[u8], operation: &str, span: Span) -> Result<Ed25519SigningKey, RuntimeError> {
+    if secret.len() != 32 {
+        return Err(RuntimeError::new(
+            "crypto-ed25519-secret-length",
+            format!("{operation}: Ed25519 seed must be exactly 32 bytes"),
+        )
+        .with_span(span));
+    }
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-ed25519-hardware", error.to_string()).with_span(span))?;
+    Ed25519SigningKey::from_bytes(secret).map_err(|error| match error {
+        GraviolaError::WrongLength => RuntimeError::new(
+            "crypto-ed25519-secret-length",
+            format!("{operation}: Ed25519 seed must be exactly 32 bytes"),
+        )
+        .with_span(span),
+        _ => RuntimeError::new(
+            "crypto-ed25519-provider",
+            format!("{operation}: Ed25519 signing provider failed: {error}"),
+        )
+        .with_span(span),
+    })
+}
+
+/// The 32-byte RFC 8032 public key of a 32-byte Ed25519 seed.
+pub(crate) fn ed25519_public(secret: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let key = ed25519_signing_key(secret, "crypto.ed25519_public", span)?;
+    Ok(key.public_key().as_bytes().to_vec())
+}
+
+/// A detached 64-byte RFC 8032 Ed25519 signature of `message` under a 32-byte seed.
+pub(crate) fn ed25519_sign(secret: &[u8], message: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let key = ed25519_signing_key(secret, "crypto.ed25519_sign", span)?;
+    Ok(key.sign(message).to_vec())
 }
 
 fn p256_secret(secret: &[u8], operation: &str, span: Span) -> Result<p256_agreement::StaticPrivateKey, RuntimeError> {
