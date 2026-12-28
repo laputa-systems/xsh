@@ -13,7 +13,6 @@ use rustix::net::{RecvFlags, SendFlags, recv, send};
 use std::io;
 use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd, RawFd};
 use std::os::unix::net::UnixDatagram;
-use std::os::unix::thread::JoinHandleExt as _;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::thread::JoinHandle;
@@ -140,6 +139,8 @@ struct State {
     unfinished: bool,
     closed: bool,
     thread: Option<JoinHandle<()>>,
+    /// Published under the state lock before the first guest entry.
+    tid: Option<rustix::thread::Pid>,
 }
 
 struct Runner {
@@ -181,7 +182,7 @@ pub(crate) fn map_run_page(kvm: RawFd, vcpu: RawFd) -> io::Result<RunPage> {
     let access = ProtFlags::READ | ProtFlags::WRITE;
     // SAFETY: a null address lets the kernel place the mapping, which is as long as the run page.
     let address = unsafe { mmap(std::ptr::null_mut(), length, access, MapFlags::SHARED, vcpu.as_fd(), 0) }? as usize;
-    let state = State { phase: Phase::Idle, stopping: false, unfinished: true, closed: false, thread: None };
+    let state = State { phase: Phase::Idle, stopping: false, unfinished: true, closed: false, thread: None, tid: None };
     let runner = Arc::new(Runner { vcpu, page: address, state: Mutex::new(state), changed: Condvar::new(), bell, ringer });
     runners.push(runner.clone());
     Ok(RunPage { address, length, vcpu: Vcpu(runner) })
@@ -304,9 +305,11 @@ impl Runner {
         let mut state = lock(&self.state);
         state.stopping = true;
         while state.phase == Phase::Running {
-            if let Some(thread) = &state.thread {
-                // SAFETY: only the drop of the handle joins the thread, and the thread ends only after that has marked the runner closed.
-                unsafe { libc::pthread_kill(thread.as_pthread_t() as libc::pthread_t, kick_signal()) };
+            if let Some(tid) = state.tid {
+                // musl's pthread_kill uses tkill. A sandbox can restrict tgkill to this process.
+                let group = rustix::process::getpid().as_raw_nonzero().get();
+                // SAFETY: the call takes only integers. The worker cannot exit until closed under this lock.
+                unsafe { libc::syscall(libc::SYS_tgkill, group, tid.as_raw_nonzero().get(), kick_signal()) };
             }
             state = self.changed.wait_timeout(state, KICK_INTERVAL).unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -317,6 +320,7 @@ impl Runner {
     fn serve(&self) {
         block_other_signals();
         let mut state = lock(&self.state);
+        state.tid = Some(rustix::thread::gettid());
         loop {
             while state.phase != Phase::Running {
                 if state.closed {
