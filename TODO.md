@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 731
+Next: 732
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -223,3 +223,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** Two XSH processes mapping the same file: one stores a u16 with `Release` after a fence, the other loads it with `Acquire` and observes the value; a misaligned offset or out-of-range offset returns the documented fs-map error; a value above 65535 is refused; the existing `load_u32`/`store_u32` and `read_at` semantics are unchanged; the xvmm virtqueue used-index update compiles and behaves with the u16 atomic pair.
 - **Fix with:** os-boundaries
 - **Effort:** S
+
+### XSH-731 · P2 · Registered guest memory cannot be unpinned before process exit
+
+- **Area:** Shared mappings, guest memory registration (KVM), lifecycle cleanup
+- **Where:** `SharedMap` in `crates/xsh-registry/src/signature/methods.rs` and `src/modules/fs.rs` (`close_map` / `SharedMapping::release`); KVM memory registration path used by xvmm (`linux.kvm_set_memory` / `KVM_SET_USER_MEMORY_REGION`); where guest-memory registration is tracked in the runtime
+- **Problem:** xvmm's shared lifecycle epoch records (xsh at the pinned runtime; xvmm `docs/roadmap.md` Known limits) that `SharedMap.close` releases the mapping only while no nonempty range has been registered as guest memory — the first nonempty KVM memory-slot registration pins the mapping until the process ends. So when a VM start fails after the first RAM slot is registered (`BuildFailure.Pinned`), the monitor must exit so process exit releases the mapping, and a second board or a restore in the same process keeps the earlier mapping until exit.
+- **Recommendation:** Provide a way to clear the pin once the registering VM (or its slots) is destroyed: either a `SharedMap.unpin()` (or `unpin(range)`) that drops the runtime's registration record after the KVM slots are deleted (`KVM_SET_USER_MEMORY_REGION` with length 0) and lets a later `close` munmap; or tie the pin to the VM handle so `kvm.destroy(vm)` / `close()` clears it automatically. Define failure semantics: unpin while a slot is still registered fails with a stated `fs-map` facet (e.g. still-pinned) and leaves the pin in place; unpin on an unpinned or closed mapping is idempotent or fails with the closed/foreign-handle facet as `close` does; `close` after unpin unmaps; unpin must not unmap while a registration still references the mapping (caller must destroy the VM or delete the slots first). Update the SPEC `SharedMap` section, the registry, the native translator's SharedMap table, formal coverage for any new runtime op, and xvmm's known-limits paragraph when it lands.
+- **Acceptance:** In one process: create a SharedMap, register a nonempty KVM slot, destroy the VM (or delete the slot), unpin, and `close` the mapping — the mapping's pages are released without exiting the process; attempting to unpin while a slot is still registered fails with the documented facet and the mapping stays pinned; a failed VM start after the first slot registration cleans up RAM and can then start a second VM in the same process; the existing `close` behavior without registrations is unchanged.
+- **Fix with:** os-boundaries
+- **Effort:** M
