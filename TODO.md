@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 726
+Next: 727
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -174,3 +174,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** upgrade-the-world
 - **Effort:** S
 
+### XSH-726 · P2 · The xshi directory-listing cache test depends on the wall clock
+
+- **Area:** Interactive completion / tests
+- **Where:** `directory_modified_this_second_is_never_reused` in `crates/xshi/src/interactive/complete.rs`; the cache rule in `complete_in_dir`
+- **Problem:** The test writes `one`, lists the directory, writes `two` and restores the directory mtime to the first listing's stamp, then expects both names. It passes only when the first listing runs in the same wall-clock second as the directory's mtime: if the second ticks before that first listing, `complete_in_dir` caches the listing (`read_started > st_mtime`), the restored stamp matches the cache entry, and the second listing returns one name (`left: 1, right: 2`). Observed once on a PR run (xshi interactive::complete::tests).
+- **Recommendation:** Make the test independent of the clock: set the directory's mtime to a second in the future (now + 5) so a listing is never cached, or inject the clock the cache compares against.
+- **Acceptance:** The test cannot observe a second boundary: it passes with the directory mtime stamped in the future (or a fixed clock) and still fails if the same-second guard is removed.
+- **Fix with:** none
+- **Effort:** S
