@@ -596,6 +596,27 @@ pure case_const_spread(n: Int, text: Str) -> List[Token] {
   [base, with_next]
 }
 
+# Method calls whose arguments call covered functions: arguments are bound before the rt call.
+pure pick_index(n: Int) -> Int { if n > 2 { 2 } else { n } }
+pure pick_key(n: Int, text: Str) -> Str { if n > 0 { text } else { "zz" } }
+pure pick_bytes(n: Int) -> Bytes { if n > 1 { b"cd" } else { b"ab" } }
+
+pure case_method_call_args(n: Int, text: Str) -> Result[List[Int]] {
+  let items = [10, 20, 30]
+  let data = b"abcdef"
+  var out = []
+  out += [items.get(pick_index(n))?]
+  out += [for_text_map.get(pick_key(n, text)) ?? -1]
+  out += [if let Ok(value) = names.get(pick_key(n, text)) { value.byte_len() } else { -2 }]
+  out += [data.find(pick_bytes(n), start: pick_index(n)) ?? -3]
+  out += [if data.starts_with(pick_bytes(n)) { 1 } else { 0 }]
+  out += [if data.ends_with(pick_bytes(n)) { 1 } else { 0 }]
+  out += [data.hex().byte_len()]
+  out += [text.replace(pick_key(n, text), with: "XY").byte_len()]
+  out += [text.find(pick_key(n, text), start: pick_index(n)) ?? -4]
+  Ok(out)
+}
+
 # Slice expressions on a dense-list constant, a local list and a Str, with open and negative bounds.
 pure case_list_slice(n: Int, text: Str) -> List[Int] {
   let items = if n < 0 { [1, 2, 3] } else { dense_digits }
@@ -965,6 +986,8 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_loop_slice(6, "y") == [0, 2, 201, 34407]
   assert case_str_map(1, "ab") == [1, 0, 1, 1, 1, 2, 2, 2, 0, 1]
   assert case_str_map(4, "xy") == [1, 0, 1, 1, 4, 5, 2, 2, 0, 1]
+  assert case_method_call_args(1, "ab")? == [20, -1, 6, -3, 1, 0, 12, 2, -4]
+  assert case_method_call_args(0, "ab")? == [10, -1, -2, 0, 1, 0, 12, 2, -4]
   assert case_compound_stores(1, "ab") == [-1, 6, 4, 3, 2, 3, 1, 9, 2]
   assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
   assert case_utf8_nullmatch(1, "héllo")? == [6, 5, -2, 4, 7, 10, 20]
