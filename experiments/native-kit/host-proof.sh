@@ -16,6 +16,58 @@ receipts=$KIT_HOST/receipts
 handoff=$KIT_HOST/handoff
 mkdir -p "$receipts" "$handoff"
 hash() { sha256sum "$1" | cut -d ' ' -f 1; }
+# Added diagnostics never echo arbitrary malformed lock/JSON values.
+# Only fixed labels and known typed fields have printable identities.
+guard_mismatch() {
+    local label=$1 actual=$2 expected=$3 pattern
+    case "$label" in
+      source-revision|buildlib-revision) pattern='^[a-f0-9]{40}$' ;;
+      Dockerfile-sha256|oci-image-index.json-sha256|oci-image-manifest.json-sha256|input-xsh-sha256|input-crabc.tar.xz-sha256|bootstrap-lock-sha256|crabc-lock-sha256)
+        pattern='^[a-f0-9]{64}$' ;;
+      image-id-vs-manifest-config) pattern='^sha256:[a-f0-9]{64}$' ;;
+      host-platform) pattern='^(Linux:x86_64|Linux:aarch64|Darwin:x86_64|Darwin:arm64)$' ;;
+      image-platform) pattern='^(linux/amd64|linux/arm64|windows/amd64|windows/arm64)$' ;;
+      bootstrap-lock-target|crabc-lock-target) pattern='^(x86_64-unknown-linux-musl|aarch64-unknown-linux-musl|aarch64-apple-darwin|x86_64-apple-darwin)$' ;;
+      oci-image-index.json-display-LF|oci-image-manifest.json-display-LF|input-xsh-size|input-crabc.tar.xz-size|crabc-lock-size|scratch-available-kib)
+        pattern='^[[:blank:]]*[0-9]+[[:blank:]]*$' ;;
+      *) printf 'native-kit prepare: unknown-guard invalid format\n' >&2; return ;;
+    esac
+    if [[ "$actual" =~ $pattern && "$expected" =~ $pattern ]]; then
+      printf 'native-kit prepare: %s actual=%q expected=%q\n' "$label" "$actual" "$expected" >&2
+    else
+      printf 'native-kit prepare: %s invalid format (values omitted)\n' "$label" >&2
+    fi
+}
+guard_eq() {
+    local label=$1 actual=$2 expected=$3 rc
+    test "$actual" = "$expected" || {
+      rc=$?
+      guard_mismatch "$label" "$actual" "$expected"
+      return "$rc"
+    }
+}
+guard_num_eq() {
+    local label=$1 actual=$2 expected=$3 rc
+    # Bash test may echo a malformed operand itself. Keep its status but
+    # do not forward that arbitrary value to the receipt.
+    test "$actual" -eq "$expected" 2>/dev/null || {
+      rc=$?
+      guard_mismatch "$label" "$actual" "$expected"
+      return "$rc"
+    }
+}
+guard_digest() {
+    local label=$1 actual=$2 rc
+    [[ "$actual" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+      rc=$?
+      case "$label" in
+        image-manifest-digest|image-id-digest)
+          printf 'native-kit prepare: %s invalid format (expected sha256:64-lowercase-hex; value omitted)\n' "$label" >&2 ;;
+        *) printf 'native-kit prepare: unknown-guard invalid format\n' >&2 ;;
+      esac
+      return "$rc"
+    }
+}
 tree_hash() (
     cd "$1"
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf - . | sha256sum | cut -d ' ' -f 1
@@ -25,51 +77,75 @@ verify_oci_json() {
     # matches the lock; remove at most one trailing LF and recheck.
     local file=$1 expected=$2
     if test "$(hash "$file")" != "$expected"; then
-      test "$(tail -c 1 "$file" | od -An -tu1 | tr -d ' ')" = 10
+      guard_eq "oci-${file##*/}-display-LF" "$(tail -c 1 "$file" | od -An -tu1 | tr -d ' ')" 10
       truncate -s -1 "$file"
-      test "$(hash "$file")" = "$expected"
+      guard_eq "oci-${file##*/}-sha256" "$(hash "$file")" "$expected"
     fi
 }
 fetch() {
     local url=$1 size=$2 sha=$3 dest=$4
-    [[ "$url" == https://* && "$size" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[a-f0-9]{64}$ ]]
-    test ! -e "$dest"
+    [[ "$url" == https://* && "$size" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[a-f0-9]{64}$ ]] || {
+      local rc=$?
+      printf 'native-kit prepare: input-%s lock shape invalid (expected HTTPS, positive size, lowercase SHA256)\n' "${dest##*/}" >&2
+      return "$rc"
+    }
+    test ! -e "$dest" || {
+      local rc=$?
+      printf 'native-kit prepare: input-%s destination already exists\n' "${dest##*/}" >&2
+      return "$rc"
+    }
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --max-filesize "$size" --connect-timeout 20 --max-time 300 --retry 2 --output "$dest" "$url"
-    test "$(wc -c < "$dest")" -eq "$size"
-    test "$(hash "$dest")" = "$sha"
+    guard_num_eq "input-${dest##*/}-size" "$(wc -c < "$dest")" "$size"
+    guard_eq "input-${dest##*/}-sha256" "$(hash "$dest")" "$sha"
 }
 prepare() {
-    test "$(git -C "$KIT_SOURCE" rev-parse HEAD)" = "$pin"
-    test "$(git -C "$KIT_BUILDLIB" rev-parse HEAD)" = "$buildlib_pin"
-    test "$(uname -s):$(uname -m)" = Linux:x86_64
+    guard_eq source-revision "$(git -C "$KIT_SOURCE" rev-parse HEAD)" "$pin"
+    guard_eq buildlib-revision "$(git -C "$KIT_BUILDLIB" rev-parse HEAD)" "$buildlib_pin"
+    guard_eq host-platform "$(uname -s):$(uname -m)" Linux:x86_64
     mkdir "$inputs" "$proof"
     cp "$KIT_PROOF"/*.xsh "$KIT_PROOF"/*.sh "$proof"
     cp "$KIT_SOURCE"/dev/{images.lock,crabc.lock} "$KIT_SOURCE"/dev/bootstrap/xsh-runtime.lock "$KIT_SOURCE"/Dockerfile.test "$inputs"
-    test "$(hash "$inputs/Dockerfile.test")" = "$(sed -n '2p' "$inputs/images.lock")"
+    guard_eq Dockerfile-sha256 "$(hash "$inputs/Dockerfile.test")" "$(sed -n '2p' "$inputs/images.lock")"
     image_index=$(sed -n '1p' "$inputs/images.lock")
-    [[ "$image_index" == oci.17166969.xyz/xsh/test@sha256:b95d844cc19c1534c80a0ee1908537fca29b9f972cf1dce8d36491669491d80f ]]
+    [[ "$image_index" == oci.17166969.xyz/xsh/test@sha256:b95d844cc19c1534c80a0ee1908537fca29b9f972cf1dce8d36491669491d80f ]] || {
+      local rc=$?
+      printf 'native-kit prepare: image-index identity mismatch (expected exact locked OCI reference)\n' >&2
+      return "$rc"
+    }
     docker buildx imagetools inspect --raw "$image_index" > "$receipts/image-index.json"
     verify_oci_json "$receipts/image-index.json" "${image_index##*sha256:}"
     manifest=$(jq -er '[.manifests[]|select(.platform.os=="linux" and .platform.architecture=="amd64")]|if length==1 then .[0].digest else error("ambiguous image") end' "$receipts/image-index.json")
-    [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
+    guard_digest image-manifest-digest "$manifest"
     image="${image_index%@*}@$manifest"
     docker buildx imagetools inspect --raw "$image" > "$receipts/image-manifest.json"
     verify_oci_json "$receipts/image-manifest.json" "${manifest#sha256:}"
     docker pull --platform linux/amd64 "$image"
-    test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
-    image_id=$(docker image inspect --format '{{.Id}}' "$image")
-    test "$image_id" = "$(jq -er .config.digest "$receipts/image-manifest.json")"
-    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+    guard_eq image-platform "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" linux/amd64
+    image_id=$(docker image inspect --format '{{.Id}}' "$image") || {
+      local rc=$?
+      printf 'native-kit prepare: image-id inspect failed status=%s\n' "$rc" >&2
+      return "$rc"
+    }
+    guard_eq image-id-vs-manifest-config "$image_id" "$(jq -er .config.digest "$receipts/image-manifest.json")"
+    guard_digest image-id-digest "$image_id"
     printf '%s\n' "$image" > "$inputs/image"
-    read -r target url size sha revision extra < <(grep "^$triple " "$inputs/xsh-runtime.lock")
-    test "$target" = "$triple" && test "$sha" = "$bootstrap_sha" && test -z "$extra"
+    read -r target url size sha revision extra < <(grep "^$triple " "$inputs/xsh-runtime.lock") || {
+      local rc=$?
+      printf 'native-kit prepare: bootstrap lock row read failed status=%s\n' "$rc" >&2
+      return "$rc"
+    }
+    guard_eq bootstrap-lock-target "$target" "$triple" && guard_eq bootstrap-lock-sha256 "$sha" "$bootstrap_sha" && test -z "$extra" || return $?
     fetch "$url" "$size" "$sha" "$inputs/xsh"
     chmod 755 "$inputs/xsh"
     "$inputs/xsh" --startup
     "$inputs/xsh" --version > "$receipts/bootstrap-version.txt"
-    read -r target url size sha revision extra < <(grep "^$triple " "$inputs/crabc.lock")
-    test "$target" = "$triple" && test "$sha" = "$crabc_sha" && test "$size" = 2000916 && test -z "$extra"
+    read -r target url size sha revision extra < <(grep "^$triple " "$inputs/crabc.lock") || {
+      local rc=$?
+      printf 'native-kit prepare: Crabc lock row read failed status=%s\n' "$rc" >&2
+      return "$rc"
+    }
+    guard_eq crabc-lock-target "$target" "$triple" && guard_eq crabc-lock-sha256 "$sha" "$crabc_sha" && guard_eq crabc-lock-size "$size" 2000916 && test -z "$extra" || return $?
     fetch "$url" "$size" "$sha" "$inputs/crabc.tar.xz"
     XSH_PREPARED_CACHE=off XSH_MODULE_PATH="$modules" "$inputs/xsh" "$proof/prep-crabc.xsh" -- "$inputs/crabc.tar.xz" "$inputs/crabc-extract"
     mv "$inputs/crabc-extract/crabc-static-$triple" "$inputs/crabc"
@@ -79,7 +155,11 @@ prepare() {
     sudo cp -a "$(dirname "$(dirname "$forge")")" "$inputs/forge"
     sudo chown -R root:root "$inputs/forge"
     sudo chmod -R go-w "$inputs/forge"
-    test -f "$inputs/forge/lib/librustc_codegen_forge.so"
+    test -f "$inputs/forge/lib/librustc_codegen_forge.so" || {
+      local rc=$?
+      printf 'native-kit prepare: Forge backend file missing (expected librustc_codegen_forge.so)\n' >&2
+      return "$rc"
+    }
     cp "$RUNNER_TEMP/laputa-tools/selected.json" "$receipts/buildlib-selected.json"
     # Same immutable image, exact pinned modules and actual mounted bytes.
     # The index and manifest identify the complete immutable Rust/LLVM/mold
@@ -92,14 +172,22 @@ prepare() {
     cat "$inputs/envelope.txt"
     hash "$inputs/envelope.txt" > "$inputs/envelope.sha256"
     printf '%s\n' "$(docker run --rm --network none --platform linux/amd64 "$image" rustup which cargo)" > "$inputs/cargo-path"
-    grep -Eq '^/root/\.rustup/toolchains/[^/]+/bin/cargo$' "$inputs/cargo-path"
+    grep -Eq '^/root/\.rustup/toolchains/[^/]+/bin/cargo$' "$inputs/cargo-path" || {
+      local rc=$?
+      printf 'native-kit prepare: cargo path does not have expected pinned toolchain shape\n' >&2
+      return "$rc"
+    }
     mkdir "$inputs/empty-cargo"
     touch "$inputs/no-cargo"
     chmod 000 "$inputs/no-cargo"
     df -h "$KIT_HOST"
     # A full producer build and an archive both need substantial scratch.
     avail=$(df -Pk "$KIT_HOST" | awk 'END{print $4}')
-    [[ "$avail" -ge 16777216 ]]
+    [[ "$avail" -ge 16777216 ]] 2>/dev/null || {
+      local rc=$?
+      guard_mismatch scratch-available-kib "$avail" 16777216
+      return "$rc"
+    }
 }
 container_common() {
     image=$(cat "$inputs/image")
