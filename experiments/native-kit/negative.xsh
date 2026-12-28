@@ -35,6 +35,7 @@ proc main(...args: List[Str]) [fs, process, error, io] {
   corrupt.mkdir()
   let prefix = f"{original}/"
   for item in fs.walk(original, hidden: true, gitignore: false)? {
+    continue when item.path == original and item.kind == "dir"
     let absolute = item.path.display()
     guard absolute.starts_with(prefix) else { fail "unexpected source path" }
     let relative = absolute[prefix.byte_len()..]
