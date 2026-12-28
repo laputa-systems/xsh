@@ -165,6 +165,13 @@ pure plain_value(value: Str) -> Bool {
   value != "" and "@" not in value and "\n" not in value and "\r" not in value
 }
 
+pure json_flag(arg: Str) -> Bool {
+  if !arg.starts_with("--json=") { return false }
+  let allowed = ["diagnostic-rendered-ansi", "artifacts", "future-incompat", "unused-externs-silent"]
+  let tokens = arg[7..].split(",")
+  tokens.len() > 0 and (tokens |> all { |token| token in allowed })
+}
+
 pure no_path_flag(arg: Str, previous: Str) -> Bool {
   if previous == "--crate-type" { return arg == "bin" }
   if previous == "--cfg" { return arg == "rustix_use_libc" or (features |> any { |name| arg == f"feature=\"{name}\"" }) }
@@ -177,10 +184,13 @@ pure no_path_flag(arg: Str, previous: Str) -> Bool {
       "link-arg=--build-id=sha1", "link-arg=--icf=safe"] or rx"^metadata=[0-9a-f]+$".matches(arg)
   }
   if previous == "-Z" { return arg in ["unstable-options", "location-detail=none", "force-unstable-if-unmarked"] or rx"^threads=[0-9]+$".matches(arg) }
+  # Forge injects `-Aclippy::forge_config_<id>` where the 16-char id is the
+  # unit's Forge config fingerprint (see forge wrapper forge_config_lint_flag).
   arg in ["--crate-type", "--cfg", "--check-cfg", "-C", "-Z", "--edition=2024", "--error-format=json",
-    "--json=diagnostic-rendered-ansi,artifacts,future-incompat", "--emit=dep-info,link", "--emit=link", "--cap-lints=allow",
+    "--emit=dep-info,link", "--emit=link", "--cap-lints=allow", "--force-warn=unused_crate_dependencies",
     "-Zlocation-detail=none", "-Zunstable-options", "-Cpanic=immediate-abort", "-Cforce-unwind-tables=no",
-    "-Zforce-unstable-if-unmarked", "--cfg=rustix_use_libc"] or rx"^-Zthreads=[0-9]+$".matches(arg)
+    "-Zforce-unstable-if-unmarked", "--cfg=rustix_use_libc"] or rx"^-Zthreads=[0-9]+$".matches(arg) or
+    rx"^-Aclippy::forge_config_[0-9A-Za-z]{16}$".matches(arg) or json_flag(arg)
 }
 
 ## Record exact selected flags. Known path-bearing forms are relocated, not
