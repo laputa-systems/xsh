@@ -50,6 +50,7 @@ typedef struct {
   int code_max;
   int *tags;
   int assertions;
+  uint32_t excluded_contexts;
   tre_ctype_t class;
   tre_ctype_t *neg_classes;
   int backref;
@@ -85,8 +86,9 @@ typedef enum {
    level with `obj' pointing to the actual content. */
 typedef struct {
   tre_ast_type_t type;   /* Type of the node. */
+  int empty_assertions;
   void *obj;             /* Pointer to actual node. */
-  int nullable;
+  uint32_t nullable;
   int submatch_id;
   int num_submatches;
   int num_tags;
@@ -1328,7 +1330,10 @@ tre_add_tags(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree,
 	      {
 		tre_literal_t *lit = node->obj;
 
-		if (!IS_SPECIAL(lit) || IS_BACKREF(lit))
+		/* A guarded empty capture must own its start tag inside
+		   the assertion path, not at a later literal reached
+		   by both the assertion and its skip path. */
+		if (!IS_SPECIAL(lit) || IS_BACKREF(lit) || IS_ASSERTION(lit))
 		  {
 		    int i;
 		    if (regset[0] >= 0)
@@ -2061,31 +2066,37 @@ tre_set_one(tre_mem_t mem, int position, int code_min, int code_max,
 
 static tre_pos_and_tags_t *
 tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
-	      int *tags, int assertions)
+	      int *tags, int assertions, uint32_t excluded_contexts)
 {
-  int s1, s2, i, j;
+  size_t s1, s2, i, j, slot = 0;
   tre_pos_and_tags_t *new_set;
   int *new_tags;
-  int num_tags;
+  size_t num_tags;
 
   for (num_tags = 0; tags != NULL && tags[num_tags] >= 0; num_tags++);
   for (s1 = 0; set1[s1].position >= 0; s1++);
   for (s2 = 0; set2[s2].position >= 0; s2++);
+  if (s2 >= SIZE_MAX / sizeof(*new_set) || s1 >= SIZE_MAX / sizeof(*new_set) - s2)
+    return NULL;
   new_set = tre_mem_calloc(mem, sizeof(*new_set) * (s1 + s2 + 1));
-  if (!new_set )
+  if (!new_set)
     return NULL;
 
   for (s1 = 0; set1[s1].position >= 0; s1++)
     {
-      new_set[s1].position = set1[s1].position;
-      new_set[s1].code_min = set1[s1].code_min;
-      new_set[s1].code_max = set1[s1].code_max;
-      new_set[s1].assertions = set1[s1].assertions | assertions;
-      new_set[s1].class = set1[s1].class;
-      new_set[s1].neg_classes = set1[s1].neg_classes;
-      new_set[s1].backref = set1[s1].backref;
+      uint32_t excluded = set1[s1].excluded_contexts | excluded_contexts;
+      if (excluded == UINT32_MAX)
+	continue;
+      new_set[slot].position = set1[s1].position;
+      new_set[slot].code_min = set1[s1].code_min;
+      new_set[slot].code_max = set1[s1].code_max;
+      new_set[slot].assertions = set1[s1].assertions | assertions;
+      new_set[slot].excluded_contexts = excluded;
+      new_set[slot].class = set1[s1].class;
+      new_set[slot].neg_classes = set1[s1].neg_classes;
+      new_set[slot].backref = set1[s1].backref;
       if (set1[s1].tags == NULL && tags == NULL)
-	new_set[s1].tags = NULL;
+	new_set[slot].tags = NULL;
       else
 	{
 	  for (i = 0; set1[s1].tags != NULL && set1[s1].tags[i] >= 0; i++);
@@ -2098,22 +2109,23 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
 	  for (i = 0; i < num_tags; i++)
 	    new_tags[j + i] = tags[i];
 	  new_tags[j + i] = -1;
-	  new_set[s1].tags = new_tags;
+	  new_set[slot].tags = new_tags;
 	}
+      slot++;
     }
 
   for (s2 = 0; set2[s2].position >= 0; s2++)
     {
-      new_set[s1 + s2].position = set2[s2].position;
-      new_set[s1 + s2].code_min = set2[s2].code_min;
-      new_set[s1 + s2].code_max = set2[s2].code_max;
-      /* XXX - why not | assertions here as well? */
-      new_set[s1 + s2].assertions = set2[s2].assertions;
-      new_set[s1 + s2].class = set2[s2].class;
-      new_set[s1 + s2].neg_classes = set2[s2].neg_classes;
-      new_set[s1 + s2].backref = set2[s2].backref;
+      new_set[slot].position = set2[s2].position;
+      new_set[slot].code_min = set2[s2].code_min;
+      new_set[slot].code_max = set2[s2].code_max;
+      new_set[slot].assertions = set2[s2].assertions;
+      new_set[slot].excluded_contexts = set2[s2].excluded_contexts;
+      new_set[slot].class = set2[s2].class;
+      new_set[slot].neg_classes = set2[s2].neg_classes;
+      new_set[slot].backref = set2[s2].backref;
       if (set2[s2].tags == NULL)
-	new_set[s1 + s2].tags = NULL;
+	new_set[slot].tags = NULL;
       else
 	{
 	  for (i = 0; set2[s2].tags[i] >= 0; i++);
@@ -2123,10 +2135,11 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
 	  for (j = 0; j < i; j++)
 	    new_tags[j] = set2[s2].tags[j];
 	  new_tags[j] = -1;
-	  new_set[s1 + s2].tags = new_tags;
+	  new_set[slot].tags = new_tags;
 	}
+      slot++;
     }
-  new_set[s1 + s2].position = -1;
+  new_set[slot].position = -1;
   return new_set;
 }
 
@@ -2135,7 +2148,8 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
    `tags'.   `tags' may be NULL.  If `num_tags_seen' is not NULL, it is
    set to the number of tags seen on the path. */
 static reg_errcode_t
-tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
+tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, uint32_t context,
+		int *tags,
 		int *assertions, int *num_tags_seen)
 {
   tre_literal_t *lit;
@@ -2199,9 +2213,9 @@ tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
 	     starting later, so we prefer the left subexpression over the
 	     right subexpression. */
 	  uni = (tre_union_t *)node->obj;
-	  if (uni->left->nullable)
+	  if (uni->left->nullable & context)
 	    STACK_PUSHX(stack, voidptr, uni->left)
-	  else if (uni->right->nullable)
+	  else if (uni->right->nullable & context)
 	    STACK_PUSHX(stack, voidptr, uni->right)
 	  else
 	    assert(0);
@@ -2210,8 +2224,8 @@ tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
 	case CATENATION:
 	  /* The path must go through both children. */
 	  cat = (tre_catenation_t *)node->obj;
-	  assert(cat->left->nullable);
-	  assert(cat->right->nullable);
+	  assert(cat->left->nullable & context);
+	  assert(cat->right->nullable & context);
 	  STACK_PUSHX(stack, voidptr, cat->left);
 	  STACK_PUSHX(stack, voidptr, cat->right);
 	  break;
@@ -2220,7 +2234,7 @@ tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
 	  /* A match with an empty string is preferred over no match at
 	     all, so we go through the argument if possible. */
 	  iter = (tre_iteration_t *)node->obj;
-	  if (iter->arg->nullable)
+	  if (iter->arg->nullable & context)
 	    STACK_PUSHX(stack, voidptr, iter->arg);
 	  break;
 
@@ -2233,6 +2247,111 @@ tre_match_empty(tre_stack_t *stack, tre_ast_node_t *node, int *tags,
   return status;
 }
 
+
+/* Contexts in which a single zero-width assertion is satisfied. */
+static uint32_t
+tre_assertion_contexts(int assertion)
+{
+  uint32_t contexts = 0;
+  unsigned int i;
+  for (i = 0; i < TRE_CONTEXT_COUNT; i++)
+    {
+      int prev_word = !!(i & TRE_CONTEXT_PREV_WORD);
+      int next_word = !!(i & TRE_CONTEXT_NEXT_WORD);
+      int word_boundary = prev_word != next_word;
+      int satisfied = 0;
+      switch (assertion)
+	{
+	case ASSERT_AT_BOL: satisfied = i & TRE_CONTEXT_BOL; break;
+	case ASSERT_AT_EOL: satisfied = i & TRE_CONTEXT_EOL; break;
+	case ASSERT_AT_BOW: satisfied = !prev_word && next_word; break;
+	case ASSERT_AT_EOW: satisfied = prev_word && !next_word; break;
+	case ASSERT_AT_WB: satisfied = word_boundary; break;
+	case ASSERT_AT_WB_NEG: satisfied = !word_boundary; break;
+	default: assert(0); break;
+	}
+      if (satisfied)
+	contexts |= UINT32_C(1) << i;
+    }
+  return contexts;
+}
+
+/* Attach the appropriate empty path to each affected position. Reuse
+   one variant for contexts with the same assertion and capture tags. */
+static tre_pos_and_tags_t *
+tre_apply_empty(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *empty,
+		tre_pos_and_tags_t *affected, tre_pos_and_tags_t *untouched)
+{
+  struct {
+    uint32_t contexts;
+    int assertions;
+    int *tags;
+    size_t tag_count;
+  } variants[TRE_CONTEXT_COUNT];
+  unsigned int i, n = 0;
+
+  for (i = 0; i < TRE_CONTEXT_COUNT; i++)
+    {
+      uint32_t context = UINT32_C(1) << i;
+      int num_tags, assertions = 0, *tags;
+      size_t tag_count = 0, bytes;
+      unsigned int v;
+      if (!(empty->nullable & context))
+	continue;
+      if (tre_match_empty(stack, empty, context, NULL, NULL, &num_tags) != REG_OK)
+	return NULL;
+      tags = xmalloc(sizeof(*tags) * ((size_t)num_tags + 1));
+      if (!tags)
+	return NULL;
+      tags[0] = -1;
+      if (tre_match_empty(stack, empty, context, tags, &assertions, NULL) != REG_OK)
+	{
+	  xfree(tags);
+	  return NULL;
+	}
+      while (tags[tag_count] >= 0)
+	tag_count++;
+      bytes = sizeof(*tags) * (tag_count + 1);
+      for (v = 0; v < n; v++)
+	if (variants[v].assertions == assertions && variants[v].tag_count == tag_count
+	    && (!tag_count || memcmp(variants[v].tags, tags, bytes) == 0))
+	  break;
+      if (v == n)
+	{
+	  int *copy = (tag_count ? tre_mem_alloc(mem, bytes) : NULL);
+	  if (tag_count && !copy)
+	    {
+	      xfree(tags);
+	      return NULL;
+	    }
+	  if (tag_count)
+	    memcpy(copy, tags, bytes);
+	  variants[v].contexts = 0;
+	  variants[v].assertions = assertions;
+	  variants[v].tags = copy;
+	  variants[v].tag_count = tag_count;
+	  n++;
+	}
+      xfree(tags);
+      variants[v].contexts |= context;
+      if (!empty->empty_assertions)
+	{
+	  variants[v].contexts = UINT32_MAX;
+	  break;
+	}
+    }
+
+  while (n > 0)
+    {
+      n--;
+      untouched = tre_set_union(mem, affected, untouched,
+				variants[n].tags, variants[n].assertions,
+				~variants[n].contexts);
+      if (!untouched)
+	return NULL;
+    }
+  return untouched;
+}
 
 typedef enum {
   NFL_RECURSE,
@@ -2266,7 +2385,8 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 	    {
 	    case LITERAL:
 	      {
-		tre_literal_t *lit = (tre_literal_t *)node->obj;
+		tre_literal_t *lit = node->obj;
+		node->empty_assertions = IS_ASSERTION(lit);
 		if (IS_BACKREF(lit))
 		  {
 		    /* Back references: nullable = false, firstpos = {i},
@@ -2286,7 +2406,8 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 		  {
 		    /* Tags, empty strings, params, and zero width assertions:
 		       nullable = true, firstpos = {}, and lastpos = {}. */
-		    node->nullable = 1;
+		    node->nullable = IS_ASSERTION(lit)
+		      ? tre_assertion_contexts(lit->code_max) : UINT32_MAX;
 		    node->firstpos = tre_set_empty(mem);
 		    if (!node->firstpos)
 		      return REG_ESPACE;
@@ -2351,13 +2472,15 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 	case NFL_POST_UNION:
 	  {
 	    tre_union_t *uni = (tre_union_t *)node->obj;
-	    node->nullable = uni->left->nullable || uni->right->nullable;
+	    node->nullable = uni->left->nullable | uni->right->nullable;
+	    node->empty_assertions = (uni->left->nullable && uni->left->empty_assertions)
+	      || (uni->right->nullable && uni->right->empty_assertions);
 	    node->firstpos = tre_set_union(mem, uni->left->firstpos,
-					   uni->right->firstpos, NULL, 0);
+					   uni->right->firstpos, NULL, 0, 0);
 	    if (!node->firstpos)
 	      return REG_ESPACE;
 	    node->lastpos = tre_set_union(mem, uni->left->lastpos,
-					  uni->right->lastpos, NULL, 0);
+					  uni->right->lastpos, NULL, 0, 0);
 	    if (!node->lastpos)
 	      return REG_ESPACE;
 	    break;
@@ -2367,10 +2490,8 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 	  {
 	    tre_iteration_t *iter = (tre_iteration_t *)node->obj;
 
-	    if (iter->min == 0 || iter->arg->nullable)
-	      node->nullable = 1;
-	    else
-	      node->nullable = 0;
+	    node->nullable = iter->min == 0 ? UINT32_MAX : iter->arg->nullable;
+	    node->empty_assertions = iter->arg->nullable && iter->arg->empty_assertions;
 	    node->firstpos = iter->arg->firstpos;
 	    node->lastpos = iter->arg->lastpos;
 	    break;
@@ -2378,84 +2499,24 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 
 	case NFL_POST_CATENATION:
 	  {
-	    int num_tags, *tags, assertions;
-	    reg_errcode_t status;
 	    tre_catenation_t *cat = node->obj;
-	    node->nullable = cat->left->nullable && cat->right->nullable;
+	    node->nullable = cat->left->nullable & cat->right->nullable;
+	    node->empty_assertions = node->nullable
+	      && (cat->left->empty_assertions || cat->right->empty_assertions);
 
-	    /* Compute firstpos. */
+	    node->firstpos = cat->left->firstpos;
 	    if (cat->left->nullable)
-	      {
-		/* The left side matches the empty string.  Make a first pass
-		   with tre_match_empty() to get the number of tags and
-		   parameters. */
-		status = tre_match_empty(stack, cat->left,
-					 NULL, NULL, &num_tags);
-		if (status != REG_OK)
-		  return status;
-		/* Allocate arrays for the tags and parameters. */
-		tags = xmalloc(sizeof(*tags) * (num_tags + 1));
-		if (!tags)
-		  return REG_ESPACE;
-		tags[0] = -1;
-		assertions = 0;
-		/* Second pass with tre_mach_empty() to get the list of
-		   tags and parameters. */
-		status = tre_match_empty(stack, cat->left, tags,
-					 &assertions, NULL);
-		if (status != REG_OK)
-		  {
-		    xfree(tags);
-		    return status;
-		  }
-		node->firstpos =
-		  tre_set_union(mem, cat->right->firstpos, cat->left->firstpos,
-				tags, assertions);
-		xfree(tags);
-		if (!node->firstpos)
-		  return REG_ESPACE;
-	      }
-	    else
-	      {
-		node->firstpos = cat->left->firstpos;
-	      }
+	      node->firstpos = tre_apply_empty(mem, stack, cat->left,
+						cat->right->firstpos, cat->left->firstpos);
+	    if (!node->firstpos)
+	      return REG_ESPACE;
 
-	    /* Compute lastpos. */
+	    node->lastpos = cat->right->lastpos;
 	    if (cat->right->nullable)
-	      {
-		/* The right side matches the empty string.  Make a first pass
-		   with tre_match_empty() to get the number of tags and
-		   parameters. */
-		status = tre_match_empty(stack, cat->right,
-					 NULL, NULL, &num_tags);
-		if (status != REG_OK)
-		  return status;
-		/* Allocate arrays for the tags and parameters. */
-		tags = xmalloc(sizeof(int) * (num_tags + 1));
-		if (!tags)
-		  return REG_ESPACE;
-		tags[0] = -1;
-		assertions = 0;
-		/* Second pass with tre_mach_empty() to get the list of
-		   tags and parameters. */
-		status = tre_match_empty(stack, cat->right, tags,
-					 &assertions, NULL);
-		if (status != REG_OK)
-		  {
-		    xfree(tags);
-		    return status;
-		  }
-		node->lastpos =
-		  tre_set_union(mem, cat->left->lastpos, cat->right->lastpos,
-				tags, assertions);
-		xfree(tags);
-		if (!node->lastpos)
-		  return REG_ESPACE;
-	      }
-	    else
-	      {
-		node->lastpos = cat->right->lastpos;
-	      }
+	      node->lastpos = tre_apply_empty(mem, stack, cat->right,
+					       cat->left->lastpos, cat->right->lastpos);
+	    if (!node->lastpos)
+	      return REG_ESPACE;
 	    break;
 	  }
 
@@ -2478,21 +2539,30 @@ tre_make_trans(tre_pos_and_tags_t *p1, tre_pos_and_tags_t *p2,
   tre_pos_and_tags_t *orig_p2 = p2;
   tre_tnfa_transition_t *trans;
   int i, j, k, l, dup, prev_p2_pos;
+  uint32_t prev_p2_excluded;
 
   if (transitions != NULL)
     while (p1->position >= 0)
       {
 	p2 = orig_p2;
 	prev_p2_pos = -1;
+	prev_p2_excluded = 0;
 	while (p2->position >= 0)
 	  {
 	    /* Optimization: if this position was already handled, skip it. */
-	    if (p2->position == prev_p2_pos)
+	    if (p2->position == prev_p2_pos && !prev_p2_excluded
+		&& !p2->excluded_contexts)
 	      {
 		p2++;
 		continue;
 	      }
 	    prev_p2_pos = p2->position;
+	    prev_p2_excluded = p2->excluded_contexts;
+	    if ((p1->excluded_contexts | p2->excluded_contexts) == UINT32_MAX)
+	      {
+		p2++;
+		continue;
+	      }
 	    /* Set `trans' to point to the next unused transition from
 	       position `p1->position'. */
 	    trans = transitions + offs[p1->position];
@@ -2526,6 +2596,7 @@ tre_make_trans(tre_pos_and_tags_t *p1, tre_pos_and_tags_t *p2,
 	    trans->code_max = p1->code_max;
 	    trans->state = transitions + offs[p2->position];
 	    trans->state_id = p2->position;
+	    trans->excluded_contexts = p1->excluded_contexts | p2->excluded_contexts;
 	    trans->assertions = p1->assertions | p2->assertions
 	      | (p1->class ? ASSERT_CHAR_CLASS : 0)
 	      | (p1->neg_classes != NULL ? ASSERT_CHAR_CLASS_NEG : 0);
@@ -2612,7 +2683,12 @@ tre_make_trans(tre_pos_and_tags_t *p1, tre_pos_and_tags_t *p2,
 	p2 = orig_p2;
 	while (p2->position >= 0)
 	  {
-	    counts[p1->position]++;
+	    if ((p1->excluded_contexts | p2->excluded_contexts) != UINT32_MAX)
+	      {
+		if (counts[p1->position] >= INT_MAX - 1)
+		  return REG_ESPACE;
+		counts[p1->position]++;
+	      }
 	    p2++;
 	  }
 	p1++;
@@ -2821,12 +2897,16 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 
   for (i = 0; i < parse_ctx.position; i++)
     counts[i] = 0;
-  tre_ast_to_tnfa(tree, NULL, counts, NULL);
+  errcode = tre_ast_to_tnfa(tree, NULL, counts, NULL);
+  if (errcode != REG_OK)
+    ERROR_EXIT(errcode);
 
   add = 0;
   for (i = 0; i < parse_ctx.position; i++)
     {
       offs[i] = add;
+      if (counts[i] >= INT_MAX - add)
+	ERROR_EXIT(REG_ESPACE);
       add += counts[i] + 1;
       counts[i] = 0;
     }
@@ -2873,6 +2953,7 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 	  memcpy(initial[i].tags, p->tags, sizeof(*p->tags) * (j + 1));
 	}
       initial[i].assertions = p->assertions;
+      initial[i].excluded_contexts = p->excluded_contexts;
       i++;
     }
   initial[i].state = NULL;
