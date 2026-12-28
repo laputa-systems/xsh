@@ -572,6 +572,16 @@ pure case_variant_fields(n: Int, text: Str) -> List[Bool] {
   [payload == twin, payload == other, payload == idle, idle == Idle, note == Note(n, text), note == Note(n, text + "!")]
 }
 
+pure variant_helper(n: Int) -> Int { n * 2 + 1 }
+
+# A variant whose field calls a covered function: the value is bound before `rt.tag`.
+pure case_variant_call(n: Int, text: Str) -> List[Int] {
+  let frame = Note(variant_helper(n), text)
+  let payload = Payload(variant_helper(n + 1))
+  let idle: Frame = Idle
+  [if frame == Note(n * 2 + 1, text) { 1 } else { 0 }, if payload == Payload(n * 2 + 3) { 1 } else { 0 }, if idle == Idle { 1 } else { 0 }]
+}
+
 pure case_record_spread(n: Int, text: Str) -> List[Cursor] {
   let base = Cursor(.Empty, 1, text, [])
   let changed = {...base, start: n, seen: [n]}
@@ -596,6 +606,29 @@ pure case_list_slice(n: Int, text: Str) -> List[Int] {
   let tail = text[1..]
   let piece = dense_digits[n..n + 2]
   [from_one.len(), to_two.len(), mid.len(), neg.len(), tail.byte_len(), piece.len(), from_one[0], mid[0], neg[0], piece[0]]
+}
+
+# Loops over Bytes values that are temporaries: slices, `if` results and a `??` fallback.
+pure case_bytes_loop_slice(n: Int, text: Str) -> List[Int] {
+  let data = b"abcdef"
+  var total = 0
+  for byte in data[n..] {
+    total = total * 31 + byte
+  }
+  var count = 0
+  for _ in data[1..3] {
+    count += 1
+  }
+  let chosen = if n > 2 { data[2..4] } else { data }
+  var chosen_total = 0
+  for byte in chosen {
+    chosen_total += byte + text.byte_len()
+  }
+  var patched = 0
+  for byte in bytes.with_bytes(data, 1, b"XY") ?? b"" {
+    patched = patched * 3 + byte
+  }
+  [total, count, chosen_total, patched]
 }
 
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
@@ -856,6 +889,7 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_computed(3, "ab")? == [4, 4, 3, 4, 4, 2, 3, 1]
   assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
   assert case_variant_fields(3, "ab") == [true, false, false, true, true, false]
+  assert case_variant_call(3, "ab") == [1, 1, 1]
   assert case_bytes_slice(2, "héllo") == [5, 0, 4, 34, 2, 2, 99, 100]
   assert case_bytes_slice(-3, "") == [0, 0, 4, 36, 2, 2, 97, 98]
   assert case_result_patterns(7, "42")? == [42, 2, -8, 2, 88]
@@ -873,4 +907,6 @@ test test_long_list_emission_semantic_controls {
   assert case_const_spread(7, "z")[1].next == 7
   assert case_list_slice(1, "héllo") == [28, 2, 2, 2, 5, 2, 2, 2, 28, 2]
   assert case_list_slice(-5, "x") == [2, 2, 2, 2, 0, 2, 2, 2, 2, 25]
+  assert case_bytes_loop_slice(2, "x") == [3048642, 2, 603, 34407]
+  assert case_bytes_loop_slice(6, "y") == [0, 2, 201, 34407]
 }
