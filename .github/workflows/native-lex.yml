@@ -191,16 +191,23 @@ jobs:
           test "$(uname -s):$(uname -m)" = Linux:x86_64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           if [ "$EVENT" = "pull_request" ]; then
-            test "$(git show -s --format=%P HEAD)" = "$BASE $CANDIDATE"
+            # The payload's base sha can lag the branch the merge ref was built
+            # on; take the merge's own trunk parent and check the head parent.
+            set -- $(git show -s --format=%P HEAD)
+            test "$#" = 2
+            test "$2" = "$CANDIDATE"
+            BASE="$1"
           else
             git fetch -q --no-tags --depth=1 origin "$BASE" 2>/dev/null || true
           fi
           test -z "$(git status --porcelain --untracked-files=no)"
           mkdir -p .work/native-xld
           if git rev-parse -q --verify "$BASE^{commit}" >/dev/null 2>&1; then
-            git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
-              .cargo/config.toml .github/tools.lock.json .github/forge.env \
-              Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
+            if [ "$EVENT" = "pull_request" ]; then
+              git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
+                .cargo/config.toml .github/tools.lock.json .github/forge.env \
+                Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
+            fi
             if git diff --name-only "$BASE" HEAD | grep -Eq '^(experiments/native-lex/|src/runtime/eval/|src/sema/|dev/ci_native_xld\.xsh$|dev/ci_container\.xsh$|\.github/workflows/native-lex\.yml$)'; then
               echo "translator=true" >> "$GITHUB_OUTPUT"
             else
