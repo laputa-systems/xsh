@@ -55,7 +55,15 @@ Rules that matter:
   `rustc`) instead of `cargo`. A Forge step is the same argv with `forge` in place
   of `cargo`.
 - A job uses Forge or kache, not both. Forge replaces `RUSTC_WRAPPER` caches for the
-  builds it runs.
+  builds it runs; never stack Forge and kache as wrappers around one another.
+- Every Rust qualification through Forge sets `FORGE_NO_LLVM_FALLBACK=1`. A
+  fallback-capable run does not qualify Forge. The Buildlib-pinned tool install,
+  environment and container own the compiler inputs; do not assemble a second
+  local toolchain path around them.
+- The Forge restore/save cache is a temporary, scoped exception to shared
+  caching. Keep it until FKC delivers Kache shared caching that identifies Forge,
+  codegen, IR and LTO inputs. Do not share or reuse a cache across configurations
+  whose identities differ.
 - Only `master` saves caches (a PR save counts against the repository's 10 GB cache
   budget and evicts master's); PR runs restore master's.
 - For a container build, pass `container: 'true'` on `forge-save` (and restore with
@@ -135,14 +143,26 @@ CI example.
 
 ## 5. Crabc
 
-Crabc is a small `no_std` Unix runtime (libc, CRT, compiler helpers). Its support
-today is **Linux AArch64 only**; **Linux x86-64 is in development and not yet
-supported**, and nothing else is a target. XSH is the only consumer: XSH's Linux
-release products link Crabc, while tests, CI, `cargo dev install` and every other
-build stay on stock musl (`XSH_LIBC=musl` is the stock-musl fallback).
+Crabc is a small `no_std` Unix runtime (libc, CRT, compiler helpers). XSH pins
+Linux AArch64 and x86-64 products from the same Crabc release; these are the
+only eligible targets. Other Linux targets use stock musl, and macOS uses its
+native ABI. The pins in `dev/crabc.lock` are the shipped production pins, not
+the older revisions used in the matched qualification run:
 
-What adopting Crabc requires in a repository that wants it (realistic on Linux
-AArch64 static PIE builds today):
+| Linux target | Production release | Archive SHA-256 | Matched qualification revision |
+| --- | --- | --- | --- |
+| `aarch64-unknown-linux-musl` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba) | `aef7b689f518e24c73b246cdae021e434a1f53cd00d7ac73241c1f2bab0b5ed1` | `727c97e7d` |
+| `x86_64-unknown-linux-musl` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba) | `2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888` | `727c97e7d` |
+
+The matched native run qualified both architectures with Crabc `727c97e7d`,
+Forge `4aafc513` and strict no-fallback codegen. The shipped Linux release
+uses Crabc `d783a6435c41f0878d7556039c93f2fdb12867ba` but builds Rust with
+LLVM; its Crabc final link uses `dev/crabc-linker.sh`, while the matched run
+used Crabc's `owned_rust_link.py` and bundled mold. See the [release comparison](RELENG.md#c-library)
+for the full differences. Do not describe the shipped Rust release as Forge
+qualified. CI and test builds are separate and use strict Forge where configured.
+
+What adopting Crabc requires in a repository that wants it:
 
 - `dev/crabc.lock`: one pinned archive per Linux target (URL, size, SHA-256, Crabc
   commit). Installing it extracts to `$XDG_CACHE_HOME/laputa-tools/crabc/<sha256>`;
@@ -161,10 +181,12 @@ AArch64 static PIE builds today):
   per product, naming only Cargo outputs and Crabc files and containing Crabc's CRT
   objects and `libc.a`, with no `PT_INTERP` or `DT_NEEDED`.
 
-For every other repository — and for x86-64 Linux anywhere — stay on stock musl
-(or the platform libc). Do not wire Crabc until its x86-64 target is supported and
-the repository has the selection, linker/compiler wrappers and trace verification
-above. See XSH's [RELENG](RELENG.md#c-library) for the qualified configuration.
+Require a Crabc pin, target-specific compiler and linker setup, static-link
+trace verification, and the consumer's own runtime gate before adoption. Route
+runtime defects to Crabc and codegen defects to Forge; fix shared producer
+defects there instead of adding consumer workarounds. Keep the release and
+consumer gates distinct. See XSH's [RELENG](RELENG.md#c-library) and the
+[joint guest and runtime gates](roadmap.md#crabc-linked-xsh-on-asterinas).
 
 ## Reference files in XSH
 
