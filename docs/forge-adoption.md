@@ -61,6 +61,16 @@ Rules that matter:
 - For a container build, pass `container: 'true'` on `forge-save` (and restore with
   `container: 'true'` on `forge-restore`); see buildlib's README and
   `.github/workflows/ci.yml` lines around `forge-restore`/`forge-save`.
+- **Host platform:** the released Forge Linux plugin requires a musl host
+  (`aarch64-unknown-linux-musl` / `x86_64-unknown-linux-musl`). On a glibc runner
+  such as ubuntu-26.04, `forge test`/`forge build` with
+  `FORGE_NO_LLVM_FALLBACK=1` fails with `plugin requires a
+  aarch64-unknown-linux-musl host`; only the metadata-only `forge check` works
+  there. So on glibc Linux CI either run `forge` only for `check`, or run Forge
+  codegen inside a musl container (XSH does the latter: its Linux jobs build in
+  the pinned `xsh/test` musl image, see `dev/ci_container.xsh`), and leave cargo
+  test jobs on kache. Forge codegen works directly on macOS hosts (aarch64 and
+  x86_64) and on musl hosts.
 
 ## 3. Forge (local host)
 
