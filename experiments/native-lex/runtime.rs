@@ -449,8 +449,8 @@ impl<'e> Runtime<'e> {
     }
 
     #[cold]
-    fn fault(&self, kind: &str, message: &str, at: At) -> Exit {
-        Exit::Fault(RuntimeError::new(kind, message).with_span(at.span()))
+    fn fault(&self, kind: &str, message: &str, file: u32, start: u32, end: u32) -> Exit {
+        Exit::Fault(RuntimeError::new(kind, message).with_span(At(file, start, end).span()))
     }
 
     /// Records that the `?` or the statement at `at` propagates the error, unless an earlier one did.
@@ -474,18 +474,17 @@ impl<'e> Runtime<'e> {
     /// Answers signals, deadlines and cancellation at a loop's back edge.
     #[inline(always)]
     pub fn poll(&mut self, at: At) -> Result<(), Exit> {
-        let span = at.span();
-        self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
-        self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
+        self.evaluator.service_pending_signal_at(|| at.span()).map_err(Exit::Fault)?;
+        self.evaluator.shutdown_abort_at(|| at.span()).map_err(Exit::Fault)
     }
 
     /// A while loop in the ordinary frame machine uses its function's
     /// logical call site, unlike a for/comprehension's explicit value span.
     #[inline(always)]
     pub fn poll_while(&mut self, at: At) -> Result<(), Exit> {
-        let span = self.call_span.unwrap_or_else(|| at.span());
-        self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
-        self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
+        let call_span = self.call_span;
+        self.evaluator.service_pending_signal_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)?;
+        self.evaluator.shutdown_abort_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
@@ -590,7 +589,7 @@ impl<'e> Runtime<'e> {
     #[inline]
     pub fn unsigned(&self, value: i64, place: &str, name: &str, at: At) -> Result<i64, Exit> {
         if value >= 0 { return Ok(value); }
-        Err(self.fault("type-error", &format!("{place} violates UInt constraint in {name}"), at))
+        Err(self.fault("type-error", &format!("{place} violates UInt constraint in {name}"), at.0, at.1, at.2))
     }
 
     /// `needle in list`
@@ -605,8 +604,8 @@ impl<'e> Runtime<'e> {
     }
 
     #[cold]
-    fn arithmetic(&self, op: BinaryOp, left: i64, right: i64, at: At) -> Exit {
-        match lowered_ops::checked_int_binary(op, left, right, at.span()) {
+    fn arithmetic(&self, op: BinaryOp, left: i64, right: i64, file: u32, start: u32, end: u32) -> Exit {
+        match lowered_ops::checked_int_binary(op, left, right, At(file, start, end).span()) {
             Err(error) => Exit::Fault(error),
             Ok(_) => unreachable!("the inline operation overflowed"),
         }
@@ -614,27 +613,27 @@ impl<'e> Runtime<'e> {
 
     #[inline(always)]
     pub fn add(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
-        left.checked_add(right).ok_or_else(|| self.arithmetic(BinaryOp::Add, left, right, at))
+        left.checked_add(right).ok_or_else(|| self.arithmetic(BinaryOp::Add, left, right, at.0, at.1, at.2))
     }
 
     #[inline(always)]
     pub fn sub(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
-        left.checked_sub(right).ok_or_else(|| self.arithmetic(BinaryOp::Sub, left, right, at))
+        left.checked_sub(right).ok_or_else(|| self.arithmetic(BinaryOp::Sub, left, right, at.0, at.1, at.2))
     }
 
     #[inline(always)]
     pub fn mul(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
-        left.checked_mul(right).ok_or_else(|| self.arithmetic(BinaryOp::Mul, left, right, at))
+        left.checked_mul(right).ok_or_else(|| self.arithmetic(BinaryOp::Mul, left, right, at.0, at.1, at.2))
     }
 
     #[inline(always)]
     pub fn div(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
-        left.checked_div(right).ok_or_else(|| self.arithmetic(BinaryOp::Div, left, right, at))
+        left.checked_div(right).ok_or_else(|| self.arithmetic(BinaryOp::Div, left, right, at.0, at.1, at.2))
     }
 
     #[inline(always)]
     pub fn rem(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
-        left.checked_rem(right).ok_or_else(|| self.arithmetic(BinaryOp::Rem, left, right, at))
+        left.checked_rem(right).ok_or_else(|| self.arithmetic(BinaryOp::Rem, left, right, at.0, at.1, at.2))
     }
 
     /// `data.byte_at(index)`: the byte at an index, or nothing past either end.
@@ -713,7 +712,7 @@ impl<'e> Runtime<'e> {
 
     /// `bytes.from_ints(values)`: every value must be 0 to 255.
     pub fn bytes_from_ints(&self, values: R<'_>, at: At) -> Result<V, Exit> {
-        let items = values.int_items().ok_or_else(|| self.fault("type-error", "bytes.from_ints expected List[Int]", at))?;
+        let items = values.int_items().ok_or_else(|| self.fault("type-error", "bytes.from_ints expected List[Int]", at.0, at.1, at.2))?;
         crate::modules::bytes::from_ints(items.into_iter(), at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
     }
 
@@ -721,7 +720,7 @@ impl<'e> Runtime<'e> {
     pub fn bytes_concat(&self, chunks: R<'_>, at: At) -> Result<V, Exit> {
         let mut joined: Vec<u8> = Vec::new();
         for index in 0..chunks.count() {
-            let chunk = chunks.get(index).ok_or_else(|| self.fault("type-error", "bytes.concat expected List[Bytes]", at))?;
+            let chunk = chunks.get(index).ok_or_else(|| self.fault("type-error", "bytes.concat expected List[Bytes]", at.0, at.1, at.2))?;
             joined.extend_from_slice(chunk.bytes());
         }
         Ok(V::bytes(&joined))
@@ -737,7 +736,7 @@ impl<'e> Runtime<'e> {
 
     #[inline(always)]
     fn word_shift(&self, count: i64, at: At) -> Result<u32, Exit> {
-        u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at))
+        u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at.0, at.1, at.2))
     }
 
     /// `value.word_shl(count)`
@@ -852,7 +851,7 @@ impl<'e> Runtime<'e> {
                     "sort-by keys must be Int, Str, Bool, Path, or Records of supported keys; found {}",
                     key.0.type_name()
                 );
-                return Err(self.fault("stream-sort-key", &message, at));
+                return Err(self.fault("stream-sort-key", &message, at.0, at.1, at.2));
             }
         }
         pairs.sort_by(|(left, _), (right, _)| {
@@ -871,7 +870,7 @@ impl<'e> Runtime<'e> {
     /// `list[index]`
     #[inline(always)]
     pub fn list_at<'a>(&self, list: R<'a>, index: i64, at: At) -> Result<R<'a>, Exit> {
-        list.get(index).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+        list.get(index).ok_or_else(|| self.fault("index-out-of-range", "list index", at.0, at.1, at.2))
     }
 
     /// `list.get(index)` as a `Result` value: `Ok(item)` or `Err(index-out-of-bounds)`.
@@ -949,14 +948,14 @@ impl<'e> Runtime<'e> {
     #[inline]
     pub fn from_end<'a>(&self, list: R<'a>, distance: usize, at: At) -> Result<R<'a>, Exit> {
         list.len().checked_sub(distance).and_then(|index| list.at(index))
-            .ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+            .ok_or_else(|| self.fault("index-out-of-range", "list index", at.0, at.1, at.2))
     }
 
     /// `list[index] = value`
     #[inline]
     pub fn list_store(&self, list: &mut V, index: i64, value: V, at: At) -> Result<(), Exit> {
         if index as usize >= list.borrow().len() {
-            return Err(self.fault("index-out-of-range", "list index", at));
+            return Err(self.fault("index-out-of-range", "list index", at.0, at.1, at.2));
         }
         match &mut list.0 {
             LoweredValue::DenseList(items) => {
