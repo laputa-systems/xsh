@@ -1972,6 +1972,35 @@ impl Translator<'_> {
                 };
                 store
             }
+            Stmt::Store { slot, path, op, value, check: None, at: span } if matches!(&path[..], [Step::Index(_)]) && *op != AssignOp::Set => {
+                let [Step::Index(index)] = &path[..] else { unreachable!("an index") };
+                if self.param(*slot) || self.ty(index)? != Ty::Int { return refuse("a store under a key that is not Int"); }
+                let key = self.value(index, &Ty::Int)?;
+                let Ty::List(item) = self.slots[*slot].clone() else { return refuse("a compound store into anything but a list") };
+                let rhs_ty = self.ty(value)?;
+                match (&*item, op, &rhs_ty) {
+                    (Ty::Int, AssignOp::Add | AssignOp::Sub, Ty::Int) => {
+                        let name = if *op == AssignOp::Add { "add" } else { "sub" };
+                        let rhs = self.value(value, &Ty::Int)?;
+                        let at = at(*span);
+                        format!("{{ let key = {key}; let rhs = {rhs}; let old = rt.list_at(s{slot}.borrow(), key, {at})?.int(); let value = rt.{name}(old, rhs, {at})?; rt.list_store(&mut s{slot}, key, V::int(value), {at})?; }}")
+                    }
+                    (Ty::List(element), AssignOp::Add, Ty::List(rhs_item)) if fits(rhs_item, element) => {
+                        let at = at(*span);
+                        match value {
+                            Expr::List(items) if items.len() == 1 => {
+                                let item = self.value(&items[0], &Ty::Any)?;
+                                format!("{{ let key = {key}; let item = {item}; let mut inner = rt.list_at(s{slot}.borrow(), key, {at})?.to_owned(); rt.list_push(&mut inner, item); rt.list_store(&mut s{slot}, key, inner, {at})?; }}")
+                            }
+                            _ => {
+                                let rhs = self.value(value, &Ty::Any)?;
+                                format!("{{ let key = {key}; let rhs = {rhs}; let mut inner = rt.list_at(s{slot}.borrow(), key, {at})?.to_owned(); rt.list_extend(&mut inner, &rhs); rt.list_store(&mut s{slot}, key, inner, {at})?; }}")
+                            }
+                        }
+                    }
+                    (element, op, rhs) => return refuse(format!("a compound store of {op:?} to {element:?} of {rhs:?}")),
+                }
+            }
             Stmt::Store { .. } => return refuse("a checked or compound store"),
             Stmt::Expr { value: Expr::Block(body), .. } => format!("{{ {} }}", self.block(body)?),
             Stmt::Expr { value, at: span } => match self.ty(value)? {

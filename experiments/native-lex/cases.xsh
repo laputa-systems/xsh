@@ -647,6 +647,17 @@ pure case_str_map(n: Int, text: Str) -> List[Int] {
   let other = counts.get("other") ?? -1
   var empty_counts: Map[Int] = {}
   [present, absent, known, if got { 1 } else { 0 }, count, other, marked.len(), counts.len(), if marked.is_empty() { 1 } else { 0 }, if empty_counts.is_empty() { 1 } else { 0 }]
+# Compound stores into lists: List[Int] `+=`/`-=` and List[List[Int]] `+=` a list.
+pure case_compound_stores(n: Int, text: Str) -> List[Int] {
+  var counts = [0, 1, 2, 3]
+  counts[n % 4] += 5
+  counts[0] -= 1
+  counts[text.byte_len() % 4] += n * 2
+  var groups: List[List[Int]] = [[], [1]]
+  groups[n % 2] += [n + 7]
+  groups[0] += [4, 5]
+  groups[1] += [text.byte_len()]
+  [counts[0], counts[1], counts[2], counts[3], groups[0].len(), groups[1].len(), groups[n % 2][0], groups[0][0] + groups[0][1], groups[1][groups[1].len() - 1]]
 }
 
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
@@ -929,4 +940,6 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_loop_slice(6, "y") == [0, 2, 201, 34407]
   assert case_str_map(1, "ab") == [1, 0, 1, 1, 1, 2, 2, 2, 0, 1]
   assert case_str_map(4, "xy") == [1, 0, 1, 1, 4, 5, 2, 2, 0, 1]
+  assert case_compound_stores(1, "ab") == [-1, 6, 4, 3, 2, 3, 1, 9, 2]
+  assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
 }
