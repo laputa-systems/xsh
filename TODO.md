@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 728
+Next: 730
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -193,3 +193,23 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** A run where the stage finished before the signal (sent marker present) is retried rather than counted as a failure, while a signal delivered during the stage that misses a checkpoint still fails the test.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-728 · P2 · Readiness waits cannot poll a UDP socket or a file beside a TLS connection
+
+- **Area:** Network sockets, readiness polling
+- **Where:** `net.wait_ready` in `crates/xsh-registry/src/signature/modules.rs` and `net_wait_ready` in `src/runtime/eval/lowered_run/module_net_socket.rs`; `UdpSocket` in `src/modules/net_socket.rs`; `TlsStream` in `crates/xsh-net/src/tls_stream.rs`
+- **Problem:** xnet's adapter (a single-threaded `poll()` loop over UDP fds plus a TLS socket; xnet `docs/n5-n6-plan.md` §5, case N6-B-UNIT-003) cannot be written in XSH: `net.wait_ready` admits only `TcpConnection` (`net.connect`), `TcpListener` and `Http2Connection`, so a `UdpSocket` from `net.udp_bind` cannot be waited on together with the TLS `TcpConnection`. There is no readiness op for a `File` either. The TLS side is already a nonblocking state machine (`TlsStream` steps `WantRead`/`WantWrite`, partial `send_some`), and `net.connect`/`tls_connect` are deadline-sliced nonblocking loops, so the missing part is the fused readiness surface.
+- **Recommendation:** Extend `net.wait_ready` to admit `UdpSocket`s (readable/writable positions in its result) and add a general readiness wait for files/fd holders (or an `io.wait_ready` over `List[File]` plus sockets), reusing the existing `wait_any_ready` fd poll; return the datagram source address with the UDP readiness position if xnet needs it without an extra `recv_from`.
+- **Acceptance:** A program polls one UDP socket and one TLS `TcpConnection` (and a file) in a single `net.wait_ready` call: a datagram arrives, the TLS socket has decrypted bytes, and the file is readable, each reported by position; a timeout returns the empty result; the existing TcpConnection/TcpListener/Http2Connection cases are unchanged; a dataplane ping-pong between two XSH processes runs in one loop.
+- **Fix with:** os-boundaries
+- **Effort:** M
+
+### XSH-729 · P3 · The XSH TLS client stack inside a Crabc-linked compiled closure is unproven
+
+- **Area:** Native compilation, C library, TLS transport
+- **Where:** `crates/xsh-net/src/tls_stream.rs` and `laputa-rustls-graviola`; `dev/libc.xsh` (`XSH_LIBC=crabc`); `experiments/native-lex` closure work
+- **Problem:** xnet's adapter-convergence plan (owner steering 3f223f0b) wants the ~19.45 MiB C/OpenSSL adapter to disappear into an XSH runtime transport module inside a `<=2 MiB` compiled binary. XSH's TLS is Rust (`rustls-graviola`) on the normal `std`/XSH runtime today, and nothing shows that stack can link in a Crabc/no_std compiled closure or fit the size gate. This is a feasibility question, not an accepted design.
+- **Recommendation:** After closure-driven specialization lands (reachable-code trimming of the compiled runtime), measure a minimal TLS-client closure compiled to a static x86-64 musl Crabc binary: does `rustls-graviola` build without std against `crabc-rs`-provided primitives, what is the size, and what throughput does a ping-pong reach? Hold the adapter removal until that measurement exists; keep the C adapter meanwhile.
+- **Acceptance:** A recorded measurement of a Crabc-linked static binary with the XSH TLS client stack (size breakdown, handshake and echo throughput, no OpenSSL) or a stated blocker showing why it cannot fit; the direct/relay parity gates (101%/100%, 96.99% DERP) unchanged by any change.
+- **Fix with:** none
+- **Effort:** L
