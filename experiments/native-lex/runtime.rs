@@ -676,6 +676,17 @@ impl<'e> Runtime<'e> {
         map.entries().iter().map(|(key, value)| (V(lowered_ops::lowered_map_key_value(key)), V(value.clone()))).collect()
     }
 
+    /// `error.field` for a named payload field of an error value.
+    pub fn error_field(&self, error: R<'_>, name: &str, at: At) -> Result<V, Exit> {
+        if let LoweredValue::Error(value) = error.borrowed()
+            && let Value::Error(error) = value.as_ref()
+            && let Some(field) = error.payload.get(name).and_then(lowered_ops::lowered_value_from_runtime_any)
+        {
+            return Ok(V(field));
+        }
+        Err(Exit::Fault(RuntimeError::new("missing-field", name.to_string()).with_span(at.span())))
+    }
+
     /// `Family.Variant(a, b)`: a variant of an enum with fields.
     pub fn tag(&self, family: &str, variant: &str, fields: Vec<V>) -> V {
         let fields = fields.into_iter().map(|field| lowered_run::lowered_held_value(field.0)).collect();
@@ -1168,6 +1179,36 @@ impl<'a> R<'a> {
             }
             LoweredValue::ResultOk(_) => None,
             other => unreachable!("a checked Result, not {}", other.type_name()),
+        }
+    }
+
+    /// Whether the value is an error of that family identity and variant.
+    #[inline]
+    pub fn error_is(self, family: &str, variant: &str) -> bool {
+        match self.borrowed() {
+            LoweredValue::Error(error) => match error.as_ref() {
+                Value::Error(error) => {
+                    error.family_identity() == Name::intern(family)
+                        && error.variant_name() == Name::intern(variant)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// One payload field of a checked error value, as an owned value.
+    pub fn error_field(self, name: &str) -> Option<V> {
+        match self.borrowed() {
+            LoweredValue::Error(error) => match error.as_ref() {
+                Value::Error(error) => error
+                    .payload
+                    .get(name)
+                    .and_then(lowered_ops::lowered_value_from_runtime_any)
+                    .map(V),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
