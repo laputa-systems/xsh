@@ -642,15 +642,31 @@ impl<'e> Runtime<'e> {
     pub fn byte_at(&self, data: R<'_>, index: i64) -> Option<i64> { data.byte_at(index) }
 
     /// `bytes.read_le(data, width, offset)`: a field, or nothing outside it.
-    #[inline]
+    #[inline(always)]
     pub fn bytes_read_le(&self, data: R<'_>, width: i64, offset: i64) -> Option<i64> {
-        crate::modules::bytes::read_int_le(data.bytes(), offset, width)
+        let bytes = data.bytes();
+        let offset = usize::try_from(offset).ok()?;
+        match width {
+            1 => Some(i64::from(*bytes.get(offset)?)),
+            2 => Some(i64::from(u16::from_le_bytes(bytes.get(offset..offset.checked_add(2)?)?.try_into().ok()?))),
+            4 => Some(i64::from(u32::from_le_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?))),
+            8 => Some(u64::from_le_bytes(bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?) as i64),
+            _ => None,
+        }
     }
 
     /// `bytes.read_be(data, width, offset)`: a field, or nothing outside it.
-    #[inline]
+    #[inline(always)]
     pub fn bytes_read_be(&self, data: R<'_>, width: i64, offset: i64) -> Option<i64> {
-        crate::modules::bytes::read_int_be(data.bytes(), offset, width)
+        let bytes = data.bytes();
+        let offset = usize::try_from(offset).ok()?;
+        match width {
+            1 => Some(i64::from(*bytes.get(offset)?)),
+            2 => Some(i64::from(u16::from_be_bytes(bytes.get(offset..offset.checked_add(2)?)?.try_into().ok()?))),
+            4 => Some(i64::from(u32::from_be_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?))),
+            8 => Some(u64::from_be_bytes(bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?) as i64),
+            _ => None,
+        }
     }
 
     #[cold]
