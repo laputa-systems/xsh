@@ -11467,6 +11467,11 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// signal the caller had.
 pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
     let parent_death_signal = inherited_parent_death_signal();
+    // Probe before the script's worker runs: the signal relay's behavior
+    // depends on whether pending signals are process-wide (a Linux kernel) or
+    // thread-private (XNU).
+    #[cfg(target_os = "macos")]
+    let _ = crate::runtime::process::pending_signals_are_shared();
     let work = std::sync::Mutex::new(Some(f));
     let progress = crate::runtime::process::WorkerProgress::for_this_thread();
     let execute = || {
