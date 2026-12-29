@@ -11,6 +11,7 @@ use graviola::signing::ecdsa::{P256, SigningKey, VerifyingKey};
 use graviola::signing::eddsa::{Ed25519SigningKey, Ed25519VerifyingKey};
 use graviola::signing::rsa::VerifyingKey as RsaVerifyingKey;
 use hmac::{KeyInit, Mac};
+use zeroize::Zeroizing;
 
 type HmacSha1 = hmac::Hmac<sha1::Sha1>;
 
@@ -666,14 +667,14 @@ pub(crate) fn hkdf_sha256_expand(prk: &[u8], info: &[u8], length: i64, span: Spa
     }
     graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-hkdf-hardware", error.to_string()).with_span(span))?;
     let mut output = Vec::with_capacity(length);
-    let mut previous: Vec<u8> = Vec::new();
+    let mut previous = Zeroizing::new(Vec::new());
     let mut counter = 1u8;
     while output.len() < length {
         let mut expand = Hmac::<Sha256>::new(prk);
-        expand.update(&previous);
+        expand.update(previous.as_slice());
         expand.update(info);
         expand.update([counter]);
-        previous = expand.finish().as_ref().to_vec();
+        previous = Zeroizing::new(expand.finish().as_ref().to_vec());
         let take = (length - output.len()).min(previous.len());
         output.extend_from_slice(&previous[..take]);
         counter = counter.wrapping_add(1);

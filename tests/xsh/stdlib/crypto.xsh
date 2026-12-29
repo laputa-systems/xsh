@@ -175,12 +175,17 @@ test test_aes128_cmac_rfc4493 {
   let block = b"\x6b\xc1\xbe\xe2\x2e\x40\x9f\x96\xe9\x3d\x7e\x11\x73\x93\x17\x2a"
   assert crypto.aes128_cmac(key, b"")?.hex() == "bb1d6929e95937287fa37d129b756746"
   assert crypto.aes128_cmac(key, block)?.hex() == "070a16b46b4d4144f79bdd9dd04a287c"
+  let rest = b"\xae\x2d\x8a\x57\x1e\x03\xac\x9c\x9e\xb7\x6f\xac\x45\xaf\x8e\x51\x30\xc8\x1c\x46\xa3\x5c\xe4\x11\xe5\xfb\xc1\x19\x1a\x0a\x52\xef\xf6\x9f\x24\x45\xdf\x4f\x9b\x17\xad\x2b\x41\x7b\xe6\x6c\x37\x10"
+  let message = bytes.concat([block, rest])
+  assert crypto.aes128_cmac(key, message[..40])?.hex() == "dfa66747de9ae63030ca32611497c827"
+  assert crypto.aes128_cmac(key, message)?.hex() == "51f0bebf7e3b9d92fc49741779363cfe"
   test.error_kind(crypto.aes128_cmac(key[..15], block), "crypto-aes128-key-length")
 }
 
 test test_sae_group_19_mutual_confirmation {
   let local = b"\x02\x00\x00\x00\x00\x01"
   let peer = b"\x02\x00\x00\x00\x00\x02"
+  let order = b"\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51"
   for h2e in [true, false] {
     let a = crypto.sae_p256_start(b"fixture", b"lab", local, peer, h2e)?
     let b = crypto.sae_p256_start(b"fixture", b"lab", peer, local, h2e)?
@@ -198,6 +203,11 @@ test test_sae_group_19_mutual_confirmation {
     test.error_kind(crypto.sae_p256_confirm(a.state, a.commit, 1), "crypto-sae-invalid")
     test.error_kind(crypto.sae_p256_confirm(a.state, b.commit[..95], 1), "crypto-sae-invalid")
     test.error_kind(crypto.sae_p256_confirm(a.state, bytes.zero(96)?, 1), "crypto-sae-invalid")
+    let swapped = bytes.concat([b.commit[..32], b.commit[64..], b.commit[32..64]])
+    test.error_kind(crypto.sae_p256_confirm(a.state, swapped, 1), "crypto-sae-invalid")
+    for scalar in [bytes.concat([bytes.zero(31)?, b"\x01"]), order, b"\xff".repeat(32)?] {
+      test.error_kind(crypto.sae_p256_confirm(a.state, bytes.concat([scalar, b.commit[32..]]), 1), "crypto-sae-invalid")
+    }
     test.error_kind(crypto.sae_p256_confirm(a.state, b.commit, 65536), "crypto-sae-invalid")
     test.error_kind(crypto.sae_p256_confirm(b"", b.commit, 1), "crypto-sae-invalid")
   }
