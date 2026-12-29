@@ -1,0 +1,18 @@
+{
+  "kind": "gate",
+  "version": 1,
+  "id": "linux-process-view",
+  "scope": [
+    "core/lib/btop_model.xsh",
+    "core/lib/btop_process_report.xsh",
+    "core/lib/btop_process_tree.xsh",
+    "core/lib/btop_source.xsh",
+    "core/tests/test-btop-model.xsh",
+    "core/tests/test-btop-process-report.xsh"
+  ],
+  "targets": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "tool": "cargo dev gate --case native-core/tests/test-btop-model.xsh --case native-core/tests/test-btop-process-report.xsh"
+}

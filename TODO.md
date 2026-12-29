@@ -1,5 +1,7 @@
 Prefix: XSH
-Next: 741
+Next: 744
+
+[Linux observability](work/tickets/xsh-linux-observability.json) uses typed tickets.
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -107,16 +109,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** First give scheme bodies a module value with a closed contract type: a call through it, a binding, an argument and a return, proved with a module whose exports are not generic. Then record module plans there with evidence owned by the scheme. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact; `static_module_return_contract` in `producers.rs` shows how a declared contract is looked up instead.
 - **Fix with:** architect
 - **Effort:** L
-
-### XSH-716 · P3 · A CPU limit misses early children and leaves its cgroup behind
-
-- **Area:** Runtime · cgroups
-- **Where:** `CgroupScope` in `src/runtime/cgroup.rs`; `assign_cgroup_pid` in `src/modules/unix.rs`, `assign_pid` in `src/runtime/process.rs`
-- **Problem:** `--cpumax` moves the child into its cgroup after the spawn, so a process the child started before that runs without the limit. `unix.spawn_process_group` and its variants drop the scope on return, while the child still runs, so the directory cannot be removed and stays for good.
-- **Recommendation:** Let the child join before it executes, with the hook `process.with_cgroup` uses, and give the directory an owner that outlives the call, or refuse the limit on launches that return a running process and point to `process.with_cgroup`.
-- **Acceptance:** A child that forks at once is limited with its children, and no launch leaves a cgroup after its processes ended.
-- **Fix with:** os-boundaries
-- **Effort:** S
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 

@@ -1,0 +1,14 @@
+{
+  "kind": "gate",
+  "version": 1,
+  "id": "linux-workload-lifetime",
+  "scope": [
+    "core/lib/workload.xsh",
+    "core/tests/test-workload.xsh"
+  ],
+  "targets": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "tool": "cargo dev gate --case native-core/tests/test-workload.xsh"
+}

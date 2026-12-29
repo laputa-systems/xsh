@@ -1,0 +1,27 @@
+{
+  "kind": "ticket",
+  "version": 1,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-716"
+  },
+  "title": "Limit early forks before exec and remove each CPU cgroup after the last child exits",
+  "priority": "P3",
+  "campaign": "xsh-linux-observability",
+  "scope": [
+    "src/runtime/cgroup.rs",
+    "src/modules/unix.rs",
+    "src/runtime/process.rs",
+    "src/runtime/eval/lowered_run/module_unix.rs",
+    "tests/xsh/run-cpumax.xsh",
+    "docs/SPEC.md"
+  ],
+  "gate_ids": [
+    "linux-cpu-limit"
+  ],
+  "capabilities": [],
+  "depends_on": [],
+  "state": "open",
+  "resolution": null,
+  "acceptance": null
+}
