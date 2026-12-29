@@ -1767,6 +1767,7 @@ fn start_pipeline(
             (if index == 0 { 1 } else { 0 })
                 | (if last && !capture_stdout { 2 } else { 0 })
                 | (if stderr.is_none() { 4 } else { 0 }),
+            &cgroup,
             policy,
         ) {
             Ok(command) => command,
@@ -1804,7 +1805,6 @@ fn start_pipeline(
                     identity,
                 });
                 let started = starting.children.last_mut().expect("the stage was just recorded");
-                cgroup.assign_pid(i64::from(started.child.id())).map_err(map_cgroup_error)?;
                 if last {
                     last_stdout = started.child.stdout.take();
                 } else {
@@ -2025,6 +2025,7 @@ fn run_capture_stdio(
         stderr,
         ProcessGroupConfig::NewRoot,
         1 | if capture_stderr { 0 } else { 4 },
+        &cgroup,
         policy,
     )?;
     let _reservation = invocation.timeout.map(|_| CaptureReaperReservation::acquire()).transpose()?;
@@ -2043,9 +2044,6 @@ fn run_capture_stdio(
     let group = ProcessGroup::from_child(&child);
     assign_child_to_process_group(&child, group);
     let abandon = |error| cleanup_stream_spawn_failure(error, group, &identity, &mut None);
-    if let Err(error) = cgroup.assign_pid(i64::from(child.id())) {
-        return Err(abandon(map_cgroup_error(error)));
-    }
     let _foreground = ForegroundTerminal::take_for_started(group);
     let mut input = InputDelivery::start(&mut child, invocation).map_err(abandon)?;
     let stdout = child.stdout.take();
@@ -2434,7 +2432,7 @@ fn spawn_managed_inner(
     }
     let executable = invocation_program(invocation)?;
     let cgroup = CgroupScope::cpu_max(invocation.cpu_max, "xsh-spawn").map_err(map_cgroup_error)?;
-    let command = command_with_managed_stdio(invocation, executable, options, policy)?;
+    let command = command_with_managed_stdio(invocation, executable, options, &cgroup, policy)?;
     let mut launch_authority = if stream {
         begin_waitable_child_launch().map_err(map_wait_error)?
     } else {
@@ -2474,15 +2472,6 @@ fn spawn_managed_inner(
                 return Err(error);
             }
         }
-    }
-    if let Err(error) = cgroup.assign_pid(i64::from(pid)) {
-        let error = cleanup_stream_spawn_failure(
-            map_cgroup_error(error),
-            group,
-            &identity,
-            &mut timeout_watch,
-        );
-        return Err(error);
     }
     let input = match InputDelivery::start(&mut child, invocation) {
         Ok(input) => input,
@@ -5188,8 +5177,11 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
 /// the caller sees, namespaces while it has
 /// the caller's privileges, the requested identity, the Landlock domain, then a
 /// held executable.
-fn prepare_child(command: &mut Command, invocation: &ProcessInvocation) -> Result<(), RunError> {
-    if let Some(cgroup) = &invocation.cgroup {
+fn prepare_child(command: &mut Command, invocation: &ProcessInvocation, scope: &CgroupScope) -> Result<(), RunError> {
+    if scope.path().is_some() && invocation.cgroup.is_some() {
+        return Err(RunError::new("cgroup", "cpu_max cannot be combined with an explicit cgroup"));
+    }
+    if let Some(cgroup) = scope.path().or(invocation.cgroup.as_deref()) {
         command.cgroup(cgroup).map_err(map_spawn_error)?;
     }
     if let Some(entry) = &invocation.namespaces {
@@ -5215,6 +5207,7 @@ fn command_with_stdio(
     stderr: ChildStdio,
     group: ProcessGroupConfig,
     inherited: u8,
+    scope: &CgroupScope,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<Command, RunError> {
     let mut command = invocation_command(invocation, executable)?;
@@ -5229,7 +5222,7 @@ fn command_with_stdio(
     configure_process_group(&mut command, group);
     inherit_standard_streams(&mut command, inherited, &invocation.redirections);
     apply_redirections(&mut command, &invocation.redirections, policy)?;
-    prepare_child(&mut command, invocation)?;
+    prepare_child(&mut command, invocation, scope)?;
     Ok(command)
 }
 
@@ -5237,6 +5230,7 @@ fn command_with_managed_stdio(
     invocation: &ProcessInvocation,
     executable: PathBuf,
     options: SpawnManagedOptions,
+    scope: &CgroupScope,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<Command, RunError> {
     let mut command = invocation_command(invocation, executable)?;
@@ -5254,7 +5248,7 @@ fn command_with_managed_stdio(
         | (if options.stderr == ManagedStdio::Inherit { 4 } else { 0 });
     inherit_standard_streams(&mut command, inherited, &invocation.redirections);
     apply_redirections(&mut command, &invocation.redirections, policy)?;
-    prepare_child(&mut command, invocation)?;
+    prepare_child(&mut command, invocation, scope)?;
     Ok(command)
 }
 
