@@ -27,20 +27,24 @@ impl Image {
 }
 
 fn xsh_0_ident_start(rt: &mut Runtime<'_>, image: &Image, s0: &str) -> Result<bool, Exit> {
+let _profile_frame = rt.profile_frame(0);
 let len0 = (s0.len() as i64);
 return Ok(((s0 != "") && (text_in(s0, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_") || (len0 > (1_i64)))));
 }
 
 fn xsh_2_ident_part(rt: &mut Runtime<'_>, image: &Image, s0: &str) -> Result<bool, Exit> {
+let _profile_frame = rt.profile_frame(2);
 let len0 = (s0.len() as i64);
 return Ok(((s0 != "") && (text_in(s0, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") || (len0 > (1_i64)))));
 }
 
 fn xsh_3_invalid(rt: &mut Runtime<'_>, image: &Image, s0: &str, s1: i64, s2: &str) -> Result<(), Exit> {
+let _profile_frame = rt.profile_frame(3);
 return Err::<(), Exit>({ let s4 = V::str(s0); { let s5 = s1; { let s6 = V::str(s2); raise("MetricError", "MetricError", "Invalid", vec![("path", s4), ("line", V::int(s5)), ("detail", s6)]) } } });
 }
 
 fn xsh_6_lex_scalars(rt: &mut Runtime<'_>, image: &Image, call_site: CallSite, s0: &str, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(6);
 let mut s3 = rt.split(s1, "");
 let mut s4 = (0_i64);
 let mut s7 = { let mut s5 = V::empty_list();

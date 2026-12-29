@@ -258,7 +258,7 @@ differs from that run as follows.
 
 | Setting | Qualified | Shipped | Covered by the matched run |
 |---|---|---|---|
-| Crabc | `727c97e7d` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba), which adds the CRAB-42 fix (`MI_DEFAULT_ARENA_EAGER_COMMIT=0`) | no; Crabc's allocator data-limit test covers the fix |
+| Crabc | `727c97e7d` | [Static archives pinned for each Linux target](../dev/crabc.lock) | no. [Native producer checks](https://github.com/joshuarli/crabc/actions/runs/52543127311) cover the new sysroots separately. |
 | Codegen | Forge `4aafc513`, no LLVM fallback | rustc's LLVM backend, as the musl release | no |
 | Link | Crabc's `owned_rust_link.py` with the Crabc image's mold | `dev/crabc-linker.sh` with mold from `PATH` (the image's mold 3.0.0 in the workflow; local Docker builds mount the host's mold): the same inputs, order and flags | inputs yes; linker build no |
 | C dependencies | the Crabc image's GCC with Crabc headers | the XSH image's clang 23 with Crabc headers | no |
@@ -519,9 +519,9 @@ failures:
 ### The portable release
 
 A standard x86-64 Linux product needs an x86-64-v3 processor. Some releases also have a
-prerelease `portable-<sha>`, which holds the `xsh` of `release-<sha>` built for every x86-64
-processor, down to a Core 2, and its checksum. It is built by hand from a clean checkout of the
-released commit on an x86-64 Linux host with Docker and `qemu-system-x86_64`:
+prerelease `portable-<sha>`, which holds `xsh` and `xsht` of `release-<sha>` built for every
+x86-64 processor, down to a Core 2, and their checksums. It is built by hand from a clean
+checkout of the released commit on an x86-64 Linux host with Docker and `qemu-system-x86_64`:
 
 ```sh
 cargo dev release portable --tag release-<sha>
@@ -529,9 +529,9 @@ cargo dev release publish-portable --tag release-<sha>
 ```
 
 The first command builds with `XSH_PORTABLE=1` under `target/portable`, runs the release smoke
-checks, boots the binary alone in an emulated Core 2 (`dev/portable_guest.xsh`; `XSH_GUEST_KERNEL`
-names a kernel other than the first `/boot/vmlinuz*`) and writes the two assets to
-`target/portable/assets`. `XSH_PORTABLE` changes only the processor flags of Rust, the rebuilt
+checks, boots both binaries alone in an emulated Core 2 (`dev/portable_guest.xsh`, which also runs
+an `xsht test` there; `XSH_GUEST_KERNEL` names a kernel other than the first `/boot/vmlinuz*`) and
+writes the four assets to `target/portable/assets`. `XSH_PORTABLE` changes only the processor flags of Rust, the rebuilt
 standard library and C, and the Cargo target directory. Run the native suite on the result with
 `XSH_PORTABLE=1 cargo dev release test-runner linux`. The second command publishes the assets, and
 refuses when `release-<sha>` is missing, the checkout is another commit or has changes, or the
