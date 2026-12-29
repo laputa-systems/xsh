@@ -130,6 +130,7 @@ use super::{
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
     lowered_inline_stats_to_record_vec, lowered_record_vec_field_index, lowered_record_vec_get_mut,
     lowered_record_vec_insert, lowered_record_vec_or_stats, lowered_stats_field_value,
+    record_fields_from_iter, record_fields_from_vec,
     lowered_str_view_value, module_error, module_io_error,
     path_absolute_value, path_value_from_pathbuf, pathbuf_from_path_value,
     runtime_error_from_value, splice_to_argv, trace_env_overlay, trace_status,
@@ -137,7 +138,7 @@ use super::{
 };
 #[cfg(feature = "native-tests")]
 use super::{NativeTestRunKind, NativeTestRunRequest, TestMock};
-const LOWERED_SHARED_LIST_THRESHOLD: usize = 16;
+pub(super) const LOWERED_SHARED_LIST_THRESHOLD: usize = 16;
 
 #[derive(Clone, Copy)]
 enum LoweredModuleOpScope {
@@ -477,9 +478,9 @@ impl Evaluator {
         }
         match lowered_runtime_value(value, span)? {
             LoweredValue::Record(record) => Ok(take_shared(record)),
-            LoweredValue::RecordVec(fields) => Ok(take_shared(fields)
-                .into_iter()
-                .map(|(name, value)| (Arc::<str>::from(name.as_str().as_str()), value))
+            LoweredValue::RecordVec(fields) => Ok(fields
+                .iter()
+                .map(|(name, value)| (Arc::<str>::from(name.as_str().as_str()), value.clone()))
                 .collect()),
             other => Err(RuntimeError::new(
                 error_kind,
@@ -829,6 +830,12 @@ impl LoweredListBuilder {
         Self::Ints(Vec::with_capacity(capacity))
     }
 
+    /// A builder for a literal with known item count below the dense
+    /// threshold: the items vector is the only allocation.
+    pub(super) fn for_items(capacity: usize) -> Self {
+        Self::Items(Vec::with_capacity(capacity))
+    }
+
     pub(super) fn visit_retained(
         &self,
         visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>),
@@ -956,6 +963,7 @@ pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
 pub(super) fn lowered_held_record_field_value(mut value: LoweredValue) -> LoweredValue {
     lowered_freeze_large_slot_list(&mut value);
     match value {
+        LoweredValue::List(items) if items.is_empty() => LoweredValue::SharedList(super::empty_shared_list()),
         LoweredValue::List(items) => LoweredValue::SharedList(Arc::new(items)),
         value => value,
     }
@@ -1050,7 +1058,7 @@ fn lowered_reduce_fields_owned(
             Ok((key, value))
         }
         LoweredValue::RecordVec(entries) => {
-            let mut entries = take_shared(entries);
+            let mut entries: Vec<(Name, LoweredValue)> = entries.iter().cloned().collect();
             let key_index =
                 Name::with_lookup(key_field, |name| lowered_record_vec_field_index(&entries, name)).flatten().ok_or_else(|| {
                     RuntimeError::new("reduce-by-key", "reduce-by record is missing field `key`")
@@ -1312,18 +1320,6 @@ fn lowered_projected_acc_layout_matches(
             .iter()
             .zip(&projection.value_fields)
             .all(|((acc_name, _), (name, _))| acc_name == name)
-}
-
-fn lowered_record_vec_append_or_replace_unsorted(
-    record: &mut Vec<(Name, LoweredValue)>,
-    field: Name,
-    value: LoweredValue,
-) {
-    if let Some((_, slot)) = record.iter_mut().find(|(key, _)| *key == field) {
-        *slot = value;
-    } else {
-        record.push((field, value));
-    }
 }
 
 /// The delays a `retry` takes between its attempts.
@@ -3242,9 +3238,9 @@ fn lowered_record_arg(
             ))
         }
         Some(LoweredValue::RecordVec(fields)) => RecordMap::try_from_name_values(
-            take_shared(fields)
-                .into_iter()
-                .map(|(key, value)| (key, value.into_value()))
+            fields
+                .iter()
+                .map(|(key, value)| (*key, value.clone().into_value()))
                 .collect(),
         ).map_err(|name| RuntimeError::new(
             "indexed-ir",
@@ -3281,9 +3277,9 @@ fn lowered_optional_env_record(
     let fields = match value {
         LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields,
         LoweredValue::RecordVec(fields) => Arc::new(
-            take_shared(fields)
-                .into_iter()
-                .map(|(name, value)| (Arc::<str>::from(name.as_str().as_str()), value))
+            fields
+                .iter()
+                .map(|(name, value)| (Arc::<str>::from(name.as_str().as_str()), value.clone()))
                 .collect::<BTreeMap<_, _>>(),
         ),
         other => {
@@ -4863,13 +4859,54 @@ impl LoweredScalarCursor {
     }
 }
 
+/// One item of a comprehension iterator: an ordinary value, or a map entry
+/// that a record target destructures without building its `{key, value}` record.
+pub(super) enum LoweredCompItem {
+    Value(LoweredValue),
+    MapEntry(LoweredCompMapEntry),
+}
+
+pub(super) struct LoweredCompMapEntry {
+    key: MapKey,
+    value: LoweredValue,
+}
+
+impl From<LoweredValue> for LoweredCompItem {
+    fn from(value: LoweredValue) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl From<LoweredCompMapEntry> for LoweredCompItem {
+    fn from(entry: LoweredCompMapEntry) -> Self {
+        Self::MapEntry(entry)
+    }
+}
+
+impl LoweredCompMapEntry {
+    fn field(&self, name: Name) -> Option<LoweredValue> {
+        if Name::with_lookup("key", |key| key == name).unwrap_or(false) {
+            return Some(lowered_map_key_value(&self.key));
+        }
+        if Name::with_lookup("value", |value| value == name).unwrap_or(false) {
+            return Some(self.value.clone());
+        }
+        None
+    }
+
+    fn into_record(self) -> LoweredValue {
+        LoweredValue::RecordVec(record_fields_from_iter([
+            (Name::intern("key"), lowered_map_key_value(&self.key)),
+            (Name::intern("value"), self.value),
+        ]))
+    }
+}
+
 // Retaining the source storage keeps keys and values stable across body updates.
-// A range cursor holds only the last key and constructs one structural entry.
+// A range cursor holds only the last key and reports each entry directly.
 struct LoweredMapCursor {
     entries: Arc<BTreeMap<MapKey, LoweredValue>>,
     previous: Option<MapKey>,
-    key_field: Name,
-    value_field: Name,
 }
 
 impl LoweredMapCursor {
@@ -4877,12 +4914,10 @@ impl LoweredMapCursor {
         Self {
             entries,
             previous: None,
-            key_field: Name::intern("key"),
-            value_field: Name::intern("value"),
         }
     }
 
-    fn next(&mut self) -> Option<LoweredValue> {
+    fn next(&mut self) -> Option<LoweredCompMapEntry> {
         use std::ops::Bound::{Excluded, Unbounded};
         let selected = match self.previous.as_ref() {
             Some(previous) => self
@@ -4892,12 +4927,11 @@ impl LoweredMapCursor {
             None => self.entries.iter().next(),
         };
         let (key, value) = selected?;
-        let entry = LoweredValue::RecordVec(Arc::new(vec![
-            (self.key_field, lowered_map_key_value(key)),
-            (self.value_field, value.clone()),
-        ]));
         self.previous = Some(key.clone());
-        Some(entry)
+        Some(LoweredCompMapEntry {
+            key: key.clone(),
+            value: value.clone(),
+        })
     }
 
     fn visit_retained_values(
@@ -4975,50 +5009,69 @@ impl<'a> CompTargetFields<'a> {
 
 fn bind_comp_target(
     target: CompTargetNode<'_>,
-    value: LoweredValue,
+    item: LoweredCompItem,
     slots: &mut [LoweredValue],
     span: Span,
     indexed_error: Option<fn(IrVerifyError, Span) -> RuntimeError>,
 ) -> Result<(), RuntimeError> {
     fn collect(
         target: CompTargetKind<'_>,
-        value: LoweredValue,
+        item: LoweredCompItem,
         span: Span,
-        pending: &mut Vec<(usize, LoweredValue)>,
+        pending: &mut smallvec::SmallVec<[(usize, LoweredValue); 4]>,
         indexed_error: Option<fn(IrVerifyError, Span) -> RuntimeError>,
     ) -> Result<(), RuntimeError> {
         match target {
             CompTargetKind::Discard => Ok(()),
             CompTargetKind::Slot(slot) => {
+                let value = match item {
+                    LoweredCompItem::Value(value) => value,
+                    LoweredCompItem::MapEntry(entry) => entry.into_record(),
+                };
                 pending.push((slot, value));
                 Ok(())
             }
-            CompTargetKind::Record(mut fields) => {
-                if !matches!(
-                    value,
-                    LoweredValue::Record(_)
-                        | LoweredValue::RecordVec(_)
-                        | LoweredValue::Stats { .. }
-                        | LoweredValue::StatsBlob(_)
-                ) {
-                    return Err(RuntimeError::new(
-                        "type-error",
-                        "record destructuring requires a record value",
-                    )
-                    .with_span(span));
+            CompTargetKind::Record(mut fields) => match item {
+                LoweredCompItem::MapEntry(entry) => {
+                    while let Some((name, target, field_span)) = fields.next(span, indexed_error)? {
+                        let selected = entry.field(name).ok_or_else(|| {
+                            RuntimeError::new(
+                                "missing-field",
+                                format!("missing destructured field `{name}`"),
+                            )
+                            .with_span(field_span)
+                        })?;
+                        collect(target.kind(), LoweredCompItem::Value(selected), field_span, pending, indexed_error)?;
+                    }
+                    Ok(())
                 }
-                while let Some((name, target, field_span)) = fields.next(span, indexed_error)? {
-                    let selected = lowered_record_field_value(&value, name).ok_or_else(|| {
-                        RuntimeError::new(
-                            "missing-field",
-                            format!("missing destructured field `{name}`"),
+                LoweredCompItem::Value(value) => {
+                    if !matches!(
+                        value,
+                        LoweredValue::Record(_)
+                            | LoweredValue::RecordVec(_)
+                            | LoweredValue::Stats { .. }
+                            | LoweredValue::StatsBlob(_)
+                    ) {
+                        return Err(RuntimeError::new(
+                            "type-error",
+                            "record destructuring requires a record value",
                         )
-                        .with_span(field_span)
-                    })?;
-                    collect(target.kind(), selected, field_span, pending, indexed_error)?;
+                        .with_span(span));
+                    }
+                    while let Some((name, target, field_span)) = fields.next(span, indexed_error)? {
+                        let selected = lowered_record_field_value(&value, name).ok_or_else(|| {
+                            RuntimeError::new(
+                                "missing-field",
+                                format!("missing destructured field `{name}`"),
+                            )
+                            .with_span(field_span)
+                        })?;
+                        collect(target.kind(), LoweredCompItem::Value(selected), field_span, pending, indexed_error)?;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
+            },
         }
     }
 
@@ -5026,13 +5079,17 @@ fn bind_comp_target(
     match &kind {
         CompTargetKind::Discard => return Ok(()),
         CompTargetKind::Slot(slot) => {
+            let value = match item {
+                LoweredCompItem::Value(value) => value,
+                LoweredCompItem::MapEntry(entry) => entry.into_record(),
+            };
             slots[*slot] = value;
             return Ok(());
         }
         CompTargetKind::Record(_) => {}
     }
-    let mut pending = Vec::new();
-    collect(kind, value, span, &mut pending, indexed_error)?;
+    let mut pending = smallvec::SmallVec::<[(usize, LoweredValue); 4]>::new();
+    collect(kind, item, span, &mut pending, indexed_error)?;
     for (slot, value) in pending {
         slots[slot] = value;
     }
@@ -5041,13 +5098,13 @@ fn bind_comp_target(
 
 fn bind_lowered_comp_target(
     target: &LoweredCompTarget,
-    value: LoweredValue,
+    item: impl Into<LoweredCompItem>,
     slots: &mut [LoweredValue],
     span: Span,
 ) -> Result<(), RuntimeError> {
     bind_comp_target(
         CompTargetNode::Lowered(target),
-        value,
+        item.into(),
         slots,
         span,
         None,
@@ -5056,14 +5113,14 @@ fn bind_lowered_comp_target(
 
 pub(in crate::runtime::eval) fn bind_indexed_comp_target(
     target: CompTargetView<'_>,
-    value: LoweredValue,
+    item: LoweredCompItem,
     slots: &mut [LoweredValue],
     span: Span,
     indexed_error: fn(IrVerifyError, Span) -> RuntimeError,
 ) -> Result<(), RuntimeError> {
     bind_comp_target(
         CompTargetNode::Indexed(target),
-        value,
+        item,
         slots,
         span,
         Some(indexed_error),
@@ -5254,7 +5311,7 @@ pub(super) struct CheckedRecordArguments {
 #[derive(Debug)]
 pub(super) enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
-    Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
+    Indexed(std::sync::Weak<[(Name, LoweredValue)]>),
     List(std::sync::Weak<Vec<LoweredValue>>),
     Map(std::sync::Weak<BTreeMap<MapKey, LoweredValue>>),
 }
@@ -5353,7 +5410,7 @@ impl AcceptedContainer {
     fn address(&self) -> usize {
         match &self.container {
             CheckedRecord::Named(fields) => fields.as_ptr() as usize,
-            CheckedRecord::Indexed(fields) => fields.as_ptr() as usize,
+            CheckedRecord::Indexed(fields) => fields.as_ptr() as *const (Name, LoweredValue) as usize,
             CheckedRecord::List(items) => items.as_ptr() as usize,
             CheckedRecord::Map(entries) => entries.as_ptr() as usize,
         }
@@ -5453,7 +5510,7 @@ pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
         (LoweredValue::Int(_), Type::Int)
         | (LoweredValue::Bool(_), Type::Bool)
         | (LoweredValue::Float(_), Type::Float)
-        | (LoweredValue::Str(_), Type::Str) => true,
+        | (LoweredValue::Str(_) | LoweredValue::StrView(_), Type::Str) => true,
         (LoweredValue::ResultOk(value), Type::Result(ok, _)) => lowered_value_fits(value, ok),
         // A record with the type's own fields holds them in the type's order.
         (LoweredValue::RecordVec(items), Type::Record(fields))
@@ -9031,20 +9088,29 @@ impl Evaluator {
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         if lowered_rest_index(lowered).is_none()
             && args.len() == lowered.params.len()
-            && lowered.slot_count <= args.capacity()
-            && lowered
+        {
+            for (value, kind) in args.iter_mut().zip(lowered.param_kinds.iter().copied()) {
+                if kind == LoweredParamKind::Typed(LoweredType::Map)
+                    && super::lowered_ops::is_string_keyed_record(value)
+                {
+                    *value = super::lowered_ops::published_map(std::mem::replace(
+                        value,
+                        LoweredValue::Int(0),
+                    ));
+                }
+            }
+            if lowered
                 .param_kinds
                 .iter()
                 .copied()
                 .enumerate()
-                .all(|(index, kind)| {
-                    lowered_value_matches_param(lowered, index, kind, &args[index])
-                })
-        {
-            // A fully bound call owns its evaluated arguments. Use that vector
-            // as the frame slots so the binding step need not copy the values.
-            args.resize(lowered.slot_count, LoweredValue::Int(0));
-            return Ok(args);
+                .all(|(index, kind)| lowered_value_matches_param(lowered, index, kind, &args[index]))
+            {
+                // A fully bound call owns its evaluated arguments. Use that vector
+                // as the frame slots so the binding step need not copy the values.
+                args.resize(lowered.slot_count, LoweredValue::Int(0));
+                return Ok(args);
+            }
         }
         self.bind_lowered_values(lowered, &args, span)
     }
@@ -10297,7 +10363,7 @@ impl Evaluator {
         let key = lowered_reduce_key_value(&key, span)?;
         match groups.entry(key) {
             std::collections::btree_map::Entry::Vacant(slot) => {
-                slot.insert(LoweredValue::RecordVec(Arc::new(
+                slot.insert(LoweredValue::RecordVec(record_fields_from_vec(
                     lowered_projected_record_value(
                         &state.projection,
                         &item,
@@ -10342,7 +10408,7 @@ impl Evaluator {
                                         .with_span(span)
                                 })?;
                             if let Some(acc_value) = lowered_record_vec_get_mut(
-                                Arc::make_mut(acc).as_mut_slice(),
+                                Arc::make_mut(acc),
                                 *name,
                             ) {
                                 *acc_value = lowered_sum_values(
@@ -10351,7 +10417,7 @@ impl Evaluator {
                                     span,
                                 )?;
                             } else {
-                                lowered_record_vec_insert(Arc::make_mut(acc), *name, field_value);
+                                lowered_record_vec_insert(acc, *name, field_value);
                             }
                         }
                     }
@@ -10360,7 +10426,7 @@ impl Evaluator {
                     *slot.get_mut() = lowered_reduce_combine(
                         ReduceByOp::Sum,
                         prev,
-                        LoweredValue::RecordVec(Arc::new(lowered_projected_record_value(
+                        LoweredValue::RecordVec(record_fields_from_vec(lowered_projected_record_value(
                             &state.projection,
                             &item,
                             indices.as_ref(),
@@ -10408,7 +10474,7 @@ mod record_binding_tests {
             let name = Name::intern("count");
             let unsigned = Type::Record(BTreeMap::from([(name, Type::UInt)]).into());
             let signed = Type::Record(BTreeMap::from([(name, Type::Int)]).into());
-            let mut fields = Arc::new(vec![(name, LoweredValue::Int(-1))]);
+            let mut fields = record_fields_from_vec(vec![(name, LoweredValue::Int(-1))]);
             let check = |fields, ty| cache.accepts(&LoweredValue::RecordVec(fields), ty);
             assert!(check(Arc::clone(&fields), &signed));
             assert!(!check(Arc::clone(&fields), &unsigned));
@@ -10434,7 +10500,7 @@ mod record_binding_tests {
             let holds = |item: Type| Type::Record(BTreeMap::from([(rows, Type::List(Box::new(item))), (count, Type::Int)]).into());
             let (unsigned, signed) = (holds(Type::UInt), holds(Type::Int));
             let outer = |list: &Arc<Vec<LoweredValue>>, n| {
-                LoweredValue::RecordVec(Arc::new(vec![(rows, LoweredValue::SharedList(Arc::clone(list))), (count, LoweredValue::Int(n))]))
+                LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(rows, LoweredValue::SharedList(Arc::clone(list))), (count, LoweredValue::Int(n))]))
             };
             let mut list = Arc::new(vec![LoweredValue::Int(1); 100]);
             assert!(lowered_value_fits(&outer(&list, 1), &unsigned));
@@ -10500,7 +10566,7 @@ mod record_binding_tests {
             let name = Name::intern("count");
             let positive = Type::Record(BTreeMap::from([(name, Type::UInt)]).into());
             let cache = CheckedRecordArguments::default();
-            let mut fields = Arc::new(vec![(name, LoweredValue::Int(2))]);
+            let mut fields = record_fields_from_vec(vec![(name, LoweredValue::Int(2))]);
             let value = LoweredValue::RecordVec(Arc::clone(&fields));
             let original = Arc::downgrade(&fields);
             assert!(cache.accepts(0, 1, &value, &positive));

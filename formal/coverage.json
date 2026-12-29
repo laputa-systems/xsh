@@ -1649,7 +1649,7 @@
         "Callable(tokens:[\"CallableValue\"])",
         "Error(tokens:[\"Box\",\"<\",\"Value\",\">\"])",
         "Record(tokens:[\"Arc\",\"<\",\"BTreeMap\",\"<\",\"Arc\",\"<\",\"str\",\">\",\",\",\"LoweredValue\",\">\",\">\"])",
-        "RecordVec(tokens:[\"Arc\",\"<\",\"Vec\",\"<\",\"(\",\"Name\",\",\",\"LoweredValue\",\")\",\">\",\">\"])",
+        "RecordVec(tokens:[\"RecordFields\"])",
         "Stats{blanks:tokens:[\"i64\"],code:tokens:[\"i64\"],comments:tokens:[\"i64\"]}",
         "StatsBlob(tokens:[\"Box\",\"<\",\"LoweredStatsValue\",\">\"])",
         "Module(tokens:[\"Arc\",\"<\",\"BTreeMap\",\"<\",\"Arc\",\"<\",\"str\",\">\",\",\",\"LoweredValue\",\">\",\">\"])",
