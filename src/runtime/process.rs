@@ -498,6 +498,12 @@ pub fn clear_cancellation_request() {
     ESCALATION_SIGNAL.store(0, Ordering::SeqCst);
 }
 
+/// Whether a cancellation signal has been recorded for the active run.
+#[inline(always)]
+pub(crate) fn primary_signal_recorded() -> bool {
+    PRIMARY_SIGNAL.load(Ordering::SeqCst) != 0
+}
+
 pub fn cancellation_requested_signal() -> Option<i32> {
     signal_snapshot().primary
 }
