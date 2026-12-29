@@ -1932,7 +1932,7 @@ fn sync_disk_cache_fd_native(fd: i64, span: Span) -> Result<(), RuntimeError> {
     #[cfg(target_os = "macos")]
     let request: libc::c_ulong = 0x20006416;
     #[cfg(target_os = "linux")]
-    let request: libc::c_ulong = 0x1261;
+    let request: libc::c_int = 0x1261;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = fd;
@@ -2008,6 +2008,12 @@ fn is_direct(fd: libc::c_int) -> bool {
 #[cfg(target_os = "macos")]
 static DIRECT_FDS: std::sync::Mutex<std::collections::BTreeSet<libc::c_int>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn mark_direct_fd(_fd: libc::c_int) {}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn clear_direct_fd(_fd: libc::c_int) {}
 
 #[cfg(target_os = "macos")]
 pub(crate) fn mark_direct_fd(fd: libc::c_int) {
