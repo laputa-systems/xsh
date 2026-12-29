@@ -2524,7 +2524,7 @@ fn lower_prepared_literal_with_purpose(
             regex: literal.prepared.get()?.as_ref().ok()?.clone(),
         })),
         C::Tag { family, variant, fields } => {
-            let mut values = Vec::with_capacity(fields.len());
+            let mut values = crate::runtime::eval::LoweredTagFields::with_capacity(fields.len());
             let mut origins = BTreeMap::new();
             for (index, value) in fields.iter().enumerate() {
                 let V(value, child) = lower_prepared_literal_with_purpose(value, enums, purpose)?;
@@ -10861,56 +10861,52 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue, span
             }
         }
         (LoweredValue::RecordVec(acc_map), LoweredValue::RecordVec(val_map)) => {
-            let acc_map = Arc::make_mut(acc_map);
-            for (key, value) in take_shared(val_map) {
-                match lowered_record_vec_get_mut(acc_map, key) {
-                    Some(acc_value) => {
-                        *acc_value = lowered_sum_values(
-                            std::mem::replace(acc_value, LoweredValue::Unit),
-                            value,
-                            span,
-                        )?;
-                    }
-                    None => {
-                        lowered_record_vec_insert(acc_map, key, value);
-                    }
+            for (key, value) in val_map.iter() {
+                let key = *key;
+                if let Some(acc_value) = lowered_record_vec_get_mut(Arc::make_mut(acc_map), key) {
+                    *acc_value = lowered_sum_values(
+                        std::mem::replace(acc_value, LoweredValue::Unit),
+                        value.clone(),
+                        span,
+                    )?;
+                } else {
+                    lowered_record_vec_insert(acc_map, key, value.clone());
                 }
             }
         }
         (LoweredValue::Record(acc_map), LoweredValue::RecordVec(val_map)) => {
             let acc_map = Arc::make_mut(acc_map);
-            for (key, value) in take_shared(val_map) {
+            for (key, value) in val_map.iter() {
                 let key_text = key.as_str();
                 match acc_map.get_mut::<str>(key_text.as_str()) {
                     Some(acc_value) => {
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
-                            value,
+                            value.clone(),
                             span,
                         )?;
                     }
                     None => {
-                        acc_map.insert(Arc::<str>::from(key_text.as_str()), value);
+                        acc_map.insert(Arc::<str>::from(key_text.as_str()), value.clone());
                     }
                 }
             }
         }
         (LoweredValue::RecordVec(acc_map), LoweredValue::Record(val_map)) => {
-            let acc_map = Arc::make_mut(acc_map);
-            for (key, value) in take_shared(val_map) {
-                let index = Name::with_lookup(&key, |name| {
+            for (key, value) in val_map.iter() {
+                let index = Name::with_lookup(key, |name| {
                     super::lowered_record_vec_field_index(acc_map, name)
                 }).flatten();
-                match index.map(|index| &mut acc_map[index].1) {
+                match index.map(|index| &mut Arc::make_mut(acc_map)[index].1) {
                     Some(acc_value) => {
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
-                            value,
+                            value.clone(),
                             span,
                         )?;
                     }
                     None => {
-                        lowered_record_vec_insert(acc_map, Name::intern(key.as_ref()), value);
+                        lowered_record_vec_insert(acc_map, Name::intern(key.as_ref()), value.clone());
                     }
                 }
             }

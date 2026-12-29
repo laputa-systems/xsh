@@ -3853,11 +3853,11 @@ assert preserved().name == "one"
     let LoweredValue::Record(fields) = &constant.0 else { unreachable!() };
     let entries = fields.iter().map(|(name, value)| (Name::intern(name), value.clone())).collect::<Vec<_>>();
     let mut vector = constant.clone();
-    vector.0 = LoweredValue::RecordVec(Arc::new(entries.clone()));
+    vector.0 = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(entries.clone()));
     verify(&vector, &Type::ErasedRecord).unwrap();
     let mut duplicate = entries;
     duplicate.push(duplicate[0].clone());
-    vector.0 = LoweredValue::RecordVec(Arc::new(duplicate));
+    vector.0 = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(duplicate));
     assert!(verify(&vector, &Type::ErasedRecord).unwrap_err().message.contains("repeats a field"));
     let mut wrong_field = constant.clone();
     let LoweredValue::Record(fields) = &mut wrong_field.0 else { unreachable!() };

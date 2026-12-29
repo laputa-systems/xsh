@@ -51,7 +51,7 @@ use crate::runtime::eval::{
     LoweredRunOperands, LoweredRunPipelineSegment, LoweredRunRedirection,
     LoweredRunTailOperand, LoweredSpawnRun, LoweredStatsValue, LoweredStrPredicate,
     LoweredTagValue, LoweredTopLevelSlot, LoweredTopLevelSlots, LoweredType, LoweredTypeCheck, LoweredValueCheck,
-    LoweredParamKind, LoweredValue, PreparedConstantValue, ProgramBuild, ReduceByOp, ScanBytes, ScanCheck,
+    record_fields_from_vec, LoweredParamKind, LoweredValue, PreparedConstantValue, ProgramBuild, ReduceByOp, ScanBytes, ScanCheck,
     ScanCondition, CheckedPatternVariantKey, CheckedPatternVariantKind,
 };
 use crate::runtime::value::{DurationValue, FloatValue, FunctionName, PathValue, RegexValue};
@@ -1992,6 +1992,35 @@ pub(in crate::runtime::eval) struct ScriptDispatch {
     pub(in crate::runtime::eval) forward_arguments: bool,
 }
 
+/// The shared string value per pool index. A clone of the program starts with
+/// an empty cache, so a modified clone never observes strings its source
+/// cached before the modification.
+#[derive(Default)]
+pub(in crate::runtime::eval) struct SharedStringCache(
+    std::sync::OnceLock<Box<[std::sync::OnceLock<Arc<str>>]>>,
+);
+
+impl std::fmt::Debug for SharedStringCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedStringCache")
+    }
+}
+
+impl Clone for SharedStringCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl SharedStringCache {
+    fn get_or_init(
+        &self,
+        build: impl FnOnce() -> Box<[std::sync::OnceLock<Arc<str>>]>,
+    ) -> &[std::sync::OnceLock<Arc<str>>] {
+        &self.0.get_or_init(build)[..]
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct FullProgram {
     // Boxed because rustc places a niche-bearing inline field at offset 0,
@@ -2029,6 +2058,9 @@ pub(in crate::runtime::eval) struct FullProgram {
     identities:
         std::sync::OnceLock<Option<FxHashMap<(LoweredFunctionKey, CallableKind), usize>>>,
     links: ProgramLinks,
+    /// One shared string value per string-pool entry, filled on first read so
+    /// evaluating a string literal clones an `Arc` instead of allocating.
+    shared_strings: SharedStringCache,
     /// The functions of this program that were compiled ahead of time.
     #[cfg(feature = "native-lex")]
     pub(in crate::runtime::eval) native: std::sync::OnceLock<Arc<crate::runtime::eval::native_lex::Table>>,
@@ -2552,6 +2584,7 @@ impl FullProgram {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            shared_strings: SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
             native: std::sync::OnceLock::new(),
         };
@@ -5977,6 +6010,7 @@ impl FullBuilder {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            shared_strings: SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
             native: std::sync::OnceLock::new(),
         };
@@ -8562,6 +8596,24 @@ impl<'p> FullExecution<'p> {
     #[inline]
     pub(in crate::runtime::eval) fn field_spelling(&self, name: Name) -> Option<&str> {
         self.store().in_place.get()?.field_spellings.0.get(&name).map(NameText::as_str)
+    }
+
+    /// The shared value of a string-pool entry, built once per program.
+    pub(in crate::runtime::eval) fn shared_string(&self, raw: u32) -> Result<Arc<str>, IrVerifyError> {
+        let store = self.store();
+        let id = IrStringId::from_raw(raw)
+            .ok_or_else(|| IrVerifyError::new("full IR string id is invalid"))?;
+        let slots = self.program().shared_strings.get_or_init(|| {
+            (0..store.strings.len()).map(|_| std::sync::OnceLock::<Arc<str>>::new()).collect()
+        });
+        let slot = slots
+            .get(id.index())
+            .ok_or_else(|| IrVerifyError::new("full IR string id is out of bounds"))?;
+        if let Some(text) = slot.get() {
+            return Ok(Arc::clone(text));
+        }
+        let text: Arc<str> = Arc::from(store.string(raw)?);
+        Ok(Arc::clone(slot.get_or_init(|| text)))
     }
 
     pub(in crate::runtime::eval) fn sources(&self) -> &SourceMap {
@@ -25569,8 +25621,8 @@ lowered_value_schema! {
         }
         RecordVec = 11 {
             fields { value: Vec<(Name, LoweredValue)> }
-            encode { Self::RecordVec(value) => { let value = value.as_ref(); } }
-            decode Self::RecordVec(Arc::new(value))
+            encode { Self::RecordVec(value) => { let value = value.as_ref().to_vec(); } }
+            decode Self::RecordVec(record_fields_from_vec(value))
         }
         Stats = 12 {
             fields { blanks: i64, code: i64, comments: i64 }
@@ -25619,9 +25671,10 @@ lowered_value_schema! {
             encode {
                 Self::Tag(value) => {
                     let LoweredTagValue { type_name, wire, name, fields } = value.as_ref();
+                    let fields = fields.to_vec();
                 }
             }
-            decode Self::Tag(Arc::new(LoweredTagValue { type_name, wire, name, fields }))
+            decode Self::Tag(Arc::new(LoweredTagValue { type_name, wire, name, fields: smallvec::SmallVec::from_vec(fields) }))
         }
         ResultOk = 18 {
             fields { value: LoweredValue }
@@ -45783,7 +45836,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             assert_ne!(program.store.param_cold[cold].default, IR_NONE);
             let mut builder = FullBuilder::new(program.store.source_id);
             builder.store = program.store.clone();
-            let default = builder.encode_value_id(&LoweredValue::RecordVec(Arc::new(vec![(Name::intern("value"), LoweredValue::Int(7))]))).unwrap();
+            let default = builder.encode_value_id(&LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(Name::intern("value"), LoweredValue::Int(7))]))).unwrap();
             builder.store.param_cold[cold].default = default;
             let mut valid = program.clone();
             valid.store = builder.store;
@@ -45793,7 +45846,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             assert_ordinary_ground_program(Arc::new(valid.clone()));
             let mut builder = FullBuilder::new(valid.store.source_id);
             builder.store = valid.store;
-            let default = builder.encode_value_id(&LoweredValue::RecordVec(Arc::new(vec![(Name::intern("value"), LoweredValue::Int(7)), (Name::intern("value"), LoweredValue::Bool(false))]))).unwrap();
+            let default = builder.encode_value_id(&LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(Name::intern("value"), LoweredValue::Int(7)), (Name::intern("value"), LoweredValue::Bool(false))]))).unwrap();
             builder.store.param_cold[cold].default = default;
             let mut duplicate = program;
             duplicate.store = builder.store;
@@ -54564,7 +54617,7 @@ assert held.copy(7) == 7
             }));
             let items = Arc::new(vec![LoweredValue::Int(1)]);
             let mapping = Arc::new(BTreeMap::new());
-            let nested = Arc::new(vec![(Name::intern("number"), LoweredValue::Int(2))]);
+            let nested = record_fields_from_vec(vec![(Name::intern("number"), LoweredValue::Int(2))]);
             fn field<'a>(value: &'a LoweredValue, name: &str) -> &'a LoweredValue {
                 match value {
                     LoweredValue::Record(fields) => fields.get(name).unwrap(),
@@ -54577,9 +54630,9 @@ assert held.copy(7) == 7
                     (Name::intern("copy"), LoweredValue::Callable(callable.clone())),
                     (Name::intern("items"), LoweredValue::SharedList(Arc::clone(&items))),
                     (Name::intern("mapping"), LoweredValue::Map(Arc::clone(&mapping))),
-                    (Name::intern("nested"), LoweredValue::RecordVec(Arc::clone(&nested))),
+                    (Name::intern("nested"), LoweredValue::RecordVec(nested.clone())),
                 ];
-                let source = if vector_record { LoweredValue::RecordVec(Arc::new(fields)) }
+                let source = if vector_record { LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(fields)) }
                     else { LoweredValue::Record(Arc::new(fields.into_iter().map(|(name, value)| (Arc::from(name.as_str().as_str()), value)).collect())) };
                 let (value, _) = program.materialize_checked_value(0, header.instruction, &PreparedInvocationBindings::default(), source, None).unwrap();
                 let LoweredValue::SharedList(actual) = field(&value, "items") else { panic!("unchanged list stays shared") };
@@ -62089,7 +62142,7 @@ pure outer() -> Int { by_scale() + by_measure() }
             let span = Span::new(duplicated.store.source_id, 0, 0);
             for policy in [UnknownFields::Preserve, UnknownFields::Reject, UnknownFields::Strip] {
                 let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile_boundary(&empty, &enums, policy)), ty: Arc::new(empty.clone()), name: Arc::from("empty shape") };
-                let raw = LoweredValue::RecordVec(Arc::new(vec![(Name::intern("future"), LoweredValue::Int(1))]));
+                let raw = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(Name::intern("future"), LoweredValue::Int(1))]));
                 let checked = super::super::super::require::require_value(&evaluator, raw, &check, span);
                 match policy {
                     UnknownFields::Preserve => assert!(matches!(checked, LoweredValue::ResultOk(value) if matches!(*value, LoweredValue::RecordVec(ref fields) if fields.len() == 1))),
@@ -63980,6 +64033,7 @@ let rejected = captured(stopped)
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            shared_strings: SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
             native: std::sync::OnceLock::new(),
         };

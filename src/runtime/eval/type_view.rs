@@ -641,7 +641,7 @@ mod tests {
             let runtime = Value::Record(RecordMap::from_name_values(vec![
                 (items, Value::List(vec![Value::Int(7), Value::Null])),
             ]));
-            let lowered = LoweredValue::RecordVec(Arc::new(vec![
+            let lowered = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![
                 (items, LoweredValue::SharedList(Arc::new(vec![LoweredValue::Int(7), LoweredValue::Null]))),
             ]));
             let fields = Value::Record(RecordMap::from_name_values(vec![(items, Value::Int(7))]));

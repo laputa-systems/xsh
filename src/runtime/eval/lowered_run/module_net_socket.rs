@@ -70,6 +70,7 @@ fn alpn_arg(value: Option<&LoweredValue>, operation: &str, span: Span) -> Result
     };
     protocols.iter().map(|protocol| match protocol {
         LoweredValue::Str(name) if (1..=255).contains(&name.len()) => Ok(name.as_bytes().to_vec()),
+        LoweredValue::StrView(view) if (1..=255).contains(&view.as_str().len()) => Ok(view.as_str().as_bytes().to_vec()),
         _ => Err(mismatch("alpn names must have 1 to 255 bytes")),
     }).collect()
 }

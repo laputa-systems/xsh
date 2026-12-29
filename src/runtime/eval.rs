@@ -2640,6 +2640,69 @@ impl DenseList {
     }
 }
 
+/// Record fields in `Name` order or insertion order, held in one allocation.
+pub(in crate::runtime::eval) type RecordFields = Arc<[(Name, LoweredValue)]>;
+
+// Empty containers share one allocation per thread: every holder of an empty
+// container sees no entries, and copy-on-write keeps them isolated if one is
+// later mutated, so no holder can observe the sharing.
+thread_local! {
+    static EMPTY_SHARED_LIST: Arc<Vec<LoweredValue>> = Arc::new(Vec::new());
+    static EMPTY_RECORD_FIELDS: RecordFields = Arc::from(Vec::<(Name, LoweredValue)>::new());
+    static EMPTY_MAP: Arc<BTreeMap<MapKey, LoweredValue>> = Arc::new(BTreeMap::new());
+}
+
+pub(in crate::runtime::eval) fn empty_shared_list() -> Arc<Vec<LoweredValue>> {
+    EMPTY_SHARED_LIST.with(Arc::clone)
+}
+
+pub(in crate::runtime::eval) fn empty_record_fields() -> RecordFields {
+    EMPTY_RECORD_FIELDS.with(Arc::clone)
+}
+
+pub(in crate::runtime::eval) fn empty_map() -> Arc<BTreeMap<MapKey, LoweredValue>> {
+    EMPTY_MAP.with(Arc::clone)
+}
+
+/// An owned field sequence while a record is being assembled. Small records
+/// stay on the stack until the single shared allocation is created.
+pub(in crate::runtime::eval) const RECORD_FIELD_BUFFER_INLINE: usize = 16;
+pub(in crate::runtime::eval) type RecordFieldBuffer = SmallVec<[(Name, LoweredValue); 16]>;
+
+/// Enum payload fields: up to three fields live in the tag's own allocation.
+pub(in crate::runtime::eval) type LoweredTagFields = SmallVec<[LoweredValue; 3]>;
+
+/// Moves an owned field sequence into one shared slice allocation.
+pub(in crate::runtime::eval) fn record_fields_from_iter<I>(fields: I) -> RecordFields
+where
+    I: IntoIterator<Item = (Name, LoweredValue)>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let mut source = fields.into_iter();
+    let len = source.len();
+    if len == 0 {
+        return empty_record_fields();
+    }
+    let mut target = Arc::<[(Name, LoweredValue)]>::new_uninit_slice(len);
+    {
+        let slice = Arc::get_mut(&mut target).expect("new Arc has no aliases");
+        for slot in slice.iter_mut() {
+            let Some(value) = source.next() else {
+                panic!("record field iterator ended before its declared length");
+            };
+            slot.write(value);
+        }
+    }
+    assert!(source.next().is_none(), "record field iterator exceeded its declared length");
+    // SAFETY: structure(none): reads no prepared IR; every slot was initialized above, so the whole slice is initialized.
+    unsafe { target.assume_init() }
+}
+
+#[inline]
+pub(in crate::runtime::eval) fn record_fields_from_vec(fields: Vec<(Name, LoweredValue)>) -> RecordFields {
+    record_fields_from_iter(fields)
+}
+
 #[derive(Clone, Debug)]
 enum LoweredValue {
     // This private marker survives argument binding only until callee entry.
@@ -2679,7 +2742,7 @@ enum LoweredValue {
     // value is still shared (`Arc::make_mut`), which is what keeps value
     // semantics. `List`/`SharedList` already work this way.
     Record(Arc<BTreeMap<Arc<str>, LoweredValue>>),
-    RecordVec(Arc<Vec<(Name, LoweredValue)>>),
+    RecordVec(RecordFields),
     Stats {
         blanks: i64,
         code: i64,
@@ -2721,10 +2784,10 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
         LoweredValue::SharedList(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::DenseList(v) => v.retained_bytes(),
         LoweredValue::Record(v) | LoweredValue::Module(v) if arc(v, seen) => v.iter().map(|(k, v)| (std::mem::size_of::<(Arc<str>, LoweredValue)>() as u64) + if arc(k, seen) { k.len() as u64 } else { 0 } + retained_bytes(v, seen)).sum(),
-        LoweredValue::RecordVec(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::RecordVec(v) if arc(v, seen) => (v.len() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::Map(v) if arc(v, seen) => v.iter().map(|(k, v)| std::mem::size_of::<(MapKey, LoweredValue)>() as u64 + key(k, seen) + retained_bytes(v, seen)).sum(),
         LoweredValue::Set(v) if arc(v, seen) => v.iter().map(|k| std::mem::size_of::<MapKey>() as u64 + key(k, seen)).sum(),
-        LoweredValue::Tag(v) if arc(v, seen) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::Tag(v) if arc(v, seen) => std::mem::size_of::<LoweredTagValue>() as u64 + (if v.fields.spilled() { v.fields.capacity() * std::mem::size_of::<LoweredValue>() } else { 0 }) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::ResultOk(v) => std::mem::size_of::<LoweredValue>() as u64 + retained_bytes(v, seen),
         _ => 0,
     }
@@ -2734,11 +2797,12 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
 struct LoweredTagValue {
     type_name: Name,
     name: Arc<str>,
-    fields: Vec<LoweredValue>,
+    fields: LoweredTagFields,
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
 }
 
-const UNIT_TAG_CACHE: usize = 64;
+const UNIT_TAG_SLOTS: usize = 1024;
+const UNIT_TAG_PROBES: usize = 16;
 
 struct UnitTagEntry {
     type_name: Name,
@@ -2748,7 +2812,24 @@ struct UnitTagEntry {
 }
 
 thread_local! {
-    static UNIT_TAGS: std::cell::RefCell<Vec<UnitTagEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+    static UNIT_TAGS: std::cell::RefCell<[Option<UnitTagEntry>; UNIT_TAG_SLOTS]> =
+        const { std::cell::RefCell::new([const { None }; UNIT_TAG_SLOTS]) };
+}
+
+fn unit_tag_slot(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> usize {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ u64::from(type_name.symbol().raw());
+    for byte in name.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if let Some(wire) = wire {
+        hash ^= Arc::as_ptr(wire) as usize as u64;
+    }
+    (hash as usize) & (UNIT_TAG_SLOTS - 1)
 }
 
 /// An enum value without fields. A fieldless variant carries only its type
@@ -2759,31 +2840,48 @@ pub(in crate::runtime::eval) fn unit_tag_value(
     wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
     name: &str,
 ) -> LoweredValue {
-    let same_wire = |entry: &UnitTagEntry| match (&entry.wire, wire) {
-        (None, None) => true,
-        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-        _ => false,
+    let start = unit_tag_slot(type_name, wire, name);
+    let matches = |entry: &UnitTagEntry| {
+        entry.type_name == type_name
+            && entry.name.as_ref() == name
+            && match (&entry.wire, wire) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
     };
-    let interned = UNIT_TAGS.with_borrow(|cache| cache.iter()
-        .find(|entry| entry.type_name == type_name && entry.name.as_ref() == name && same_wire(entry))
-        .map(|entry| Arc::clone(&entry.value)));
+    let interned = UNIT_TAGS.with_borrow(|cache| {
+        for offset in 0..UNIT_TAG_PROBES {
+            let slot = (start + offset) & (UNIT_TAG_SLOTS - 1);
+            if let Some(entry) = &cache[slot] && matches(entry) {
+                return Some(Arc::clone(&entry.value));
+            }
+        }
+        None
+    });
     if let Some(value) = interned {
         return LoweredValue::Tag(value);
     }
     let value = Arc::new(LoweredTagValue {
         type_name,
         name: Arc::from(name),
-        fields: Vec::new(),
+        fields: LoweredTagFields::new(),
         wire: wire.cloned(),
     });
+    // Keep the first entry a probe window encounters: cached tags stay cached,
+    // and a full window leaves this rare tag uncached rather than evicting one.
     UNIT_TAGS.with_borrow_mut(|cache| {
-        if cache.len() < UNIT_TAG_CACHE {
-            cache.push(UnitTagEntry {
-                type_name,
-                name: Arc::clone(&value.name),
-                wire: wire.cloned(),
-                value: Arc::clone(&value),
-            });
+        for offset in 0..UNIT_TAG_PROBES {
+            let slot = (start + offset) & (UNIT_TAG_SLOTS - 1);
+            if cache[slot].is_none() {
+                cache[slot] = Some(UnitTagEntry {
+                    type_name,
+                    name: Arc::clone(&value.name),
+                    wire: wire.cloned(),
+                    value: Arc::clone(&value),
+                });
+                break;
+            }
         }
     });
     LoweredValue::Tag(value)
@@ -2888,7 +2986,7 @@ pub(in crate::runtime::eval) fn lowered_inline_stats_to_record_map(
 }
 
 pub(in crate::runtime::eval) fn lowered_record_vec_or_stats(
-    record: Vec<(Name, LoweredValue)>,
+    record: RecordFields,
 ) -> LoweredValue {
     if let Some(stats) = lowered_stats_from_record_vec(&record) {
         if stats.blobs.is_empty() {
@@ -2900,7 +2998,7 @@ pub(in crate::runtime::eval) fn lowered_record_vec_or_stats(
         }
         return LoweredValue::StatsBlob(Box::new(stats));
     }
-    LoweredValue::RecordVec(Arc::new(record))
+    LoweredValue::RecordVec(record)
 }
 
 fn lowered_stats_from_record_vec(record: &[(Name, LoweredValue)]) -> Option<LoweredStatsValue> {
@@ -2950,15 +3048,17 @@ fn lowered_record_vec_get_mut(
 }
 
 pub(in crate::runtime::eval) fn lowered_record_vec_insert(
-    record: &mut Vec<(Name, LoweredValue)>,
+    record: &mut RecordFields,
     field: Name,
     value: LoweredValue,
 ) {
-    if let Some(slot) = lowered_record_vec_get_mut(record, field) {
-        *slot = value;
+    if let Some(index) = record.iter().position(|(name, _)| *name == field) {
+        Arc::make_mut(record)[index].1 = value;
     } else {
-        record.push((field, value));
-        record.sort_unstable_by_key(|left| left.0);
+        let mut fields: Vec<(Name, LoweredValue)> = record.iter().cloned().collect();
+        fields.push((field, value));
+        fields.sort_unstable_by_key(|left| left.0);
+        *record = record_fields_from_vec(fields);
     }
 }
 
@@ -3833,9 +3933,9 @@ impl LoweredValue {
                     .collect(),
             )),
             Self::RecordVec(value) => Value::Record(RecordMap::from_name_values(
-                crate::runtime::eval::lower::take_shared(value)
-                    .into_iter()
-                    .map(|(key, value)| (key, value.into_value()))
+                value
+                    .iter()
+                    .map(|(key, value)| (*key, value.clone().into_value()))
                     .collect(),
             )),
             Self::Stats {

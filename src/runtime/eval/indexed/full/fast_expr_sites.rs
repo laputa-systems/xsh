@@ -146,8 +146,11 @@ impl FullExecution<'_> {
         let needs_scalar_context = match ExprView::decode(self, tag, payload).ok()? {
             ExprView::Record(entries) => {
                 for entry in entries {
-                    let RecordEntryView::Field(_, value) = entry.ok()? else { return None };
-                    child(value.raw())?;
+                    match entry.ok()? {
+                        RecordEntryView::Field(_, value) | RecordEntryView::Spread(value) => {
+                            child(value.raw())?;
+                        }
+                    }
                 }
                 true
             }
