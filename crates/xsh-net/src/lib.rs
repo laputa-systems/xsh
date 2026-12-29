@@ -42,11 +42,13 @@ mod rooted_download;
 mod runtime;
 mod tls_stream;
 mod trust;
+mod url;
 
 pub use http2::{Http2Event, Http2Refusal, Http2Session, Http2Step, Http2Transport, http2_not_agreed};
 pub use proxy::ProxyEnvironment;
 pub use request_head::{RequestHead, parse_request_head};
 pub use response_stream::{BodyRead, ResponseStream};
+pub use self::url::{ParsedUrl, parse_url};
 pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,
     NetRuntimeState, receive_any,
