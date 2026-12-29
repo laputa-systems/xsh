@@ -3445,7 +3445,7 @@ impl SharedMapping {
         unsafe { crate::modules::linux::kvm::set_memory(vm, slot, memory.address + start) }
             .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
         if length > 0 {
-            crate::modules::guest_memory::register_slot(vm, slot.number, self.id, offset, length);
+            crate::modules::guest_memory::register_slot(vm, slot.number, self.id, offset, length as u64);
         } else {
             crate::modules::guest_memory::drop_slot(vm, slot.number);
         }
