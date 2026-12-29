@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 737
+Next: 738
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -287,3 +287,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** The test passes reliably (e.g. 20 consecutive runs on an idle machine) while still failing if the regex search deadline check is removed (verify by temporarily disabling the checkpoint).
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-737 · P2 · Record construction and spread cost dominate steady-state allocation (single-alloc records)
+
+- **Area:** Values, records, lists, maps — allocation cost of ordinary record code
+- **Where:** record construction (`{...}` / enum-payload records) and record spread (`{...r, f: v}`) in `src/runtime/eval/lowered_run/` (value lowering and `rt` helpers for records and shape construction), `LoweredValue`/`Shape::record` in the runtime, and the dense-list / COW helpers these build on
+- **Problem:** XTS round-55 warm-path measurements (Linux arm64, `xsht runtime-stats` N=100 vs N=1100 loop; xts `.work/tmp/r55/REPORT.md`): XTS's parser steady-state cost is dominated by XSH record construction, not an XTS algorithmic problem. Measured per-record costs: `model.Span(start, end)` = 3 allocs / 144 B; `model.ReadName("x")` enum-payload record = 8 allocs / 264 B; `model.Statement` (12 fields) = 13 allocs / 904 B; a one-element `[model.Span(...)]` list = 8 allocs / 461 B; context field write `c.context.f = v` = 2.5 allocs / 212 B; explicit spread `c = {...c, context: {...c.context, f: v}}` = 19 allocs / 6,144 B; `m[k] = v` on a shared 100-entry Map = 35 allocs; `{k: v for {k, v} in m}` rebuild = 447 allocs. Baseline parse of tinyspy `index.test.ts` (16,500 B, 4,868 tokens): 363,884 allocs / 88.3 MB per pass = 22 allocs per input byte, ~75 allocs per token (scanner 5.2/token, parser ~69/token), with the parser building ~45–75 records per token. A single-allocation record (or scalar replacement) would remove most of the 364k steady allocs per pass.
+- **Recommendation:** (1) Single-allocation record construction for small fixed-shape records (2-field `Span`, enum payloads, 12-field `Statement`): allocate a record's fields (and slab for scalar fields) in one block instead of one allocation per field/list, target ≤1 alloc per record and ≤2× field bytes. (2) Cheaper copy-with-update for record spread `{...r, f: v}` (19 allocs / 6,144 B vs 2.5 / 212 B for a direct write): in-place write when the record is uniquely owned, or a single-block copy-with-update instead of a field-by-field rebuild; XTS has ~14 context/scope spread sites. (3) Map rebuild comprehension `{k: v for {k, v} in m}` 447 allocs vs persistent copy+assign 35 at 100 entries (XTS switched to copy+assign; make the comprehension reuse the persistent map path or pre-size it). This is the natural follow-up to XSH-734 once the prepared-cache lane lands; keep semantics identical (COW for shared records, identical output) and measure with XTS's per-record harness and the parse pass totals.
+- **Acceptance (XTS numbers):** `model.Span` construction ≤1 alloc (from 3), enum-payload record ≤1 alloc (from 8), `model.Statement` ≤1–2 allocs (from 13), `[...]` one-element list ≤2 allocs (from 8), record spread ≤3 allocs / ≤600 B (from 19 / 6,144 B) or a direct-write equivalent; tinyspy parse steady-state allocations per pass drop substantially (target ≤ 50% of 363,884), with byte-identical output and unchanged COW semantics when the record is shared.
+- **Fix with:** make-it-fast
+- **Effort:** L
