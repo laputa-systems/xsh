@@ -6017,6 +6017,7 @@ impl Evaluator {
         self.service_pending_signal_at(|| span)
     }
 
+    #[cfg(feature = "native-lex")]
     /// Whether every local condition a checkpoint tests is quiet and stays quiet
     /// until some in-thread code that can change them runs. It leaves out the
     /// process-wide signal snapshot, which a native loop loads at every back edge.
@@ -6036,6 +6037,7 @@ impl Evaluator {
             & !self.signal_state.shutdown_complete
     }
 
+    #[cfg(feature = "native-lex")]
     /// The exact checkpoint sequence: stage abandonment, deadlines, children, test
     /// cancellation, signal snapshot and shutdown, in that order, with the span built
     /// only when one is delivered.
@@ -6046,6 +6048,7 @@ impl Evaluator {
         self.shutdown_abort_at(span)
     }
 
+    #[cfg(feature = "native-lex")]
     /// The checkpoint sequence with its location as its three parts.
     #[cold]
     #[inline(never)]
@@ -6053,6 +6056,7 @@ impl Evaluator {
         self.service_interruption(|| Span::new(SourceId::new(file as usize), start as usize, end as usize))
     }
 
+    #[cfg(feature = "native-lex")]
     /// The checkpoint sequence for a while loop, whose span is its function's logical
     /// call site, borrowed so a quiet checkpoint does not copy it.
     #[cold]
