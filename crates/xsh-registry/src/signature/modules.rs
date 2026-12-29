@@ -1536,6 +1536,23 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "wait_any",
+            sig(
+                vec![
+                    param("udp", Type::List(Box::new(Type::UdpSocket))),
+                    default_param("udp_writable", Type::List(Box::new(Type::UdpSocket))),
+                    default_param("tls_readable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("tls_writable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("listeners", Type::List(Box::new(Type::TcpListener))),
+                    default_param("files", Type::List(Box::new(Type::FsFile))),
+                    default_param("timeout", Type::Duration),
+                ],
+                net_result(crate::records::net_wait_any_type()),
+                false,
+                RuntimeOp::NetWaitAny,
+            ),
+        ),
+        (
             "udp_bind",
             sig(
                 vec![

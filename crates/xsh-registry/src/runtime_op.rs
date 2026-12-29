@@ -823,6 +823,7 @@ pub enum RuntimeOp {
     NetTcpSend,
     NetTcpSendSome,
     NetWaitReady,
+    NetWaitAny,
     NetTcpShutdown,
     NetTcpTlsAccept,
     NetTcpTlsConnect,

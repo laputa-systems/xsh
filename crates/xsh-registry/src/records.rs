@@ -520,6 +520,18 @@ pub fn net_ready_type() -> Type {
     ]))
 }
 
+pub fn net_wait_any_type() -> Type {
+    let indexes = || Type::List(Box::new(Type::Int));
+    Type::Record(name_type_map(vec![
+        ("udp_readable".to_string(), indexes()),
+        ("udp_writable".to_string(), indexes()),
+        ("readable".to_string(), indexes()),
+        ("writable".to_string(), indexes()),
+        ("listeners".to_string(), indexes()),
+        ("files".to_string(), indexes()),
+    ]))
+}
+
 fn http2_event(fields: Vec<(&str, Type)>) -> Type {
     let id = [("id", Type::Int)];
     Type::Record(name_type_map(id.into_iter().chain(fields).map(|(name, ty)| (name.to_string(), ty)).collect()))
