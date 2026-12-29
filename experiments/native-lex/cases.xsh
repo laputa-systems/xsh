@@ -1263,6 +1263,76 @@ pure case_bytes_predicates(n: Int, text: Str) -> List[Int] {
   out
 }
 
+type FieldLists = {codes: List[Int], flags: List[Bool], rows: List[Str]}
+
+# `record.field[index] = value` changes an owned record's lists in place and copies those a snapshot shares.
+pure case_field_list_store(n: Int, text: Str) -> Result[Int] {
+  let count = if n < 0 { 0 } else if n > 40 { 40 } else { n }
+  let bias = count % 5
+  let row_text = text + "!"
+  var codes = []
+  var flags = []
+  var rows = []
+  var i = 0
+  while i < count {
+    codes += [i + bias]
+    flags += [i % 2 == 0]
+    rows += [text]
+    i += 1
+  }
+  var state = FieldLists(codes:, flags:, rows:)
+  var tick = 0
+  while tick < 3 {
+    var j = 0
+    while j < count {
+      state.codes[j] = j + tick
+      state.flags[j] = tick % 2 == 0
+      state.rows[j] = row_text
+      j += 1
+    }
+    tick += 1
+  }
+  let before = state
+  if count > 0 {
+    state.codes[0] = 77
+    state.flags[0] = !before.flags[0]
+    state.rows[0] = "changed"
+  }
+  var total = 0
+  var k = 0
+  while k < count {
+    total += state.codes[k]
+    if state.flags[k] { total += 3 }
+    total += state.rows[k].byte_len()
+    if before.codes[k] == 77 { total += 1000 }
+    if before.flags[k] != state.flags[k] { total += 100 }
+    if before.rows[k] != state.rows[k] { total += 10 }
+    k += 1
+  }
+  Ok(total)
+}
+
+# `slot = bytes.with_bytes(slot, offset, patch) ?? slot` changes a sole value in place and copies one another binding shares.
+pure case_bytes_patch_handover(n: Int, text: Str) -> Result[Str] {
+  let count = if n < 0 { 0 } else if n > 60 { 60 } else { n }
+  let base = bytes.from_text(text)
+  var out = base
+  let patch = b"XY"
+  var i = 0
+  while i < count {
+    out = bytes.with_bytes(out, i % 7, patch) ?? out
+    i += 1
+  }
+  let missed = bytes.with_bytes(out, 100000, patch) ?? out
+  let alias = out
+  out = bytes.with_bytes(out, 0, b"Z") ?? out
+  var view = base[..2]
+  view = bytes.with_bytes(view, 1, b"Q") ?? view
+  out = bytes.with_bytes(out, 1, out[..1]) ?? out
+  let other = bytes.with_bytes(base, 100000, patch) ?? b"none"
+  Ok(base.hex() + "|" + out.hex() + "|" + missed.hex() + "|" + alias.hex() + "|" + view.hex() + "|" + other.hex())
+}
+
 test test_hybrid_cases_keep_their_results {
   assert case_hybrid_recursive(3, "ab") == 5
   assert case_hybrid_recursive(-2, "") == 0
@@ -1350,6 +1420,10 @@ test test_new_translator_leaves {
   assert case_str_match_result(0, "ab")? == ["short", "long"]
   assert case_str_match_result(0, "Short")? == ["empty", "short"]
   assert case_bytes_predicates(1, "ab") == [0, 1, 1, 0, 1, 1, 7, 8, 9, 10, 5]
+  assert case_field_list_store(7, "ab")? == 263
+  assert case_field_list_store(0, "")? == 0
+  assert case_bytes_patch_handover(1, "ab")? == "6162|5a5a|5859|5859|6151|6e6f6e65"
+  assert case_bytes_patch_handover(0, "")? == "|||||6e6f6e65"
 }
 
 test test_record_semantic_controls {
