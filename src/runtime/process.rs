@@ -546,6 +546,113 @@ pub(crate) fn record_signal(signal: i32) {
     ring_signal_wake();
 }
 
+/// Whether a pending signal belongs to the whole process (a Linux kernel) or
+/// only to the thread that blocked it (XNU). XNU leaves a process-directed
+/// signal pending on the thread that had it blocked when every thread did,
+/// even after another thread unblocks the signal, so the joining thread's
+/// relay consumes and re-raises it. A Linux kernel keeps it in the shared
+/// pending set and delivers it to whichever thread unblocks it, and a
+/// `sigwait` in the joining thread races that delivery and can block forever.
+#[cfg(target_os = "macos")]
+pub(crate) fn pending_signals_are_shared() -> bool {
+    static SHARED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SHARED.get_or_init(probe_pending_signals_shared)
+}
+
+#[cfg(target_os = "macos")]
+fn probe_pending_signals_shared() -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    static HANDLED: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn count(_: libc::c_int) {
+        HANDLED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // SIGURG has no hook and its default action ignores the signal; a script
+    // using it through `unix.signal_setup` has not started yet.
+    let signal = libc::SIGURG;
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = count as *const () as usize;
+    // SAFETY: action is initialized storage and the mask is emptied before use.
+    unsafe { libc::sigemptyset(&mut action.sa_mask) };
+    for _ in 0..8 {
+        let before = HANDLED.load(Ordering::SeqCst);
+        let mut previous_action: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: action and previous_action are live and signal is a valid
+        // catchable signal.
+        if unsafe { libc::sigaction(signal, &action, &mut previous_action) } != 0 {
+            return false;
+        }
+        let mut previous_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // SAFETY: selected and previous_mask are initialized and writable.
+        let blocked = unsafe {
+            let mut selected: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut selected);
+            libc::sigaddset(&mut selected, signal);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &selected, &mut previous_mask) == 0
+        };
+        if !blocked {
+            // SAFETY: previous_action came from sigaction for this signal.
+            unsafe { libc::sigaction(signal, &previous_action, std::ptr::null_mut()) };
+            return false;
+        }
+        let sees = std::thread::scope(|scope| {
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (go_tx, go_rx) = mpsc::channel::<()>();
+            let (seen_tx, seen_rx) = mpsc::channel::<bool>();
+            let probe = scope.spawn(move || {
+                let _ = ready_tx.send(());
+                if go_rx.recv().is_ok() {
+                    // SAFETY: pending is initialized storage and signal is valid.
+                    let sees = unsafe {
+                        let mut pending: libc::sigset_t = std::mem::zeroed();
+                        libc::sigpending(&mut pending) == 0
+                            && libc::sigismember(&pending, signal) == 1
+                    };
+                    let _ = seen_tx.send(sees);
+                    // Drain the signal if it landed on this thread.
+                    // SAFETY: the mask is initialized and applies to this thread.
+                    unsafe {
+                        let mut selected: libc::sigset_t = std::mem::zeroed();
+                        libc::sigemptyset(&mut selected);
+                        libc::sigaddset(&mut selected, signal);
+                        libc::pthread_sigmask(libc::SIG_UNBLOCK, &selected, std::ptr::null_mut());
+                        libc::pthread_sigmask(libc::SIG_BLOCK, &selected, std::ptr::null_mut());
+                    }
+                }
+            });
+            let _ = ready_rx.recv();
+            // SAFETY: kill targets this process with a valid signal number.
+            unsafe { libc::kill(libc::getpid(), signal) };
+            let _ = go_tx.send(());
+            let sees = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
+            let _ = probe.join();
+            sees
+        });
+        // SAFETY: selected is initialized and both calls apply to this thread;
+        // previous_mask came from pthread_sigmask and previous_action from
+        // sigaction for this signal.
+        unsafe {
+            let mut selected: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut selected);
+            libc::sigaddset(&mut selected, signal);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &selected, std::ptr::null_mut());
+            libc::pthread_sigmask(libc::SIG_SETMASK, &previous_mask, std::ptr::null_mut());
+            libc::sigaction(signal, &previous_action, std::ptr::null_mut());
+        }
+        if sees {
+            return true;
+        }
+        if HANDLED.load(Ordering::SeqCst) == before {
+            return false;
+        }
+        // Another thread consumed the probe signal; try again.
+    }
+    false
+}
+
 /// Blocks every signal on a thread that only waits for a worker, so the
 /// kernel delivers each process-directed signal to the worker: a signal the
 /// worker sends to its own process is then recorded before `kill` returns.
@@ -581,12 +688,16 @@ impl SignalsRoutedToWorker {
         worker.join()
     }
 
-    /// XNU leaves a process-directed signal pending on this thread when every
-    /// thread blocks it, even after the worker unblocks it. Consuming each
-    /// pending signal here and sending it back to the process delivers it to
-    /// the worker once the worker stops blocking it.
+    /// Consumes each pending signal on this thread and re-raises it to the
+    /// process, so a kernel that keeps a pending signal attached to the thread
+    /// that blocked it delivers the signal again once the worker unblocks it.
+    /// This relay is only correct where pending signals are thread-private
+    /// (XNU): where they are shared by the process (a Linux kernel), the kernel
+    /// itself delivers a pending signal to the worker when it unblocks, and a
+    /// `sigwait` here can lose the race with that delivery and block forever.
+    /// `relay_pending_signals` asks `pending_signals_are_shared` first.
     #[cfg(target_os = "macos")]
-    fn relay_pending_signals(&self) {
+    fn relay_thread_pending_signals(&self) {
         // SAFETY: sigpending initializes the set before sigismember reads it,
         // sigwait consumes only a signal sigismember reported pending on this
         // thread and returns that valid signal number, and kill targets this
@@ -612,6 +723,19 @@ impl SignalsRoutedToWorker {
                     );
                 }
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn relay_pending_signals(&self) {
+        self.relay_pending_signals_with(pending_signals_are_shared());
+    }
+
+    /// What the relay does once the kernel's pending-signal sharing is known.
+    #[cfg(target_os = "macos")]
+    fn relay_pending_signals_with(&self, shared: bool) {
+        if !shared {
+            self.relay_thread_pending_signals();
         }
     }
 }
@@ -7116,5 +7240,93 @@ mod tests {
                 .kind,
             "signal"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn pending_signal_relay_skips_shared_signals_and_re_raises_thread_private_ones() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        static SERIAL: Mutex<()> = Mutex::new(());
+        static HANDLED: AtomicUsize = AtomicUsize::new(0);
+        static STOP: AtomicBool = AtomicBool::new(false);
+
+        extern "C" fn count(_: libc::c_int) {
+            HANDLED.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Initialize the probe before this test replaces the signal's handler.
+        assert!(!pending_signals_are_shared(), "XNU pending signals belong to one thread");
+        let signal = libc::SIGURG;
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = count as *const () as usize;
+        // SAFETY: action is initialized storage and the mask is emptied.
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: both structures are live and signal is a valid signal.
+        assert_eq!(unsafe { libc::sigaction(signal, &action, &mut previous) }, 0);
+
+        let receiver = std::thread::spawn(move || {
+            // SAFETY: the set is initialized and applies to this thread.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, signal);
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+            }
+            while !STOP.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let routed = SignalsRoutedToWorker::on_this_thread();
+        let pending_now = || {
+            // SAFETY: pending is initialized storage.
+            unsafe {
+                let mut pending: libc::sigset_t = std::mem::zeroed();
+                libc::sigpending(&mut pending);
+                libc::sigismember(&pending, signal) == 1
+            }
+        };
+        let drain = || {
+            // SAFETY: the set is initialized and applies to this thread.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, signal);
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+                libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            }
+        };
+
+        // Where pending signals are shared, the kernel delivers them to the
+        // worker when it unblocks, so the relay must leave them pending.
+        HANDLED.store(0, Ordering::SeqCst);
+        assert_eq!(unsafe { libc::pthread_kill(libc::pthread_self(), signal) }, 0);
+        routed.relay_pending_signals_with(true);
+        assert!(pending_now(), "the shared-pending relay consumed the signal");
+        assert_eq!(HANDLED.load(Ordering::SeqCst), 0, "the relay ran the handler on the joining thread");
+        drain();
+        assert_eq!(HANDLED.load(Ordering::SeqCst), 1);
+
+        // Where pending signals are thread-private, the relay consumes one and
+        // re-raises it, so an unblocked thread receives it.
+        HANDLED.store(0, Ordering::SeqCst);
+        assert_eq!(unsafe { libc::pthread_kill(libc::pthread_self(), signal) }, 0);
+        routed.relay_pending_signals_with(false);
+        let mut waited = 0;
+        while HANDLED.load(Ordering::SeqCst) == 0 && waited < 1000 {
+            std::thread::sleep(Duration::from_millis(1));
+            waited += 1;
+        }
+        assert_eq!(HANDLED.load(Ordering::SeqCst), 1, "the thread-private relay did not re-raise the signal");
+        assert!(!pending_now(), "the relay left the consumed signal pending");
+
+        STOP.store(true, Ordering::SeqCst);
+        receiver.join().unwrap();
+        drop(routed);
+        // SAFETY: previous came from sigaction for this signal.
+        unsafe { libc::sigaction(signal, &previous, std::ptr::null_mut()); }
     }
 }
