@@ -207,6 +207,31 @@ pub(crate) fn parse_request_head(_bytes: &[u8], span: Span) -> Result<Value, Run
 }
 
 #[cfg(feature = "net")]
+pub(crate) fn parse_url(text: &str, base: Option<&str>, span: Span) -> Result<Value, RuntimeError> {
+    let url = xsh_net::parse_url(text, base).map_err(|error| runtime_error(error, span))?;
+    let optional = |text: Option<String>| text.map_or(Value::Null, |text| Value::Str(text.into()));
+    let params = url.params.into_iter().map(|(name, value)| named_value(name, value)).collect();
+    Ok(Value::Record(RecordMap::from([
+        (Arc::from("href"), Value::Str(url.href.into())),
+        (Arc::from("origin"), optional(url.origin)),
+        (Arc::from("scheme"), Value::Str(url.scheme.into())),
+        (Arc::from("username"), Value::Str(url.username.into())),
+        (Arc::from("password"), Value::Str(url.password.into())),
+        (Arc::from("host"), optional(url.host)),
+        (Arc::from("port"), url.port.map_or(Value::Null, |port| Value::Int(port.into()))),
+        (Arc::from("path"), Value::Str(url.path.into())),
+        (Arc::from("query"), optional(url.query)),
+        (Arc::from("params"), Value::List(params)),
+        (Arc::from("fragment"), optional(url.fragment)),
+    ])))
+}
+
+#[cfg(not(feature = "net"))]
+pub(crate) fn parse_url(_text: &str, _base: Option<&str>, span: Span) -> Result<Value, RuntimeError> {
+    Err(net_disabled(span))
+}
+
+#[cfg(feature = "net")]
 pub(crate) fn make_agent(
     key: &NetAgentKey,
     runtime: &NetRuntimeOwner,
@@ -383,16 +408,15 @@ pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
 
 #[cfg(feature = "net")]
 fn headers_value(headers: Vec<NetHeader>) -> Value {
-    let headers = headers
-        .into_iter()
-        .map(|header| {
-            Value::Record(RecordMap::from([
-                (Arc::from("name"), Value::Str(header.name.into())),
-                (Arc::from("value"), Value::Str(header.value.into())),
-            ]))
-        })
-        .collect();
-    Value::List(headers)
+    Value::List(headers.into_iter().map(|header| named_value(header.name, header.value)).collect())
+}
+
+#[cfg(feature = "net")]
+fn named_value(name: String, value: String) -> Value {
+    Value::Record(RecordMap::from([
+        (Arc::from("name"), Value::Str(name.into())),
+        (Arc::from("value"), Value::Str(value.into())),
+    ]))
 }
 
 #[cfg(feature = "net")]
@@ -480,6 +504,7 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-io" | "net-closed" => "Io",
         "net-malformed-head" => "MalformedHead",
         "net-head-too-large" => "HeadTooLarge",
+        "net-malformed-url" => "MalformedUrl",
         _ => "Other",
     }
 }

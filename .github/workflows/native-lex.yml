@@ -6,10 +6,12 @@ on:
   push:
     branches: [master]
     paths:
+      - Cargo.lock
       - experiments/native-lex/**
       - src/runtime/eval/**
       - src/sema/**
       - dev/ci_native_xld.xsh
+      - dev/ci_xld_source.xsh
       - dev/ci_container.xsh
       - .github/workflows/native-lex.yml
 
@@ -181,55 +183,19 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Verify the exact tested source and toolchain pins
+      - name: Verify bootstrap and toolchain pins before running XSH
+        if: github.event_name == 'pull_request'
+        run: >-
+          git diff --exit-code HEAD^1 HEAD -- rust-toolchain.toml .cargo/config.toml
+          .github/tools.lock.json .github/forge.env Dockerfile.test dev/images.lock
+          dev/bootstrap/xsh-run dev/bootstrap/xsh-runtime.lock
+
+      - name: Verify the tested source and Cargo pins
         id: changed
         env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.before }}
           CANDIDATE: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
-        run: |
-          test "$(uname -s):$(uname -m)" = Linux:x86_64
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if [ "$EVENT" = "pull_request" ]; then
-            # The payload's base sha can lag the branch the merge ref was built
-            # on; take the merge's own trunk parent and check the head parent.
-            set -- $(git show -s --format=%P HEAD)
-            test "$#" = 2
-            test "$2" = "$CANDIDATE"
-            BASE="$1"
-          else
-            git fetch -q --no-tags --depth=1 origin "$BASE" 2>/dev/null || true
-          fi
-          test -z "$(git status --porcelain --untracked-files=no)"
-          mkdir -p .work/native-xld
-          if git rev-parse -q --verify "$BASE^{commit}" >/dev/null 2>&1; then
-            if [ "$EVENT" = "pull_request" ]; then
-              git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
-                .cargo/config.toml .github/tools.lock.json .github/forge.env \
-                Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
-            fi
-            # Capture the whole diff before grep -q can close its input.
-            git diff --name-only "$BASE" HEAD > .work/native-xld/changed-paths.txt
-            if grep -Eq '^(experiments/native-lex/|src/runtime/eval/|src/sema/|dev/ci_native_xld\.xsh$|dev/ci_container\.xsh$|\.github/workflows/native-lex\.yml$)' .work/native-xld/changed-paths.txt; then
-              echo "translator=true" >> "$GITHUB_OUTPUT"
-            else
-              grep_status=$?
-              test "$grep_status" = 1
-              echo "translator=false" >> "$GITHUB_OUTPUT"
-              echo "native-xld: no translator change; skipping the generated xld build"
-            fi
-            base_tree="$(git rev-parse "$BASE^{tree}")"
-          else
-            echo "translator=true" >> "$GITHUB_OUTPUT"
-            echo "native-xld: base $BASE is unavailable; running the gate for the change"
-            base_tree="unknown"
-          fi
-          {
-            printf 'base=%s\nhead=%s\nmerge=%s\n' "$BASE" "$CANDIDATE" "$GITHUB_SHA"
-            printf 'base_tree=%s\nmerge_tree=%s\n' "$base_tree" "$(git rev-parse HEAD^{tree})"
-            sha256sum Cargo.lock rust-toolchain.toml .cargo/config.toml .github/tools.lock.json \
-              .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
-          } | tee .work/native-xld/identity.txt
+        run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_xld_source.xsh >> "$GITHUB_OUTPUT"
 
       - name: Check out the pinned xld linker
         if: steps.changed.outputs.translator == 'true'

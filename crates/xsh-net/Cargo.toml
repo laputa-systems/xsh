@@ -30,6 +30,7 @@ rustc-hash = "2.1.3"
 rustls = { version = "0.23.41", default-features = false, features = ["std", "tls12"] }
 rustls-graviola = { package = "laputa-rustls-graviola", version = "=0.4.0" }
 rustls-pemfile = "2"
+url = { version = "2.5.8", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustls-platform-verifier = "0.7.0"

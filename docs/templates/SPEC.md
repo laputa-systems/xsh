@@ -553,8 +553,9 @@ the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
 `use stdlib.git` is an ordinary dotted import of a library whose source every
-XSH executable carries. There are two: `git`, and `redact`, which hides secrets in
-text for display. `redact` reduces accidental exposure and is not a security
+XSH executable carries. There are three: `git`; `html`, which parses and writes HTML as
+browsers do; and `redact`, which hides secrets in text for display. `html` does not
+sanitize: a parsed page still holds its scripts. `redact` reduces accidental exposure and is not a security
 boundary. The search above still runs: a
 file it finds at `stdlib/git.xsh` with other contents is an error that names
 both, so neither replaces the other unnoticed. A byte-identical file passes,
@@ -1345,8 +1346,9 @@ response, `Status` a response that `fail_status` turned into a failure,
 none naming a `Location`), `Unsupported` a scheme or method the module does not
 send, `Write` a failure on the destination file (it implements `HostIo`), `Io`
 a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
-request head that `net.parse_request_head` refuses, and `Other` the rest, such
-as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
+request head that `net.parse_request_head` refuses, `MalformedUrl` an address
+that `net.parse_url` refuses, and `Other` the rest, such as a malformed
+request. Callers branch on the variant: `Err(NetError.Connect)`.
 
 `ArchiveError` is the family of failures the `archive` module returns, along
 with `compression.compress` and `compression.decompress`. Every

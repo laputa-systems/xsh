@@ -168,7 +168,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
         Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::EmptyMap | Expr::Slot(_)
-        | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
+        | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
         Expr::Variant { fields, .. } => fields.iter().collect(),
     }
 }
@@ -187,7 +187,8 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
         visit(Node::Stmt(statement));
         match statement {
             Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
-            | Stmt::Value(value) | Stmt::Return(value) | Stmt::Default { value, .. } => walk_expr(value, visit),
+            | Stmt::Value(value) | Stmt::Return(value) | Stmt::Default { value, .. }
+            | Stmt::Discard { value } => walk_expr(value, visit),
             Stmt::IfLet { value, body, otherwise, .. } | Stmt::IfLetResult { value, body, otherwise, .. } => {
                 walk_expr(value, visit);
                 walk(body, visit);
@@ -368,16 +369,62 @@ fn negated(expr: &Expr) -> Option<&Expr> {
     }
 }
 
+/// The type of a literal expression, when the expression is one.
+fn literal_type(expr: &Expr) -> Option<Ty> {
+    Some(match expr {
+        Expr::Null => Ty::Null,
+        Expr::Unit => Ty::Unit,
+        Expr::Int(_) => Ty::Int,
+        Expr::Bool(_) => Ty::Bool,
+        Expr::Str(_) => Ty::Str,
+        Expr::Bytes(_) => Ty::Bytes,
+        Expr::EmptyMap => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
+        Expr::Tag { family, .. } => Ty::Tag(family.clone()),
+        Expr::Prepared { ty, .. } | Expr::PreparedDefault { ty, .. } => ty.clone(),
+        Expr::List(items) => {
+            let mut item = Ty::Unknown;
+            for value in items { item = join(&item, &literal_type(value)?).ok()?; }
+            Ty::List(Box::new(item))
+        }
+        Expr::Record(fields) => {
+            let mut fields: Vec<(String, Ty)> = fields.iter()
+                .map(|(name, value)| Some((name.clone(), literal_type(value)?)))
+                .collect::<Option<_>>()?;
+            fields.sort_by(|left, right| left.0.cmp(&right.0));
+            Ty::Record(fields)
+        }
+        _ => return None,
+    })
+}
+
 /// The Rust for a value that never changes, if the expression is one.
-fn literal(expr: &Expr) -> Option<String> {
+fn literal(tables: &mut Tables, expr: &Expr) -> Option<String> {
     match expr {
+        Expr::Null => Some("V::null()".into()),
+        Expr::Unit => Some("V::unit()".into()),
         Expr::Int(value) => Some(format!("V::int({value}_i64)")),
         Expr::Bool(value) => Some(format!("V::bool({value})")),
         Expr::Str(value) => Some(format!("V::str({value:?})")),
         Expr::Bytes(value) => Some(format!("V::bytes(&{value:?})")),
+        Expr::EmptyMap => Some("V::empty_map()".into()),
         Expr::Tag { function, id, .. } | Expr::Prepared { function, id, .. } => Some(format!("rt.prepared({function}, {id})?")),
-        Expr::List(items) if !items.is_empty() => {
-            Some(format!("V::list(vec![{}])", items.iter().map(literal).collect::<Option<Vec<_>>>()?.join(", ")))
+        Expr::PreparedDefault { function, slot, .. } => Some(format!("rt.default_value({function}, {slot})?")),
+        Expr::List(items) if items.is_empty() => Some("V::empty_list()".into()),
+        Expr::List(items) => Some(format!("V::list(vec![{}])", items.iter().map(|item| literal(tables, item)).collect::<Option<Vec<_>>>()?.join(", "))),
+        Expr::Record(fields) => {
+            let mut names: Vec<String> = fields.iter().map(|(name, _)| name.clone()).collect();
+            names.sort();
+            let values: Vec<String> = names.iter().map(|name| {
+                let value = fields.iter().find(|(field, _)| field == name)?.1.clone();
+                literal(tables, &value)
+            }).collect::<Option<Vec<_>>>()?;
+            let shape = entry(&mut tables.shapes, names);
+            Some(format!("shape{shape}.record([{}])", values.join(", ")))
+        }
+        Expr::Checked { value, check, .. } => {
+            // A checked constant satisfies its check structurally; a failing check has no literal.
+            if !fits(&literal_type(value)?, &check.ty) { return None; }
+            literal(tables, value)
         }
         _ => None,
     }
@@ -490,6 +537,8 @@ struct Translator<'f> {
     allowed_effects: Option<u8>,
     /// The boundary calls this function makes, in the order they were emitted.
     boundaries: Vec<Boundary>,
+    /// The next name for an intermediate value of a nested store.
+    temps: usize,
 }
 
 impl Translator<'_> {
@@ -508,7 +557,7 @@ impl Translator<'_> {
             Expr::BytesWith { .. } => optional(Ty::Bytes),
             Expr::Tag { family, .. } | Expr::Variant { family, .. } => Ty::Tag(family.clone()),
             Expr::Error { family, .. } => Ty::Error(family.clone()),
-            Expr::Prepared { ty, .. } => ty.clone(),
+            Expr::Prepared { ty, .. } | Expr::PreparedDefault { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
             Expr::Omitted(_) => return refuse("a default outside a call"),
             Expr::Range { .. } => return refuse("a range outside a loop"),
@@ -566,7 +615,7 @@ impl Translator<'_> {
             },
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } => match self.ty(base)? {
                 Ty::List(item) => *item,
-                Ty::Map(key, value) if *key == Ty::Int && matches!(expr, Expr::Index { .. }) => *value,
+                Ty::Map(key, value) if matches!(&*key, Ty::Int | Ty::Str) && matches!(expr, Expr::Index { .. }) => *value,
                 Ty::Unknown => Ty::Unknown,
                 other => return refuse(format!("an index into {other:?}")),
             },
@@ -870,7 +919,7 @@ impl Translator<'_> {
                         };
                     }
                 }
-                Stmt::Expr { value, .. } | Stmt::Value(value) | Stmt::Return(value) => {
+                Stmt::Expr { value, .. } | Stmt::Value(value) | Stmt::Return(value) | Stmt::Discard { value } => {
                     changed |= self.infer_expr(value)?;
                 }
                 Stmt::If { branches, otherwise } => {
@@ -965,7 +1014,7 @@ impl Translator<'_> {
     }
 
     fn constant(&mut self, expr: &Expr) -> Option<String> {
-        literal(expr).map(|code| format!("image.constants[{}]", entry(&mut self.tables.constants, code)))
+        literal(self.tables, expr).map(|code| format!("image.constants[{}]", entry(&mut self.tables.constants, code)))
     }
 
     /// An operand of an operation that already borrows the runtime.
@@ -975,11 +1024,11 @@ impl Translator<'_> {
     }
 
     /// Whether borrowing the expression borrows something that outlives the statement.
-    fn place(&self, expr: &Expr) -> Emit<bool> {
+    fn place(&mut self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
-            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
+            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
             Expr::Variant { .. } => false,
-            Expr::List(_) => literal(expr).is_some(),
+            Expr::List(_) => literal(self.tables, expr).is_some(),
             Expr::Field { base, .. } if matches!(self.ty(base)?, Ty::Error(_)) => false,
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. } => self.place(base)?,
             Expr::Checked { value, .. } => self.place(value)?,
@@ -1016,7 +1065,7 @@ impl Translator<'_> {
         }
         Ok(match expr {
             Expr::Str(value) if part == ".text()" => format!("{value:?}"),
-            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => {
                 format!("{}.borrow(){part}", self.constant(expr).ok_or("a list that changes")?)
             }
             Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str => match part {
@@ -1033,7 +1082,11 @@ impl Translator<'_> {
                     }
                     return Ok(format!("rt.list_int_at({}, {}, {})?", self.operand(base)?, self.operand(index)?, at(*span)));
                 }
-                let at_index = if matches!(self.ty(base)?, Ty::Map(..)) { "int_at" } else { "list_at" };
+                let at_index = match self.ty(base)? {
+                    Ty::Map(key, _) if *key == Ty::Str => "text_at",
+                    Ty::Map(..) => "int_at",
+                    _ => "list_at",
+                };
                 format!("rt.{at_index}({}, {}, {})?{part}", self.operand(base)?, self.operand(index)?, at(*span))
             }
             Expr::FromEnd { base, distance, at: span } => {
@@ -1245,18 +1298,30 @@ impl Translator<'_> {
         })
     }
 
+    /// Binds `expr` as the `R` local `name`, owning its V first when it is a number or a `Str` parameter.
+    fn bind_member(&mut self, name: &str, expr: &Expr) -> Emit<String> {
+        let ty = self.ty(expr)?;
+        let str_param = matches!(expr, Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str);
+        if !scalar(&ty) && self.place(expr)? && !str_param {
+            Ok(format!("let {name} = {}; ", self.borrow_place(expr, "")?))
+        } else {
+            let value = self.value(expr, &Ty::Any)?;
+            Ok(format!("let {name}_value = {value}; let {name} = {name}_value.borrow(); "))
+        }
+    }
+
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, span: At) -> Emit {
         let (left_ty, right_ty) = (self.ty(left)?, self.ty(right)?);
         if matches!(op, BinaryOp::In | BinaryOp::NotIn) {
             let found = match (right, &right_ty) {
-                (Expr::List(items), _) if left_ty == Ty::Str && literal(right).is_some() => {
+                (Expr::List(items), _) if left_ty == Ty::Str && literal(self.tables, right).is_some() => {
                     let items: Vec<String> = items.iter().filter_map(|item| match item {
                         Expr::Str(value) => Some(format!("{value:?}")),
                         _ => None,
                     }).collect();
                     format!("matches!({}, {})", self.read(left)?, items.join(" | "))
                 }
-                (Expr::List(items), _) if left_ty == Ty::Int && literal(right).is_some() => {
+                (Expr::List(items), _) if left_ty == Ty::Int && literal(self.tables, right).is_some() => {
                     let items: Vec<String> = items.iter().filter_map(|item| match item {
                         Expr::Int(value) => Some(format!("{value}_i64")),
                         _ => None,
@@ -1265,12 +1330,22 @@ impl Translator<'_> {
                 }
                 (_, Ty::Str) if left_ty == Ty::Str => format!("text_in({}, {})", self.read(left)?, self.read(right)?),
                 (_, Ty::List(item)) if left_ty == **item && (scalar(item) || **item == Ty::Str) => {
-                    if calls(left) || calls(right) { return refuse("a call inside an operand"); }
-                    format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
+                    if calls(left) || calls(right) {
+                        let needle = self.bind_member("a0", left)?;
+                        let list = self.bind_r("a1", right)?;
+                        format!("{{ {needle}{list}rt.member(a0, a1, {})? }}", at(span))
+                    } else {
+                        format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
+                    }
                 }
                 (_, Ty::Map(key, _)) if fits(&left_ty, key) => {
-                    if calls(left) || calls(right) { return refuse("a call inside an operand"); }
-                    format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
+                    if calls(left) || calls(right) {
+                        let needle = self.bind_member("a0", left)?;
+                        let map = self.bind_r("a1", right)?;
+                        format!("{{ {needle}{map}rt.member(a0, a1, {})? }}", at(span))
+                    } else {
+                        format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
+                    }
                 }
                 _ => return refuse(format!("membership of {left_ty:?} in {right_ty:?}")),
             };
@@ -1394,6 +1469,7 @@ impl Translator<'_> {
                 let _ = write!(code, "_ => {{ {} }}", self.value(fallback, want)?);
                 format!("{code} }} }}")
             }
+            Expr::Block(body) if body.is_empty() => self.converted("()".into(), &Ty::Unit, want)?,
             Expr::Block(body) => self.value_block(body, |own, value| own.value(value, want))?,
             Expr::Match { value, arms } => match &arms[..] {
                 [(Pattern::Bind(slot), arm)] => self.bound(*slot, value, arm, want)?,
@@ -1744,7 +1820,14 @@ impl Translator<'_> {
                 }
                 ("starts_with" | "ends_with", [needle]) if self.ty(receiver)? == Ty::Bytes => {
                     let receiver = self.bind_r("a0", receiver)?;
-                    let needle = self.bind_r("a1", needle)?;
+                    // A UTF-8 predicate needle arrives as a `Str` literal; the runtime compares bytes.
+                    let needle = match needle {
+                        Expr::Str(text) => {
+                            let constant = self.constant(&Expr::Bytes(text.as_bytes().to_vec())).ok_or("a list that changes")?;
+                            format!("let a1 = {constant}.borrow(); ")
+                        }
+                        needle => self.bind_r("a1", needle)?,
+                    };
                     format!("{{ {receiver}{needle}rt.bytes_{name}(a0, a1) }}")
                 }
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
@@ -1816,7 +1899,7 @@ impl Translator<'_> {
             Expr::Slot(slot) if self.last.contains(slot) => format!("s{slot}"),
             Expr::Slot(slot) => format!("s{slot}.clone()"),
             Expr::List(items) if items.is_empty() => "V::empty_list()".into(),
-            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => match (self.constant(expr), expr) {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => match (self.constant(expr), expr) {
                 (Some(constant), _) => format!("{constant}.clone()"),
                 (None, Expr::List(items)) if items.len() > 4 => {
                     let mut code = format!("{{ let mut items = Vec::with_capacity({}); ", items.len());
@@ -2043,11 +2126,20 @@ impl Translator<'_> {
                 }
                 _ => return refuse(format!("method {name}")),
             },
-            Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
-            Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::Call { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
             _ => return refuse(format!("an owned {ty:?}")),
         })
+    }
+
+    /// A Result value as an owned `V`; a Unit payload is mapped to `V::unit()`.
+    fn settled(&mut self, expr: &Expr, ty: &Ty) -> Emit<String> {
+        if let Ty::Result(inner) = ty && **inner == Ty::Unit {
+            let result = self.attempt(expr, &Ty::Unit)?;
+            return Ok(format!("{{ let result = {result}; rt.settle(result.map(|()| V::unit()))? }}"));
+        }
+        let result = self.attempt(expr, &Ty::Any)?;
+        Ok(format!("{{ let result = {result}; rt.settle(result)? }}"))
     }
 
     /// An expression of type Result<want, Exit>: what a Result holds, before anything decides about its error.
@@ -2090,7 +2182,18 @@ impl Translator<'_> {
                     ),
                 }
             }
+            Expr::Block(body) if body.is_empty() => return refuse("an error of a value that has none"),
             Expr::Block(body) => self.value_block(body, |own, value| own.attempt(value, want))?,
+            Expr::StrMatch { value, arms, fallback, at: _ } => {
+                if self.ty(value)? != Ty::Str { return refuse("a text match of a value that is not Str"); }
+                let Some(fallback) = fallback else { return refuse("a text match without an else arm") };
+                let mut code = format!("{{ let subject = {}; match subject.borrow().text() {{ ", self.value(value, &Ty::Any)?);
+                for (key, arm) in arms {
+                    let _ = write!(code, "{key:?} => {{ {} }}, ", self.attempt(arm, want)?);
+                }
+                let _ = write!(code, "_ => {{ {} }}", self.attempt(fallback, want)?);
+                format!("{code} }} }}")
+            }
             Expr::Checked { value, check, .. } if !unsigned(&check.ty) => self.attempt(value, want)?,
             Expr::Match { value, arms } => {
                 let Ty::Result(ok) = self.ty(expr)? else { return refuse("an error of a value that has none") };
@@ -2225,11 +2328,13 @@ impl Translator<'_> {
             _ => String::new(),
         };
         let params = callee.params.clone();
+        let defaults = callee.defaults.clone();
+        let callee_name = callee.name.clone();
         let handed: Vec<usize> = taken(callee).into_iter().map(|taken| taken.param).collect();
         let args: Vec<&Expr> = (0..params.len()).map(|slot| match args.get(slot) {
-            Some(Expr::Omitted(_)) | None => match &callee.defaults[slot] {
-                Some(default) if literal(default).is_some() => Ok(default),
-                _ => refuse(format!("a computed default of {}", callee.name)),
+            Some(Expr::Omitted(_)) | None => match &defaults[slot] {
+                Some(default) if literal(self.tables, default).is_some() => Ok(default),
+                _ => refuse(format!("a computed default of {callee_name}")),
             },
             Some(arg) => Ok(arg),
         }).collect::<Emit<_>>()?;
@@ -2298,7 +2403,7 @@ impl Translator<'_> {
         }
         let args: Vec<&Expr> = (0..params.len()).map(|slot| match args.get(slot) {
             Some(Expr::Omitted(_)) | None => match &defaults[slot] {
-                Some(default) if literal(default).is_some() => Ok(default),
+                Some(default) if literal(self.tables, default).is_some() => Ok(default),
                 _ => refuse(format!("a computed default of {name}")),
             },
             Some(arg) => Ok(arg),
@@ -2537,6 +2642,159 @@ impl Translator<'_> {
         ))
     }
 
+    /// A fresh local name for an intermediate value of a nested store.
+    fn temp(&mut self) -> String {
+        let name = format!("t{}", self.temps);
+        self.temps += 1;
+        name
+    }
+
+    /// Stores through a path that starts with a field, updating each record, list or map on the way.
+    fn path_store(&mut self, root: &str, ty: &Ty, path: &[Step], op: AssignOp, value: &Expr, span: At) -> Emit<String> {
+        match path {
+            [Step::Field(name)] => self.field_store(root, ty, name, op, value, span),
+            [Step::Index(index)] => self.index_store(root, ty, index, op, value, span),
+            [Step::Field(name), rest @ ..] => {
+                let Ty::Record(fields) = ty else { return refuse("a field of anything but a record") };
+                let (shape, field) = self.field(ty, name)?;
+                let field_ty = fields[field].1.clone();
+                let inner = self.temp();
+                let nested = self.path_store(&inner, &field_ty, rest, op, value, span)?;
+                let at = at(span);
+                Ok(format!(
+                    "{{ let mut {inner} = image.shape{shape}.field({root}.borrow(), {field}, {at})?.to_owned(); {nested} image.shape{shape}.store(&mut {root}, {field}, {inner}, {at})?; }}"
+                ))
+            }
+            [Step::Index(index), rest @ ..] => {
+                let at = at(span);
+                match ty {
+                    Ty::List(item) if self.ty(index)? == Ty::Int => {
+                        let key = self.value(index, &Ty::Int)?;
+                        let inner = self.temp();
+                        let nested = self.path_store(&inner, item, rest, op, value, span)?;
+                        Ok(format!(
+                            "{{ let key = {key}; let mut {inner} = rt.list_at({root}.borrow(), key, {at})?.to_owned(); {nested} rt.list_store(&mut {root}, key, {inner}, {at})?; }}"
+                        ))
+                    }
+                    Ty::Map(key_ty, item) if **key_ty == Ty::Int && self.ty(index)? == Ty::Int => {
+                        let key = self.value(index, &Ty::Int)?;
+                        let inner = self.temp();
+                        let nested = self.path_store(&inner, item, rest, op, value, span)?;
+                        Ok(format!(
+                            "{{ let key = {key}; let mut {inner} = rt.int_at({root}.borrow(), key, {at})?.to_owned(); {nested} rt.int_map_store(&mut {root}, key, {inner}); }}"
+                        ))
+                    }
+                    Ty::Map(key_ty, item) if **key_ty == Ty::Str && self.ty(index)? == Ty::Str => {
+                        let key = if self.place(index)? {
+                            format!("let key = {}; ", self.read(index)?)
+                        } else {
+                            let key_value = self.value(index, &Ty::Str)?;
+                            format!("let key_value = {key_value}; let key = key_value.text(); ")
+                        };
+                        let inner = self.temp();
+                        let nested = self.path_store(&inner, item, rest, op, value, span)?;
+                        Ok(format!(
+                            "{{ {key}let mut {inner} = rt.text_at({root}.borrow(), key, {at})?.to_owned(); {nested} rt.text_map_store(&mut {root}, key, {inner}); }}"
+                        ))
+                    }
+                    other => refuse(format!("a store through an index into {other:?}")),
+                }
+            }
+            [] => refuse("a store with no path"),
+        }
+    }
+
+    /// Stores into one field of the owned record `root`.
+    fn field_store(&mut self, root: &str, ty: &Ty, name: &str, op: AssignOp, value: &Expr, span: At) -> Emit<String> {
+        let Ty::Record(fields) = ty else { return refuse("a field of anything but a record") };
+        let (shape, field) = self.field(ty, name)?;
+        let field_ty = fields[field].1.clone();
+        let at = at(span);
+        let place = format!("image.shape{shape}.field({root}.borrow(), {field}, {at})?");
+        let stored = match (op, &field_ty, value) {
+            (AssignOp::Set, ..) => {
+                let found = self.ty(value)?;
+                if !fits(&found, &field_ty) { return refuse(format!("a store of {found:?} to a field of {field_ty:?}")); }
+                self.value(value, &Ty::Any)?
+            }
+            (AssignOp::Add | AssignOp::Sub, Ty::Int, _) => {
+                let symbol = if op == AssignOp::Add { "add" } else { "sub" };
+                format!("{{ let value = {}; let old = {place}.int(); V::int(rt.{symbol}(old, value, {at})?) }}", self.value(value, &Ty::Int)?)
+            }
+            (AssignOp::Add, Ty::Str, _) => {
+                format!("{{ let value = {}; V::concat(&[{place}.text(), value.text()]) }}", self.value(value, &Ty::Str)?)
+            }
+            (AssignOp::Add, Ty::List(_), Expr::List(items)) if items.len() == 1 => {
+                return Ok(format!(
+                    "{{ let item = {}; image.shape{shape}.push(&mut {root}, {field}, item, {at})?; }}",
+                    self.value(&items[0], &Ty::Any)?,
+                ));
+            }
+            (AssignOp::Add, Ty::List(_), _) if matches!(self.ty(value)?, Ty::List(_)) => {
+                return Ok(format!(
+                    "{{ let value = {}; image.shape{shape}.extend(&mut {root}, {field}, &value, {at})?; }}",
+                    self.value(value, &field_ty)?,
+                ));
+            }
+            (op, ty, _) => return refuse(format!("assignment {op:?} to a field of {ty:?}")),
+        };
+        Ok(format!("{{ let value = {stored}; image.shape{shape}.store(&mut {root}, {field}, value, {at})?; }}"))
+    }
+
+    /// Stores into one index of the owned list or map `root`.
+    fn index_store(&mut self, root: &str, ty: &Ty, index: &Expr, op: AssignOp, value: &Expr, span: At) -> Emit<String> {
+        let at = at(span);
+        match op {
+            AssignOp::Set => Ok(match ty {
+                Ty::List(_) if self.ty(index)? == Ty::Int => {
+                    let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                    format!("{{ let key = {key}; let value = {value}; rt.list_store(&mut {root}, key, value, {at})?; }}")
+                }
+                Ty::Map(key_ty, _) if **key_ty == Ty::Str && self.ty(index)? == Ty::Str => {
+                    let key = if self.place(index)? {
+                        format!("let key = {}; ", self.read(index)?)
+                    } else {
+                        let key_value = self.value(index, &Ty::Str)?;
+                        format!("let key_value = {key_value}; let key = key_value.text(); ")
+                    };
+                    let value = self.value(value, &Ty::Any)?;
+                    format!("{{ {key}let value = {value}; rt.text_map_store(&mut {root}, key, value); }}")
+                }
+                Ty::Map(key_ty, _) if **key_ty == Ty::Int && self.ty(index)? == Ty::Int => {
+                    let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                    format!("{{ let key = {key}; let value = {value}; rt.int_map_store(&mut {root}, key, value); }}")
+                }
+                other => return refuse(format!("a store into {other:?}")),
+            }),
+            _ => {
+                if self.ty(index)? != Ty::Int { return refuse("a store under a key that is not Int"); }
+                let key = self.value(index, &Ty::Int)?;
+                let Ty::List(item) = ty else { return refuse("a compound store into anything but a list") };
+                let rhs_ty = self.ty(value)?;
+                Ok(match (&**item, op, &rhs_ty) {
+                    (Ty::Int, AssignOp::Add | AssignOp::Sub, Ty::Int) => {
+                        let symbol = if op == AssignOp::Add { "add" } else { "sub" };
+                        let rhs = self.value(value, &Ty::Int)?;
+                        format!("{{ let key = {key}; let rhs = {rhs}; let old = rt.list_at({root}.borrow(), key, {at})?.int(); let value = rt.{symbol}(old, rhs, {at})?; rt.list_store(&mut {root}, key, V::int(value), {at})?; }}")
+                    }
+                    (Ty::List(element), AssignOp::Add, Ty::List(rhs_item)) if fits(rhs_item, element) => {
+                        match value {
+                            Expr::List(items) if items.len() == 1 => {
+                                let item = self.value(&items[0], &Ty::Any)?;
+                                format!("{{ let key = {key}; let item = {item}; let mut inner = rt.list_at({root}.borrow(), key, {at})?.to_owned(); rt.list_push(&mut inner, item); rt.list_store(&mut {root}, key, inner, {at})?; }}")
+                            }
+                            _ => {
+                                let rhs = self.value(value, &Ty::Any)?;
+                                format!("{{ let key = {key}; let rhs = {rhs}; let mut inner = rt.list_at({root}.borrow(), key, {at})?.to_owned(); rt.list_extend(&mut inner, &rhs); rt.list_store(&mut {root}, key, inner, {at})?; }}")
+                            }
+                        }
+                    }
+                    (element, op, rhs) => return refuse(format!("a compound store of {op:?} to {element:?} of {rhs:?}")),
+                })
+            }
+        }
+    }
+
     fn statement(&mut self, statement: &Stmt) -> Emit {
         Ok(match statement {
             Stmt::Let { slot, value, .. } => {
@@ -2587,7 +2845,7 @@ impl Translator<'_> {
                 }
             }
             Stmt::Default { value, .. } => {
-                if literal(value).is_none() { return refuse("a computed default"); }
+                if literal(self.tables, value).is_none() { return refuse("a computed default"); }
                 String::new()
             }
             Stmt::Assign { slot, op, value, check, at: span } => {
@@ -2628,93 +2886,13 @@ impl Translator<'_> {
                 let [Step::Field(name)] = &path[..] else { unreachable!("a field") };
                 if self.param(*slot) { return refuse("a store to a parameter"); }
                 let record = self.slots[*slot].clone();
-                let (shape, field) = self.field(&record, name)?;
-                let Ty::Record(fields) = &record else { return refuse("a field of anything but a record") };
-                let ty = fields[field].1.clone();
-                let place = format!("image.shape{shape}.field(s{slot}.borrow(), {field}, {})?", at(*span));
-                let value = match (op, &ty, value) {
-                    (AssignOp::Set, ..) => {
-                        let found = self.ty(value)?;
-                        if !fits(&found, &ty) { return refuse(format!("a store of {found:?} to a field of {ty:?}")); }
-                        self.value(value, &Ty::Any)?
-                    }
-                    (AssignOp::Add | AssignOp::Sub, Ty::Int, _) => {
-                        let name = if *op == AssignOp::Add { "add" } else { "sub" };
-                        format!("{{ let value = {}; let old = {place}.int(); V::int(rt.{name}(old, value, {})?) }}", self.value(value, &Ty::Int)?, at(*span))
-                    }
-                    (AssignOp::Add, Ty::Str, _) => {
-                        format!("{{ let value = {}; V::concat(&[{place}.text(), value.text()]) }}", self.value(value, &Ty::Str)?)
-                    }
-                    (AssignOp::Add, Ty::List(_), Expr::List(items)) if items.len() == 1 => {
-                        return Ok(format!(
-                            "{{ let item = {}; image.shape{shape}.push(&mut s{slot}, {field}, item, {})?; }}",
-                            self.value(&items[0], &Ty::Any)?, at(*span),
-                        ));
-                    }
-                    (AssignOp::Add, Ty::List(_), _) if matches!(self.ty(value)?, Ty::List(_)) => {
-                        return Ok(format!(
-                            "{{ let value = {}; image.shape{shape}.extend(&mut s{slot}, {field}, &value, {})?; }}",
-                            self.value(value, &ty)?, at(*span),
-                        ));
-                    }
-                    (op, ty, _) => return refuse(format!("assignment {op:?} to a field of {ty:?}")),
-                };
-                format!("{{ let value = {value}; image.shape{shape}.store(&mut s{slot}, {field}, value, {})?; }}", at(*span))
+                self.field_store(&format!("s{slot}"), &record, name, *op, value, *span)?
             }
-            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } if matches!(&path[..], [Step::Index(_)]) => {
+            Stmt::Store { slot, path, op, value, check: None, at: span } if matches!(&path[..], [Step::Index(_)]) => {
                 let [Step::Index(index)] = &path[..] else { unreachable!("an index") };
                 if self.param(*slot) { return refuse("a store to a parameter"); }
-                let store = match self.slots[*slot].clone() {
-                    Ty::List(_) if self.ty(index)? == Ty::Int => {
-                        let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
-                        format!("{{ let key = {key}; let value = {value}; rt.list_store(&mut s{slot}, key, value, {})?; }}", at(*span))
-                    }
-                    Ty::Map(key_ty, _) if *key_ty == Ty::Str && self.ty(index)? == Ty::Str => {
-                        let key = if self.place(index)? {
-                            format!("let key = {}; ", self.read(index)?)
-                        } else {
-                            let key_value = self.value(index, &Ty::Str)?;
-                            format!("let key_value = {key_value}; let key = key_value.text(); ")
-                        };
-                        let value = self.value(value, &Ty::Any)?;
-                        format!("{{ {key}let value = {value}; rt.text_map_store(&mut s{slot}, key, value); }}")
-                    }
-                    Ty::Map(key_ty, _) if *key_ty == Ty::Int && self.ty(index)? == Ty::Int => {
-                        let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
-                        format!("{{ let key = {key}; let value = {value}; rt.int_map_store(&mut s{slot}, key, value); }}")
-                    }
-                    other => return refuse(format!("a store into {other:?}")),
-                };
-                store
-            }
-            Stmt::Store { slot, path, op, value, check: None, at: span } if matches!(&path[..], [Step::Index(_)]) && *op != AssignOp::Set => {
-                let [Step::Index(index)] = &path[..] else { unreachable!("an index") };
-                if self.param(*slot) || self.ty(index)? != Ty::Int { return refuse("a store under a key that is not Int"); }
-                let key = self.value(index, &Ty::Int)?;
-                let Ty::List(item) = self.slots[*slot].clone() else { return refuse("a compound store into anything but a list") };
-                let rhs_ty = self.ty(value)?;
-                match (&*item, op, &rhs_ty) {
-                    (Ty::Int, AssignOp::Add | AssignOp::Sub, Ty::Int) => {
-                        let name = if *op == AssignOp::Add { "add" } else { "sub" };
-                        let rhs = self.value(value, &Ty::Int)?;
-                        let at = at(*span);
-                        format!("{{ let key = {key}; let rhs = {rhs}; let old = rt.list_at(s{slot}.borrow(), key, {at})?.int(); let value = rt.{name}(old, rhs, {at})?; rt.list_store(&mut s{slot}, key, V::int(value), {at})?; }}")
-                    }
-                    (Ty::List(element), AssignOp::Add, Ty::List(rhs_item)) if fits(rhs_item, element) => {
-                        let at = at(*span);
-                        match value {
-                            Expr::List(items) if items.len() == 1 => {
-                                let item = self.value(&items[0], &Ty::Any)?;
-                                format!("{{ let key = {key}; let item = {item}; let mut inner = rt.list_at(s{slot}.borrow(), key, {at})?.to_owned(); rt.list_push(&mut inner, item); rt.list_store(&mut s{slot}, key, inner, {at})?; }}")
-                            }
-                            _ => {
-                                let rhs = self.value(value, &Ty::Any)?;
-                                format!("{{ let key = {key}; let rhs = {rhs}; let mut inner = rt.list_at(s{slot}.borrow(), key, {at})?.to_owned(); rt.list_extend(&mut inner, &rhs); rt.list_store(&mut s{slot}, key, inner, {at})?; }}")
-                            }
-                        }
-                    }
-                    (element, op, rhs) => return refuse(format!("a compound store of {op:?} to {element:?} of {rhs:?}")),
-                }
+                let ty = self.slots[*slot].clone();
+                self.index_store(&format!("s{slot}"), &ty, index, *op, value, *span)?
             }
             Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } if matches!(&path[..], [Step::Index(_), Step::Field(_)]) => {
                 let [Step::Index(index), Step::Field(name)] = &path[..] else { unreachable!("an index and a field") };
@@ -2761,14 +2939,31 @@ impl Translator<'_> {
                 if self.param(*slot) { return refuse("a store to a parameter"); }
                 if self.ty(outer)? != Ty::Int || self.ty(inner)? != Ty::Int { return refuse("a nested store under a key that is not Int"); }
                 let Ty::List(item) = self.slots[*slot].clone() else { return refuse("a nested store into anything but a list") };
-                let Ty::List(element) = &*item else { return refuse(format!("a nested store into a list of {item:?}")) };
                 let found = self.ty(value)?;
-                if !fits(&found, element) { return refuse(format!("a store of {found:?} into a list of {element:?}")); }
                 let (outer, inner, value) = (self.value(outer, &Ty::Int)?, self.value(inner, &Ty::Int)?, self.value(value, &Ty::Any)?);
                 let at = at(*span);
-                format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; let mut row = rt.list_at(s{slot}.borrow(), outer, {at})?.to_owned(); rt.list_store(&mut row, inner, value, {at})?; rt.list_store(&mut s{slot}, outer, row, {at})?; }}")
+                match &*item {
+                    Ty::List(element) => {
+                        if !fits(&found, element) { return refuse(format!("a store of {found:?} into a list of {element:?}")); }
+                        format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; let mut row = rt.list_at(s{slot}.borrow(), outer, {at})?.to_owned(); rt.list_store(&mut row, inner, value, {at})?; rt.list_store(&mut s{slot}, outer, row, {at})?; }}")
+                    }
+                    Ty::Map(key_ty, element) if **key_ty == Ty::Int => {
+                        if !fits(&found, element) { return refuse(format!("a store of {found:?} into a map of {element:?}")); }
+                        format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; let mut row = rt.list_at(s{slot}.borrow(), outer, {at})?.to_owned(); rt.int_map_store(&mut row, inner, value); rt.list_store(&mut s{slot}, outer, row, {at})?; }}")
+                    }
+                    other => return refuse(format!("a nested store into a list of {other:?}")),
+                }
+            }
+            Stmt::Store { slot, path, op, value, check: None, at: span } if path.len() > 1 && matches!(&path[0], Step::Field(_)) => {
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                let ty = self.slots[*slot].clone();
+                self.path_store(&format!("s{slot}"), &ty, path, *op, value, *span)?
             }
             Stmt::Store { .. } => return refuse("a checked or compound store"),
+            Stmt::Discard { value } => {
+                let ty = self.ty(value)?;
+                format!("let _ = {};", self.value(value, &ty)?)
+            }
             Stmt::Expr { value: Expr::Block(body), .. } => format!("{{ {} }}", self.block(body)?),
             Stmt::Expr { value, at: span } => match self.ty(value)? {
                 Ty::Result(ty) => {
@@ -2897,7 +3092,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let needs_call_site = call_sites.get(function.index).copied().unwrap_or(false);
     let mut translator = Translator {
         functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
-        int_lists: int_lists.clone(), call_sites, tables, covered, allowed_effects, boundaries: Vec::new(),
+        int_lists: int_lists.clone(), call_sites, tables, covered, allowed_effects, boundaries: Vec::new(), temps: 0,
     };
     while translator.infer(&function.body)? {}
     let taken = taken(function);
@@ -3174,7 +3369,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         let handed = taken(own);
         let args: String = own.params.iter().zip(&own.defaults).enumerate().map(|(slot, (ty, default))| {
             let own = if handed.iter().any(|taken| taken.param == slot) { ".to_owned()" } else { part(ty) };
-            match default.as_ref().and_then(literal) {
+            match default.as_ref().and_then(|default| literal(&mut tables, default)) {
                 Some(code) => format!(", args.or({slot}, &image.constants[{}]){own}", entry(&mut tables.constants, code)),
                 None => format!(", args.at({slot}){own}"),
             }
