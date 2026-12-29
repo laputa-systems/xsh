@@ -236,6 +236,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
+### XSH-732 · P3 · `lslocks` can repeat a lock row the reference prints once
+
+- **Area:** Core commands / lslocks, `/proc/locks` parsing
+- **Where:** `core/lib/locks.xsh` `collect` (reads `/proc/locks` once, one row per parsed line) and `core/tests/test-lslocks.xsh::test_lslocks_filter_non_utf8_outside_literal`
+- **Problem:** In the aarch64-linux release `Test Linux target` job of `dab860e79` (2026-12-29T03:41Z; 18,861 passed, 1 failed) the test failed: the system oracle printed one `python3 <pid> POSIX WRITE … non-utf8-filter` row for the script's `lockf` lock, and xsh `lslocks -- -p <pid> -Q '\xff PID > 0'` printed the same row twice. The same test passed on GitHub Test for the same commit, so this is either a race in what `/proc/locks` showed during the two invocations (a lock listed twice while it is being created or removed) or xsh emitting a duplicate row for one lock; the assertion output is truncated by the log so the second half of xsh's stdout is not visible.
+- **Recommendation:** Reproduce in the xsh-test container under load (the test's python3 helper holds a POSIX `lockf` lock; loop the oracle and xsh invocations while a second process churns locks on the same file) and check whether `/proc/locks` itself ever lists the same lock twice during the transition; if xsh's `collect` rows are unique per `/proc/locks` line, dedupe identical `/proc/locks` (id, pid, inode, start, end, mode) lines in the applet instead — the oracle does not repeat them; if the oracle also repeats them sometimes, retry the test invocation when oracle and xsh differ only by duplicated rows.
+- **Acceptance:** Either `lslocks` never prints the same `/proc/locks` lock twice (dedupe by id making the applet's output match the oracle under churn), or the test retries a race-only difference and a wrong row still fails; the loop described above runs 100 iterations without a mismatch.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-733 · P2 · xnet native-compilation M0: no compiled hello binary for the reachable closure exists
 
 - **Area:** Native compilation, closure specialization, deployment
