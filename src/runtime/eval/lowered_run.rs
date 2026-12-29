@@ -7655,9 +7655,15 @@ impl Evaluator {
                 let duration = lowered_duration_arg(values.pop(), "time.sleep", span)?;
                 let since = std::time::Instant::now();
                 let deadline = since + Duration::from_millis(duration.millis);
+                #[cfg(all(target_os = "linux", feature = "crabc-idle", not(feature = "allocator-bun")))]
+                let mut sweeps = [100, 300].into_iter().peekable();
                 while std::time::Instant::now() < deadline {
                     self.service_pending_signal(span)?;
                     self.blocking_wait_abort(span)?;
+                    #[cfg(all(target_os = "linux", feature = "crabc-idle", not(feature = "allocator-bun")))]
+                    if sweeps.next_if(|&at| since.elapsed() >= Duration::from_millis(at)).is_some() {
+                        crate::runtime::process::release_crabc_memory();
+                    }
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     let profile_wait = self.profile.as_ref().map(|_| Instant::now());
                     std::thread::sleep(std::cmp::min(self.idle_wait(since), remaining));

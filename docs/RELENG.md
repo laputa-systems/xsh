@@ -6,6 +6,17 @@ profile each test and gate uses.
 
 ## Profiles
 
+For Linux allocator qualification only, build `xsh` without default features
+and select `net ssh tools crabc-idle` against the private bitmap Crabc
+sysroot. This uses the system allocator and requires `__crabc_malloc_idle`
+at link time. Each thread sweeps its own pages. The parent does so while
+waiting for the worker, and the worker during long `time.sleep` calls.
+The shipping `allocator-bun` feature takes precedence and uses its own
+idle hook. To compare with the same build without `crabc-idle`, run
+`dev/performance/fixtures/allocator-idle.xsh` with each binary. It reports
+Linux RSS after four bursts and again two seconds later, then the total
+number of strings processed (128000).
+
 | Profile | Use | Settings |
 |---|---|---|
 | `dev` | unit tests and local iteration | no debug info |
