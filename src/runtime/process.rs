@@ -498,6 +498,7 @@ pub fn clear_cancellation_request() {
     ESCALATION_SIGNAL.store(0, Ordering::SeqCst);
 }
 
+#[cfg(feature = "native-lex")]
 /// Whether a cancellation signal has been recorded for the active run.
 #[inline(always)]
 pub(crate) fn primary_signal_recorded() -> bool {
