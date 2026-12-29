@@ -70,9 +70,10 @@ test test_parse_url_refuses_malformed_addresses_without_repeating_them {
     "https://[::1/hunter2",
     "https://xn--a/hunter2",
   ] {
-    match net.parse_url(text) {
-      Err(NetError.MalformedUrl {message}) => assert "hunter2" not in message
-      other => fail f"accepted {text}"
+    if let Err(.MalformedUrl {message}) = net.parse_url(text) {
+      assert "hunter2" not in message
+    } else {
+      fail "expected a malformed URL error"
     }
   }
   assert net.parse_url("/a", "/b") is Err(.MalformedUrl {..})
