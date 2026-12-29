@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 733
+Next: 734
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,16 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-733 · P2 · Returning bytes from a tempdir block fails indexed verification
+
+- **Area:** Indexed IR verification
+- **Where:** xsht check, full_ir_verification
+- **Problem:** On Darwin arm64 at 8d5fa4f3b, xsht check fails on `proc load() -> Result[Bytes, Error] { tempdir dir { return (dir / "out").read_bytes()? } }` with compact.indexed-build, ground producer value disagrees with its checked contract. This stops direct return from the Apple Notes image converter in extensions. Assigning the bytes to an outer variable and returning it after cleanup passes.
+- **Recommendation:** Trace how the tempdir body reports its return and fallthrough facts to the indexed verifier. Preserve scoped-value rejection and cleanup.
+- **Acceptance:** The example passes xsht check. A test writes a temporary output, returns the bytes and verifies that the directory is gone on success and error.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-732 · P2 · The Linux gate reads a Linux hostname file on macOS
 
