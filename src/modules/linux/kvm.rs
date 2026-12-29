@@ -420,7 +420,7 @@ mod tests {
     use crate::modules::guest_memory;
     use crate::source::{SourceId, Span};
     use std::fs::{File, OpenOptions};
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd as _, OwnedFd};
 
     const KVM_CREATE_VM: u32 = 0xae01;
     const PAGE: u64 = 4096;
