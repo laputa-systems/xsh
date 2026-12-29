@@ -83,7 +83,7 @@ impl<I: Send + Sync> Embedded<I> {
         let source_id = sources.files().first().ok_or_else(|| refused("no source"))?.id();
         let digests = source_digests(&sources);
         let sources = Arc::new(sources);
-        let (image, _) = PreparedImage::load(self.image, None, &sources, &digests, source_id, ProofPolicy::Full)
+        let (image, _) = PreparedImage::load(self.image, *blake3::hash(self.image).as_bytes(), None, &sources, &digests, source_id, ProofPolicy::Full)
             .ok_or_else(|| refused("its image does not verify"))?;
         let mut evaluator = evaluator_with_script_arguments(
             &options.args, image.byte_arguments(), sources, script_command_name(&options.script),
