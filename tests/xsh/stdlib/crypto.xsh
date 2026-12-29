@@ -170,6 +170,41 @@ test test_crypto_hmac_sha256_verify_refuses_any_other_tag {
   assert !crypto.hmac_sha256_verify(key, b"other", tag)?
 }
 
+test test_aes128_cmac_rfc4493 {
+  let key = b"\x2b\x7e\x15\x16\x28\xae\xd2\xa6\xab\xf7\x15\x88\x09\xcf\x4f\x3c"
+  let block = b"\x6b\xc1\xbe\xe2\x2e\x40\x9f\x96\xe9\x3d\x7e\x11\x73\x93\x17\x2a"
+  assert crypto.aes128_cmac(key, b"")?.hex() == "bb1d6929e95937287fa37d129b756746"
+  assert crypto.aes128_cmac(key, block)?.hex() == "070a16b46b4d4144f79bdd9dd04a287c"
+  test.error_kind(crypto.aes128_cmac(key[..15], block), "crypto-aes128-key-length")
+}
+
+test test_sae_group_19_mutual_confirmation {
+  let local = b"\x02\x00\x00\x00\x00\x01"
+  let peer = b"\x02\x00\x00\x00\x00\x02"
+  for h2e in [true, false] {
+    let a = crypto.sae_p256_start(b"fixture", b"lab", local, peer, h2e)?
+    let b = crypto.sae_p256_start(b"fixture", b"lab", peer, local, h2e)?
+    assert a.commit.len() == 96
+    assert a.commit != b.commit
+    let sender = crypto.sae_p256_confirm(a.state, b.commit, 1)?
+    let receiver = crypto.sae_p256_confirm(b.state, a.commit, 2)?
+    assert sender.len() == 32
+    let x = crypto.sae_p256_finish(a.state, b.commit, 2, receiver)?
+    let y = crypto.sae_p256_finish(b.state, a.commit, 1, sender)?
+    assert x.pmk.len() == 32 and x.pmkid.len() == 16
+    assert crypto.constant_time_equal(x.pmk, y.pmk) and x.pmkid == y.pmkid
+    test.error_kind(crypto.sae_p256_finish(a.state, b.commit, 1, receiver), "crypto-sae-confirm")
+    test.error_kind(crypto.sae_p256_finish(a.state, b.commit, 2, receiver[..31]), "crypto-sae-confirm")
+    test.error_kind(crypto.sae_p256_confirm(a.state, a.commit, 1), "crypto-sae-invalid")
+    test.error_kind(crypto.sae_p256_confirm(a.state, b.commit[..95], 1), "crypto-sae-invalid")
+    test.error_kind(crypto.sae_p256_confirm(a.state, bytes.zero(96)?, 1), "crypto-sae-invalid")
+    test.error_kind(crypto.sae_p256_confirm(a.state, b.commit, 65536), "crypto-sae-invalid")
+    test.error_kind(crypto.sae_p256_confirm(b"", b.commit, 1), "crypto-sae-invalid")
+  }
+  test.error_kind(crypto.sae_p256_start(b"", b"lab", local, peer, true), "crypto-sae-invalid")
+  test.error_kind(crypto.sae_p256_start(b"fixture", b"lab", local, local, true), "crypto-sae-invalid")
+}
+
 test test_crypto_constant_time_equal {
   assert crypto.constant_time_equal(b"", b"")
   assert crypto.constant_time_equal(b"\x00abc", b"\x00abc")

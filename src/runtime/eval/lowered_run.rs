@@ -7318,6 +7318,44 @@ impl Evaluator {
                 let message = lowered_bytes_arg(&values[1], "crypto.ed25519_sign", span)?;
                 lowered_runtime_result(crypto_module::ed25519_sign(&secret, &message, span).map(Value::Bytes), span)?
             }
+            callable; RuntimeOp::CryptoSaeP256Start if values.len() == 5 => {
+                let password = lowered_bytes_arg(&values[0], "crypto.sae_p256_start", span)?;
+                let ssid = lowered_bytes_arg(&values[1], "crypto.sae_p256_start", span)?;
+                let local = lowered_bytes_arg(&values[2], "crypto.sae_p256_start", span)?;
+                let peer = lowered_bytes_arg(&values[3], "crypto.sae_p256_start", span)?;
+                let h2e = lowered_bool_arg_or(values.get(4).cloned(), false, "crypto.sae_p256_start", span)?;
+                match crypto_module::sae::start(password, ssid, local, peer, h2e, span) {
+                    Ok(output) => lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
+                        (Arc::from("commit"), LoweredValue::Bytes(output.commit.into())),
+                        (Arc::from("state"), LoweredValue::Bytes(output.state.into())),
+                    ])))),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::CryptoSaeP256Confirm if values.len() == 3 => {
+                let state = lowered_bytes_arg(&values[0], "crypto.sae_p256_confirm", span)?;
+                let peer_commit = lowered_bytes_arg(&values[1], "crypto.sae_p256_confirm", span)?;
+                let counter = lowered_int_arg(values.get(2).cloned(), "crypto.sae_p256_confirm", span)?;
+                lowered_runtime_result(crypto_module::sae::confirm(state, peer_commit, counter, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoSaeP256Finish if values.len() == 4 => {
+                let state = lowered_bytes_arg(&values[0], "crypto.sae_p256_finish", span)?;
+                let peer_commit = lowered_bytes_arg(&values[1], "crypto.sae_p256_finish", span)?;
+                let counter = lowered_int_arg(values.get(2).cloned(), "crypto.sae_p256_finish", span)?;
+                let tag = lowered_bytes_arg(&values[3], "crypto.sae_p256_finish", span)?;
+                match crypto_module::sae::finish(state, peer_commit, counter, tag, span) {
+                    Ok(output) => lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
+                        (Arc::from("pmk"), LoweredValue::Bytes(output.pmk.into())),
+                        (Arc::from("pmkid"), LoweredValue::Bytes(output.pmkid.into())),
+                    ])))),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::CryptoAes128Cmac if values.len() == 2 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_cmac", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.aes128_cmac", span)?;
+                lowered_runtime_result(crypto_module::aes128_cmac(key, message, span).map(Value::Bytes), span)?
+            }
             callable; RuntimeOp::CryptoConstantTimeEqual if values.len() == 2 => {
                 let a = lowered_bytes_arg(&values[0], "crypto.constant_time_equal", span)?;
                 let b = lowered_bytes_arg(&values[1], "crypto.constant_time_equal", span)?;

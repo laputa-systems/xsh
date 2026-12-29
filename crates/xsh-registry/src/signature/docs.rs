@@ -591,6 +591,26 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Uses the PureEd25519 variant and signs the message bytes unchanged, without text decoding or prehashing. secret must be exactly 32 bytes (the seed) and the result is the 64-byte signature; verify it with crypto.ed25519_verify. A seed of another length returns crypto-ed25519-secret-length; missing CPU features return crypto-ed25519-hardware, naming the feature; provider failures return crypto-ed25519-provider. The operation has no host effects.",
             &["crypto", "ed25519", "signing", "signature"],
         )),
+        ("crypto", "sae_p256_start") => Some((
+            "Starts a fresh SAE group 19 exchange using kernel randomness.",
+            "Supply a nonempty password, a 1 to 32 byte SSID, and distinct six-byte local and peer addresses. Choose h2e for hash-to-element or false for hunting and pecking. Only commit (96 bytes) is public. Keep state private and local to one exchange. Password identifiers and rejected groups are unsupported.",
+            &["crypto", "sae", "p256"],
+        )),
+        ("crypto", "sae_p256_confirm") => Some((
+            "Computes the 32-byte SAE group 19 confirmation tag.",
+            "Use private state from sae_p256_start, the 96-byte peer commit and a 16-bit send counter. Missing or invalid inputs and reflected commits fail. Keep the same peer commit for sae_p256_finish.",
+            &["crypto", "sae", "p256"],
+        )),
+        ("crypto", "sae_p256_finish") => Some((
+            "Verifies an SAE group 19 peer confirmation before returning pmk and pmkid.",
+            "Use the peer's 16-bit counter and 32-byte tag. A failed confirmation returns crypto-sae-confirm. Keep the 32-byte pmk secret. The pmkid is 16 bytes. The caller owns exchange lifetime and replay checks.",
+            &["crypto", "sae", "p256"],
+        )),
+        ("crypto", "aes128_cmac") => Some((
+            "Calculates the 16-byte AES-128-CMAC authentication tag.",
+            "Provide a 16-byte key and raw message. Verify received tags with crypto.constant_time_equal using the protocol's fixed tag length.",
+            &["crypto", "aes", "cmac"],
+        )),
         ("crypto", "constant_time_equal") => Some((
             "Compares secret bytes without revealing the first differing position.",
             "Lengths are public. Equal-length inputs are compared in constant time with respect to their contents. Different lengths return false.",

@@ -1,3 +1,5 @@
+pub(crate) mod sae;
+
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
 use graviola::Error as GraviolaError;
@@ -11,6 +13,15 @@ use graviola::signing::rsa::VerifyingKey as RsaVerifyingKey;
 use hmac::{KeyInit, Mac};
 
 type HmacSha1 = hmac::Hmac<sha1::Sha1>;
+
+pub(crate) fn aes128_cmac(key: &[u8], message: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    use cmac::Mac;
+    let mut mac = cmac::Cmac::<aes_cmac::Aes128>::new_from_slice(key).map_err(|_| {
+        RuntimeError::new("crypto-aes128-key-length", "AES-128 CMAC key must be 16 bytes").with_span(span)
+    })?;
+    mac.update(message);
+    Ok(mac.finalize().into_bytes().to_vec())
+}
 
 pub(crate) fn constant_time_equal(a: &[u8], b: &[u8]) -> bool {
     ctutils::CtEq::ct_eq(a, b).into()
