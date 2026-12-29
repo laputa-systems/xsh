@@ -908,3 +908,177 @@ test test_wait_ready_fails_when_another_worker_closes_a_listener {
   assert outcomes == [true, true]
   assert net.connect("127.0.0.1", port, timeout: 1s) is Err(.Connect {..})
 }
+
+test test_wait_any_reports_ready_udp_connections_listeners_and_files { |ctx|
+  let first = net.udp_bind("127.0.0.1", 0)?
+  let second = net.udp_bind("127.0.0.1", 0)?
+  let sender = net.udp_bind("127.0.0.1", 0)?
+  let listener = net.listen("127.0.0.1", 0)?
+  let pair = loopback_pair()?
+  let dir = test.temp_dir(ctx, name: "wait-any")?
+  let file = fs.open_file(fp"{dir}/data", create: true, exclusive: true)?
+
+  assert net.wait_any([first, second], timeout: 0ms)? == {udp_readable: [], udp_writable: [], readable: [], writable: [], listeners: [], files: []}
+  assert net.wait_any([], udp_writable: [second], timeout: 0ms)?.udp_writable == [0]
+  assert net.wait_any([], tls_writable: [pair.client], timeout: 0ms)?.writable == [0]
+  assert net.wait_any([], files: [file], timeout: 0ms)?.files == [0]
+
+  let _ = sender.send_to(b"ping", "127.0.0.1", second.port)?
+  pair.client.send(b"hi")
+  let joining = net.connect("127.0.0.1", listener.port, timeout: 5s)?
+  let ready = net.wait_any(
+    [first, second],
+    tls_readable: [pair.server],
+    tls_writable: [pair.client],
+    listeners: [listener],
+    files: [file],
+    timeout: 5s,
+  )?
+  assert ready == {udp_readable: [1], udp_writable: [], readable: [0], writable: [0], listeners: [0], files: [0]}
+  assert second.recv_from(timeout: 0ms)?.data == b"ping"
+  assert net.wait_any([first, second], timeout: 0ms)?.udp_readable == []
+  assert pair.server.recv(16, timeout: 0ms)? == b"hi"
+  assert net.wait_any([], tls_readable: [pair.server], timeout: 0ms)?.readable == []
+  let accepted = listener.accept(timeout: 0ms)?
+  assert accepted.peer_port == joining.local_port
+}
+
+test test_wait_any_waits_for_the_first_event_or_its_timeout {
+  let pair = loopback_pair()?
+  let started = time.monotonic()?
+  assert net.wait_any([], tls_readable: [pair.server], timeout: 60ms)? == {udp_readable: [], udp_writable: [], readable: [], writable: [], listeners: [], files: []}
+  assert time.monotonic()? - started >= 60 * 1000 * 1000
+  assert net.wait_any([], timeout: 0ms)? == {udp_readable: [], udp_writable: [], readable: [], writable: [], listeners: [], files: []}
+
+  let listener = net.listen("127.0.0.1", 0)?
+  let port = listener.port
+  let outcomes = ["wait", "wake"] |> par-map(jobs: 2) { |role|
+    if role == "wait" {
+      let server = listener.accept(timeout: 5s)?
+      let ready = net.wait_any([], tls_readable: [server], timeout: 5s)?
+      ready.readable == [0] and server.recv(16, timeout: 0ms)? == b"now"
+    } else {
+      let client = net.connect("127.0.0.1", port, timeout: 5s)?
+      time.sleep(50ms)
+      client.send(b"now")
+      client.recv(1, timeout: 5s)? == b""
+    }
+  } |> collect()
+  assert outcomes == [true, true]
+}
+
+test test_wait_any_is_ended_by_a_deadline {
+  let pair = loopback_pair()?
+  let started = time.monotonic()?
+  let outcome = within 50ms { net.wait_any([], tls_readable: [pair.server])? }
+  assert outcome is Err(_)
+  assert time.monotonic()? - started < 5 * 1000 * 1000 * 1000
+}
+
+test test_wait_any_refuses_sockets_and_files_it_cannot_wait_on { |ctx|
+  let ended = {listener: net.listen("127.0.0.1", 0)?, socket: net.udp_bind("127.0.0.1", 0)?}
+  let pair = loopback_pair()?
+  pair.server.close()
+  assert net.wait_any([], tls_readable: [pair.server], timeout: 0ms) is Err(.Io {..})
+  assert net.wait_any([], tls_writable: [pair.server], timeout: 0ms) is Err(.Io {..})
+  ended.listener.close()
+  assert net.wait_any([], listeners: [ended.listener], timeout: 0ms) is Err(.Io {..})
+  ended.socket.close()
+  assert net.wait_any([ended.socket], timeout: 0ms) is Err(.Io {..})
+  assert net.wait_any([], udp_writable: [ended.socket], timeout: 0ms) is Err(.Io {..})
+
+  let dir = test.temp_dir(ctx, name: "wait-any-closed")?
+  let file = fs.open_file(fp"{dir}/data", create: true)?
+  let closed_file = file
+  file.close()
+  assert net.wait_any([], files: [closed_file], timeout: 0ms) is Err(.Io {..})
+
+  let shared_socket = net.udp_bind("127.0.0.1", 0)?
+  let shared_file = fs.open_file(fp"{dir}/shared", create: true)?
+  let told = [1, 2] |> par-map(jobs: 2) { |_|
+    let socket_message = if let Err(problem) = net.wait_any([shared_socket], timeout: 0ms) { problem.message } else { "ready" }
+    let file_message = if let Err(problem) = net.wait_any([], files: [shared_file], timeout: 0ms) { problem.message } else { "ready" }
+    [socket_message, file_message]
+  } |> collect()
+  for messages in told {
+    assert "the socket belongs to the worker or script that opened it" in messages[0], messages[0]
+    assert "the file belongs to the worker or script that opened it" in messages[1], messages[1]
+  }
+}
+
+test test_wait_any_sees_bytes_a_tls_session_already_holds { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["server", "client"] |> par-map(jobs: 2) { |role|
+    if role == "server" {
+      let server = listener.accept(timeout: 10s)?
+      server.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+      # One record: once part of it is read, nothing is left on the socket.
+      server.send(b"abc")
+      server.recv(1, timeout: 10s)? == b""
+    } else {
+      let client = net.connect("127.0.0.1", listener.port, timeout: 10s)?
+      client.tls_connect("localhost", ca_certificate: files.ca, timeout: 10s)
+      let first = client.recv(1, timeout: 10s)?
+      let ready = net.wait_any([], tls_readable: [client], timeout: 0ms)?
+      let rest = client.recv(16, timeout: 0ms)?
+      first == b"a" and ready.readable == [0] and rest == b"bc" and net.wait_any([], tls_readable: [client], timeout: 0ms)?.readable == []
+    }
+  } |> collect()
+  assert outcomes == [true, true]
+}
+
+test test_wait_any_goes_on_with_tls_records_send_some_left_queued { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let block = b"0123456789abcdef".repeat(4096)?
+  let outcomes = ["server", "client"] |> par-map(jobs: 2) { |role|
+    if role == "server" {
+      let server = listener.accept(timeout: 10s)?
+      let side = listener.accept(timeout: 10s)?
+      server.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s)
+      # Reads nothing before the client could queue no more.
+      let expected = side.recv(32, timeout: 10s)?.utf8()?.parse_int()?
+      var received = 0
+      while received < expected {
+        let chunk = server.recv(32768, timeout: 5s)?
+        assert chunk == block[received % 16..received % 16 + chunk.len()]
+        received += chunk.len()
+      }
+      server.send(b"all")
+      received == expected
+    } else {
+      let client = net.connect("127.0.0.1", listener.port, timeout: 10s)?
+      let side = net.connect("127.0.0.1", listener.port, timeout: 10s)?
+      client.tls_connect("localhost", ca_certificate: files.ca, timeout: 10s)
+      var sent = 0
+      while true {
+        match client.send_some(block[sent % 65536..], timeout: 0ms) {
+          Ok(more) => sent += more
+          Err(.Timeout {..}) => break
+          Err(other) => fail other.message
+        }
+      }
+      side.send(bytes.from_text(f"{sent}"))
+      let ready = net.wait_any([], tls_readable: [client], timeout: 5s)?
+      ready.readable == [0] and client.recv(16, timeout: 1s)? == b"all"
+    }
+  } |> collect()
+  assert outcomes == [true, true]
+}
+
+test test_wait_any_fails_when_another_worker_closes_a_listener {
+  let shared = {listener: net.listen("127.0.0.1", 0)?}
+  let port = shared.listener.port
+  let outcomes = ["wait", "close"] |> par-map(jobs: 2) { |role|
+    if role == "wait" {
+      net.wait_any([], listeners: [shared.listener], timeout: 10s) is Err(.Io {..})
+    } else {
+      time.sleep(100ms)
+      shared.listener.close()
+      true
+    }
+  } |> collect()
+  assert outcomes == [true, true]
+  assert net.connect("127.0.0.1", port, timeout: 1s) is Err(.Connect {..})
+}
