@@ -319,7 +319,7 @@ impl<'a> Units<'a> {
         let modules = unit_image_modules(stored.image()).ok()?.into_iter().map(|key| self.modules.get(key).copied()).collect::<Option<Vec<_>>>()?;
         if !modules.first().is_some_and(|root| std::ptr::eq(*root, module)) { return None; }
         let (digests, layout) = self.image_closure(&modules)?;
-        load_module_image(stored.image(), stored.proof(), self.sources, &digests, &self.shared.owner, &Arc::new(layout), policy)
+        load_module_image(stored.image(), stored.image_digest(), stored.proof(), self.sources, &digests, &self.shared.owner, &Arc::new(layout), policy)
     }
 
     /// The schemas the checked contracts of `module`'s functions name.

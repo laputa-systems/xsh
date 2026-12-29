@@ -11,7 +11,7 @@ pub(in crate::runtime::eval) struct StaticCall {
     pub(in crate::runtime::eval) target: StaticCallTarget,
     pub(in crate::runtime::eval) function: LoweredFunctionKey,
     pub(in crate::runtime::eval) kind: CallableKind,
-    pub(in crate::runtime::eval) arguments: Box<[StaticArgument]>,
+    pub(in crate::runtime::eval) arguments: smallvec::SmallVec<[StaticArgument; 4]>,
     pub(in crate::runtime::eval) slot_count: usize,
     pub(in crate::runtime::eval) generic: bool,
     pub(in crate::runtime::eval) script_main: Option<Vec<Type>>,
@@ -43,6 +43,13 @@ impl Clone for StaticCallSites {
 }
 
 impl StaticCallSites {
+    pub(super) fn preinitialize(&self, tags: &[FullTag]) {
+        let _ = self.0.set(tags.iter().enumerate()
+            .filter(|(_, tag)| tag.is_static_call())
+            .map(|(id, _)| (id as u32, OnceLock::new()))
+            .collect());
+    }
+
     fn site(&self, tags: &[FullTag], instruction: u32) -> Result<&OnceLock<Box<StaticCall>>, IrVerifyError> {
         self.0.get_or_init(|| tags.iter().enumerate()
             .filter(|(_, tag)| tag.is_static_call())
@@ -61,7 +68,7 @@ impl StaticCallSites {
         self.0.get().map_or(0, |sites| {
             sites.capacity() * size_of::<(u32, OnceLock<Box<StaticCall>>)>()
                 + sites.values().filter_map(OnceLock::get)
-                    .map(|call| size_of::<StaticCall>() + size_of_val(call.arguments.as_ref()))
+                    .map(|call| size_of::<StaticCall>() + size_of_val(call.arguments.as_slice()))
                     .sum::<usize>()
         })
     }
@@ -175,7 +182,7 @@ impl FullExecution<'_> {
         };
         let header = callee.map(|view| view.header()).transpose()?;
         args.preflight()?;
-        let arguments = args.map(|argument| Ok(match argument? {
+        let arguments: smallvec::SmallVec<[StaticArgument; 4]> = args.map(|argument| Ok(match argument? {
             CallArgView::Default(slot) => match &header {
                 Some(header) => StaticArgument::Default(header.param_defaults.get(slot).and_then(Clone::clone)
                     .ok_or_else(|| IrVerifyError::new("checked omitted argument has no prepared default"))?),

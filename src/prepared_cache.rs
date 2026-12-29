@@ -242,7 +242,9 @@ fn read_opened_file(file: OwnedFd) -> Result<Vec<u8>, Unread> {
     {
         return Err(Unread::Refused);
     }
-    let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(|_| Unread::Refused)?);
+    // One spare byte lets read_to_end observe EOF without growing the buffer,
+    // which would copy the whole file again.
+    let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(|_| Unread::Refused)?.saturating_add(1));
     File::from(file).take(ENTRY_LIMIT_BYTES + 1).read_to_end(&mut bytes).map_err(|_| Unread::Refused)?;
     Ok(bytes)
 }
@@ -252,11 +254,19 @@ fn unseal(bytes: &[u8]) -> Option<&[u8]> {
     (blake3::hash(body).as_bytes() == checksum).then_some(body)
 }
 
-fn publish_sealed_file(directory: &OwnedFd, name: &str, mut body: Vec<u8>) -> bool {
-    if (body.len() + CHECKSUM_BYTES) as u64 > ENTRY_LIMIT_BYTES {
+/// Writes `header || payload || BLAKE3(payload)`. The header names the
+/// identity, key, tag and payload length, and readers compare it with the
+/// header they expect, so the payload digest both seals the file and serves
+/// as the image digest a proof binds.
+fn publish_sealed_file(directory: &OwnedFd, name: &str, header: Vec<u8>, payload: &[u8]) -> bool {
+    let total = header.len() + payload.len() + CHECKSUM_BYTES;
+    if total as u64 > ENTRY_LIMIT_BYTES {
         return false;
     }
-    let checksum = blake3::hash(&body);
+    let checksum = blake3::hash(payload);
+    let mut body = header;
+    body.reserve(payload.len() + CHECKSUM_BYTES);
+    body.extend_from_slice(payload);
     body.extend_from_slice(checksum.as_bytes());
     let temporary = temporary_name(name);
     let Ok(file) = rustix::fs::openat(
@@ -486,7 +496,7 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
                         if !matches { return None; }
                     }
                 } else if kind == b'f' {
-                    let mut content = Vec::new();
+                    let mut content = Vec::with_capacity(usize::try_from(actual.len()).ok()?.saturating_add(1));
                     file.read_to_end(&mut content).ok()?;
                     let id = sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
                     sources.record_origin(id, canonical.to_owned());
@@ -517,6 +527,8 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
 struct Payload {
     bytes: Vec<u8>,
     range: std::ops::Range<usize>,
+    /// The BLAKE3 of the payload bytes, verified as the file's seal.
+    digest: [u8; 32],
 }
 
 impl Payload {
@@ -535,6 +547,11 @@ pub(crate) struct StoredImage {
 impl StoredImage {
     pub(crate) fn image(&self) -> &[u8] {
         self.image.as_slice()
+    }
+
+    /// The BLAKE3 of the image payload, already established by its seal.
+    pub(crate) fn image_digest(&self) -> [u8; 32] {
+        self.image.digest
     }
 
     pub(crate) fn proof(&self) -> Option<&[u8]> {
@@ -699,21 +716,25 @@ impl<'cache> PreparedCacheEntry<'cache> {
 
     fn read_payload(&self, directory: &OwnedFd, kind: EntryKind) -> Result<Payload, Unread> {
         let bytes = read_private_file(directory, &self.file_name(kind))?;
-        let end = unseal(&bytes).ok_or(Unread::Refused)?.len();
+        let end = bytes.len().checked_sub(CHECKSUM_BYTES).ok_or(Unread::Refused)?;
         let mut header = self.header(kind, 0);
         let start = header.len();
         let payload_len = end.checked_sub(start).ok_or(Unread::Refused)? as u64;
         header[start - 8..].copy_from_slice(&payload_len.to_le_bytes());
-        if !bytes.starts_with(&header) {
+        if !bytes.get(..start).is_some_and(|head| head == header.as_slice()) {
             return Err(Unread::Refused);
         }
-        Ok(Payload { bytes, range: start..end })
+        let payload = &bytes[start..end];
+        let digest = *blake3::hash(payload).as_bytes();
+        if bytes[end..] != digest[..] {
+            return Err(Unread::Refused);
+        }
+        Ok(Payload { bytes, range: start..end, digest })
     }
 
     fn write(&self, directory: &OwnedFd, kind: EntryKind, payload: &[u8]) -> bool {
-        let mut body = self.header(kind, payload.len() as u64);
-        body.extend_from_slice(payload);
-        publish_sealed_file(directory, &self.file_name(kind), body)
+        let header = self.header(kind, payload.len() as u64);
+        publish_sealed_file(directory, &self.file_name(kind), header, payload)
     }
 }
 
@@ -904,7 +925,7 @@ fn memoized_executable_digest(mut file: File, directory: &CacheDirectory) -> Opt
     std::io::copy(&mut file, &mut hasher).ok()?;
     let digest = *hasher.finalize().as_bytes();
     if let Some(directory) = create_private_directory(directory) {
-        publish_sealed_file(&directory, &name, digest.to_vec());
+        publish_sealed_file(&directory, &name, Vec::new(), &digest);
     }
     Some(digest)
 }

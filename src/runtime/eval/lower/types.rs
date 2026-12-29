@@ -35,7 +35,7 @@ pub(super) fn compact_type_check(
     // unchecked value arrives.
     super::super::driver_annotation_requires_validation(kind, checked).then(|| LoweredTypeCheck {
         schema: None,
-        ty: checked.clone(),
+        ty: Arc::new(checked.clone()),
         name,
     })
 }
@@ -451,7 +451,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return value;
         }
         let check = LoweredTypeCheck {
-            ty: ty.clone(),
+            ty: Arc::new(ty.clone()),
             name: Arc::from(ty.to_string()),
             schema: None,
         };
@@ -471,7 +471,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return self.fatal_uint_key(value, span);
         }
         let check = LoweredTypeCheck {
-            ty: Type::UInt,
+            ty: Arc::new(Type::UInt),
             name: Arc::from("UInt"),
             schema: None,
         };
@@ -493,7 +493,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if self.bodies.checked_control_flow.key_validation_boundaries.get(&span) != Some(&crate::sema::check::GroundKeyValidationBoundary::ProcCompletion) {
             return self.require_uint_key(value, span);
         }
-        let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
+        let check = LoweredTypeCheck { ty: Arc::new(Type::UInt), name: Arc::from("UInt"), schema: None };
         let checked = push_build_row!(self, expr, BuildExprRow::Require { value, check, span, unknown_fields: crate::syntax::arena::UnknownFields::Preserve });
         let success_slot = slots.reserve("map key");
         let error_slot = slots.reserve("map key error");
@@ -554,7 +554,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if super::super::driver_annotation_requires_validation(kind, annotation) {
             let check = LoweredTypeCheck {
                 schema: None,
-                ty: self.canonicalize_checked_type(annotation.clone()),
+                ty: Arc::new(self.canonicalize_checked_type(annotation.clone())),
                 name: compact_type_expr_name(&self.program.arena, ty),
             };
             Some(push_build_row!(

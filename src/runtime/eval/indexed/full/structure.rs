@@ -727,6 +727,8 @@ impl FullVerifier {
             ImageKind::Entry => Self::verify_entry(&program),
             ImageKind::Module(_) => Self::verify(&program),
         })?;
+        let mut program = program;
+        program.preinitialize_tables();
         Ok(VerifiedProgram(program))
     }
 
@@ -759,7 +761,11 @@ impl FullVerifier {
             store.in_place.set(marks).map_err(|_| refuse_proof("found a proof already installed"))
         });
         match installed {
-            Ok(()) => Ok(VerifiedProgram(program)),
+            Ok(()) => {
+                let mut program = program;
+                program.preinitialize_tables();
+                Ok(VerifiedProgram(program))
+            }
             Err(error) => Err((program, error)),
         }
     }
