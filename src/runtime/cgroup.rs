@@ -150,8 +150,11 @@ fn create_cpu_scope_in_root(
     })?;
     if fake_root {
         if let Err(error) = write_control_file(&path.join("cgroup.procs"), "", true) {
-            let _ = fs::remove_dir(&path);
-            return Err(CgroupError::new("cgroup", format!("failed to create cgroup.procs: {error}")));
+            let message = match fs::remove_dir(&path) {
+                Ok(()) => format!("failed to create cgroup.procs: {error}"),
+                Err(cleanup) => format!("failed to create cgroup.procs: {error}; failed to remove '{}': {cleanup}", path.display()),
+            };
+            return Err(CgroupError::new("cgroup", message));
         }
     }
     if let Err(error) = write_control_file(
