@@ -568,9 +568,9 @@ impl SignalsRoutedToWorker {
         worker: std::thread::ScopedJoinHandle<'_, R>,
         progress: &WorkerProgress,
     ) -> std::thread::Result<R> {
-        #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+        #[cfg(all(target_os = "linux", any(feature = "allocator-bun", feature = "crabc-idle")))]
         release_free_memory(progress);
-        #[cfg(not(all(target_os = "linux", feature = "allocator-bun")))]
+        #[cfg(not(all(target_os = "linux", any(feature = "allocator-bun", feature = "crabc-idle"))))]
         let _ = progress;
         #[cfg(target_os = "macos")]
         while !worker.is_finished() {
@@ -621,14 +621,25 @@ impl SignalsRoutedToWorker {
 /// nothing else returns them while the script runs. The allocator keeps larger
 /// blocks that were just used until its second pass, one interval of 100 ms
 /// later.
-#[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+#[cfg(all(target_os = "linux", any(feature = "allocator-bun", feature = "crabc-idle")))]
 fn release_free_memory(progress: &WorkerProgress) {
     for limit in [Duration::from_millis(100), Duration::from_millis(200)] {
         if progress.ends_within(limit) {
             return;
         }
+        #[cfg(feature = "allocator-bun")]
         xsh_allocator::mi_on_thread_idle();
+        #[cfg(not(feature = "allocator-bun"))]
+        release_crabc_memory();
     }
+}
+
+#[cfg(all(target_os = "linux", feature = "crabc-idle", not(feature = "allocator-bun")))]
+pub(super) fn release_crabc_memory() {
+    unsafe extern "C" {
+        safe fn __crabc_malloc_idle();
+    }
+    __crabc_malloc_idle();
 }
 
 pub(crate) struct WorkerEnding<'a>(&'a WorkerProgress);
@@ -656,7 +667,7 @@ impl WorkerProgress {
         WorkerEnding(self)
     }
 
-    #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+    #[cfg(all(target_os = "linux", any(feature = "allocator-bun", feature = "crabc-idle")))]
     fn ends_within(&self, limit: Duration) -> bool {
         let start = Instant::now();
         while !self.has_ended.load(Ordering::Acquire) {
@@ -5944,7 +5955,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+    #[cfg(all(target_os = "linux", any(feature = "allocator-bun", feature = "crabc-idle")))]
     fn a_thread_that_waits_for_its_worker_gives_back_its_free_memory() {
         let page_size = rustix::param::page_size();
         let count_resident = |pages: &[usize]| {
