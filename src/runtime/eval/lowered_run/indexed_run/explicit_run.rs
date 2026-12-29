@@ -4573,7 +4573,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let evaluator = &*self.evaluator;
         (std::ptr::eq(self.calls[index].execution.program(), program)
             && entry.fits(evaluator.call_stack.len(), MAX_CALL_DEPTH)
-            && entry.fits_hook(!evaluator.signal_hooks.is_empty())
             && evaluator.coverage.is_none() && evaluator.profile.is_none() && !evaluator.trace_enabled
             && evaluator.scalar_fast_path_ready()
             && !evaluator.indexed_root_publication_pending())

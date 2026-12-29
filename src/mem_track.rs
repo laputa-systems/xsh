@@ -70,16 +70,60 @@ impl ScopedAllocTraffic {
     }
 }
 
-thread_local! {
-    static ENABLED: Cell<bool> = const { Cell::new(false) };
-    static LIVE_BYTES: Cell<usize> = const { Cell::new(0) };
-    static PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-    static ALLOC_BYTES: Cell<usize> = const { Cell::new(0) };
-    static WORKER_ALLOCATION_SCOPE: Cell<Option<WorkerAllocationScope>> = const { Cell::new(None) };
-    static WORKER_SCOPE_TRAFFIC: Cell<[ScopedAllocTraffic; WORKER_ALLOCATION_SCOPE_COUNT]> = const {
-        Cell::new([ScopedAllocTraffic::ZERO; WORKER_ALLOCATION_SCOPE_COUNT])
+/// This thread's allocation counters, one thread-local cell so the allocation fast path pays
+/// one access instead of one per counter.
+#[derive(Clone, Copy)]
+struct ThreadTraffic {
+    enabled: bool,
+    live_bytes: usize,
+    peak_bytes: usize,
+    alloc_count: usize,
+    alloc_bytes: usize,
+    scope: Option<WorkerAllocationScope>,
+    scopes: [ScopedAllocTraffic; WORKER_ALLOCATION_SCOPE_COUNT],
+}
+
+impl ThreadTraffic {
+    const NEW: Self = Self {
+        enabled: false,
+        live_bytes: 0,
+        peak_bytes: 0,
+        alloc_count: 0,
+        alloc_bytes: 0,
+        scope: None,
+        scopes: [ScopedAllocTraffic::ZERO; WORKER_ALLOCATION_SCOPE_COUNT],
     };
+
+    fn record_alloc(&mut self, size: usize) {
+        self.alloc_count = self.alloc_count.saturating_add(1);
+        self.alloc_bytes = self.alloc_bytes.saturating_add(size);
+        if let Some(scope) = self.scope {
+            self.scopes[scope.index()].record(size);
+        }
+        let next = self.live_bytes.saturating_add(size);
+        self.live_bytes = next;
+        if next > self.peak_bytes {
+            self.peak_bytes = next;
+        }
+    }
+
+    fn record_dealloc(&mut self, size: usize) {
+        self.live_bytes = self.live_bytes.saturating_sub(size);
+    }
+
+    fn traffic(&self) -> AllocTraffic {
+        AllocTraffic {
+            live_bytes: self.live_bytes,
+            peak_bytes: self.peak_bytes,
+            alloc_count: self.alloc_count,
+            alloc_bytes: self.alloc_bytes,
+            tracking_active: tracking_installed(),
+        }
+    }
+}
+
+thread_local! {
+    static TRAFFIC: Cell<ThreadTraffic> = const { Cell::new(ThreadTraffic::NEW) };
 }
 
 /// Global allocator that counts the requests it forwards to `A`.
@@ -135,81 +179,63 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAllocator<A> {
 }
 
 fn record_alloc(size: usize) {
+    // The native profiler counts allocations through its own thread state, without
+    // mem_track's stage traffic, so this runs before the tracking flag gate.
+    #[cfg(feature = "native-lex")]
+    crate::runtime::eval::native_profile::record_alloc(size);
     // Ordinary script runs open a stage on the evaluation thread, so the
     // per-thread flag alone would count in every run of the tooling binary.
     if !tracking_installed() {
         return;
     }
-    ENABLED.with(|enabled| {
-        if !enabled.get() {
+    TRAFFIC.with(|cell| {
+        let mut traffic = cell.get();
+        if !traffic.enabled {
             return;
         }
-        ALLOC_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-        ALLOC_BYTES.with(|bytes| bytes.set(bytes.get().saturating_add(size)));
-        record_worker_scope_alloc(size);
-        LIVE_BYTES.with(|live| {
-            let next = live.get().saturating_add(size);
-            live.set(next);
-            PEAK_BYTES.with(|peak| {
-                if next > peak.get() {
-                    peak.set(next);
-                }
-            });
-        });
+        traffic.record_alloc(size);
+        cell.set(traffic);
     });
 }
 
 fn record_dealloc(size: usize) {
+    #[cfg(feature = "native-lex")]
+    crate::runtime::eval::native_profile::record_dealloc(size);
     if !tracking_installed() {
         return;
     }
-    ENABLED.with(|enabled| {
-        if !enabled.get() {
+    TRAFFIC.with(|cell| {
+        let mut traffic = cell.get();
+        if !traffic.enabled {
             return;
         }
-        LIVE_BYTES.with(|live| live.set(live.get().saturating_sub(size)));
+        traffic.record_dealloc(size);
+        cell.set(traffic);
     });
 }
 
 fn record_realloc(old_size: usize, new_size: usize) {
+    let delta = if new_size >= old_size { new_size - old_size } else { old_size - new_size };
+    #[cfg(feature = "native-lex")]
+    if new_size >= old_size {
+        crate::runtime::eval::native_profile::record_alloc(delta);
+    } else {
+        crate::runtime::eval::native_profile::record_dealloc(delta);
+    }
     if !tracking_installed() {
         return;
     }
-    ENABLED.with(|enabled| {
-        if !enabled.get() {
+    TRAFFIC.with(|cell| {
+        let mut traffic = cell.get();
+        if !traffic.enabled {
             return;
         }
         if new_size >= old_size {
-            let delta = new_size - old_size;
-            ALLOC_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-            ALLOC_BYTES.with(|bytes| bytes.set(bytes.get().saturating_add(delta)));
-            record_worker_scope_alloc(delta);
-            LIVE_BYTES.with(|live| {
-                let next = live.get().saturating_add(delta);
-                live.set(next);
-                PEAK_BYTES.with(|peak| {
-                    if next > peak.get() {
-                        peak.set(next);
-                    }
-                });
-            });
+            traffic.record_alloc(delta);
         } else {
-            let delta = old_size - new_size;
-            LIVE_BYTES.with(|live| live.set(live.get().saturating_sub(delta)));
+            traffic.record_dealloc(delta);
         }
-    });
-}
-
-fn record_worker_scope_alloc(size: usize) {
-    WORKER_ALLOCATION_SCOPE.with(|scope| {
-        let Some(scope) = scope.get() else {
-            return;
-        };
-        WORKER_SCOPE_TRAFFIC.with(|traffic| {
-            let mut counters = traffic.get();
-            counters[scope.index()].record(size);
-            traffic.set(counters);
-        });
+        cell.set(traffic);
     });
 }
 
@@ -364,11 +390,17 @@ pub fn begin_worker_stage() -> WorkerStage {
         WorkerCollection::Inactive
     );
     if active {
-        LIVE_BYTES.with(|live| live.set(0));
-        begin_stage();
-        WORKER_ALLOCATION_SCOPE.with(|scope| scope.set(None));
-        WORKER_SCOPE_TRAFFIC
-            .with(|traffic| traffic.set([ScopedAllocTraffic::ZERO; WORKER_ALLOCATION_SCOPE_COUNT]));
+        TRAFFIC.with(|cell| {
+            let mut traffic = cell.get();
+            traffic.live_bytes = 0;
+            traffic.enabled = true;
+            traffic.peak_bytes = 0;
+            traffic.alloc_count = 0;
+            traffic.alloc_bytes = 0;
+            traffic.scope = None;
+            traffic.scopes = [ScopedAllocTraffic::ZERO; WORKER_ALLOCATION_SCOPE_COUNT];
+            cell.set(traffic);
+        });
     }
     WorkerStage { active }
 }
@@ -378,11 +410,14 @@ impl Drop for WorkerStage {
         if !self.active {
             return;
         }
-        let traffic = WorkerStageTraffic {
-            traffic: end_stage(),
-            scopes: WORKER_SCOPE_TRAFFIC.with(Cell::get),
-        };
-        WORKER_ALLOCATION_SCOPE.with(|scope| scope.set(None));
+        let traffic = TRAFFIC.with(|cell| {
+            let mut current = cell.get();
+            let sample = WorkerStageTraffic { traffic: current.traffic(), scopes: current.scopes };
+            current.enabled = false;
+            current.scope = None;
+            cell.set(current);
+            sample
+        });
         let mut collection = worker_collection()
             .lock()
             .expect("worker allocation lock poisoned");
@@ -401,7 +436,12 @@ impl WorkerStage {
                 previous: None,
             };
         }
-        let previous = WORKER_ALLOCATION_SCOPE.with(|current| current.replace(Some(scope)));
+        let previous = TRAFFIC.with(|cell| {
+            let mut current = cell.get();
+            let previous = current.scope.replace(scope);
+            cell.set(current);
+            previous
+        });
         WorkerAllocationScopeGuard {
             active: true,
             previous,
@@ -412,7 +452,11 @@ impl WorkerStage {
 impl Drop for WorkerAllocationScopeGuard {
     fn drop(&mut self) {
         if self.active {
-            WORKER_ALLOCATION_SCOPE.with(|scope| scope.set(self.previous));
+            TRAFFIC.with(|cell| {
+                let mut current = cell.get();
+                current.scope = self.previous;
+                cell.set(current);
+            });
         }
     }
 }
@@ -445,27 +489,29 @@ pub fn take_eval_traffic() -> Option<AllocTraffic> {
 }
 
 pub fn begin_stage() {
-    ENABLED.with(|enabled| enabled.set(true));
-    let live = LIVE_BYTES.with(Cell::get);
-    PEAK_BYTES.with(|peak| peak.set(live));
-    ALLOC_COUNT.with(|count| count.set(0));
-    ALLOC_BYTES.with(|bytes| bytes.set(0));
+    TRAFFIC.with(|cell| {
+        let mut traffic = cell.get();
+        traffic.enabled = true;
+        traffic.peak_bytes = traffic.live_bytes;
+        traffic.alloc_count = 0;
+        traffic.alloc_bytes = 0;
+        cell.set(traffic);
+    });
 }
 
 pub fn end_stage() -> AllocTraffic {
-    let traffic = snapshot();
-    ENABLED.with(|enabled| enabled.set(false));
+    let traffic = TRAFFIC.with(|cell| {
+        let mut current = cell.get();
+        let traffic = current.traffic();
+        current.enabled = false;
+        cell.set(current);
+        traffic
+    });
     traffic
 }
 
 pub fn snapshot() -> AllocTraffic {
-    AllocTraffic {
-        live_bytes: LIVE_BYTES.with(Cell::get),
-        peak_bytes: PEAK_BYTES.with(Cell::get),
-        alloc_count: ALLOC_COUNT.with(Cell::get),
-        alloc_bytes: ALLOC_BYTES.with(Cell::get),
-        tracking_active: tracking_installed(),
-    }
+    TRAFFIC.with(|cell| cell.get().traffic())
 }
 
 #[cfg(test)]
