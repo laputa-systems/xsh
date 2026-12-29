@@ -139,6 +139,11 @@ const LIBRARIES: &[StdlibLibrary] = &[
         source: include_str!("../stdlib/git.xsh"),
     },
     StdlibLibrary {
+        name: "html",
+        key: "<xsh-library:html>",
+        source: include_str!("../stdlib/html.xsh"),
+    },
+    StdlibLibrary {
         name: "redact",
         key: "<xsh-library:redact>",
         source: include_str!("../stdlib/redact.xsh"),
