@@ -7,25 +7,52 @@ fail() { printf 'xsh-run: %s\n' "$*" >&2; exit 1; }
 target=$1
 lock=$2
 shift 2
-url='' size='' digest='' revision=''
-while read -r row_target row_url row_size row_digest row_revision extra || [ -n "$row_target" ]; do
-    [ -z "$extra" ] || fail 'invalid runtime lock record'
-    case "$row_target" in
-        aarch64-apple-darwin|aarch64-unknown-linux-musl|x86_64-unknown-linux-musl) ;;
-        *) fail "unknown target in runtime lock: $row_target" ;;
-    esac
-    case "$row_url" in https://?*) ;; *) fail 'runtime URL must use HTTPS' ;; esac
-    case "$row_size" in ''|0|0*|*[!0-9]*) fail 'invalid runtime size' ;; esac
-    [ "${#row_digest}" -eq 64 ] || fail 'invalid runtime SHA-256'
-    case "$row_digest" in *[!0-9a-f]*) fail 'invalid runtime SHA-256' ;; esac
-    [ "${#row_revision}" -eq 40 ] || fail 'invalid runtime source revision'
-    case "$row_revision" in *[!0-9a-f]*) fail 'invalid runtime source revision' ;; esac
-    if [ "$row_target" = "$target" ]; then
-        [ -z "$url" ] || fail "duplicate runtime for $target"
-        url=$row_url size=$row_size digest=$row_digest revision=$row_revision
+read_lock() {
+    url='' size='' digest='' revision=''
+    while read -r row_target row_url row_size row_digest row_revision extra || [ -n "$row_target" ]; do
+        [ -z "$extra" ] || fail 'invalid runtime lock record'
+        case "$row_target" in
+            aarch64-apple-darwin|aarch64-unknown-linux-musl|x86_64-unknown-linux-musl) ;;
+            *) fail "unknown target in runtime lock: $row_target" ;;
+        esac
+        case "$row_url" in https://?*) ;; *) fail 'runtime URL must use HTTPS' ;; esac
+        case "$row_size" in ''|0|0*|*[!0-9]*) fail 'invalid runtime size' ;; esac
+        [ "${#row_digest}" -eq 64 ] || fail 'invalid runtime SHA-256'
+        case "$row_digest" in *[!0-9a-f]*) fail 'invalid runtime SHA-256' ;; esac
+        [ "${#row_revision}" -eq 40 ] || fail 'invalid runtime source revision'
+        case "$row_revision" in *[!0-9a-f]*) fail 'invalid runtime source revision' ;; esac
+        if [ "$row_target" = "$target" ]; then
+            [ -z "$url" ] || fail "duplicate runtime for $target"
+            url=$row_url size=$row_size digest=$row_digest revision=$row_revision
+        fi
+    done < "$1"
+    [ -n "$revision" ] || fail "no runtime pinned for $target in $1"
+}
+missing_features() {
+    cpuinfo=${SYNC_CPUINFO:-/proc/cpuinfo} flags='' missing=''
+    if [ -r "$cpuinfo" ]; then
+        while IFS=: read -r field value; do
+            case "$field" in flags*) flags="$value "; break ;; esac
+        done < "$cpuinfo"
     fi
-done < "$lock"
-[ -n "$revision" ] || fail "no runtime pinned for $target in $lock"
+    if [ -z "$flags" ]; then
+        [ -z "${SYNC_CPUINFO:-}" ] || fail "no CPU flags in SYNC_CPUINFO: $cpuinfo"
+        return 0
+    fi
+    for feature in cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave adx aes pclmulqdq; do
+        case "$flags" in *" $feature "*) ;; *) missing="$missing $feature" ;; esac
+    done
+}
+read_lock "$lock"
+if [ "$target" = x86_64-unknown-linux-musl ]; then
+    missing=''
+    missing_features
+    if [ -n "$missing" ]; then
+        portable=${lock%.lock}-portable.lock
+        [ -f "$portable" ] || fail "this CPU lacks$missing, which the standard runtime needs, and there is no $portable"
+        read_lock "$portable"
+    fi
+fi
 if command -v sha256sum >/dev/null 2>&1; then
     checksum() { sha256sum < "$1"; }
 elif command -v shasum >/dev/null 2>&1; then
