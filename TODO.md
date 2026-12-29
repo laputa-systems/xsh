@@ -214,7 +214,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** A recorded measurement of a Crabc-linked static binary with the XSH TLS client stack (size breakdown, handshake and echo throughput, no OpenSSL) or a stated blocker showing why it cannot fit; the direct/relay parity gates (101%/100%, 96.99% DERP) unchanged by any change.
 - **Fix with:** none
 - **Effort:** L
-- **Scope (2026-12-29, CoS):** measurement-only P3, blocked on closure specialization (roadmap "Expand deployment" step 6) existing; re-scope and measure when it does.
+- **Scope (2026-12-29, CoS):** measurement-only P3, blocked on closure specialization (roadmap "Expand deployment" step 6) existing; re-scope and measure when it does. Next after closure specialization (XSH-733, elevated to P1 on 2026-12-29).
 
 ### XSH-730 · P1 · SharedMap has no 16-bit atomic load/store
 
@@ -246,7 +246,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-733 · P2 · xnet native-compilation M0: no compiled hello binary for the reachable closure exists
+### XSH-733 · P1 · xnet native-compilation M0: no compiled hello binary for the reachable closure exists
 
 - **Area:** Native compilation, closure specialization, deployment
 - **Where:** `experiments/native-lex` (`native-lex package` + `native-program`, behind the `native-lex` Cargo feature); `docs/roadmap.md` "Expand deployment" step 6; xnet `docs/n6-native-compilation.md` and its `dev/n6/native-compile/closure.json` manifest (42 reachable modules, 651,954 B; xnet main 0be3086, owner gap-closure review bd1a31ba)
@@ -256,6 +256,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Manifest format (xnet, 2026-12-29, main d910aac):** `dev/n6/native-compile/closure.json` (`schema_version: 1`; generator `dev/n6/native-compile/closure.xsh`; deterministic, sorted, no timestamps): `entrypoints` (6 scripts: src/control/controller.xsh, src/node/{agent,daemon,node}.xsh, src/path/agent.xsh, src/relay/relay.xsh), `pending_entrypoints`, `reachable_modules` / `unreachable_modules` (list of `{path, bytes, lines}`; 42 reachable = 653,502 B, 9 unreachable = 44,542 B), `totals` (`{all, reachable, unreachable}` of `{bytes, lines, modules}`), `xsh_modules` (13 entries `{name, symbols: [Str], used_by: [module path]}` — the runtime-surface input for closure specialization), `xsh_method_calls` (`{name, used_by}`), `generator`. xnet also ships `dev/n6/native-compile/closure-check.xsh` (verify == recomputed closure, fail on drift, `--write` to regenerate) as the reference implementation.
 - **Fix with:** none
 - **Effort:** L
+- **Steering (2026-12-29, owner review of xnet `82dd243e`):** elevated P2 → P1. xnet is a flagship native-compilation qualification consumer alongside xld: it exercises effectful networking, cryptography, timers, persistent state and long-running processes — a complementary workload to pure computational codegen — and the owner notes further investment in XSH's compiler and runtime yields more value than expanding xnet's feature set. xnet is blocked on XSH-733 for its specialized native executable; its size/memory gates (≤2 MiB closure, ≤5 MiB idle private memory, ≥95% direct throughput; interpreted closure today 31.9 MB, idle PSS 23.4 MB; XSH adapter ~57× C-adapter CPU) are the acceptance envelope — coordinate sizing expectations honestly under the memory-efficiency priority (owner steering on XLD RSS/scaling).
+- **M0 plan (sequenced, each step a verifiable PR):**
+  1. **Reachable-set manifest check (small, first):** an XSH tool consuming xnet's `dev/n6/native-compile/closure.json` (`schema_version: 1`) and reporting reachable/unreachable modules, entrypoints, `xsh_modules` runtime surface and `xsh_method_calls` against the manifest; fails on drift (same contract as xnet's `closure-check.xsh`, without xnet edits).
+  2. **Compile the closure (native-lex):** run `native-lex package [--hybrid]` over xnet's 6 entrypoints + 42 reachable modules and report compiled/interpreted/refused per function (by construct) and the `--hybrid` boundary sites; this is the first measured "what can compile today" report for the xnet closure.
+  3. **Whole-program effectful admission on hybrid boundaries:** admit the effectful constructs the xnet closure needs (`net`/`fs`/`process`/`tls_*`/`unix.*` calls, `defer`, deadlines/signals, recursive functions) as compiled functions with interpreted/native boundary sites where refused, extending `translate.rs` with fail-closed verifier coverage.
+  4. **Closure specialization and runtime trimming:** from the manifest's `xsh_modules`/`xsh_method_calls`, include only reachable XSH modules + transitive stdlib/runtime surface in the embedded image and drop tooling/unused stdlib; measure the embedded image and binary size per component (the generic runtime today is ~31 MB; xld's binary ~108 MB).
+  5. **Compiler interface + first xnet M0 binary:** entrypoint/manifest-driven build emitting static `x86_64-linux-musl`/`aarch64-linux-musl` binaries with per-component size and refused-function reports; run xnet's M0 gates (size, handshake/echo, memory, throughput) against `N6-B-UNIT-002` and state the gap honestly (memory and size first, per the owner's steering; no parallelism work first).
+- **After this:** XSH-729 (Crabc-linked TLS in a compiled closure) stays P3 blocked until closure specialization exists, then is re-scoped and measured.
 
 ### XSH-734 · P2 · Warm runs of small scripts spend most of their time preparing each called function on first call
 
