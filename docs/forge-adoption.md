@@ -151,18 +151,12 @@ CI example.
 Crabc is a small `no_std` Unix runtime (libc, CRT, compiler helpers). XSH pins
 Linux AArch64 and x86-64 products from the same Crabc release; these are the
 only eligible targets. Other Linux targets use stock musl, and macOS uses its
-native ABI. The pins in `dev/crabc.lock` are the shipped production pins, not
-the older revisions used in the matched qualification run:
-
-| Linux target | Production release | Archive SHA-256 | Matched qualification revision |
-| --- | --- | --- | --- |
-| `aarch64-unknown-linux-musl` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba) | `aef7b689f518e24c73b246cdae021e434a1f53cd00d7ac73241c1f2bab0b5ed1` | `727c97e7d` |
-| `x86_64-unknown-linux-musl` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba) | `2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888` | `727c97e7d` |
+native ABI. [The distribution lock](../dev/crabc.lock) gives each target's
+archive URL, size, SHA-256 and producer revision.
 
 The matched native run qualified both architectures with Crabc `727c97e7d`,
-Forge `4aafc513` and strict no-fallback codegen. The shipped Linux release
-uses Crabc `d783a6435c41f0878d7556039c93f2fdb12867ba` but builds Rust with
-LLVM; its Crabc final link uses `dev/crabc-linker.sh`, while the matched run
+Forge `4aafc513` and strict no-fallback codegen. The Linux distribution
+build uses LLVM and links Crabc through `dev/crabc-linker.sh`. The matched run
 used Crabc's `owned_rust_link.py` and bundled mold. See the [release comparison](RELENG.md#c-library)
 for the full differences. Do not describe the shipped Rust release as Forge
 qualified. CI and test builds are separate and use strict Forge where configured.
