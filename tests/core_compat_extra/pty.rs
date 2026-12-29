@@ -1526,7 +1526,7 @@ fn read_secret_disables_echo_before_prompt_and_restores_it() {
     let directory = tempfile::tempdir().unwrap();
     let script = directory.path().join("secret.xsh");
     let prompt = "p".repeat(256 * 1024);
-    fs::write(&script, format!("let secret = tui.read_secret(\"{prompt}\")?\nprint secret\n")).unwrap();
+    fs::write(&script, format!("let secret = tui.read_secret(\"{prompt}\")?\nassert secret == \"secret\"\n")).unwrap();
     let mut terminal = Terminal::new(24, 80);
     let original = termios_snapshot(terminal.slave.as_raw_fd());
     assert_ne!(original.local & libc::ECHO, 0);
@@ -1545,7 +1545,7 @@ fn read_secret_disables_echo_before_prompt_and_restores_it() {
     terminal.master.write_all(b"secret\n").unwrap();
     let output = child.finish();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout.len(), prompt.len() - 1 + b"\nsecret\n".len());
+    assert_eq!(output.stdout, [&prompt.as_bytes()[1..], b"\n"].concat());
     assert_eq!(termios_snapshot(terminal.slave.as_raw_fd()), original);
 }
 
