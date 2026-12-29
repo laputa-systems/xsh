@@ -326,7 +326,7 @@ mod tests {
         let _guard = test_lock();
         let directory = tempfile::tempdir().unwrap();
         let (file, mut mapping) = mapped(&directory, "plain", 16);
-        truncate_checked(&file, 8, "fs-file", test_span()).is_err();
+        assert!(truncate_checked(&file, 8, "fs-file", test_span()).is_err());
         mapping.close(test_span()).unwrap();
         truncate_checked(&file, 8, "fs-file", test_span()).unwrap();
     }
