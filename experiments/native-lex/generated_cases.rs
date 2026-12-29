@@ -19,6 +19,7 @@ pub struct Image {
     shape12: Shape<6>,
     shape13: Shape<3>,
     shape14: Shape<3>,
+    shape15: Shape<3>,
     constants: Vec<V>,
     checks: Vec<Requirement>,
 }
@@ -40,7 +41,8 @@ impl Image {
         let shape12 = rt.shape(["choice", "count", "flags", "items", "label", "note"]);
         let shape13 = rt.shape(["leaf", "name", "scores"]);
         let shape14 = rt.shape(["count", "items", "labels"]);
-        let mut constants = Vec::with_capacity(146);
+        let shape15 = rt.shape(["codes", "flags", "rows"]);
+        let mut constants = Vec::with_capacity(147);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -187,6 +189,7 @@ impl Image {
         constants.push(V::bytes(&[97]));
         constants.push(V::bytes(&[98]));
         constants.push(V::bytes(&[192]));
+        constants.push(V::str("changed"));
         let mut checks = Vec::with_capacity(3);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
@@ -207,6 +210,7 @@ impl Image {
             shape12,
             shape13,
             shape14,
+            shape15,
             constants,
             checks,
         })
@@ -1384,6 +1388,51 @@ if { let a0 = s4.borrow(); let a1 = image.constants[144].borrow(); rt.bytes_ends
 return Ok(s5);
 }
 
+fn xsh_152_case_field_list_store(rt: &mut Runtime<'_>, image: &Image, call_site: CallSite, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = (if (s0 < (0_i64)) { { (0_i64) } } else if (s0 > (40_i64)) { { (40_i64) } } else { { s0 } });
+let mut s4 = rt.rem(s3, (5_i64), At(0, 45278, 45287))?;
+let mut s5 = V::concat(&[s1, "!"]);
+let mut s6 = V::empty_list();
+let mut s7 = V::empty_list();
+let mut s8 = V::empty_list();
+let mut s9 = (0_i64);
+while (s9 < s3) { rt.poll_while(call_site, At(0, 45380, 45481))?; { let item = V::int(rt.add(s9, s4, At(0, 45412, 45420))?); rt.list_push(&mut s6, item); }
+{ let item = V::bool((rt.rem(s9, (2_i64), At(0, 45436, 45441))? == (0_i64))); rt.list_push(&mut s7, item); }
+{ let item = V::str(s1); rt.list_push(&mut s8, item); }
+s9 = { let value = (1_i64); rt.add(s9, value, At(0, 45471, 45478))? };
+ }
+let mut s10 = { let f0 = s6.clone(); let f1 = s7.clone(); let f2 = s8.clone(); image.shape15.record([f0, f1, f2]) };
+let mut s11 = (0_i64);
+while (s11 < (3_i64)) { rt.poll_while(call_site, At(0, 45547, 45736))?; let mut s12 = (0_i64);
+while (s12 < s3) { rt.poll_while(call_site, At(0, 45582, 45718))?; { let key = s12; let value = V::int(rt.add(s12, s11, At(0, 45623, 45631))?); image.shape15.field_list_store(&mut s10, 0, key, value, At(0, 45606, 45632))?; }
+{ let key = s12; let value = V::bool((rt.rem(s11, (2_i64), At(0, 45655, 45663))? == (0_i64))); image.shape15.field_list_store(&mut s10, 1, key, value, At(0, 45638, 45669))?; }
+{ let key = s12; let value = s5.clone(); image.shape15.field_list_store(&mut s10, 2, key, value, At(0, 45675, 45700))?; }
+s12 = { let value = (1_i64); rt.add(s12, value, At(0, 45706, 45713))? };
+ }
+s11 = { let value = (1_i64); rt.add(s11, value, At(0, 45723, 45733))? };
+ }
+let mut s13 = s10.clone();
+if (s3 > (0_i64)) { { let key = (0_i64); let value = V::int((77_i64)); image.shape15.field_list_store(&mut s10, 0, key, value, At(0, 45779, 45799))?; }
+{ let key = (0_i64); let value = (if rt.list_at(image.shape15.field(s13.borrow(), 1, At(0, 45821, 45833))?, (0_i64), At(0, 45821, 45836))?.bool() { V::bool(false) } else { V::bool(true) }); image.shape15.field_list_store(&mut s10, 1, key, value, At(0, 45803, 45837))?; }
+{ let key = (0_i64); let value = image.constants[146].clone(); image.shape15.field_list_store(&mut s10, 2, key, value, At(0, 45841, 45867))?; }
+ }
+let mut s14 = (0_i64);
+let mut s15 = (0_i64);
+while (s15 < s3) { rt.poll_while(call_site, At(0, 45901, 46196))?; s14 = { let value = rt.list_int_at(image.shape15.field(s10.borrow(), 0, At(0, 45932, 45943))?, s15, At(0, 45932, 45946))?; rt.add(s14, value, At(0, 45923, 45947))? };
+if rt.list_at(image.shape15.field(s10.borrow(), 1, At(0, 45954, 45965))?, s15, At(0, 45954, 45968))?.bool() { s14 = { let value = (3_i64); rt.add(s14, value, At(0, 45971, 45981))? };
+ }
+s14 = { let value = (rt.list_at(image.shape15.field(s10.borrow(), 2, At(0, 45997, 46007))?, s15, At(0, 45997, 46010))?.text().len() as i64); rt.add(s14, value, At(0, 45988, 46022))? };
+if (rt.list_int_at(image.shape15.field(s13.borrow(), 0, At(0, 46029, 46041))?, s15, At(0, 46029, 46044))? == (77_i64)) { s14 = { let value = (1000_i64); rt.add(s14, value, At(0, 46053, 46066))? };
+ }
+if (rt.list_at(image.shape15.field(s13.borrow(), 1, At(0, 46076, 46088))?, s15, At(0, 46076, 46091))?.bool() != rt.list_at(image.shape15.field(s10.borrow(), 1, At(0, 46095, 46106))?, s15, At(0, 46095, 46109))?.bool()) { s14 = { let value = (100_i64); rt.add(s14, value, At(0, 46112, 46124))? };
+ }
+if (rt.list_at(image.shape15.field(s13.borrow(), 2, At(0, 46134, 46145))?, s15, At(0, 46134, 46148))?.text() != rt.list_at(image.shape15.field(s10.borrow(), 2, At(0, 46152, 46162))?, s15, At(0, 46152, 46165))?.text()) { s14 = { let value = (10_i64); rt.add(s14, value, At(0, 46168, 46179))? };
+ }
+s15 = { let value = (1_i64); rt.add(s15, value, At(0, 46186, 46193))? };
+ }
+return Ok::<i64, Exit>(s14);
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -1519,4 +1568,5 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 149, name: "size_result", depth: 1, fallible: true, run: |rt, image, args| xsh_149_size_result(rt, image, args.at(0).text()), boundaries: &[] },
     Native { index: 150, name: "case_str_match_result", depth: 2, fallible: true, run: |rt, image, args| xsh_150_case_str_match_result(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
     Native { index: 151, name: "case_bytes_predicates", depth: 1, fallible: false, run: |rt, image, args| xsh_151_case_bytes_predicates(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 152, name: "case_field_list_store", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_152_case_field_list_store(rt, image, call_site, args.at(0).int(), args.at(1).text()).map(V::int) }, boundaries: &[] },
 ];

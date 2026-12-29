@@ -418,6 +418,15 @@ impl<const N: usize> Shape<N> {
         Ok(())
     }
 
+    /// `record.field[index] = value`: a sole owner writes in place and a shared list copies.
+    ///
+    /// The field's list changes through the record, so no temporary copy of
+    /// the list shares its storage while the store runs.
+    #[inline]
+    pub fn field_list_store(&self, record: &mut V, field: usize, index: i64, value: V, at: At) -> Result<(), Exit> {
+        store_list_slot(self.field_mut(record, field, at)?, index, value.0, at)
+    }
+
     /// `record.field += list`
     #[inline]
     pub fn extend(&self, record: &mut V, field: usize, list: &V, at: At) -> Result<(), Exit> {
@@ -510,6 +519,29 @@ fn push(list: &mut LoweredValue, item: V) {
         }
         other => unreachable!("a checked list, not {}", other.type_name()),
     }
+}
+
+/// `list[index] = value`: a shared list copies on write, and an owned one
+/// changes in place.
+#[inline]
+fn store_list_slot(list: &mut LoweredValue, index: i64, value: LoweredValue, at: At) -> Result<(), Exit> {
+    if index as usize >= R::borrow(list).len() {
+        return Err(Exit::fault(RuntimeError::new("index-out-of-range", "list index").with_span(at.span())));
+    }
+    let index = index as usize;
+    match list {
+        LoweredValue::DenseList(items) => {
+            if items.assign(index, &value).is_err() {
+                let mut values = items.to_values();
+                values[index] = lowered_run::lowered_held_value(value);
+                *list = lowered_run::lowered_held_value(LoweredValue::List(values));
+            }
+        }
+        LoweredValue::List(items) => items[index] = lowered_run::lowered_held_value(value),
+        LoweredValue::SharedList(items) => lowered_run::store_list_item(items, index, value),
+        other => unreachable!("a checked list, not {}", other.type_name()),
+    }
+    Ok(())
 }
 
 /// The numbers of `range(start, end)`, which counts down when it starts above its end.
@@ -1261,22 +1293,7 @@ impl<'e> Runtime<'e> {
     /// `list[index] = value`
     #[inline]
     pub fn list_store(&self, list: &mut V, index: i64, value: V, at: At) -> Result<(), Exit> {
-        if index as usize >= list.borrow().len() {
-            return Err(self.fault("index-out-of-range", "list index", at.0, at.1, at.2));
-        }
-        match &mut list.0 {
-            LoweredValue::DenseList(items) => {
-                if items.assign(index as usize, &value.0).is_err() {
-                    let mut values = items.to_values();
-                    values[index as usize] = lowered_run::lowered_held_value(value.0);
-                    list.0 = lowered_run::lowered_held_value(LoweredValue::List(values));
-                }
-            }
-            LoweredValue::List(items) => items[index as usize] = lowered_run::lowered_held_value(value.0),
-            LoweredValue::SharedList(items) => lowered_run::store_list_item(items, index as usize, value.0),
-            other => unreachable!("a checked list, not {}", other.type_name()),
-        }
-        Ok(())
+        store_list_slot(&mut list.0, index, value.0, at)
     }
 
     /// `left + right` for lists: the items of `left` followed by the items of `right`.
@@ -2107,6 +2124,62 @@ impl Program {
         }
         Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
     }
+}
+
+#[test]
+fn a_field_list_store_keeps_a_sole_owner_in_place_and_copies_a_shared_record() {
+    fn addresses(shape: &Shape<2>, record: &V) -> (usize, usize) {
+        let LoweredValue::RecordVec(fields) = &record.0 else { panic!("a record") };
+        let codes = match &fields[shape.stored[0]].1 {
+            LoweredValue::DenseList(super::DenseList::Ints(values)) => Arc::as_ptr(values) as usize,
+            other => panic!("dense ints, got {other:?}"),
+        };
+        let flags = match &fields[shape.stored[1]].1 {
+            LoweredValue::SharedList(items) => Arc::as_ptr(items) as usize,
+            other => panic!("shared list, got {other:?}"),
+        };
+        (codes, flags)
+    }
+    fn field(shape: &Shape<2>, record: &V, field: usize, index: usize) -> LoweredValue {
+        let LoweredValue::RecordVec(fields) = &record.0 else { panic!("a record") };
+        match &fields[shape.stored[field]].1 {
+            LoweredValue::DenseList(super::DenseList::Ints(values)) => LoweredValue::Int(values[index]),
+            LoweredValue::SharedList(items) => items[index].clone(),
+            other => panic!("a list, got {other:?}"),
+        }
+    }
+    let mut program = Program::load("field-list-store.xsh", "pure identity(n: Int) -> Int { n }").expect("program");
+    program.with_runtime(|_runtime| {
+        let shape = Shape::new(["codes", "flags"]);
+        let at = At(0, 4, 8);
+        let codes = V::list((0..70).map(V::int).collect());
+        let flags = V::list((0..70).map(|index| V::bool(index % 2 == 0)).collect());
+        let mut record = shape.record([codes, flags]);
+        let owned = addresses(&shape, &record);
+        shape.field_list_store(&mut record, 0, 0, V::int(77), at).expect("an in-range code");
+        shape.field_list_store(&mut record, 1, 0, V::bool(false), at).expect("an in-range flag");
+        assert_eq!(addresses(&shape, &record), owned, "a sole owner changes its lists in place");
+        assert!(matches!(field(&shape, &record, 0, 0), LoweredValue::Int(77)));
+        assert!(matches!(field(&shape, &record, 1, 0), LoweredValue::Bool(false)));
+
+        let snapshot = record.clone();
+        shape.field_list_store(&mut record, 0, 0, V::int(5), at).expect("an in-range code");
+        shape.field_list_store(&mut record, 1, 0, V::bool(true), at).expect("an in-range flag");
+        let copied = addresses(&shape, &record);
+        assert_ne!(copied.0, owned.0, "a shared list copies on write");
+        assert_ne!(copied.1, owned.1, "a shared list copies on write");
+        assert!(matches!(field(&shape, &snapshot, 0, 0), LoweredValue::Int(77)));
+        assert!(matches!(field(&shape, &snapshot, 1, 0), LoweredValue::Bool(false)));
+        assert!(matches!(field(&shape, &record, 0, 0), LoweredValue::Int(5)));
+        assert!(matches!(field(&shape, &record, 1, 0), LoweredValue::Bool(true)));
+
+        let error = shape.field_list_store(&mut record, 0, 70, V::int(1), at).expect_err("out of range");
+        match *error.0 {
+            ExitKind::Fault(error) => assert_eq!(error.kind, "index-out-of-range"),
+            ExitKind::Raised(_) => panic!("a fault"),
+        }
+        assert_eq!(addresses(&shape, &record), copied, "a failed store changes nothing");
+    });
 }
 
 #[cfg(test)]

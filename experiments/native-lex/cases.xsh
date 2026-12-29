@@ -1263,6 +1263,55 @@ pure case_bytes_predicates(n: Int, text: Str) -> List[Int] {
   out
 }
 
+type FieldLists = {codes: List[Int], flags: List[Bool], rows: List[Str]}
+
+# `record.field[index] = value` changes an owned record's lists in place and copies those a snapshot shares.
+pure case_field_list_store(n: Int, text: Str) -> Result[Int] {
+  let count = if n < 0 { 0 } else if n > 40 { 40 } else { n }
+  let bias = count % 5
+  let row_text = text + "!"
+  var codes = []
+  var flags = []
+  var rows = []
+  var i = 0
+  while i < count {
+    codes += [i + bias]
+    flags += [i % 2 == 0]
+    rows += [text]
+    i += 1
+  }
+  var state = FieldLists(codes:, flags:, rows:)
+  var tick = 0
+  while tick < 3 {
+    var j = 0
+    while j < count {
+      state.codes[j] = j + tick
+      state.flags[j] = tick % 2 == 0
+      state.rows[j] = row_text
+      j += 1
+    }
+    tick += 1
+  }
+  let before = state
+  if count > 0 {
+    state.codes[0] = 77
+    state.flags[0] = !before.flags[0]
+    state.rows[0] = "changed"
+  }
+  var total = 0
+  var k = 0
+  while k < count {
+    total += state.codes[k]
+    if state.flags[k] { total += 3 }
+    total += state.rows[k].byte_len()
+    if before.codes[k] == 77 { total += 1000 }
+    if before.flags[k] != state.flags[k] { total += 100 }
+    if before.rows[k] != state.rows[k] { total += 10 }
+    k += 1
+  }
+  Ok(total)
+}
+
 test test_hybrid_cases_keep_their_results {
   assert case_hybrid_recursive(3, "ab") == 5
   assert case_hybrid_recursive(-2, "") == 0
@@ -1350,6 +1399,8 @@ test test_new_translator_leaves {
   assert case_str_match_result(0, "ab")? == ["short", "long"]
   assert case_str_match_result(0, "Short")? == ["empty", "short"]
   assert case_bytes_predicates(1, "ab") == [0, 1, 1, 0, 1, 1, 7, 8, 9, 10, 5]
+  assert case_field_list_store(7, "ab")? == 263
+  assert case_field_list_store(0, "")? == 0
 }
 
 test test_record_semantic_controls {

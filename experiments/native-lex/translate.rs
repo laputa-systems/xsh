@@ -2954,6 +2954,27 @@ impl Translator<'_> {
                     other => return refuse(format!("a nested store into a list of {other:?}")),
                 }
             }
+            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } if matches!(&path[..], [Step::Field(_), Step::Index(_)]) => {
+                let [Step::Field(name), Step::Index(index)] = &path[..] else { unreachable!("a field and an index") };
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                let ty = self.slots[*slot].clone();
+                let list_field = match &ty {
+                    Ty::Record(fields) => fields.iter().position(|known| known.0 == *name)
+                        .is_some_and(|field| matches!(fields[field].1, Ty::List(_))),
+                    _ => false,
+                };
+                if !list_field || self.ty(index)? != Ty::Int {
+                    self.path_store(&format!("s{slot}"), &ty, path, AssignOp::Set, value, *span)?
+                } else {
+                    let (shape, field) = self.field(&ty, name)?;
+                    let key = self.value(index, &Ty::Int)?;
+                    let stored = self.value(value, &Ty::Any)?;
+                    format!(
+                        "{{ let key = {key}; let value = {stored}; image.shape{shape}.field_list_store(&mut s{slot}, {field}, key, value, {})?; }}",
+                        at(*span),
+                    )
+                }
+            }
             Stmt::Store { slot, path, op, value, check: None, at: span } if path.len() > 1 && matches!(&path[0], Step::Field(_)) => {
                 if self.param(*slot) { return refuse("a store to a parameter"); }
                 let ty = self.slots[*slot].clone();
