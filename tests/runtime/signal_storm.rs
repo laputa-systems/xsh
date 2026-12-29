@@ -57,7 +57,7 @@ const PIPELINE_STATUS: &str = r#"proc main(...argv: List[Str]) [fs, process, tim
   registration_gate(dir)?
   ready(dir)?
   let failing = run.status sh -c "sleep 0.2; exit 7" | run sh -c "cat >/dev/null"
-  let broken_pipe = run.status yes | run head -n 3
+  let broken_pipe = run.status awk "BEGIN { for (i = 0; i < 1048576; ++i) print \"y\" }" | run head -n 3
   print ${failing.success} ${broken_pipe.success}
 }
 "#;
