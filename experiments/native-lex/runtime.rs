@@ -108,6 +108,68 @@ enum ReadValue<'a> {
     Null,
 }
 
+/// A `List[Int]` value whose representation was matched once.
+#[derive(Clone, Copy, Debug)]
+pub struct IntList<'a>(IntListRepr<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum IntListRepr<'a> {
+    Dense(&'a [i64]),
+    Items(&'a [LoweredValue]),
+    Other(R<'a>),
+}
+
+impl IntList<'_> {
+    #[inline(always)]
+    pub fn len(self) -> i64 {
+        match self.0 {
+            IntListRepr::Dense(values) => values.len() as i64,
+            IntListRepr::Items(items) => items.len() as i64,
+            IntListRepr::Other(r) => int_list_other_len(r),
+        }
+    }
+
+    #[inline(always)]
+    pub fn get(self, index: i64) -> Option<i64> {
+        match self.0 {
+            IntListRepr::Dense(values) => usize::try_from(index).ok().and_then(|index| values.get(index)).copied(),
+            IntListRepr::Items(items) => match usize::try_from(index).ok().and_then(|index| items.get(index)) {
+                Some(LoweredValue::Int(value)) => Some(*value),
+                Some(other) => unreachable!("a checked List[Int], not {}", other.type_name()),
+                None => None,
+            },
+            IntListRepr::Other(r) => int_list_other_get(r, index),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn int_list_other_len(r: R<'_>) -> i64 { r.list_int_count() }
+
+#[cold]
+#[inline(never)]
+fn int_list_other_get(r: R<'_>, index: i64) -> Option<i64> { r.get_int(index) }
+
+/// The logical call site whose span a compiled function's while loops report.
+#[derive(Clone, Copy, Debug)]
+pub struct CallSite(Option<Span>);
+
+impl CallSite {
+    /// A call site at a source location.
+    #[inline(always)]
+    pub fn at(file: u32, start: u32, end: u32) -> Self {
+        Self(Some(Span::new(SourceId::new(file as usize), start as usize, end as usize)))
+    }
+
+    /// The call site a callee reports: the calling location when the function was entered
+    /// with a call site, and none when it was entered without one.
+    #[inline(always)]
+    pub fn called_at(self, file: u32, start: u32, end: u32) -> Self {
+        if self.0.is_some() { Self::at(file, start, end) } else { Self(None) }
+    }
+}
+
 /// A byte range of a source of the program, named only when an operation fails.
 #[derive(Clone, Copy, Debug)]
 pub struct At(pub u32, pub u32, pub u32);
@@ -119,9 +181,12 @@ impl At {
 
 /// Why compiled code left a function before its end.
 #[derive(Debug)]
-pub enum Exit {
+pub struct Exit(Box<ExitKind>);
+
+#[derive(Debug)]
+enum ExitKind {
     /// A checked `Err` that the enclosing function returns.
-    Raised(Box<Raised>),
+    Raised(Raised),
     /// A runtime fault, which no `Result` catches.
     Fault(RuntimeError),
 }
@@ -136,7 +201,10 @@ pub struct Raised {
 
 impl Exit {
     #[cold]
-    fn raised(error: Value) -> Self { Self::Raised(Box::new(Raised { error, path: None })) }
+    fn raised(error: Value) -> Self { Self(Box::new(ExitKind::Raised(Raised { error, path: None }))) }
+
+    #[cold]
+    fn fault(error: RuntimeError) -> Self { Self(Box::new(ExitKind::Fault(error))) }
 }
 
 /// The type that a `require` checks.
@@ -271,12 +339,17 @@ impl Entry {
             // A checkpoint may already have delivered a signal or deadline.
             // Replaying after a fault can swallow that interruption (and
             // discard its original source attribution).
-            Err(Exit::Fault(error)) => return Ran::Failed(error),
-            // Replaying assumes compiled code performed no effect; a boundary that
-            // admitted an effectful callee cannot be run a second time.
-            _ if runtime.caught.get() && !runtime.effectful.get() => return Ran::Handled,
+            Err(exit) => match *exit.0 {
+                ExitKind::Fault(error) => return Ran::Failed(error),
+                // Replaying assumes compiled code performed no effect; a boundary that
+                // admitted an effectful callee cannot be run a second time.
+                ExitKind::Raised(raised) => {
+                    if runtime.caught.get() && !runtime.effectful.get() { return Ran::Handled; }
+                    raised
+                }
+            },
+            Ok(_) if runtime.caught.get() && !runtime.effectful.get() => return Ran::Handled,
             Ok(value) => return Ran::Returned(if self.fallible { V::ok(value).0 } else { value.0 }),
-            Err(Exit::Raised(raised)) => raised,
         };
         if let Some((span, path)) = raised.path {
             let mut frames = evaluator.call_stack.clone();
@@ -324,7 +397,7 @@ impl<const N: usize> Shape<N> {
             return Ok(R::borrow(value));
         }
         lower::lowered_record_field(record.borrowed(), self.names[field]).map(R::borrow).ok_or_else(|| {
-            Exit::Fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(at.span()))
+            Exit::fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(at.span()))
         })
     }
 
@@ -334,7 +407,7 @@ impl<const N: usize> Shape<N> {
             if fields.get(self.stored[field]).is_some_and(|(name, _)| *name == self.names[field]));
         match &mut record.0 {
             LoweredValue::RecordVec(fields) if stored => Ok(&mut Arc::make_mut(fields)[self.stored[field]].1),
-            record => lowered_ops::lowered_record_field_mut(record, self.names[field], at.span()).map_err(Exit::Fault),
+            record => lowered_ops::lowered_record_field_mut(record, self.names[field], at.span()).map_err(Exit::fault),
         }
     }
 
@@ -363,7 +436,7 @@ impl<const N: usize> Shape<N> {
     /// when another value shares it, so its fields can be changed in place.
     fn element_take(&self, list: &mut V, index: i64, at: At) -> Result<V, Exit> {
         if index < 0 || index as usize >= list.borrow().len() {
-            return Err(Exit::Fault(RuntimeError::new("index-out-of-range", "list index").with_span(at.span())));
+            return Err(Exit::fault(RuntimeError::new("index-out-of-range", "list index").with_span(at.span())));
         }
         let index = index as usize;
         match &mut list.0 {
@@ -462,40 +535,44 @@ pub struct Runtime<'e> {
     caught: Cell<bool>,
     /// Whether a boundary call permitted effects beyond error propagation.
     effectful: Cell<bool>,
-    /// Ordinary while checkpoints use the logical function call's span.
+    /// The call site that compiled code entered with; the function entry passes it on.
     call_span: Option<Span>,
     /// Test-only real entry witnesses, shared across all calls of a program.
     witness: bool,
+    /// Whether the evaluator's local checkpoint state is known quiet: 0 unknown,
+    /// 1 quiet, 2 not quiet. Any call that can run interpreted code clears it.
+    checkpoint: u8,
 }
 
 impl<'e> Runtime<'e> {
     fn new(evaluator: &'e mut Evaluator, program: &'e FullProgram) -> Self {
         let witness = program.native.get().is_some_and(|table| table.1);
-        Self { evaluator, program, caught: Cell::new(false), effectful: Cell::new(false), call_span: None, witness }
+        Self {
+            evaluator, program, caught: Cell::new(false), effectful: Cell::new(false), call_span: None, witness,
+            checkpoint: 0,
+        }
     }
 
-    /// Change the checkpoint location only after the arguments have been evaluated.
+    /// Records that a compiled function entered the function at an index.
     #[inline(always)]
-    pub fn enter_call(&mut self, function: usize, at: At) -> Option<Span> {
+    pub fn enter_call(&mut self, function: usize) {
         if self.witness && let Some(entry) = self.program.native.get().and_then(|table| table.get(function)) {
             entry.witness();
         }
-        let prior = self.call_span;
-        if prior.is_some() { self.call_span = Some(at.span()); }
-        prior
     }
 
+    /// The call site the function entry passes to its while loops.
     #[inline(always)]
-    pub fn leave_call(&mut self, prior: Option<Span>) { self.call_span = prior; }
+    pub fn entry_call_site(&self) -> CallSite { CallSite(self.call_span) }
 
     /// Drops an error that the program handles. A fault still leaves the function.
     pub fn caught(&self, exit: Exit) -> Result<(), Exit> {
-        match exit {
-            Exit::Raised(raised) => {
+        match *exit.0 {
+            ExitKind::Raised(raised) => {
                 if raised.path.is_some() { self.caught.set(true); }
                 Ok(())
             }
-            fault @ Exit::Fault(_) => Err(fault),
+            ExitKind::Fault(fault) => Err(Exit::fault(fault)),
         }
     }
 
@@ -503,11 +580,13 @@ impl<'e> Runtime<'e> {
     pub fn settle(&self, result: Result<V, Exit>) -> Result<V, Exit> {
         match result {
             Ok(value) => Ok(V::ok(value)),
-            Err(Exit::Raised(raised)) => {
-                if raised.path.is_some() { self.caught.set(true); }
-                Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
-            }
-            Err(fault) => Err(fault),
+            Err(exit) => match *exit.0 {
+                ExitKind::Raised(raised) => {
+                    if raised.path.is_some() { self.caught.set(true); }
+                    Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
+                }
+                ExitKind::Fault(fault) => Err(Exit::fault(fault)),
+            },
         }
     }
 
@@ -516,10 +595,12 @@ impl<'e> Runtime<'e> {
     /// The callee runs on the evaluator's own call path, on the same state: its frames, defers,
     /// deadline and signal checkpoints and depth limit are the interpreter's. A `Result`-returning
     /// callee yields its `Ok` payload, or raises its `Err` to the caller with the traceback that the
-    /// interpreter recorded; a plain callee yields its value; a fault stays an `Exit::Fault`.
+    /// interpreter recorded; a plain callee yields its value; a fault stays a fault.
     pub fn call_interpreted(&mut self, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
         let started = Instant::now();
         let result = self.call_interpreted_inner(boundary, args, at);
+        // The callee ran interpreted code, so any cached local checkpoint state is stale.
+        self.checkpoint = 0;
         INTERPRETED_BOUNDARY_CALLS.fetch_add(1, Ordering::Relaxed);
         INTERPRETED_BOUNDARY_NS.fetch_add(started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX), Ordering::Relaxed);
         result
@@ -527,7 +608,7 @@ impl<'e> Runtime<'e> {
 
     fn call_interpreted_inner(&mut self, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
         if args.len() != boundary.arity {
-            return Err(Exit::Fault(RuntimeError::new(
+            return Err(Exit::fault(RuntimeError::new(
                 "native-boundary",
                 format!("function {} takes {} arguments through its boundary, but {} were passed", boundary.target, boundary.arity, args.len()),
             ).with_span(at.span())));
@@ -540,7 +621,7 @@ impl<'e> Runtime<'e> {
         let values: Vec<LoweredValue> = args.into_iter().map(|value| value.0).collect();
         let result = self.evaluator.eval_indexed_boundary(self.program, boundary.target, values, at.span());
         match result {
-            Err(error) => Err(Exit::Fault(error)),
+            Err(error) => Err(Exit::fault(error)),
             Ok(LoweredValue::ResultErr(error)) if boundary.returns == BoundaryReturn::Result => {
                 let pending = self.evaluator.pending_traceback.take();
                 let path = pending.and_then(|traceback| {
@@ -553,7 +634,7 @@ impl<'e> Runtime<'e> {
                     path.reverse();
                     Some((traceback.failing_span.unwrap_or_else(|| at.span()), path))
                 });
-                Err(Exit::Raised(Box::new(Raised { error: *error, path })))
+                Err(Exit(Box::new(ExitKind::Raised(Raised { error: *error, path }))))
             }
             Ok(LoweredValue::ResultOk(value)) if boundary.returns == BoundaryReturn::Result => Ok(V(*value)),
             Ok(LoweredValue::Unit) if boundary.returns == BoundaryReturn::Unit => Ok(V::unit()),
@@ -563,7 +644,7 @@ impl<'e> Runtime<'e> {
             {
                 Ok(V(value))
             }
-            Ok(value) => Err(Exit::Fault(RuntimeError::new(
+            Ok(value) => Err(Exit::fault(RuntimeError::new(
                 "native-boundary",
                 format!(
                     "function {} returned {}, but its boundary expects {:?}",
@@ -577,13 +658,13 @@ impl<'e> Runtime<'e> {
 
     #[cold]
     fn fault(&self, kind: &str, message: &str, file: u32, start: u32, end: u32) -> Exit {
-        Exit::Fault(RuntimeError::new(kind, message).with_span(At(file, start, end).span()))
+        Exit::fault(RuntimeError::new(kind, message).with_span(At(file, start, end).span()))
     }
 
     /// Records that the `?` or the statement at `at` propagates the error, unless an earlier one did.
     #[cold]
     pub fn propagated(&self, mut exit: Exit, at: At) -> Exit {
-        if let Exit::Raised(raised) = &mut exit {
+        if let ExitKind::Raised(raised) = &mut *exit.0 {
             raised.path.get_or_insert_with(|| (at.span(), Vec::new()));
         }
         exit
@@ -592,7 +673,7 @@ impl<'e> Runtime<'e> {
     /// Records that a propagated error leaves the call at `at` of the function at an index.
     #[cold]
     pub fn left(&self, mut exit: Exit, function: usize, at: At) -> Exit {
-        if let Exit::Raised(raised) = &mut exit && let Some((_, frames)) = &mut raised.path {
+        if let ExitKind::Raised(raised) = &mut *exit.0 && let Some((_, frames)) = &mut raised.path {
             frames.push(read::frame(self.program, function, at.span()));
         }
         exit
@@ -601,18 +682,46 @@ impl<'e> Runtime<'e> {
     /// Answers signals, deadlines and cancellation at a loop's back edge.
     #[inline(always)]
     pub fn poll(&mut self, at: At) -> Result<(), Exit> {
-        self.evaluator.service_pending_signal_at(|| at.span()).map_err(Exit::Fault)?;
-        self.evaluator.shutdown_abort_at(|| at.span()).map_err(Exit::Fault)
+        if crate::runtime::process::primary_signal_recorded() { return self.poll_slow(at.0, at.1, at.2); }
+        if self.checkpoint == 1 { return Ok(()); }
+        if self.checkpoint == 0 && self.cache_checkpoint_quiet() { return Ok(()); }
+        self.poll_slow(at.0, at.1, at.2)
     }
 
     /// A while loop in the ordinary frame machine uses its function's
     /// logical call site, unlike a for/comprehension's explicit value span.
     #[inline(always)]
-    pub fn poll_while(&mut self, at: At) -> Result<(), Exit> {
-        let Runtime { evaluator, call_span, .. } = self;
-        let call_span: &Option<Span> = call_span;
-        evaluator.service_pending_signal_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)?;
-        evaluator.shutdown_abort_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)
+    pub fn poll_while(&mut self, call_site: CallSite, at: At) -> Result<(), Exit> {
+        if crate::runtime::process::primary_signal_recorded() { return self.poll_while_slow(call_site, at.0, at.1, at.2); }
+        if self.checkpoint == 1 { return Ok(()); }
+        if self.checkpoint == 0 && self.cache_checkpoint_quiet() { return Ok(()); }
+        self.poll_while_slow(call_site, at.0, at.1, at.2)
+    }
+
+    #[inline(always)]
+    fn cache_checkpoint_quiet(&mut self) -> bool {
+        let quiet = self.evaluator.checkpoint_local_quiet();
+        self.checkpoint = if quiet { 1 } else { 2 };
+        quiet
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn poll_slow(&mut self, file: u32, start: u32, end: u32) -> Result<(), Exit> {
+        let result = self.evaluator.service_interruption_at(file, start, end).map_err(Exit::fault);
+        self.checkpoint = 0;
+        result
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn poll_while_slow(&mut self, call_site: CallSite, file: u32, start: u32, end: u32) -> Result<(), Exit> {
+        let result = self
+            .evaluator
+            .service_interruption_while(&call_site.0, file, start, end)
+            .map_err(Exit::fault);
+        self.checkpoint = 0;
+        result
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
@@ -704,7 +813,9 @@ impl<'e> Runtime<'e> {
     /// `regex.matches(text)`
     pub fn matches(&mut self, regex: R<'_>, text: &str, at: At) -> Result<bool, Exit> {
         let LoweredValue::Regex(regex) = regex.borrowed() else { unreachable!("a checked Regex, not {}", regex.borrowed().type_name()) };
-        self.evaluator.interruptible_search(at.span(), |interrupt| regex.regex.try_is_match(text, interrupt)).map_err(Exit::Fault)
+        let result = self.evaluator.interruptible_search(at.span(), |interrupt| regex.regex.try_is_match(text, interrupt));
+        self.checkpoint = 0;
+        result.map_err(Exit::fault)
     }
 
     /// `value.require(Type)`
@@ -723,18 +834,18 @@ impl<'e> Runtime<'e> {
     /// `needle in list`
     pub fn member(&self, needle: R<'_>, list: R<'_>, at: At) -> Result<bool, Exit> {
         let span = at.span();
-        lowered_ops::lowered_membership_value(&needle.value(), list.borrowed(), span).map_err(Exit::Fault)
+        lowered_ops::lowered_membership_value(&needle.value(), list.borrowed(), span).map_err(Exit::fault)
     }
 
     /// Appends what an interpolation of the value shows.
     pub fn show(&self, text: &mut String, value: &V, at: At) -> Result<(), Exit> {
-        ValueView::Lowered(&value.0).push_display(text, at.span()).map_err(Exit::Fault)
+        ValueView::Lowered(&value.0).push_display(text, at.span()).map_err(Exit::fault)
     }
 
     #[cold]
     fn arithmetic(&self, op: BinaryOp, left: i64, right: i64, file: u32, start: u32, end: u32) -> Exit {
         match lowered_ops::checked_int_binary(op, left, right, At(file, start, end).span()) {
-            Err(error) => Exit::Fault(error),
+            Err(error) => Exit::fault(error),
             Ok(_) => unreachable!("the inline operation overflowed"),
         }
     }
@@ -827,7 +938,7 @@ impl<'e> Runtime<'e> {
         {
             return Ok(V(field));
         }
-        Err(Exit::Fault(RuntimeError::new("missing-field", name.to_string()).with_span(at.span())))
+        Err(Exit::fault(RuntimeError::new("missing-field", name.to_string()).with_span(at.span())))
     }
 
     /// `Family.Variant(a, b)`: a variant of an enum with fields.
@@ -846,7 +957,7 @@ impl<'e> Runtime<'e> {
         let base = base.value().into_owned();
         lowered_ops::lowered_slice_value(base, start.map(LoweredValue::Int), end.map(LoweredValue::Int), at.span())
             .map(V)
-            .map_err(Exit::Fault)
+            .map_err(Exit::fault)
     }
 
     /// `bytes.zero(length)`
@@ -911,7 +1022,7 @@ impl<'e> Runtime<'e> {
         let span = at.span();
         lowered_ops::lowered_byte_slice_text(text, offset, Some(length), span)
             .map(|text| V(LoweredValue::Str(text)))
-            .map_err(Exit::Fault)
+            .map_err(Exit::fault)
     }
 
     #[inline]
@@ -919,14 +1030,14 @@ impl<'e> Runtime<'e> {
         let span = at.span();
         lowered_ops::lowered_byte_slice_text(text, offset, None, span)
             .map(|text| V(LoweredValue::Str(text)))
-            .map_err(Exit::Fault)
+            .map_err(Exit::fault)
     }
 
     /// `data.slice(offset)`, `data.slice(offset, length)`
     pub fn bytes_slice(&self, data: R<'_>, offset: i64, length: Option<i64>, at: At) -> Result<V, Exit> {
         let span = at.span();
         let (backing, start, end) = lowered_ops::lowered_bytes_parts(&data.borrowed()).expect("a checked Bytes");
-        let range = crate::modules::bytes::slice_range(end - start, offset, length, span).map_err(Exit::Fault)?;
+        let range = crate::modules::bytes::slice_range(end - start, offset, length, span).map_err(Exit::fault)?;
         Ok(V(super::lowered_bytes_view_value(backing, start + range.start, start + range.end)))
     }
 
@@ -1008,13 +1119,42 @@ impl<'e> Runtime<'e> {
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
         lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
-            .map_err(Exit::Fault)
+            .map_err(Exit::fault)
     }
 
     /// `list[index]`
     #[inline(always)]
     pub fn list_at<'a>(&self, list: R<'a>, index: i64, at: At) -> Result<R<'a>, Exit> {
         list.get(index).ok_or_else(|| self.fault("index-out-of-range", "list index", at.0, at.1, at.2))
+    }
+
+    /// `list[index]` read as an `Int` from a view matched once at function entry.
+    #[inline(always)]
+    pub fn int_list_at(&self, list: IntList<'_>, index: i64, at: At) -> Result<i64, Exit> {
+        if let Some(value) = list.get(index) {
+            return Ok(value);
+        }
+        Err(self.fault("index-out-of-range", "list index", at.0, at.1, at.2))
+    }
+
+    /// `list[index]` read as an `Int`, matching a dense `List[Int]` directly.
+    #[inline(always)]
+    pub fn list_int_at(&self, list: R<'_>, index: i64, at: At) -> Result<i64, Exit> {
+        if let ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::Ints(values))) = list.0
+            && let Some(value) = usize::try_from(index).ok().and_then(|index| values.get(index))
+        {
+            return Ok(*value);
+        }
+        self.list_int_at_slow(list, index, at.0, at.1, at.2)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn list_int_at_slow(&self, list: R<'_>, index: i64, file: u32, start: u32, end: u32) -> Result<i64, Exit> {
+        match list.get(index) {
+            Some(value) => Ok(value.int()),
+            None => Err(self.fault("index-out-of-range", "list index", file, start, end)),
+        }
     }
 
     /// `list.get(index)` as a `Result` value: `Ok(item)` or `Err(index-out-of-bounds)`.
@@ -1062,7 +1202,7 @@ impl<'e> Runtime<'e> {
     #[cold]
     fn missing(&self, map: R<'_>, key: i64, at: At) -> Exit {
         match lowered_ops::lowered_index_ref(map.borrowed(), &LoweredValue::Int(key), at.span()) {
-            Err(error) => Exit::Fault(error),
+            Err(error) => Exit::fault(error),
             Ok(_) => unreachable!("a missing key"),
         }
     }
@@ -1077,7 +1217,7 @@ impl<'e> Runtime<'e> {
             }
             _ => list.items(),
         };
-        lowered_ops::lowered_join_list(items, std::slice::from_ref(separator.borrowed()), at.span()).map(V).map_err(Exit::Fault)
+        lowered_ops::lowered_join_list(items, std::slice::from_ref(separator.borrowed()), at.span()).map(V).map_err(Exit::fault)
     }
 
     /// `range(start, end)`
@@ -1085,7 +1225,7 @@ impl<'e> Runtime<'e> {
     pub fn range(&self, start: i64, end: i64, at: At) -> Result<Range, Exit> {
         lowered_run::indexed_run::indexed_range_bounds(&LoweredValue::Int(start), &LoweredValue::Int(end), at.span())
             .map(|(start, end)| Range { next: start, remaining: start.abs_diff(end), descending: start > end })
-            .map_err(Exit::Fault)
+            .map_err(Exit::fault)
     }
 
     /// `list[-distance]`
@@ -1254,6 +1394,77 @@ impl<'a> R<'a> {
     #[inline]
     pub fn count(self) -> i64 { self.len() as i64 }
 
+    /// `list.len()` for a checked list, matching the list representations first.
+    #[inline(always)]
+    pub fn list_count(self) -> i64 {
+        match self.0 {
+            ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::Ints(values))) => values.len() as i64,
+            ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::OptInts(values))) => values.values.len() as i64,
+            ReadValue::Borrowed(LoweredValue::SharedList(items)) => items.len() as i64,
+            ReadValue::Borrowed(LoweredValue::List(items)) => items.len() as i64,
+            _ => self.count_slow(),
+        }
+    }
+
+    /// `list.len()` for a `List[Int]`, matching the dense integer representation first.
+    #[inline(always)]
+    pub fn list_int_count(self) -> i64 {
+        if let ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::Ints(values))) = self.0 {
+            return values.len() as i64;
+        }
+        self.list_int_count_slow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn list_int_count_slow(self) -> i64 { self.list_count() }
+
+    /// `data.len()` for a checked `Bytes` value, matching the byte representations first.
+    #[inline(always)]
+    pub fn bytes_count(self) -> i64 {
+        match self.0 {
+            ReadValue::Borrowed(LoweredValue::Bytes(bytes)) => bytes.len() as i64,
+            ReadValue::Borrowed(LoweredValue::BytesView(view)) => view.as_slice().len() as i64,
+            _ => self.bytes_count_slow(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn count_slow(self) -> i64 { self.count() }
+
+    #[cold]
+    #[inline(never)]
+    fn bytes_count_slow(self) -> i64 { self.count() }
+
+    /// The `List[Int]` this value holds, with its representation matched once.
+    #[inline(always)]
+    pub fn int_list(self) -> IntList<'a> {
+        match self.0 {
+            ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::Ints(values))) => {
+                IntList(IntListRepr::Dense(values.as_slice()))
+            }
+            ReadValue::Borrowed(LoweredValue::List(items)) => IntList(IntListRepr::Items(items.as_slice())),
+            ReadValue::Borrowed(LoweredValue::SharedList(items)) => IntList(IntListRepr::Items(items.as_slice())),
+            _ => IntList(IntListRepr::Other(self)),
+        }
+    }
+
+    /// `list[index]` read as an `Int`, matching a dense `List[Int]` directly.
+    #[inline(always)]
+    pub fn get_int(self, index: i64) -> Option<i64> {
+        match self.0 {
+            ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::Ints(values))) => {
+                usize::try_from(index).ok().and_then(|index| values.get(index)).copied()
+            }
+            _ => self.get_int_slow(index),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_int_slow(self, index: i64) -> Option<i64> { self.get(index).map(R::int) }
+
     /// The bytes of a `Bytes` or `BytesView` value.
     #[inline]
     pub fn bytes(self) -> &'a [u8] {
@@ -1405,7 +1616,7 @@ impl<'a> R<'a> {
                 Some(field) => Ok(R::borrow(field)),
                 None => {
                     let message = format!("variant {} has no field {index}", tag.name);
-                    Err(Exit::Fault(RuntimeError::new("type-error", &message).with_span(at.span())))
+                    Err(Exit::fault(RuntimeError::new("type-error", &message).with_span(at.span())))
                 }
             },
             other => unreachable!("a checked enum, not {}", other.type_name()),
@@ -1827,8 +2038,10 @@ impl Program {
             (native.run)(runtime, image, Args(&arguments)).map_err(|exit| runtime.left(exit, native.index, start))
         }) {
             Ok(value) => return Ok(if native.fallible { V::ok(value) } else { value }),
-            Err(Exit::Raised(raised)) => raised,
-            Err(Exit::Fault(error)) => return Err(error),
+            Err(exit) => match *exit.0 {
+                ExitKind::Raised(raised) => raised,
+                ExitKind::Fault(error) => return Err(error),
+            },
         };
         if let Some((span, mut frames)) = raised.path {
             frames.reverse();
@@ -1875,10 +2088,7 @@ mod boundary_tests {
 
     fn call(rt: &mut Runtime<'_>, target: &str, arity: usize, returns: BoundaryReturn, args: Vec<V>, at: At) -> Result<V, Exit> {
         let boundary = Boundary { target: runtime_index(rt, target), arity, returns, effects: 0 };
-        let prior = rt.enter_call(boundary.target, at);
-        let result = rt.call_interpreted(boundary, args, at);
-        rt.leave_call(prior);
-        result
+        rt.call_interpreted(boundary, args, at)
     }
 
     fn install_simple(
@@ -2040,8 +2250,11 @@ pure caller(text: Str) -> Int { spin(text) }
             });
             drop(stop);
             let error = match outcome {
-                Err(Exit::Fault(error)) => error,
-                other => panic!("expected Exit::Fault for {by:?}, got {other:?}"),
+                Err(exit) => match *exit.0 {
+                    ExitKind::Fault(error) => error,
+                    ExitKind::Raised(raised) => panic!("expected a fault for {by:?}, got {raised:?}"),
+                },
+                other => panic!("expected a fault for {by:?}, got {other:?}"),
             };
             assert_eq!(error_key(&error), error_key(&expected), "{by:?}");
         }

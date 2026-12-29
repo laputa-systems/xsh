@@ -272,6 +272,54 @@ fn written(body: &[Stmt], slot: usize) -> bool {
     found
 }
 
+/// Whether a statement of the body, nested ones included, is a while loop.
+fn body_has_while(body: &[Stmt]) -> bool {
+    let mut found = false;
+    walk(body, &mut |node| found |= matches!(node, Node::Stmt(Stmt::While { .. })));
+    found
+}
+
+/// Which functions receive the logical call site: a while loop reports it, and a
+/// function that calls one of them passes its own on to that call.
+fn call_site_users(functions: &[Function], covered: Option<&[bool]>) -> Vec<bool> {
+    let compiled = |index: usize| covered.is_none_or(|flags| flags.get(index).copied().unwrap_or(false));
+    let mut needs = vec![false; functions.len()];
+    loop {
+        let mut changed = false;
+        for (index, function) in functions.iter().enumerate() {
+            if needs[index] || !compiled(index) { continue; }
+            let calls_user = function.calls.iter().any(|callee| compiled(*callee) && needs[*callee]);
+            if body_has_while(&function.body) || calls_user {
+                needs[index] = true;
+                changed = true;
+            }
+        }
+        if !changed { return needs; }
+    }
+}
+
+/// Whether the body reads the slot at all.
+fn reads_slot(body: &[Stmt], slot: usize) -> bool {
+    let mut found = false;
+    walk(body, &mut |node| found |= matches!(node, Node::Expr(Expr::Slot(target)) if *target == slot));
+    found
+}
+
+/// Whether the body reads the length of the slot as a list.
+fn reads_length(body: &[Stmt], slot: usize) -> bool {
+    let mut found = false;
+    walk(body, &mut |node| {
+        if let Node::Expr(Expr::Method { receiver, name, args, .. }) = node
+            && args.is_empty()
+            && matches!(name.as_str(), "len" | "is_empty" | "byte_len")
+            && matches!(receiver.as_ref(), Expr::Slot(target) if *target == slot)
+        {
+            found = true;
+        }
+    });
+    found
+}
+
 /// The slots an expression reads, once for each time.
 fn uses(expr: &Expr) -> Vec<usize> {
     let mut slots = Vec::new();
@@ -429,6 +477,12 @@ struct Translator<'f> {
     items: Vec<usize>,
     /// The slots whose only remaining use is in the expression at hand.
     last: Vec<usize>,
+    /// The list parameters whose length is bound once as `len{slot}` because nothing writes them.
+    lengths: Vec<usize>,
+    /// The `List[Int]` parameters whose representation is matched once as `l{slot}`.
+    int_lists: Vec<usize>,
+    /// Which functions receive the logical call site as `call_site`.
+    call_sites: Vec<bool>,
     tables: &'f mut Tables,
     /// The functions compiled in this translation, in hybrid mode; `None` compiles every call directly.
     covered: Option<&'f [bool]>,
@@ -973,6 +1027,12 @@ impl Translator<'_> {
             Expr::Slot(slot) if part == ".text()" => format!("s{slot}.text()"),
             Expr::Slot(slot) => format!("s{slot}.borrow(){part}"),
             Expr::Index { base, index, at: span } => {
+                if part == ".int()" && matches!(self.ty(base)?, Ty::List(_)) {
+                    if let Expr::Slot(slot) = &**base && self.int_lists.contains(slot) {
+                        return Ok(format!("rt.int_list_at(l{slot}, {}, {})?", self.operand(index)?, at(*span)));
+                    }
+                    return Ok(format!("rt.list_int_at({}, {}, {})?", self.operand(base)?, self.operand(index)?, at(*span)));
+                }
                 let at_index = if matches!(self.ty(base)?, Ty::Map(..)) { "int_at" } else { "list_at" };
                 format!("rt.{at_index}({}, {}, {})?{part}", self.operand(base)?, self.operand(index)?, at(*span))
             }
@@ -1584,7 +1644,7 @@ impl Translator<'_> {
                     let bound = Self::found(Found::Borrowed, &item, &self.slots[*slot])?;
                     let keep = self.read(predicate)?;
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut out = Vec::new(); let mut position = 0_i64; let count = input.borrow().count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; if {keep} {{ out.push(value.to_owned()); }} position += 1; }} V::list(out) }}; ",
+                        "pipeline = {{ let input = pipeline; let mut out = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; if {keep} {{ out.push(value.to_owned()); }} position += 1; }} V::list(out) }}; ",
                     );
                 }
                 Stage::SortBy { slot, key, descending } => {
@@ -1592,13 +1652,13 @@ impl Translator<'_> {
                     let key_value = self.value(key, &Ty::Any)?;
                     let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; let key = {key_value}; pairs.push((key, value.to_owned())); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; let key = {key_value}; pairs.push((key, value.to_owned())); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
                     );
                 }
                 Stage::Sort { descending } => {
                     let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\").to_owned(); pairs.push((value.to_owned(), value)); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\").to_owned(); pairs.push((value.to_owned(), value)); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
                     );
                 }
             }
@@ -1636,11 +1696,46 @@ impl Translator<'_> {
             Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, part(&ty))?,
             Expr::Binary { op, left, right, at: span } => self.binary(*op, left, right, *span)?,
             Expr::Method { receiver, name, args, .. } => match (name.as_str(), &args[..]) {
-                ("len", []) => format!("{}.count()", self.read(receiver)?),
+                ("len", []) => {
+                    if let Expr::Slot(slot) = &**receiver && self.lengths.contains(slot) {
+                        format!("len{slot}")
+                    } else {
+                        match self.ty(receiver)? {
+                            Ty::List(item) if *item == Ty::Int => format!("{}.list_int_count()", self.read(receiver)?),
+                            Ty::List(_) => format!("{}.list_count()", self.read(receiver)?),
+                            Ty::Bytes => format!("{}.bytes_count()", self.read(receiver)?),
+                            _ => format!("{}.count()", self.read(receiver)?),
+                        }
+                    }
+                }
                 ("is_empty", []) if self.ty(receiver)? == Ty::Str => format!("{}.is_empty()", self.read(receiver)?),
-                ("is_empty", []) => format!("({}.count() == 0)", self.read(receiver)?),
+                ("is_empty", []) => {
+                    if let Expr::Slot(slot) = &**receiver && self.lengths.contains(slot) {
+                        format!("(len{slot} == 0)")
+                    } else {
+                        match self.ty(receiver)? {
+                            Ty::List(item) if *item == Ty::Int => format!("({}.list_int_count() == 0)", self.read(receiver)?),
+                            Ty::List(_) => format!("({}.list_count() == 0)", self.read(receiver)?),
+                            Ty::Bytes => format!("({}.bytes_count() == 0)", self.read(receiver)?),
+                            _ => format!("({}.count() == 0)", self.read(receiver)?),
+                        }
+                    }
+                },
                 ("count_chars", []) => format!("count_chars({})", self.read(receiver)?),
-                ("byte_len", []) if self.ty(receiver)? == Ty::Str => format!("({}.len() as i64)", self.read(receiver)?),
+                ("byte_len", []) if self.ty(receiver)? == Ty::Str => {
+                    if let Expr::Slot(slot) = &**receiver && self.lengths.contains(slot) {
+                        format!("len{slot}")
+                    } else {
+                        format!("({}.len() as i64)", self.read(receiver)?)
+                    }
+                }
+                ("byte_len", []) if self.ty(receiver)? == Ty::Bytes => {
+                    if let Expr::Slot(slot) = &**receiver && self.lengths.contains(slot) {
+                        format!("len{slot}")
+                    } else {
+                        format!("{}.bytes_count()", self.read(receiver)?)
+                    }
+                }
                 ("byte_len", []) => format!("{}.count()", self.read(receiver)?),
                 ("matches", [text]) => {
                     let text = self.value(text, &Ty::Str)?;
@@ -2154,7 +2249,12 @@ impl Translator<'_> {
             let _ = write!(code, "let a{index} = {value}; ");
             let _ = write!(names, ", a{index}{part}");
         }
-        Ok(format!("{code}let prior = rt.enter_call({function}, {}); let result = {}(rt, image{names}); rt.leave_call(prior); result{left} }}", at(span), symbol(callee)))
+        let call_site = if self.call_sites.get(function).copied().unwrap_or(false) {
+            format!(", call_site.called_at({}, {}, {})", span.0, span.1, span.2)
+        } else {
+            String::new()
+        };
+        Ok(format!("{code}rt.enter_call({function}); let result = {}(rt, image{call_site}{names}); result{left} }}", symbol(callee)))
     }
 
     /// A direct call to an interpreted function through a verified boundary.
@@ -2230,8 +2330,8 @@ impl Translator<'_> {
         };
         let own = self.function.index;
         Ok(format!(
-            "{code}let prior = rt.enter_call({function}, {}); let result = rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {}); rt.leave_call(prior); result{conversion} }}",
-            at(span), at(span),
+            "{code}rt.enter_call({function}); let result = rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {}); result{conversion} }}",
+            at(span),
         ))
     }
 
@@ -2289,16 +2389,28 @@ impl Translator<'_> {
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
+        let dense_int = *item == Ty::Int;
         let value = match self.items.contains(&slot) && !scalar(&self.slots[slot]) {
             true if *item == self.slots[slot] => "value".into(),
-            _ => Self::found(Found::Borrowed, &item, &self.slots[slot])?,
+            _ => Self::found(if dense_int { Found::Int } else { Found::Borrowed }, &item, &self.slots[slot])?,
         };
+        let view = match iter {
+            Expr::Slot(list_slot) if self.int_lists.contains(list_slot) => Some(*list_slot),
+            _ => None,
+        };
+        if let Some(list_slot) = view {
+            return Ok(format!(
+                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
+                at(span),
+            ));
+        }
         let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
             true => (self.borrow_place(iter, "")?, ""),
             false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
         };
+        let lookup = if dense_int { "get_int" } else { "get" };
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.get(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
             at(span),
         ))
     }
@@ -2341,20 +2453,32 @@ impl Translator<'_> {
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse(format!("a counted loop over {:?}", self.ty(iter)?)) };
+        let dense_int = *item == Ty::Int;
         let bind = index_bind(index, "position");
         let value_bind = match value {
             Some(slot) => {
                 let ty = self.slots[slot].clone();
-                format!("let mut s{slot} = {};", Self::found(Found::Borrowed, &item, &ty)?)
+                format!("let mut s{slot} = {};", Self::found(if dense_int { Found::Int } else { Found::Borrowed }, &item, &ty)?)
             }
             None => String::new(),
         };
+        let view = match iter {
+            Expr::Slot(list_slot) if self.int_lists.contains(list_slot) => Some(*list_slot),
+            _ => None,
+        };
+        if let Some(list_slot) = view {
+            return Ok(format!(
+                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
+                at(span),
+            ));
+        }
         let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
             true => (self.borrow_place(iter, "")?, ""),
             false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
         };
+        let lookup = if dense_int { "get_int" } else { "get" };
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.get(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
             at(span),
         ))
     }
@@ -2387,13 +2511,28 @@ impl Translator<'_> {
         if self.ty(iter)? == Ty::Bytes {
             return Ok(format!("{{ {}for _ in bytes.bytes() {{ rt.poll({})?; ", self.bytes_bind(iter)?, at(span)));
         }
-        let Ty::List(_) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
+        let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
+        if let Expr::Slot(slot) = iter {
+            if self.int_lists.contains(slot) {
+                return Ok(format!(
+                    "{{ let mut position = 0; while position < l{slot}.len() {{ rt.poll({})?; position += 1; ",
+                    at(span),
+                ));
+            }
+            if self.lengths.contains(slot) {
+                return Ok(format!(
+                    "{{ let mut position = 0; while position < len{slot} {{ rt.poll({})?; position += 1; ",
+                    at(span),
+                ));
+            }
+        }
+        let count = if *item == Ty::Int { "list_int_count" } else { "list_count" };
         let (list, borrow) = match self.place(iter)? {
             true => (self.borrow_place(iter, "")?, ""),
             false => (self.value(iter, &Ty::Any)?, ".borrow()"),
         };
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.count() {{ rt.poll({})?; position += 1; ",
+            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.{count}() {{ rt.poll({})?; position += 1; ",
             at(span),
         ))
     }
@@ -2660,7 +2799,7 @@ impl Translator<'_> {
                 format!("{code} }} }}")
             }
             Stmt::While { condition, body, at: span } => {
-                format!("while {} {{ rt.poll_while({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
+                format!("while {} {{ rt.poll_while(call_site, {})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
             }
             Stmt::Loop { body, at: span } => {
                 format!("loop {{ rt.poll({})?; {} }}", at(*span), self.block(body)?)
@@ -2748,13 +2887,33 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
     let allowed_effects = function.effects.as_ref().map(|effects| effect_bits(effects));
+    let int_lists: Vec<usize> = function.params.iter().enumerate().filter_map(|(slot, ty)| {
+        (matches!(ty, Ty::List(item) if **item == Ty::Int) && !written(&function.body, slot) && reads_slot(&function.body, slot)).then_some(slot)
+    }).collect();
+    let lengths: Vec<usize> = function.params.iter().enumerate().filter_map(|(slot, ty)| {
+        (matches!(ty, Ty::List(_) | Ty::Bytes | Ty::Str) && !written(&function.body, slot) && reads_length(&function.body, slot)).then_some(slot)
+    }).collect();
+    let call_sites = call_site_users(functions, covered);
+    let needs_call_site = call_sites.get(function.index).copied().unwrap_or(false);
     let mut translator = Translator {
-        functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), tables,
-        covered, allowed_effects, boundaries: Vec::new(),
+        functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
+        int_lists: int_lists.clone(), call_sites, tables, covered, allowed_effects, boundaries: Vec::new(),
     };
     while translator.infer(&function.body)? {}
     let taken = taken(function);
     let mut body: String = taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect();
+    for slot in &int_lists {
+        let _ = writeln!(body, "let l{slot} = s{slot}.int_list();");
+    }
+    for slot in &lengths {
+        let count = match &function.params[*slot] {
+            Ty::List(item) if **item == Ty::Int => format!("l{slot}.len()"),
+            Ty::Bytes => format!("s{slot}.bytes_count()"),
+            Ty::Str => format!("(s{slot}.len() as i64)"),
+            _ => format!("s{slot}.list_count()"),
+        };
+        let _ = writeln!(body, "let len{slot} = {count};");
+    }
     for (at, statement) in function.body.iter().enumerate() {
         match (taken.iter().find(|taken| taken.at == at), statement) {
             (Some(taken), Stmt::Let { slot, .. }) => {
@@ -2775,8 +2934,9 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         (_, Ty::Unit) => "Ok(())\n",
         _ => "unreachable!(\"a body without a value\")\n",
     };
+    let call_site_param = if needs_call_site { ", call_site: CallSite" } else { "" };
     let code = format!(
-        "\nfn {}(rt: &mut Runtime<'_>, image: &Image{params}) -> Result<{}, Exit> {{\n{body}{end}}}\n",
+        "\nfn {}(rt: &mut Runtime<'_>, image: &Image{call_site_param}{params}) -> Result<{}, Exit> {{\n{body}{end}}}\n",
         symbol(function), rust_type(returned, false),
     );
     Ok(Emitted { code, boundaries: translator.boundaries })
@@ -2966,6 +3126,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         }
     }
     let mut depths = vec![None; functions.len()];
+    let call_sites = call_site_users(functions, hybrid.then_some(&covered_flags));
     let mut tables = Tables::default();
     let mut code = String::new();
     let mut boundary_consts = String::new();
@@ -3024,10 +3185,15 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
             ty if scalar(ty) => format!(".map({})", boxed(ty)),
             _ => String::new(),
         };
+        let run = if call_sites[*index] {
+            format!("|rt, image, args| {{ let call_site = rt.entry_call_site(); {}(rt, image, call_site{args}){value} }}", symbol(own))
+        } else {
+            format!("|rt, image, args| {}(rt, image{args}){value}", symbol(own))
+        };
         let _ = writeln!(
             entries,
-            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: |rt, image, args| {}(rt, image{args}){value}, boundaries: {boundary_list} }},",
-            own.name, matches!(own.returns, Returns::Result(_)), symbol(own),
+            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: {run}, boundaries: {boundary_list} }},",
+            own.name, matches!(own.returns, Returns::Result(_)),
         );
     }
     let mut fields = String::new();
@@ -3056,7 +3222,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Boundary, BoundaryReturn, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\n{boundary_consts}pub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Boundary, BoundaryReturn, CallSite, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\n{boundary_consts}pub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,
