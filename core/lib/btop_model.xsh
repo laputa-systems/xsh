@@ -426,7 +426,7 @@ export pure step_cached(
       }
       let process_percents = process_rates(frame, matched.previous, process_row)
       let average_percent: rates.Rate = if frame.uptime_seconds == null or process_row.cpu_ticks == null or
-          frame.clock_ticks_per_second <= 0 {
+          frame.clock_ticks_per_second <= 0 or current.cpu.stat.cores.is_empty() {
         {state: .Unavailable, value: null}
       } else {
         let ticks_per_second = frame.clock_ticks_per_second.float()
@@ -434,7 +434,12 @@ export pure step_cached(
         if elapsed_seconds <= 0.0 {
           {state: .Invalid, value: null}
         } else {
-          {state: .Observed, value: process_row.cpu_ticks.float() / ticks_per_second / elapsed_seconds * 100.0}
+          let value = process_row.cpu_ticks.float() / ticks_per_second / elapsed_seconds * 100.0
+          if value > current.cpu.stat.cores.len().float() * 100.0 {
+            {state: .Unavailable, value: null}
+          } else {
+            {state: .Observed, value: value}
+          }
         }
       }
       yield {
