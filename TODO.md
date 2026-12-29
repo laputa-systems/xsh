@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 736
+Next: 737
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -276,4 +276,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add a non-optional byte accessor for in-range reads (e.g. `Str.byte_at_unchecked`-style checked-by-caller accessor whose contract is the caller's bounds check, or `Str.byte_in_range(i, end)` returning `Int` for `0 <= i < end`), and/or a bulk `Str.find_byte_in(range, class)`/`bytes.find` scan primitive so scanners do not loop per byte through optionals. Keep `Str.byte_at` unchanged. Document the contract in the API docs and add tests for out-of-range behaviour of the new form.
 - **Acceptance (XTS numbers, Linux arm64 aeff83c03):** a non-optional integer byte accessor (checked by caller, 0 allocations) and/or a bulk scan primitive is used by an XTS-shaped ASCII scan loop and matches the optional form's output on all bytes including non-ASCII and boundaries; XTS scanner steady scan of a 16.5 KB / 4,868-token source: 55 ms / 29,746 allocations today → target ≤ 40 ms / ≤ 25,000 allocations (alloc goal already met by the XTS-side inlining; the wall target asks for the bulk scan); existing `Str.byte_at` semantics unchanged.
 - **Fix with:** make-it-fast
+- **Effort:** S
+
+### XSH-736 · P3 · `test_regex_searches_stop_at_a_deadline_inside_one_call` intermittently fails on fast runners
+
+- **Area:** Regex runtime, deadline/cancellation checkpoints, tests
+- **Where:** `tests/xsh/regex-literals.xsh` (`test_regex_searches_stop_at_a_deadline_inside_one_call`); the regex search/replace loop and `within` deadline checkpoints in `src/modules/regex.rs` (and its runtime)
+- **Problem:** Failed once on the x86_64-unknown-linux-musl release packaging run (`Package x86_64-unknown-linux-musl`, job 162376772275, 2026-12-29T09:44:54Z, 554579b72): `AssertionError.Failed: assertion failed: false: the search ignored the deadline` in 14 ms (1 failed / 18,872 passed). The test runs seven operations under `within 1ms` over a 4,000,000-byte text (`search.matches`, `search.find`, `search.captures`, `search.replace`, `nothing.replace`, `rx"a".replace(text, with: "b")`, and a backtracking `matches`) and requires every one to return `Err(Timeout)`. A search that completes inside 1 ms on an idle/fast runner legitimately returns `Ok`, so the assertion is timing-dependent (the `rx"a".replace` path over 4 MB is the most likely to finish inside the deadline).
+- **Recommendation:** Make the test deterministic rather than timing-dependent: use a text size or regex that provably cannot complete within a short deadline (e.g. a large enough input such that a lower bound on the scan cost exceeds the deadline by a wide margin), or lower the deadline to a value the runtime treats as already expired (if `within` accepts `0ms` as immediately expired, or add a test-only expired-deadline injection), or assert on both outcomes where `Ok` is only accepted if the elapsed time is under the deadline. Keep the property being tested: a body ending in one call has no later checkpoint, so the regex search itself must notice the deadline. Do not weaken the deadline checkpoint itself.
+- **Acceptance:** The test passes reliably (e.g. 20 consecutive runs on an idle machine) while still failing if the regex search deadline check is removed (verify by temporarily disabling the checkpoint).
+- **Fix with:** root-cause
 - **Effort:** S
