@@ -17,9 +17,11 @@ use std::process::ExitCode;
 use xsh::execution::script::on_preparation_stack;
 use xsh::native_program::Embedded;
 
-#[cfg(target_os = "linux")]
+// Allocation attribution in `xsht-native-profile/1` is observed by the counting allocator; it
+// costs one load per allocation until the native profiler turns it on.
 #[global_allocator]
-static ALLOCATOR: xsh::product_allocator::Allocator = xsh::product_allocator::Allocator;
+static ALLOCATOR: xsh::mem_track::CountingAllocator<xsh::product_allocator::Allocator> =
+    xsh::mem_track::CountingAllocator::new(xsh::product_allocator::Allocator);
 
 const PROGRAM: Embedded<compiled::Image> = Embedded {
     image: include_bytes!(concat!(env!("XSH_NATIVE_PROGRAM"), "/image")),

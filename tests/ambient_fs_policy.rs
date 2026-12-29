@@ -26,6 +26,14 @@ const ALLOWED: &[(&str, &str)] = &[
         "cgroup support intentionally operates on /proc and /sys/fs/cgroup",
     ),
     (
+        "src/runtime/native_profile.rs",
+        "native profiling reads the running executable's own symbol table and writes the report path supplied in XSH_NATIVE_PROFILE",
+    ),
+    (
+        "src/runtime/native_profile/sampler.rs",
+        "native profiling reads the running executable's path and the process's own /proc maps for stack bounds",
+    ),
+    (
         "crates/xsht/src/cli/check.rs",
         "developer tooling reads user-supplied source paths",
     ),
