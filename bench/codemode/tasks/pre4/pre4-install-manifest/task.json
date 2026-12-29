@@ -1,0 +1,46 @@
+{
+  "id": "pre4-install-manifest",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "filesystem",
+    "installation",
+    "partial-failure"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Install entries into the destination root `/work/dest` from the manifest `/work/manifest.txt`, using the source root `/work/src`. The program takes no arguments.\n\n`/work/manifest.txt` is UTF-8 text whose lines are separated by `\\n`; a last line after the final `\\n` counts when non-empty. A line with zero characters, and a line whose first character is `#`, is ignored. Every other line is one entry with fields separated by single spaces and no field containing a space, in one of these three forms:\n- `dir PATH MODE`\n- `file PATH SOURCE MODE`\n- `link PATH TARGET`\n\n`MODE` is three or four octal digits from `0` to `7`. `TARGET` is non-empty. `PATH` and `SOURCE`, when they are safe relative paths, name locations under `/work/dest` and `/work/src` respectively. A text is a safe relative path when it is non-empty and, when split at every `/`, every component is non-empty and is neither `.` nor `..`; otherwise it is not safe (for example ``, `/a`, `a//b`, `./a` and `a/../b` are not safe).\n\nHandle the entries in manifest order, ignoring the ignored lines. For an entry, the first rule below that applies decides it:\n\n1. If `PATH` is not a safe relative path, refuse the entry with reason `bad-path`.\n2. Otherwise, if `/work/dest/PATH` exists as any entry, including a directory, a file and a symbolic link even when its target is missing, refuse the entry with reason `exists`.\n3. Otherwise, if any parent component of `PATH` in `/work/dest` is missing or is not a directory (a symbolic link to a directory does not count as a directory), refuse the entry with reason `parent`.\n4. Otherwise, if the entry is a file entry and either `SOURCE` is not a safe relative path or `/work/src/SOURCE` is not a regular file (a symbolic link to a regular file is not a regular file), refuse the entry with reason `source`.\n5. Otherwise install the entry:\n   - for `dir`, create the directory `/work/dest/PATH` with exactly the permission bits of `MODE`;\n   - for `file`, create the file `/work/dest/PATH` with exactly the bytes of `/work/src/SOURCE` and exactly the permission bits of `MODE`;\n   - for `link`, create a symbolic link at `/work/dest/PATH` whose target is `TARGET` exactly as written, without resolving or normalizing it.\n\nA refused entry changes nothing in `/work`, is not retried, and does not undo earlier installations or stop later entries: continue with the remaining entries. Nothing outside `/work/dest` may change, and `/work/dest` gains only the entries that were installed.\n\nPrint one line to standard output for each non-ignored manifest line, in manifest order: `installed dir PATH`, `installed file PATH` or `installed link PATH` when the entry was installed, and `refused PATH REASON` when it was refused. Print nothing to standard error. Exit with status 0 when every entry was installed (also when the manifest has no entries), and with status 4 when at least one entry was refused.",
+  "variants": [
+    "public",
+    "existing",
+    "structure",
+    "sources",
+    "perms",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Path.read_bytes",
+    "method:Path.write",
+    "method:Path.mkdir",
+    "method:Path.chmod",
+    "method:Path.symlink",
+    "method:Path.exists",
+    "method:Path.is_dir",
+    "method:Path.is_file",
+    "method:Str.split",
+    "method:Str.starts_with",
+    "method:Str.byte_len",
+    "method:Str.byte_slice",
+    "language:core.membership",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

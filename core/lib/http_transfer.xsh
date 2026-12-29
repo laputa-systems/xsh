@@ -6,6 +6,8 @@
 ##! they word it. Classification reads the net module's `NetError` variant; the
 ##! message only carries wording.
 
+use monotonic
+
 ## Why a transfer failed, independent of any applet's wording.
 export error TransferFailure =
   Dns |
@@ -16,6 +18,7 @@ export error TransferFailure =
   Handshake |
   EmptyReply |
   Redirects |
+  RefusedRedirect(scheme: Str) |
   Status(code: Int) |
   Scheme |
   Write |
@@ -352,6 +355,34 @@ export pure redirect_request(request: Request, reply: Reply) -> Request? {
     }
   }
   {...request, method: method, url: target, headers: headers, body: body}
+}
+
+## Run a request and follow its redirects hop by hop, refusing one that leads to
+## a scheme outside `schemes`. The engine follows a redirect to either HTTP
+## scheme, so a caller that restricts them follows here instead. `request` says
+## how many redirects may be followed, its timeout bounds all hops together
+## from `started`, and the body is buffered.
+export proc fetch_within(request: Request, schemes: List[Str], started: monotonic.Reading) [net, time, error] -> Result[Reply, TransferFailure] {
+  var hop: Request = {...request, redirects: 0, return_redirects: true}
+  var followed = 0
+  while true {
+    if let budget = request.timeout {
+      let left = budget - time.millis(monotonic.since_ms(started, monotonic.now() ?? started))
+      fail .Timeout("the redirects used up the time limit") when left <= 0ms
+      hop = {...hop, timeout: left}
+    }
+    let result = fetch(hop)
+    guard let reply = result else { return result }
+    guard let next = redirect_request(hop, reply) else {
+      return Ok({...reply, redirects: followed})
+    }
+    fail .Redirects("too many redirects") when followed >= request.redirects
+    let scheme = url_scheme(next.url) ?? ""
+    fail .RefusedRedirect(scheme:) when scheme not in schemes
+    followed += 1
+    hop = next
+  }
+  fail .Other("unreachable")
 }
 
 ## Computes a cookie's wall-clock expiry in epoch seconds from its Max-Age. A zero or negative age expires it at once

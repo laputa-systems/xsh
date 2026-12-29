@@ -1,16 +1,14 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::modules::process::{list_processes, signal_info};
 use crate::runtime::cgroup::{CgroupError, CgroupScope};
 use crate::runtime::process::{
-    ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
+    CancellationPolicy, ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
     ProcessStatus, RedirectionStream, apply_redirections, resolve_executable, validate_input_sources,
     retain_child_status, set_sigchld_action, wait_any_child_nohang,
 };
 use crate::runtime::spawn::{
     Child as SpawnChild, ChildStdio, Command as SpawnCommand, SignalReset,
 };
-use crate::runtime::value::{ErrorContext, LiveStream, RuntimeError, StreamValue, Value};
+use crate::runtime::value::{ErrorContext, LiveStream, RunError, RuntimeError, StreamValue, Value};
 use crate::source::Span;
 use rustix::fd::BorrowedFd;
 use rustix::{fs as rfs, io as rio, pipe as rpipe, process as rprocess, stdio, termios};
@@ -31,6 +29,7 @@ pub(crate) mod daemon;
 pub(crate) mod poll;
 mod process;
 mod sessions;
+pub(crate) mod stream;
 mod tty;
 
 /// Whether `op` is a typed Unix primitive from the submodules.
@@ -139,9 +138,12 @@ pub(crate) fn pid1_setup_native(
 pub(crate) fn wait_pid1_event_native(
     deadline: Option<Instant>,
     wake_fd: Option<i64>,
+    ready_fds: &[i64],
     span: Span,
 ) -> Result<Pid1Event, RuntimeError> {
     let wake_fd = wake_fd.map(|fd| raw_fd_arg(fd, "unix-wait-pid1-event", span)).transpose()?;
+    let ready_fds = ready_fds.iter().map(|fd| raw_fd_arg(*fd, "unix-wait-pid1-event", span)).collect::<Result<Vec<_>, _>>()?;
+    let wait = |timeout| wait_pid1_descriptors(wake_fd, &ready_fds, timeout, span);
     loop {
         let children = drain_child_events_native(span)?;
         if !children.is_empty() {
@@ -153,8 +155,8 @@ pub(crate) fn wait_pid1_event_native(
 
         match deadline {
             None => {
-                if wait_pid1_wake(wake_fd, WAIT_POLL, span)? {
-                    return Ok(Pid1Event::poll());
+                if let Some(event) = wait(WAIT_POLL)? {
+                    return Ok(event);
                 }
                 let children = drain_child_events_native(span)?;
                 if !children.is_empty() {
@@ -168,42 +170,56 @@ pub(crate) fn wait_pid1_event_native(
             Some(deadline) => {
                 let now = Instant::now();
                 if now >= deadline {
-                    if wait_pid1_wake(wake_fd, Duration::ZERO, span)? {
-                        return Ok(Pid1Event::poll());
-                    }
-                    return Ok(Pid1Event::timeout());
+                    return Ok(wait(Duration::ZERO)?.unwrap_or_else(Pid1Event::timeout));
                 }
-                if wait_pid1_wake(wake_fd, std::cmp::min(WAIT_POLL, deadline - now), span)? {
-                    return Ok(Pid1Event::poll());
+                if let Some(event) = wait(std::cmp::min(WAIT_POLL, deadline - now))? {
+                    return Ok(event);
                 }
             }
         }
     }
 }
 
-fn wait_pid1_wake(fd: Option<RawFd>, timeout: Duration, span: Span) -> Result<bool, RuntimeError> {
+fn wait_pid1_descriptors(
+    wake_fd: Option<RawFd>,
+    ready_fds: &[RawFd],
+    timeout: Duration,
+    span: Span,
+) -> Result<Option<Pid1Event>, RuntimeError> {
     use rustix::event::{PollFd, PollFlags};
-    let Some(fd) = fd else {
-        std::thread::sleep(timeout);
-        return Ok(false);
-    };
-    // SAFETY: the descriptor is borrowed for this poll only; poll reports a closed descriptor as NVAL.
-    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-    let mut descriptors = [PollFd::new(&borrowed, PollFlags::IN)];
+    let mut descriptors: Vec<PollFd<'_>> = wake_fd.iter().chain(ready_fds).map(|fd| {
+        // SAFETY: the descriptor is borrowed for this poll only; poll reports a closed descriptor as NVAL.
+        PollFd::from_borrowed_fd(unsafe { BorrowedFd::borrow_raw(*fd) }, PollFlags::IN)
+    }).collect();
     let timeout = rustix::time::Timespec {
         tv_sec: timeout.as_secs() as i64,
         tv_nsec: i64::from(timeout.subsec_nanos()),
     };
     match rustix::event::poll(&mut descriptors, Some(&timeout)) {
         Ok(_) => {}
-        Err(rio::Errno::INTR) => return Ok(false),
+        Err(rio::Errno::INTR) => return Ok(None),
         Err(error) => return Err(RuntimeError::host("unix-wait-pid1-event", &io::Error::from(error)).with_span(span)),
     }
-    let events = descriptors[0].revents();
-    if events.intersects(PollFlags::NVAL | PollFlags::ERR | PollFlags::HUP) {
-        return Err(RuntimeError::new("unix-wait-pid1-event", "wake descriptor is closed or has a terminal condition").with_span(span));
+    let fail = |message| Err(RuntimeError::new("unix-wait-pid1-event", message).with_span(span));
+    let mut observed = descriptors.iter().map(PollFd::revents);
+    let wake = wake_fd.and_then(|_| observed.next()).unwrap_or(PollFlags::empty());
+    if wake.intersects(PollFlags::NVAL | PollFlags::ERR | PollFlags::HUP) {
+        return fail("wake descriptor is closed or has a terminal condition");
     }
-    Ok(events.contains(PollFlags::IN))
+    let mut ready = Vec::new();
+    for (fd, events) in ready_fds.iter().zip(observed) {
+        if events.contains(PollFlags::NVAL) {
+            return fail("a ready descriptor is not open");
+        }
+        if !events.is_empty() {
+            ready.push(i64::from(*fd));
+        }
+    }
+    Ok(match (wake.is_empty(), ready.is_empty()) {
+        (true, true) => None,
+        (true, false) => Some(Pid1Event { ready, ..Pid1Event::of(Pid1EventKind::Ready) }),
+        (false, _) => Some(Pid1Event { ready, ..Pid1Event::poll() }),
+    })
 }
 
 pub(crate) fn reap_child_events(span: Span) -> Result<Value, RuntimeError> {
@@ -260,7 +276,7 @@ pub(crate) fn spawn_process_group_with_stdio_native(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return Err(RuntimeError::host("unix-spawn", &error).with_span(span));
+            return Err(launch_error("unix-spawn", error, span));
         }
     };
     if let Err(error) = assign_cgroup_pid(&cgroup, child.id() as i64, span) {
@@ -303,7 +319,7 @@ pub(crate) fn spawn_logged_process_group_native(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return Err(RuntimeError::host("unix-spawn", &error).with_span(span));
+            return Err(launch_error("unix-spawn", error, span));
         }
     };
 
@@ -319,7 +335,7 @@ pub(crate) fn spawn_logged_process_group_native(
     let mut logger_child = match logger_command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            let error = RuntimeError::host("unix-spawn-logger", &error).with_span(span);
+            let error = launch_error("unix-spawn-logger", error, span);
             return Err(cleanup_spawn_failure(error, &mut [&mut child], span));
         }
     };
@@ -492,18 +508,21 @@ pub(crate) fn shutdown_process_groups_native(
 pub(crate) fn exec(
     invocation: &ProcessInvocation,
     cwd: Option<&Path>,
+    policy: &mut dyn CancellationPolicy,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     let mut command = match command_from_invocation_cwd(invocation, cwd, span) {
         Ok(command) => command,
         Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
     };
-    if let Err(error) = exec_redirections(&mut command, invocation, span) {
+    if let Err(error) = exec_redirections(&mut command, invocation, policy, span) {
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
     keep_script_sigpipe_disposition(&mut command);
-    let error = command.exec();
-    Ok(io_error("unix-exec", error, span))
+    if let Err(error) = place_this_process(&mut command, invocation, "unix-exec", span) {
+        return Ok(Value::err(Value::Error(Box::new(error))));
+    }
+    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", replace_process(&mut command), span)))))
 }
 
 pub(crate) fn exec_env(
@@ -511,6 +530,7 @@ pub(crate) fn exec_env(
     cwd: Option<&Path>,
     argv0: Option<&str>,
     block_signals: &[i32],
+    policy: &mut dyn CancellationPolicy,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     if invocation.env.keys().any(|key| key.is_empty() || key.contains(&0) || key.contains(&b'='))
@@ -526,12 +546,72 @@ pub(crate) fn exec_env(
         Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
     };
     if let Some(argv0) = argv0 { command.arg0(argv0); }
-    if let Err(error) = exec_redirections(&mut command, invocation, span) {
+    if let Err(error) = exec_redirections(&mut command, invocation, policy, span) {
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
     keep_script_sigpipe_disposition(&mut command);
     block_signals_in_child(&mut command, block_signals);
-    Ok(io_error("unix-exec-env", command.exec(), span))
+    if let Err(error) = place_this_process(&mut command, invocation, "unix-exec-env", span) {
+        return Ok(Value::err(Value::Error(Box::new(error))));
+    }
+    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", replace_process(&mut command), span)))))
+}
+
+// std gives SIGPIPE its default action and empties the signal mask before it
+// starts the program, and leaves both so when that fails. The script goes on
+// from here, and its next write to a closed pipe would then end it.
+fn replace_process(command: &mut Command) -> io::Error {
+    // SAFETY: the calls only read and set this process's signal state, through valid pointers.
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);
+        let error = command.exec();
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
+        error
+    }
+}
+
+/// Puts the child in its cgroup, then gives it its identity, then its Landlock domain.
+fn place_child(command: &mut SpawnCommand, invocation: &ProcessInvocation, kind: &str, span: Span) -> Result<(), RuntimeError> {
+    if let Some(cgroup) = &invocation.cgroup {
+        command.cgroup(cgroup).map_err(|error| launch_error(kind, error, span))?;
+    }
+    if let Some(credentials) = &invocation.credentials {
+        command.credentials(credentials).map_err(|error| launch_error(kind, error, span))?;
+    }
+    if let Some(confinement) = &invocation.confinement {
+        crate::runtime::confinement::prepare(confinement, command).map_err(|error| process_error(error, span))?;
+    }
+    Ok(())
+}
+
+fn place_this_process(command: &mut Command, invocation: &ProcessInvocation, kind: &str, span: Span) -> Result<(), RuntimeError> {
+    let mut setup = SpawnCommand::new("");
+    place_child(&mut setup, invocation, kind, span)?;
+    setup.transfer_setup_to(command);
+    Ok(())
+}
+
+fn process_error(error: RunError, span: Span) -> RuntimeError {
+    let facets = error.facets();
+    let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
+    runtime.facets = facets;
+    runtime
+}
+
+fn launch_error(kind: &str, error: io::Error, span: Span) -> RuntimeError {
+    if let Some(cause) = crate::runtime::cgroup::join_failure(&error) {
+        return RuntimeError::new("cgroup", format!("cannot join the child's cgroup: {cause}"))
+            .with_host_facet(&cause)
+            .with_span(span);
+    }
+    match crate::runtime::credentials::change_failure(&error) {
+        Some(cause) => RuntimeError::new("unix-credentials", format!("cannot apply the child credentials: {cause}"))
+            .with_host_facet(&cause),
+        None => RuntimeError::host(kind, &error),
+    }
+    .with_span(span)
 }
 
 // std empties the signal mask of a command it starts; the hook runs after that
@@ -578,6 +658,7 @@ fn keep_script_sigpipe_disposition(command: &mut Command) {
 fn exec_redirections(
     command: &mut Command,
     invocation: &ProcessInvocation,
+    policy: &mut dyn CancellationPolicy,
     span: Span,
 ) -> Result<(), RuntimeError> {
     let map_error = |error: crate::runtime::value::RunError| {
@@ -605,7 +686,7 @@ fn exec_redirections(
     }
     let mut setup = crate::runtime::spawn::Command::new("");
     crate::runtime::process::inherit_standard_streams(&mut setup, 7, &redirections);
-    apply_redirections(&mut setup, &redirections).map_err(map_error)?;
+    apply_redirections(&mut setup, &redirections, policy).map_err(map_error)?;
     setup.transfer_setup_to(command);
     drop(input);
     Ok(())
@@ -957,10 +1038,12 @@ pub(crate) struct Pid1Event {
     pub(crate) kind: Pid1EventKind,
     pub(crate) signal: String,
     pub(crate) children: Vec<ChildEvent>,
+    pub(crate) ready: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Pid1EventKind {
+    Ready,
     Signal,
     Children,
     Poll,
@@ -968,36 +1051,24 @@ pub(crate) enum Pid1EventKind {
 }
 
 impl Pid1Event {
+    fn of(kind: Pid1EventKind) -> Self {
+        Self { kind, signal: String::new(), children: Vec::new(), ready: Vec::new() }
+    }
+
     fn signal(signal: &str) -> Self {
-        Self {
-            kind: Pid1EventKind::Signal,
-            signal: signal.to_string(),
-            children: Vec::new(),
-        }
+        Self { signal: signal.to_string(), ..Self::of(Pid1EventKind::Signal) }
     }
 
     fn children(children: Vec<ChildEvent>) -> Self {
-        Self {
-            kind: Pid1EventKind::Children,
-            signal: String::new(),
-            children,
-        }
+        Self { children, ..Self::of(Pid1EventKind::Children) }
     }
 
     fn poll() -> Self {
-        Self {
-            kind: Pid1EventKind::Poll,
-            signal: String::new(),
-            children: Vec::new(),
-        }
+        Self::of(Pid1EventKind::Poll)
     }
 
     fn timeout() -> Self {
-        Self {
-            kind: Pid1EventKind::Timeout,
-            signal: String::new(),
-            children: Vec::new(),
-        }
+        Self::of(Pid1EventKind::Timeout)
     }
 }
 
@@ -1086,6 +1157,7 @@ fn child_status_from_wait(pid: i64, status: rprocess::WaitStatus) -> ProcessStat
         code,
         error_kind: None,
         error_message: None,
+        errno: None,
         usage: None,
     }])
 }
@@ -1124,7 +1196,7 @@ fn spawn_child(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return Err(RuntimeError::host("unix-spawn", &error).with_span(span));
+            return Err(launch_error("unix-spawn", error, span));
         }
     };
     if let Err(error) = assign_cgroup_pid(&cgroup, child.id() as i64, span) {
@@ -1154,12 +1226,7 @@ fn spawn_command_from_invocation_cwd(
     span: Span,
 ) -> Result<SpawnCommand, RuntimeError> {
     let executable = resolve_executable(invocation)
-        .map_err(|error| {
-            let facets = error.facets();
-            let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
-            runtime.facets = facets;
-            runtime
-        })?;
+        .map_err(|error| process_error(error, span))?;
     let mut command = SpawnCommand::new(executable);
     command
         .arg0(OsStr::from_bytes(&invocation.argv0))
@@ -1170,6 +1237,7 @@ fn spawn_command_from_invocation_cwd(
     for (name, value) in &invocation.env {
         command.env(os_string_from_bytes(name), os_string_from_bytes(value));
     }
+    place_child(&mut command, invocation, "unix-spawn", span)?;
     Ok(command)
 }
 
@@ -1181,12 +1249,7 @@ fn command_from_invocation_cwd(
     span: Span,
 ) -> Result<Command, RuntimeError> {
     let executable = resolve_executable(invocation)
-        .map_err(|error| {
-            let facets = error.facets();
-            let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
-            runtime.facets = facets;
-            runtime
-        })?;
+        .map_err(|error| process_error(error, span))?;
     let mut command = Command::new(executable);
     command
         .arg0(OsStr::from_bytes(&invocation.argv0))
@@ -1386,7 +1449,8 @@ pub(crate) fn notify_close_native(fd: i64, _span: Span) -> Result<(), RuntimeErr
     if fd < 0 {
         return Ok(());
     }
-    unsafe { rio::close(fd as RawFd) };
+    // SAFETY: the script owns the notification descriptor it passes.
+    unsafe { crate::script_descriptors::close(fd as RawFd) };
     Ok(())
 }
 
@@ -1625,6 +1689,13 @@ pub(crate) fn write_fd(fd: i64, data: &[u8], span: Span) -> Result<Value, Runtim
     }
 }
 
+pub(crate) fn write_all_fd(fd: i64, data: &[u8], span: Span) -> Result<Value, RuntimeError> {
+    match write_all_fd_native(fd, data, span) {
+        Ok(()) => Ok(Value::ok(Value::Unit)),
+        Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
+    }
+}
+
 /// Tells the kernel how a byte range of a descriptor will be used. A length of
 /// zero means to the end of the file. The call reports the error number
 /// posix_fadvise returns, which is ESPIPE for a pipe, and the same for any
@@ -1812,6 +1883,36 @@ fn write_fd_native(fd: i64, data: &[u8], span: Span) -> Result<usize, RuntimeErr
             }
         }
     }
+}
+
+/// The writer whose turn it is for each descriptor number.
+static WRITERS: std::sync::Mutex<std::collections::BTreeMap<i64, std::sync::Arc<std::sync::Mutex<()>>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn write_all_fd_native(fd: i64, mut data: &[u8], span: Span) -> Result<(), RuntimeError> {
+    let kind = "unix-write-all-fd";
+    let raw = raw_fd_arg(fd, kind, span)?;
+    let turn = std::sync::Arc::clone(
+        WRITERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(fd).or_default(),
+    );
+    let _turn = turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    while !data.is_empty() {
+        match write_fd_native(fd, data, span) {
+            Ok(0) => return Err(RuntimeError::new(kind, "the descriptor accepted no bytes").with_span(span)),
+            Ok(written) => data = &data[written..],
+            Err(error) if error.errno() == Some(i64::from(libc::EAGAIN)) => {
+                // SAFETY: the number is only addressed by value.
+                let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
+                let mut ready = [rustix::event::PollFd::from_borrowed_fd(borrowed, rustix::event::PollFlags::OUT)];
+                match rustix::event::poll(&mut ready, None) {
+                    Ok(_) | Err(rio::Errno::INTR) => {}
+                    Err(error) => return Err(RuntimeError::host(kind, &io::Error::from(error)).with_span(span)),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn seek_fd_native(fd: i64, offset: i64, whence: &str, span: Span) -> Result<i64, RuntimeError> {
@@ -2135,6 +2236,8 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -2182,6 +2285,8 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

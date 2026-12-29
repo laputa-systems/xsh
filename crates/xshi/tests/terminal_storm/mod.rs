@@ -171,7 +171,7 @@ impl Terminal {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut size,
+                &raw mut size,
             )
         };
         assert_eq!(
@@ -281,7 +281,7 @@ fn assert_raw(state: &TerminalState) {
 
 fn spawn(terminal: &Terminal, home: &Path, tag: &str, hangup: Hangup) -> Child {
     let slave_fd = terminal.slave.as_raw_fd();
-    let mut command = Command::new(test_bin!("xshi"));
+    let mut command = Command::new(crate::program::xshi());
     command
         .arg("--no-config")
         .env("HOME", home)

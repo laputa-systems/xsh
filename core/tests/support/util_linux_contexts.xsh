@@ -2,6 +2,12 @@
 use util_linux as ul
 use uu
 
+## Runs a command as UID and GID 10002 with empty groups and all capability sets dropped.
+export const identity_launcher = [
+  p"/bin/setpriv", p"--reuid=10002", p"--regid=10002", p"--clear-groups",
+  p"--bounding-set=-all", p"--inh-caps=-all", p"--ambient-caps=-all", p"--no-new-privs",
+]
+
 proc terminal_pair(columns: Int) [process, error] -> Result[UnixPty, Error] {
   assert columns >= 0 and columns <= 512
   let pair = unix.open_pty()?
@@ -88,7 +94,7 @@ export proc terminal_stdout_observe(s: uu.Scene, command: Str, args: List[Path],
 }
 
 ## Runs the qualified reference through the shared launcher with both output streams on terminals.
-export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
+export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, env, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, ul.reference_argv(s, command, args, vars)?, columns, vars)
 }
 
@@ -97,14 +103,10 @@ export proc terminal_candidate(s: uu.Scene, command: Str, args: List[Path], colu
   terminal_observe(s, command, args, uu.argv(s, command, args, vars)?, columns, vars)
 }
 
-## Starts an owned keeper as UID and GID 10002 with empty groups and all capability sets dropped.
+## Starts an owned keeper script under that identity.
 ## The caller owns release and completion through the shared keeper protocol.
 export proc start_identity_keeper(s: uu.Scene, script: Path, args: List[Str]) [fs, process, env, net, time, error] -> Result[ul.Keeper, Error] {
-  let launcher = [
-    p"/bin/setpriv", p"--reuid=10002", p"--regid=10002", p"--clear-groups",
-    p"--bounding-set=-all", p"--inh-caps=-all", p"--ambient-caps=-all", p"--no-new-privs",
-  ]
-  ul.start_keeper(s, script, args, launcher:)
+  ul.start_keeper(s, script, args, launcher: identity_launcher)
 }
 
 ## Sends the keeper release request and observes successful completion while its owning scope is live.

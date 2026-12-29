@@ -86,7 +86,7 @@ pub fn call_receiver_text(arena: &AstArena, source: &str, operand: ExprId) -> Op
         | ArenaExprKind::Spawn(_)
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }
@@ -231,7 +231,7 @@ impl Checker {
                 if let Some(fix) =
                     method_call_head(&arena.arena, source, span, operand, name, label)
                 {
-                    diagnostic = diagnostic.with_fix_hint(fix);
+                    diagnostic = diagnostic.with_fix_hint(fix.exact());
                 }
             } else if *ty.unvalidated() == Type::Str {
                 diagnostic = diagnostic.with_note(format!(

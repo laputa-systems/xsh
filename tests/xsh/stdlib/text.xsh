@@ -283,6 +283,44 @@ test test_float_atan2_preserves_coordinate_order {
   assert (-1.0).atan2(0.0) < -1.5
 }
 
+test test_float_inverse_trig_matches_libm_values_and_domain_edges {
+  let pi = 3.141592653589793
+  let half_pi = 1.5707963267948966
+  let inf = 1.0 / 0.0
+  let nan = 0.0 / 0.0
+
+  assert 1.0.acos() == 0.0
+  assert (-1.0).acos() == pi
+  assert 0.0.acos() == half_pi
+  assert 1.0.asin() == half_pi
+  assert (-1.0).asin() == -half_pi
+  assert 0.0.asin() == 0.0
+  assert 0.0.atan() == 0.0
+  assert 1.0.atan() == 0.7853981633974483
+  assert inf.atan() == half_pi
+  assert (-inf).atan() == -half_pi
+  # Native libm implementations can round these non-exact values differently.
+  assert (0.5.acos() - 1.0471975511965979).abs() <= 0.00000000000000023
+  assert (0.5.asin() - 0.5235987755982989).abs() <= 0.00000000000000012
+
+  assert 1.5.acos() != 1.5.acos()
+  assert (-1.5).asin() != (-1.5).asin()
+  assert inf.acos() != inf.acos()
+  assert nan.atan() != nan.atan()
+
+  assert 1.0 / (-0.0).asin() < 0.0
+  assert 1.0 / (-0.0).atan() < 0.0
+}
+
+pure inverse_trig_sum(x: Float) -> Float {
+  x.acos() + x.asin() + x.atan()
+}
+
+test test_float_inverse_trig_composes_through_typed_helpers {
+  assert inverse_trig_sum(0.0) == 1.5707963267948966
+  assert inverse_trig_sum(1.0) == 0.0 + 1.5707963267948966 + 0.7853981633974483
+}
+
 test test_text_case_concat_and_join_keep_unicode_and_empty_edges {
   let ascii = "Mixed_CASE 09"
   let unicode = "ÀÉ ß İ ǅ"
@@ -328,4 +366,23 @@ test test_text_line_pipeline_matches_crlf_unicode_and_optional_captures { |ctx|
   }
   assert names.join("\n") == "{\"cap_a\",1},\n{\"cap_net_admin\",0007},\n{\"cap_q_x\",8},\n{\"cap_z\",9},"
   assert extras == ["CAP_A||1", "CAP_Q|_X|8", "CAP_Z||9"]
+}
+
+test test_split_cuts_at_each_leftmost_separator {
+  assert "".split(",") == [""]
+  assert ",".split(",") == ["", ""]
+  assert "a,,b,".split(",") == ["a", "", "b", ""]
+  assert "aaaaa".split("aa") == ["", "", "a"]
+  assert "abab-ab".split("ab") == ["", "", "-", ""]
+  assert "αβγβ".split("β") == ["α", "γ", ""]
+  assert "éè".split("è") == ["é", ""]
+  assert "a, b, c".split(", ", maxsplit: 1) == ["a", "b, c"]
+  assert "a, b, c".split(", ", maxsplit: 0) == ["a, b, c"]
+  assert "a, b, c".split(", ", maxsplit: 9) == ["a", "b", "c"]
+  assert "a, b, c".split(", ", maxsplit: -1) == ["a", "b", "c"]
+  assert "a::b::::c".fields("::") == ["a", "b", "c"]
+  assert "::".fields("::") == []
+  let text = "alpha beta ".repeat(4000)? + "beta"
+  assert text.split("beta").len() == 4002
+  assert text.split("beta").join("beta") == text
 }

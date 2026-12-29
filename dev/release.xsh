@@ -6,14 +6,18 @@ use verify
 
 const apparmor_userns_flag = p"/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 
+## The project config in the core archive. It lets commands and library modules find `core.lib.*`
+## and `lib.*` wherever the archive is unpacked.
+export const CORE_CONFIG = "module_path = ..\n  .\n"
+
 ## Returns the exact SHA-256 sidecar content using the sibling artifact name.
 export proc checksum_line(artifact_path: Path) [fs, error] -> Result[Str, Error] {
   f"""{hash.sha256(artifact_path)?.hex()}  {artifact_path.name}
 """
 }
 
-## Packages all products for the selected target into stable release artifact names.
-export proc package_binaries(ctx: context.Context, tag: Str) [fs, process, error, io] -> Result[Unit, Error] {
+## Packages `products`, by default every program, for the selected target into stable release artifact names.
+export proc package_binaries(ctx: context.Context, tag: Str, products = targets.programs) [fs, process, error, io] -> Result[Unit, Error] {
   if tag.trim() == "" {
     return Err(
       stages.StageError.Failed(stage: "release-package", target: ctx.target.triple, detail: "missing release tag"),
@@ -24,8 +28,8 @@ export proc package_binaries(ctx: context.Context, tag: Str) [fs, process, error
   let suffix = targets.release_suffix(ctx.target.triple)?
   stages.ensure_dir(ctx.artifact_dir)
 
-  for product in targets.products {
-    let source = fp"{ctx.target_dir}/{ctx.target.triple}/dist/{product}"
+  for product in products {
+    let source = fp"{ctx.target_dir}/{ctx.target.triple}/dist/{product}".resolve()?
     let artifact = fp"{ctx.artifact_dir}/{product}-{tag}-{suffix}"
     fs.install(source, artifact, 0o755, parents: true, overwrite: true)
     fp"{artifact}.sha256".write(checksum_line(artifact)?)
@@ -48,11 +52,10 @@ export proc smoke(ctx: context.Context) [fs, process, error, io] -> Result[Unit,
     ),
   )
   print f"[release-xshi-smoke target={ctx.target.triple}] {xshi} --no-config -c"
-  cd (ctx.root) {
-    let stub = run.capture --text $xshi --no-config -c "print \"ok\""
-    if ! stub.status.exited_with(1) or stub.stdout != ""
-      or "disabled" not in stub.stderr or "laputa-asterinas" not in stub.stderr {
-      let detail = f"xshi did not reject interactive execution as the distribution stub: {stub.stderr}"
+  cd (p"/") {
+    let ran = run.capture --text $xshi --no-config -c "echo ok"
+    if ! ran.status.ok or ran.stdout != "ok\n" or ran.stderr != "" {
+      let detail = f"xshi did not run a command: {ran.stderr}"
       eprint $detail
       return Err(
         stages.StageError.Failed(
@@ -210,7 +213,8 @@ export proc package_core(ctx: context.Context, tag: Str) [fs, error] -> Result[U
 
   stages.ensure_dir(fp"{stage}/core")
   fp"{stage}/core/applets.json".write(applet_manifest(ctx)?)
-  let archived = [@archive_entries, p"core/applets.json"]
+  fp"{stage}/core/xsht-config.ini".write(CORE_CONFIG)
+  let archived = [@archive_entries, p"core/applets.json", p"core/xsht-config.ini"]
   archive.create(core_archive, stage, archived, .Tar, compression: .Xz, collision: .Replace)
 
   if core_archive.metadata()?.size == 0 {
@@ -239,7 +243,7 @@ export proc validate_artifacts(
     for triple in triples {
       let suffix = targets.release_suffix(triple)?
 
-      for product in targets.products {
+      for product in targets.programs {
         let artifact = fp"{ctx.artifact_dir}/{product}-{tag}-{suffix}"
         yield @[artifact.name, f"{artifact.name}.sha256"]
         if artifact.exists() {
@@ -296,8 +300,8 @@ export proc validate_artifacts(
 ## Bundles the validated binaries of each of `triples` (by default every
 ## release target) into a deterministic platform archive and lists the
 ## archives in `SHA256SUMS` in lexical target order, in `sha256sum -c` format.
-## Entries carry mode 0755 and zero owner and time; the per-product release
-## assets are left unchanged.
+## `xsh` and `xsht` carry mode 0755, `xshi` is a link to `xsh`, and every entry
+## has zero owner and time. The per-program release assets are left unchanged.
 export proc package_archives(
   artifact_dir: Path,
   tag: Str,
@@ -310,6 +314,7 @@ export proc package_archives(
   }
 
   let entries = [fp"{product}" for product in targets.products |> sort]
+  let linked = [product for product in targets.products if product not in targets.programs]
   var listing = ""
   for triple in triples |> sort {
     let suffix = targets.release_suffix(triple)?
@@ -317,8 +322,11 @@ export proc package_archives(
     let handle = fs.tempdir()?
     let stage = handle.host_path()?
 
-    for product in targets.products {
+    for product in targets.programs {
       fs.install(fp"{artifact_dir}/{product}-{tag}-{suffix}", fp"{stage}/{product}", 0o755, overwrite: true)
+    }
+    for product in linked {
+      fp"{stage}/{product}".symlink(to: p"xsh")
     }
 
     archive.create(archive_path, stage, entries, .Tar, compression: .Xz, collision: .Replace)
@@ -328,9 +336,12 @@ export proc package_archives(
   fp"{artifact_dir}/SHA256SUMS".write(listing)
 }
 
-## Runs the native release suite on a hosted Linux runner. Ubuntu's AppArmor
+## Runs the native release suite on the shipped Linux products. Ubuntu's AppArmor
 ## blocks the unprivileged user namespaces the suite creates, so the
-## restriction is lifted first when the kernel has it.
+## restriction is lifted first when the kernel has it. The dist profile checks
+## the product receipt and runs the full native suite on the files
+## `cargo dev dist` built; the split tests and the test-capable xsh that
+## native-test children use still build from source.
 export proc test_runner_linux(
   ctx: context.Context,
   apparmor_flag = apparmor_userns_flag,
@@ -356,7 +367,7 @@ export proc test_runner_linux(
       "cargo",
       ["cargo", "dev", "test", "linux", "--ci", "--target", triple],
       ctx.root,
-      {},
+      {DIST_PROFILE: "dist"},
     ),
   )
 }
@@ -390,10 +401,12 @@ proc homebrew_gnu_timeout(ctx: context.Context) [fs, process, error, io] -> Resu
   )
 }
 
-## Runs the native release suite on the hosted macOS runner. The suite needs
-## GNU `timeout`, which macOS lacks, so a `timeout` link to Homebrew's
-## `gtimeout` goes first on PATH. TMPDIR is the resolved `.work/tmp`, because
-## the path checks in the suite fail below a symlinked temporary root.
+## Runs the native release suite on the hosted macOS runner. CI has no macOS
+## lane at the same commit, so this keeps the verification Rust and native
+## suite rather than testing only the shipped products. The suite needs GNU
+## `timeout`, which macOS lacks, so a `timeout` link to Homebrew's `gtimeout`
+## goes first on PATH. TMPDIR is the resolved `.work/tmp`, because the path
+## checks in the suite fail below a symlinked temporary root.
 export proc test_runner_darwin(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   let triple = ctx.target.triple
   let requested = fp"{ctx.root}/.work/tmp"
@@ -409,7 +422,7 @@ export proc test_runner_darwin(ctx: context.Context) [fs, process, env, error, i
     search_path = f"{tools}:{search_path}"
   }
 
-  env ({PATH: search_path, TMPDIR: scratch.display()}) {
+  env ({PATH: search_path, TMPDIR: scratch.display(), XSH_DEV_LINKER: "system"}) {
     stages.execute(
       stages.command(
         "release-test-macos",

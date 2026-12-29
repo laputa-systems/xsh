@@ -49,7 +49,8 @@ fn copy_reports_logical_streamed_and_hole_bytes() {
     let fixture = Fixture::new();
     let source_path = fixture.path("sparse-source");
     let destination_path = fixture.path("sparse-destination");
-    let length = 1024 * 1024_u64;
+    // APFS allocates files of 16 MiB or less in full, so a smaller source has no hole there.
+    let length = 64 * 1024 * 1024_u64;
     let source = File::create(&source_path).expect("create source");
     source.set_len(length).expect("set source length");
     source

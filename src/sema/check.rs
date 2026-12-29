@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub(crate) use crate::diagnostic::{Diagnostic, FixHint, Label};
 use crate::diagnostic::{DiagnosticCode, Severity};
 pub(crate) use crate::modules::{ApiArgCheck, MethodReceiver, MethodSig, ModuleFnSig, api_spec};
@@ -9,6 +7,8 @@ pub(crate) use crate::sema::types::{CallableParamType, CallableType, ModuleExpor
 pub(crate) use crate::source::Span;
 use crate::source::{SourceId, SourceMap};
 pub(crate) use crate::symbol::{Name, QualifiedName};
+use crate::syntax::lexer::RAW_QUOTE_NOTE;
+use crate::syntax::literal::is_escaped;
 use crate::syntax::arena::{ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaRange, ArenaStmtKind, ArenaUserModule, ExprId, StmtId, TypeExprId};
 pub(crate) use crate::syntax::node::{BinaryOp, CoreCommand, Effect, RunKind, UnaryOp};
 
@@ -336,7 +336,7 @@ mod checked_declarations;
 mod callable_contract;
 mod scheme_values;
 pub use callable_contract::{CheckedCallableContract, ContractComparisonError};
-pub(crate) use callable_contract::SchemeBinderCorrespondence;
+pub(crate) use callable_contract::{SchemeBinderCorrespondence, instance_takes_contract_parameters};
 mod body_contract;
 pub use body_contract::{BodyContractError, BodyContractOwner};
 pub(crate) use body_contract::{BodyContractSite, CanonicalBodyContractSite, PendingBodyContracts, SemanticBodyContract};
@@ -355,7 +355,7 @@ mod command;
 mod compact;
 #[path = "check/decl.rs"]
 mod decl;
-pub(crate) use decl::{declared_parameter_schema, declared_return_schema};
+pub(crate) use decl::{IMPORTED_CLI_MAIN, declared_parameter_schema, declared_return_schema, unknown_import};
 #[path = "check/scheme_body.rs"]
 mod scheme_body;
 mod recursive_components;
@@ -381,6 +381,7 @@ mod effect_solver_conformance;
 mod infer_param;
 #[path = "check/infer_return.rs"]
 mod infer_return;
+pub(crate) use infer_return::binding_names;
 
 pub(crate) fn join_guarded_output(left: &Type, right: &Type) -> Option<Type> {
     if left.contains_inference() || right.contains_inference() || left.contains_recovery() || right.contains_recovery() { return None; }
@@ -391,9 +392,13 @@ pub(crate) fn join_guarded_output(left: &Type, right: &Type) -> Option<Type> {
 mod inferred_variant;
 #[path = "check/local_inference.rs"]
 mod local_inference;
+pub(crate) use local_inference::seeds_empty_list;
+#[path = "check/script_lists.rs"]
+mod script_lists;
 #[path = "check/module_driver.rs"]
 mod module_driver;
 pub use module_driver::CheckSession;
+pub(crate) use module_driver::UndeclaredNamespace;
 #[path = "check/module_record.rs"]
 mod module_record;
 pub(crate) use module_record::SharedModuleRecords;
@@ -402,6 +407,8 @@ mod method;
 pub(crate) use method::nearest_name;
 #[path = "check/conversion.rs"]
 mod conversion;
+#[cfg(test)]
+mod conversion_cases_tests;
 #[path = "check/path_literal.rs"]
 mod path_literal;
 #[path = "check/pattern.rs"]
@@ -418,11 +425,15 @@ mod guard_control_tests;
 #[cfg(test)]
 mod ordinary_invocation_tests;
 #[cfg(test)]
+mod default_parameter_tests;
+#[cfg(test)]
 mod producer_callback_tests;
 #[cfg(test)]
 mod ordinary_iteration_tests;
 #[cfg(test)]
 mod result_control_tests;
+#[cfg(test)]
+mod return_domain_tests;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;
@@ -1052,6 +1063,9 @@ pub(super) struct Binding {
     id: Option<BindingId>,
     recovery: bool,
     static_namespace: bool,
+    /// An immutable unannotated copy of a static import.
+    static_import_copy: bool,
+    static_contract_source: Option<Name>,
     callable_alias: Option<CallableAlias>,
     ty: Type,
     latent_stream_error: bool,
@@ -1067,12 +1081,16 @@ pub(super) struct Binding {
 }
 
 impl Binding {
+    fn names_static_import(&self) -> bool { self.static_namespace || self.static_import_copy }
+
     fn new(ty: Type, mutable: bool) -> Self {
         Self {
             id: None,
             recovery: false,
             callable_alias: None,
             static_namespace: false,
+            static_import_copy: false,
+            static_contract_source: None,
             stream_origins: stream_origins::StreamOrigins::unproven(&ty),
             ty,
             latent_stream_error: false,
@@ -1688,7 +1706,8 @@ impl BuiltinCheckTables {
             let type_name = Name::intern(entry.name);
             for variant in entry.variants {
                 let variant_name = Name::intern(variant.name);
-                let info = TagVariantInfo { type_name, field_count: 0, field_types: Vec::new() };
+                let field_types: Vec<_> = variant.payload.iter().map(|payload| crate::modules::signature::convert_type(&payload())).collect();
+                let info = TagVariantInfo { type_name, field_count: field_types.len(), field_types };
                 enum_variants.push((Name::dotted(type_name, variant_name), QualifiedName::new(type_name, variant_name), info));
             }
         }
@@ -1843,7 +1862,7 @@ pub(super) struct UserModuleSig {
     streams: FxHashMap<Name, FunctionSig>,
     /// The callable requirement at each path below a value export, from
     /// the schemas its annotation names.
-    value_contracts: BTreeMap<Vec<super::constants::SchemaComponent>, CheckedCallableContract>,
+    value_contracts: BTreeMap<Vec<super::constants::SchemaComponent>, Vec<CheckedCallableContract>>,
     types: BTreeMap<Name, TypeDefBody>,
     resolved_types: BTreeMap<Name, Type>,
     tag_variants: BTreeMap<Name, TagVariantInfo>,
@@ -1922,6 +1941,8 @@ struct BoundaryContext {
     /// The `collect` expression a `yield` here appends to.
     collect_scope: Option<collect::CollectScope>,
     error_boundary_errors: Vec<Vec<(super::wrapper_operation::WrapperErrorContribution<Type>, Span)>>,
+    /// What an inferred source may fail with inside each error boundary.
+    error_boundary_admits: Vec<Type>,
     retry_attempt_depth: usize,
     /// `retry` attempts are a subset of the error boundaries.
     retry_block_depth: usize,
@@ -2018,6 +2039,7 @@ pub struct Checker {
     record_constructors: RecordConstructors,
     record_constructor_instances: BTreeMap<Span, super::constants::CheckedRecordConstructor>,
     checked_schema_origins: FxHashMap<Span, super::constants::SchemaExpectation>,
+    export_schema_alternatives: FxHashMap<Span, Vec<super::constants::SchemaExpectation>>,
     requirement_targets: BTreeMap<Span, RequirementTarget>,
     requirement_expected_targets: BTreeMap<Span, RequirementTarget>,
     constructor_group_depth: usize,
@@ -2110,6 +2132,7 @@ pub struct Checker {
     result_constructors: BTreeMap<Span, CheckedResultConstructor>,
     cardinality_preserving_collection_calls: BTreeSet<Span>,
     propagating_error_spans: fact_slots::ExpressionSpans,
+    settled_captures: FxHashSet<Span>,
     latent_stream_error_spans: BTreeSet<Span>,
     fallible_pipeline_stage_spans: BTreeSet<Span>,
     propagating_stage_callback_spans: BTreeSet<Span>,
@@ -2131,10 +2154,15 @@ pub struct Checker {
     callable_extents: BTreeMap<Span, Vec<Span>>,
     condition_operand_types: BTreeMap<Span, Type>,
     pipeline_hole_types: BTreeMap<Span, Type>,
+    /// The empty list literal that gives the items in scope no type.
+    untyped_items: Option<Span>,
     /// Collected on first use; a checker checks one program.
     return_inference_index: Option<Arc<infer_return::ReturnInferenceIndex>>,
     inferred_returns: Option<Vec<infer_return::InferredReturn>>,
     inferred_propagations: Vec<(Type, Span)>,
+    /// Pulls checked before the return type of their pure function is known.
+    inferred_pulls: Vec<(Type, crate::sema::schemes::IterationRequirement<Type>, Span)>,
+    producer_propagations: BTreeMap<EffectDeclarationId, BTreeMap<Span, Vec<Type>>>,
     // A proc return probe records disagreeing completions instead of reporting them.
     return_conflicts: Option<Vec<(Type, Type, Span)>>,
     inference_reachable: bool,
@@ -2226,9 +2254,16 @@ impl Checker {
                     .as_ref()
                     .err()
                     .map(|message| {
-                        Diagnostic::error(format!("invalid regex literal: {message}"))
+                        let diagnostic = Diagnostic::error(format!("invalid regex literal: {message}"))
                             .with_code(DiagnosticCode::CheckRegexLiteral)
-                            .with_label(Label::primary(literal.span, "invalid regular expression"))
+                            .with_label(Label::primary(literal.span, "invalid regular expression"));
+                        let pattern = literal.pattern.as_bytes();
+                        let one_quote = literal.span.end() - literal.span.start() == pattern.len() + r#"rx"""#.len();
+                        if one_quote && is_escaped(pattern, pattern.len()) {
+                            diagnostic.with_note(RAW_QUOTE_NOTE)
+                        } else {
+                            diagnostic
+                        }
                     })
             })
             .collect()
@@ -2486,6 +2521,7 @@ impl Checker {
             record_constructors: RecordConstructors::default(),
             record_constructor_instances: BTreeMap::new(),
             checked_schema_origins: FxHashMap::default(),
+            export_schema_alternatives: FxHashMap::default(),
             requirement_targets: BTreeMap::new(),
             requirement_expected_targets: BTreeMap::new(),
             constructor_group_depth: 0,
@@ -2557,6 +2593,7 @@ impl Checker {
             result_constructors: BTreeMap::new(),
             cardinality_preserving_collection_calls: BTreeSet::new(),
             propagating_error_spans: fact_slots::ExpressionSpans::default(),
+            settled_captures: FxHashSet::default(),
             latent_stream_error_spans: BTreeSet::new(),
             fallible_pipeline_stage_spans: BTreeSet::new(),
             propagating_stage_callback_spans: BTreeSet::new(),
@@ -2576,9 +2613,12 @@ impl Checker {
             callable_extents: BTreeMap::new(),
             condition_operand_types: BTreeMap::new(),
             pipeline_hole_types: BTreeMap::new(),
+            untyped_items: None,
             return_inference_index: None,
             inferred_returns: None,
             inferred_propagations: Vec::new(),
+            inferred_pulls: Vec::new(),
+            producer_propagations: BTreeMap::new(),
             return_conflicts: None,
             inference_reachable: true,
             collecting_effects: false,
@@ -2689,7 +2729,7 @@ impl Checker {
         records.install(self, program);
         let statements = records.root().statements();
         self.diagnostics
-            .extend(crate::syntax::grouping::grouping_diagnostics_in_range(
+            .extend(crate::syntax::grouping::grouping_errors(
                 program,
                 bundle.root_statements,
                 source,
@@ -2698,6 +2738,7 @@ impl Checker {
         self.collect_type_imports_arena(program, statements.iter().copied());
         self.collect_definitions_arena(program, type_program, source, statements.iter().copied());
         self.infer_default_parameter_types(program, source, statements);
+        self.infer_script_lists(bundle, source, statements);
         self.infer_local_pure_returns(bundle, source, statements);
         self.infer_default_parameter_types(program, source, statements);
         // A signature CLI `main`, or a `proc main` that the last statement does
@@ -2765,12 +2806,12 @@ impl Checker {
             .filter(|_| !main_runs_after)
             .map(|&stmt| program.arena.stmt_span(stmt));
         for &stmt in statements {
-            crate::runtime::process::preparation_checkpoint();
             self.check_stmt_arena(program, source, stmt);
         }
         self.check_public_result_types(program, statements);
         self.exit_status_statement = None;
         self.resolve_checked_types();
+        self.report_untyped_lists(program, statements);
         let instances: Vec<_> = self.record_constructor_instances.iter().map(|(&span, fact)| (span, fact.clone())).collect();
         for (span, fact) in instances { self.publish_constructor_type_expressions(program, span, &fact); }
         let (entries, diagnostics) = crate::sema::cli_entry::validate_cli_entry(
@@ -3147,6 +3188,17 @@ impl Checker {
         self.scopes.pop();
     }
 
+    /// Whether this check already rejects the program, so a type left invalid
+    /// by an earlier error needs no second one. `xsht lint` reports a removed
+    /// `record.require` as a warning it can fix, so that error alone does not
+    /// speak for the uses of its result.
+    pub(super) fn has_errors(&self) -> bool {
+        self.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == Severity::Error
+                && diagnostic.code != Some(DiagnosticCode::CheckRemovedRecordRequire)
+        })
+    }
+
     pub(crate) fn error(&mut self, span: Span, message: &str, code: DiagnosticCode) {
         if self.diagnostics.iter().any(|reported| {
             reported.code == Some(code)
@@ -3160,6 +3212,21 @@ impl Checker {
                 .with_code(code)
                 .with_label(Label::primary(span, message)),
         );
+    }
+
+    /// `error` with a note that says what to write instead.
+    pub(crate) fn error_with_note(
+        &mut self,
+        span: Span,
+        message: &str,
+        code: DiagnosticCode,
+        note: impl Into<String>,
+    ) {
+        let reported = self.diagnostics.len();
+        self.error(span, message, code);
+        if let Some(diagnostic) = self.diagnostics.get_mut(reported) {
+            diagnostic.notes.push(note.into());
+        }
     }
 
     /// Reports the value of a managed `with` binding whose type is not a

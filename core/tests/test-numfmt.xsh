@@ -1,3 +1,5 @@
+use support.uu
+
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
 # Runs core/numfmt.xsh by its real path (so the invoked name is `numfmt` and
@@ -82,6 +84,17 @@ test test_numfmt_padding_and_suffix { |ctx|
   assert numfmt_text(ctx, ["--to=si", "--unit-separator", "-", "1000"])? == "1.0-k\n"
 }
 
+test test_numfmt_ascii_blank_patterns_preserve_field_and_unit_semantics { |ctx|
+  assert numfmt_text(ctx, ["--from=auto", "--field=-"], "1000\t2000\u{b}3000\u{c}4000\r5000\n")? == "1000 2000 3000 4000 5000\n"
+  assert numfmt_text(ctx, ["--from=auto", "--field=-", "--unit-separator= "], "  1 K 2 M 3 G\n 4 Ki 5 Mi 6 Gi\n")? == " 1000 2000000 3000000000\n 4096 5242880 6442450944\n"
+  assert numfmt_text(ctx, ["-d|", "--to=si", "--field=-"], "\t1000|\u{b}2000\r\n")? == "1.0k|2.0k\n"
+  assert numfmt_text(ctx, ["--field=2"], "1\u{a0}2\u{3000}3\n")? == "1\u{a0}2\u{3000}3\n"
+  let blank = numfmt_run(ctx, ["--from=auto"], " \t \n")?
+  assert blank.status == 2
+  assert blank.stdout == ""
+  assert blank.stderr == "numfmt: invalid number: ''\n"
+}
+
 test test_numfmt_fields_and_delimiters { |ctx|
   assert numfmt_text(ctx, ["--from=auto", "--field", "3", "1K 2K 3K"])? == "1K 2K 3000\n"
   assert numfmt_text(ctx, ["--from=auto", "--field", "-2,4", "1K 2K 3K 4K 5K"])? == "1000 2000 3K 4000 5K\n"
@@ -96,6 +109,28 @@ test test_numfmt_fields_and_delimiters { |ctx|
   assert numfmt_text(ctx, ["--header=2", "--from=si"], "a\nb\n1K\n2K")? == "a\nb\n1000\n2000"
   assert numfmt_text(ctx, ["--header", "--from=si"], "head\n1K")? == "head\n1000"
   assert numfmt_text(ctx, ["-z", "--to=si"], "1000\02000\0")? == "1.0k\02.0k\0"
+}
+
+test test_numfmt_header_preserves_bytes_up_to_nul { |ctx|
+  let scene = uu.scene(ctx)?
+  for case in [
+    {args: ["--header=2", "--from=si"], input: b"A\xff\r\nB\xfe\n1K\n", output: b"A\xff\r\nB\xfe\n1000\n"},
+    {args: ["--header=2", "--from=si"], input: b"header\xff", output: b"header\xff"},
+    {args: ["--header", "--from=si"], input: b"A\xff\0B\n1K\n", output: b"A\xff1000\n"},
+    {args: ["--header=2", "--from=si", "-z"], input: b"A\xff\0B\nC\01K\0", output: b"A\xffB\nC1000\0"},
+    {args: ["--header", "--from=si", "1K"], input: b"ignored\xff\n", output: b"1000\n"},
+  ] {
+    let ran = uu.invoke(scene, "numfmt", case.args, stdin: case.input)?
+    uu.succeeds(ran)
+    uu.stdout_only_bytes(ran, case.output)
+  }
+
+  let raw = uu.invoke_paths(
+    scene, "numfmt", [b"--header" as Path, b"--from=si" as Path, b"-z" as Path, b"-d\xff" as Path],
+    stdin: b"H\xfe\01K\xfflabel\0",
+  )?
+  uu.succeeds(raw)
+  uu.stdout_only_bytes(raw, b"H\xfe1000\xfflabel\0")
 }
 
 test test_numfmt_format { |ctx|

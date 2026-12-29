@@ -599,11 +599,50 @@ export pure bootstrap(size: Int, statistic: Statistic, draws: List[Float]) -> Re
       yield value when value != null
     }
   }
+  bounds_of(values)
+}
+
+pure bounds_of(values: List[Float]) -> Result[Bounds?, Error] {
   return Ok(null) when values.is_empty()
   let count = values.len()
   let low = (count.float() * 0.025).floor()?
   let high = (count.float() * 0.975).floor()?
   Ok(Bounds(low: select_rank(values, low), high: select_rank(values, high)))
+}
+
+type RowBounds = {first: Bounds?, final: Bounds?, tokens: Bounds?}
+type RowScores = {first: List[Float], final: List[Float], tokens: List[Float]}
+
+# The row's measures use identical draws. Share each round's task indexes,
+# but keep the order and undefined-sample filtering for every measure. Keep
+# only one window of indexes live, independent of the number of rounds.
+pure row_bounds(size: Int, first: Statistic, final: Statistic, tokens: Statistic?, draws: List[Float]) -> Result[RowBounds, Error] {
+  const window = 128
+  let groups = collect {
+    for chunk in range((ROUNDS + window - 1) / window) {
+      let start = chunk * window
+      let count = if ROUNDS - start < window { ROUNDS - start } else { window }
+      let samples = [resample(draws, size, start + offset)? for offset in range(count)]
+      yield RowScores(
+        first: score_samples(first, samples)?,
+        final: score_samples(final, samples)?,
+        tokens: if let stat = tokens { score_samples(stat, samples)? } else { [] },
+      )
+    }
+  }
+  let first_values = collect { for group in groups { yield @group.first } }
+  let final_values = collect { for group in groups { yield @group.final } }
+  let token_values = collect { for group in groups { yield @group.tokens } }
+  Ok(RowBounds(first: bounds_of(first_values)?, final: bounds_of(final_values)?, tokens: bounds_of(token_values)?))
+}
+
+pure score_samples(stat: Statistic, samples: List[List[Int]]) -> Result[List[Float], Error] {
+  Ok(collect {
+    for sample in samples {
+      let value = evaluate(stat, sample)?
+      yield value when value != null
+    }
+  })
 }
 
 ## The indexes of every task.
@@ -693,7 +732,7 @@ export pure condition_rows(cells: List[Cell], conditions: List[Str], track: Trac
     let finals = Rate(rate_table(mine, tasks, .Final)?)
     let solves = PerSolved(token_table(mine, tasks, strict))
     let tokens = evaluate(solves, all_of(size))?
-    let tokens_ci = if strict and tokens == null { null } else { bootstrap(size, solves, draws)? }
+    let bounds = row_bounds(size, firsts, finals, if strict and tokens == null { null } else { solves }, draws)?
     let solved = mine |> where .final |> count()
     let cost = pynum.fsum(mine |> map { |cell| cell.tokens.cost })
     var cost_text = if solved > 0 { "$" + (cost / solved.float()).format(precision: 4) } else { "undefined (none solved)" }
@@ -709,9 +748,9 @@ export pure condition_rows(cells: List[Cell], conditions: List[Str], track: Trac
     let programs_per_trial = pynum.int_mean(mine |> map { |cell| cell.statuses.len() })?
     let tokens_text = if tokens == null { "undefined" } else { pynum.grouped(tokens, 0) }
     rows += [
-      f"| {condition} | {mine.len()} | {pct(evaluate(firsts, all_of(size))?)} {interval(bootstrap(size, firsts, draws)?)} "
-        + f"| {pct(evaluate(finals, all_of(size))?)} {interval(bootstrap(size, finals, draws)?)} "
-        + f"| {tokens_text} {token_interval(tokens_ci)} "
+      f"| {condition} | {mine.len()} | {pct(evaluate(firsts, all_of(size))?)} {interval(bounds.first)} "
+        + f"| {pct(evaluate(finals, all_of(size))?)} {interval(bounds.final)} "
+        + f"| {tokens_text} {token_interval(bounds.tokens)} "
         + f"| {cost_text} | {authoring.format(precision: 0)} "
         + f"| {rejected}/{programs} | {failed}/{programs} | {wrong}/{programs} "
         + f"| {programs_per_trial.format(precision: 2)} |",
@@ -747,19 +786,20 @@ export pure paired_rows(cells: List[Cell], candidate: Str, baseline: Str, track:
   let final = Difference(rate_table(a, tasks, .Final)?, rate_table(b, tasks, .Final)?)
   let ratio = TokenRatio(token_table(a, tasks, strict), token_table(b, tasks, strict))
   let r = evaluate(ratio, all_of(size))?
+  let bounds = row_bounds(size, first, final, if r == null { null } else { ratio }, draws)?
   let ratio_text = if r == null {
     "undefined"
   } else {
-    let bounds = bootstrap(size, ratio, draws)?
-    if bounds == null {
+    let ci = bounds.tokens
+    if ci == null {
       r.format(precision: 2)
     } else {
-      f"{r.format(precision: 2)} [{bounds.low.format(precision: 2)}, {bounds.high.format(precision: 2)}]"
+      f"{r.format(precision: 2)} [{ci.low.format(precision: 2)}, {ci.high.format(precision: 2)}]"
     }
   }
   rows += [
-    f"| {candidate} − {baseline} | {size} | {pct(evaluate(first, all_of(size))?)} {interval(bootstrap(size, first, draws)?)} "
-      + f"| {pct(evaluate(final, all_of(size))?)} {interval(bootstrap(size, final, draws)?)} | {ratio_text} |",
+    f"| {candidate} − {baseline} | {size} | {pct(evaluate(first, all_of(size))?)} {interval(bounds.first)} "
+      + f"| {pct(evaluate(final, all_of(size))?)} {interval(bounds.final)} | {ratio_text} |",
   ]
   Ok(rows)
 }

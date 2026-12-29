@@ -397,3 +397,34 @@ test test_uu_expand_wide_multibyte_char_width { |ctx|
     uu.stdout_is(r, case.expected)
   }
 }
+
+
+# origin: uutils test_expand::test_large_tab_stop_without_tabs_does_not_allocate
+test test_large_tab_stop_without_tabs_does_not_allocate { |ctx|
+  requires.linux_kernel("the original address-space-limit fixture is Linux-only")
+  guard system.uname()?.machine in ["x86_64", "aarch64"] else {
+    test.skip("requires a supported 64-bit Linux host")
+    return
+  }
+  let s = uu.scene(ctx)?
+  let launcher = r"""proc main(...words: List[Bytes]) {
+  let command = [word as Path for word in words]
+  let limit = 200MiB
+  process.set_rlimit("as", soft: limit, hard: limit)
+  let applied = process.rlimit("as")?
+  assert applied.soft == limit and applied.hard == limit
+  unix.exec(process.command_argv(command[0], command))
+}
+"""
+  uu.write(s, "limited-expand.xsh", launcher)
+  let applet = uu.argv(s, "expand", [p"--tabs=267672676527678256"])?
+  let argv = [ctx.xsh_bin, uu.at(s, "limited-expand.xsh")].extend(applet)
+  let stdout = uu.at(s, "stdout")
+  let stderr = uu.at(s, "stderr")
+  # The address-space cap is installed and read back inside the child before
+  # exec, never on the shared native runner. Bytes stdin uses the real pipe.
+  let plan = process.command_argv(ctx.xsh_bin, argv, cwd: s.root, stdin: b"hello\n", stdout:, stderr:, timeout: 10s)
+  let status = process.run(plan)?
+  assert status.exited_with(0), stderr.read_text()?
+  assert stdout.read_bytes()? == b"hello\n"
+}

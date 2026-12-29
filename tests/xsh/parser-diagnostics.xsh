@@ -100,6 +100,43 @@ test test_old_schema_helper_name_is_a_plain_call { |ctx|
   assert "[parse." not in stderr, stderr
 }
 
+# The error-declaration grammar allows one optional initial separator, but
+# requires a variant after it and after every later separator.
+test test_error_family_requires_variants_after_separators { |ctx|
+  for source in [
+    "error FetchError =\n",
+    "error FetchError = |\n",
+    "error FetchError = Busy(message: Str) |",
+    "error FetchError = Busy(message: Str) |\n",
+    "error FetchError = Busy(message: Str) | # trailing\n",
+    "error FetchError = Busy(message: Str) | | Fatal(message: Str)\n",
+    "error FetchError =\n  | Busy(message: Str) |\n  | Fatal(message: Str)\n",
+    "error FetchError = Busy(message: Str) | # comment\n  | Fatal(message: Str)\n",
+    "error FetchError = | | Busy(message: Str)\n",
+    "error FetchError = Busy(message: Str) |\n\nproc attempt() -> Result[Int, FetchError] { 42 }\n",
+    "error FetchError = \nproc attempt() -> Result[Int, FetchError] { 42 }\n",
+  ] {
+    let stderr = rejection(ctx, source)?
+    assert "err[parse.error-variant]: expected error variant" in stderr, f"{source}: {stderr}"
+  }
+}
+
+test test_error_family_variant_separators_preserve_valid_declarations { |ctx|
+  for source in [
+    "error FetchError = Busy(message: Str) | Fatal(message: Str)\n",
+    "error FetchError = | Busy(message: Str) | Fatal(message: Str)\n",
+    "error FetchError = Busy(message: Str) |\n  Fatal(message: Str)\n",
+    "error FetchError =\n  | Busy(message: Str) |\n  Fatal(message: Str)\n",
+    "error FetchError = # family\n  | Busy(message: Str) | # busy\n  Fatal(message: Str) # fatal\n",
+    "error FetchError = Busy(message: Str) | # busy\n  Fatal(message: Str)\n",
+    "error FetchError = Busy(message: Str)\nproc attempt() -> Result[Int, FetchError] { 42 }\n",
+  ] {
+    let file = test.temp_file(ctx, name: "error-variants.xsh", contents: bytes.from_text(source))?
+    let checked = run.capture --text "xsht" check $file
+    assert checked.status.exited_with(0), f"{source}: {checked.stderr}"
+  }
+}
+
 test test_proc_requires_a_signature { |ctx|
   expect_rejected(ctx, "proc build {\n  print \"bad\"\n}\n", "parse.required-signature")
 }

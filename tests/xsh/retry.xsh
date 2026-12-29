@@ -32,6 +32,33 @@ print f"{value} {attempts}"
   assert output.stderr == ""
 }
 
+test test_retry_question_uses_nearest_attempt_before_outer_try { |ctx|
+  let output = test.expect(ctx, r"""var attempts = 0
+error RetryError = Transient(message: Str)
+proc attempt() -> Result[Int, RetryError] {
+  attempts += 1
+  if attempts == 1 {
+    return Err(RetryError.Transient(message: "first attempt"))
+  }
+  Ok(7)
+}
+let outer: Result[Int] = try {
+  let inner: Result[Int] = retry [0ms] {
+    attempt()?
+  }
+  inner?
+}
+print f"{outer ?? -1} {attempts}"
+attempts = 0
+let bypass: Result[Int] = try {
+  attempt()?
+}
+print f"{bypass ?? -1} {attempts}"
+""", status: 0)?
+  assert output.stdout == "7 2\n-1 1\n"
+  assert output.stderr == ""
+}
+
 test test_retry_exhaustion_returns_final_error { |ctx|
   test.expect(
     ctx,

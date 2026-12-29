@@ -79,7 +79,7 @@ test test_discover_has_the_exact_wire_bytes {
   assert datagram[..44] == header
   assert datagram[44..236] == bytes.zero(192)?
   assert datagram[236..240] == b"\x63\x82\x53\x63"
-  let options = bytes.concat([b"\x35\x01\x01", b"\x3d\x07\x01", MAC, b"\x39\x02\x05\xdc", b"\x37\x09\x01\x03\x06\x0f\x1c\x33\x3a\x3b\x79", b"\xff"])
+  let options = bytes.concat([b"\x35\x01\x01", b"\x3d\x07\x01", MAC, b"\x39\x02\x05\xdc", b"\x37\x0a\x01\x03\x06\x0f\x1a\x1c\x33\x3a\x3b\x79", b"\xff"])
   assert datagram[240..240 + options.len()] == options
   assert datagram[240 + options.len()..] == bytes.zero(300 - 240 - options.len())?
 }
@@ -89,7 +89,7 @@ test test_requested_options_are_a_subset_of_the_implemented_options {
   for code in wire.requested_options() {
     assert code in implemented
   }
-  assert wire.requested_options() == [1, 3, 6, 15, 28, 51, 58, 59, 121]
+  assert wire.requested_options() == [1, 3, 6, 15, 26, 28, 51, 58, 59, 121]
 }
 
 pure classless(entries: List[Bytes]) -> Bytes {
@@ -198,6 +198,18 @@ test test_a_valid_offer_is_accepted_with_every_field {
   assert value.routers == [SERVER, SERVER + 1] and value.dns == [167772161]
   assert value.domain == "example.org" and value.broadcast_address == 3232236031
   assert value.text == "hello"
+}
+
+test test_an_interface_mtu_is_two_bytes_of_at_least_the_rfc_minimum {
+  assert decoded(offer())?.interface_mtu == null
+  assert decoded(offer_with([option(26, b"\x05\xb4")]))?.interface_mtu == 1460
+  assert decoded(offer_with([option(26, b"\x00\x44")]))?.interface_mtu == 68
+  assert decoded(offer_with([option(26, b"\xff\xff")]))?.interface_mtu == 65535
+  assert verdict(offer_with([option(26, b"\x00\x43")])) == "value_26"
+  assert verdict(offer_with([option(26, b"\x00\x00")])) == "value_26"
+  assert verdict(offer_with([option(26, b"\x05")])) == "length_26"
+  assert verdict(offer_with([option(26, b"\x00\x00\x05\xb4")])) == "length_26"
+  assert verdict(offer_with([option(26, b"\x05\xb4"), option(26, b"\x05\xb4")])) == "duplicate_26"
 }
 
 test test_reply_checks_name_the_first_failing_field {

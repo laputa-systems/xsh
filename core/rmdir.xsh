@@ -18,11 +18,11 @@ proc ignored_nonempty(target: Path, failure: Error) [fs, error] -> Bool {
 # A trailing slash asks the kernel for a directory, so ENOTDIR can hide
 # a symbolic link. Explain that the link was left untouched.
 proc removal_reason(target: Path, failure: Error) [fs, error] -> Str {
-  let name = target.display()
-  if gnu.errno(failure) == 20 and name.ends_with("/") {
-    var end = name.byte_len()
-    while end > 0 and name.byte_slice(end - 1, length: 1) == "/" { end -= 1 }
-    let trimmed = fp"{name.byte_slice(0, length: end)}"
+  let name = target.bytes()
+  if gnu.errno(failure) == 20 and name.ends_with(b"/") {
+    var end = name.len()
+    while end > 0 and name.byte_at(end - 1) == 47 { end -= 1 }
+    let trimmed = name[..end] as Path
     if let Ok(meta) = fs.stat(trimmed) {
       if meta.kind == "symlink" {
         if let Ok(referent) = fs.stat(trimmed, follow_symlinks: true) {
@@ -68,8 +68,9 @@ pure parent_operand(name: Bytes) -> Bytes? {
   name[..slash + 1]
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
-  let opts: RmdirOptions = cli.applet(argv, {
+proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(argv)
+  let opts: RmdirOptions = cli.applet(prepared.text, {
     gnu: {status: 1},
     parents: {form: "-p --parents", default: false},
     ignore_nonempty: {form: "--ignore-fail-on-non-empty", default: false},
@@ -88,7 +89,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   let darwin = system.uname()?.sysname == "Darwin"
   var failed = false
   for name in opts.targets {
-    var current = bytes.from_text(name)
+    var current = gnu.argument_bytes(name, prepared.raw)
     var ancestor = false
     loop {
       let directory = current as Path
@@ -111,7 +112,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         Err(failure) => {
           if ! (opts.ignore_nonempty and ignored_nonempty(directory, failure)) {
             if ! ancestor {
-              gnu.error(f"failed to remove {gnu.quote(directory.display())}: {removal_reason(directory, failure)}")
+              gnu.error(f"failed to remove {gnu.quote_bytes(current)}: {removal_reason(directory, failure)}")
             } else if gnu.errno(failure) == 20 {
               gnu.error(f"failed to remove {gnu.quote_bytes(current)}: {gnu.strerror(failure)}")
             } else {

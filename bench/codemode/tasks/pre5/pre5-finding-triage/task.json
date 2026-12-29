@@ -1,0 +1,102 @@
+{
+  "id": "pre5-finding-triage",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "ordered-effects",
+    "partial-failure",
+    "json"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Reconcile a maintenance scanner's findings with the open issues in one tracker project. The program takes exactly one argument, the project name. With any other number of arguments, print a diagnostic to standard error, print nothing to standard output, make no service calls, and exit with status 2.\n\nRead `/work/report.json`, a readable UTF-8 file. A valid report is a JSON array of finding keys (strings). The report is a complete scan, not an incremental update. The same key may appear more than once; all occurrences represent the same finding. If the JSON is invalid, the top-level value is not an array, or any element is not a string, reject the whole report: print a diagnostic to standard error, print nothing to standard output, make no service calls, and exit with status 4. Validate the entire report before calling the tracker.\n\nFor a valid report, call `issues_list` (`svc.issuesList` in TypeScript) once with `project` set to the argument, even if the report is empty. This call always succeeds and returns the project's open scanner issues as `{id, finding}` records, with at most one issue per finding key. All finding keys in the report and tracker are ASCII. Match keys by exact, case-sensitive string equality. Use this initial list for the whole run.\n\nTake the union of the report's finding keys and the listed issues' finding keys. Process each distinct key once in ascending UTF-8 byte order, waiting for each call's result before making the next call. For each key, make exactly one of these calls:\n\n- In the report only: `issues_open` (`svc.issuesOpen`) with `project` and `finding` (the key). The action is `open`.\n- In both: `issues_comment` (`svc.issuesComment`) with `id` set to the listed issue's id and `text` set to `Still present in the latest scan.` The action is `comment`.\n- In the open issues only: `issues_close` (`svc.issuesClose`) with `id` set to the listed issue's id. The action is `close`. This applies to every listed issue when the report is empty.\n\nIf a write call fails, record its error kind, do not retry or undo it, and continue with the next key. Do this even if the service may have performed the write. No other service calls are made.\n\nFor a valid report, print exactly one JSON document to standard output: `{\"results\":[{\"finding\":KEY,\"action\":ACTION,\"kind\":KIND}, ...]}`. Include one row per attempted write in call order. `kind` is null on success and the service error kind's name on failure. If there are no keys, `results` is an empty array. Print nothing to standard error. Exit with status 0 if no write failed (including if there were no writes), or status 5 if any write failed. Change no files and produce no other output or effects.",
+  "variants": [
+    "public",
+    "middle-failure",
+    "bad-json",
+    "bad-root",
+    "bad-entry",
+    "empty",
+    "usage",
+    "usage-missing"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 30,
+  "types": {
+    "Issue": {
+      "type": "{id: Str, finding: Str}",
+      "doc": "An open scanner issue and its finding key."
+    },
+    "Receipt": {
+      "type": "{id: Str}",
+      "doc": "The id of the issue affected by a successful write."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "issues.list",
+      "effect": "read",
+      "input": {
+        "project": "Str"
+      },
+      "output": "List[Issue]",
+      "description": "Lists the open scanner issues in a project."
+    },
+    {
+      "id": "issues.open",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "project": "Str",
+        "finding": "Str"
+      },
+      "output": "Receipt",
+      "description": "Opens a scanner issue for a finding."
+    },
+    {
+      "id": "issues.comment",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str",
+        "text": "Str"
+      },
+      "output": "Receipt",
+      "description": "Adds a comment to the given issue."
+    },
+    {
+      "id": "issues.close",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Receipt",
+      "description": "Closes the given issue."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "api:json.encode",
+    "method:List.len",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.schema-validation",
+    "language:core.try",
+    "language:core.postfix-question",
+    "language:core.results",
+    "language:core.fallback",
+    "language:core.value-pipelines",
+    "language:stream.sort",
+    "language:core.print",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

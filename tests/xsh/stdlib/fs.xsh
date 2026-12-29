@@ -143,6 +143,38 @@ test test_fs_remove_deletes_trees_without_following_symlinks { |ctx|
   assert ! path_tree.exists()?
 }
 
+test test_fs_staged_writes_report_the_os_error_number { |ctx|
+  let root = test.temp_dir(ctx, name: "staged-errno")?
+  let missing = fp"{root}/missing"
+  match fp"{missing}/file".write_atomic("data") {
+    Ok(_) => test.fail("a missing directory took a staged file")
+    Err(failure) => assert failure.errno == 2, failure.message
+  }
+  match fs.tempdir_in(missing) {
+    Ok(_) => test.fail("a missing directory took a temporary one")
+    Err(failure) => assert failure.errno == 2, failure.message
+  }
+}
+
+test test_fs_staged_install_reports_the_os_error_number { |ctx|
+  if applet.current_euid() == 0 {
+    test.skip("root bypasses directory write permissions")
+    return
+  }
+
+  let root = test.temp_dir(ctx, name: "install-errno")?
+  let source = fp"{root}/source"
+  source.write("data")
+  let restricted = fp"{root}/restricted"
+  restricted.mkdir()
+  defer { restricted.chmod(0o700) }
+  restricted.chmod(0o500)
+  match fs.install(source, fp"{restricted}/file", 0o600) {
+    Ok(_) => test.fail("a directory without write permission took a staged file")
+    Err(failure) => assert failure.errno == 13, failure.message
+  }
+}
+
 test test_fs_write_atomic_keeps_plain_write_modes { |ctx|
   let root = test.temp_dir(ctx, name: "fs-atomic-mode")?
   let plain = fp"{root}/plain.txt"
@@ -158,6 +190,33 @@ test test_fs_write_atomic_keeps_plain_write_modes { |ctx|
   atomic.write_atomic("replaced")
   assert atomic.read_text()? == "replaced"
   assert atomic.metadata()?.mode % 512 == 0o751
+}
+
+test test_path_mkdir_defaults_to_parents_and_rename_preserves_existing_entries { |ctx|
+  let root = test.temp_dir(ctx, name: "path-defaults")?
+  let dir = root / "new" / "nested"
+  assert dir.mkdir(parents: false) is Err(_)
+  dir.mkdir()
+  dir.mkdir()
+  assert dir.mkdir(parents: false) is Err(_)
+  let old = dir / "old"
+  let source = dir / "source"
+  old.write("old")
+  source.write("new")
+  assert source.rename(to: old) is Err(_)
+  assert old.read_text()? == "old"
+  assert source.read_text()? == "new"
+  source.rename(to: old, overwrite: true)
+  assert old.read_text()? == "new"
+  assert !source.exists()?
+  let link = dir / "link"
+  link.symlink(to: p"missing")
+  assert old.rename(to: link) is Err(_)
+  assert link.readlink()? == p"missing"
+  old.rename(to: link, overwrite: true)
+  assert !link.is_symlink()?
+  assert link.read_text()? == "new"
+  assert !(dir / "missing").exists()?
 }
 
 test test_path_copy_gives_a_new_destination_the_source_mode { |ctx|
@@ -947,6 +1006,77 @@ test test_filesystem_package_policy_apis { |ctx|
   test.error_kind(fs.copy_tree(src, fp"{root}/copy"), "fs-copy-tree")
 }
 
+test test_remove_manifest_does_not_follow_linked_directories { |ctx|
+  let base = test.temp_dir(ctx, name: "remove-manifest-links")?
+  let root = fp"{base}/root"
+  let outside = fp"{base}/outside"
+  root.mkdir()
+  outside.mkdir()
+  fp"{outside}/victim".write("kept")
+  fp"{root}/link".symlink(to: outside)
+  for prune_dirs in [true, false] {
+    test.error_kind(fs.remove_manifest(root, [p"link/victim"], missing_ok: true, prune_dirs:), "fs-remove-manifest")
+    assert fp"{outside}/victim".read_text()? == "kept"
+  }
+  assert fs.remove_manifest(root, [p"link"])?.removed == 1
+  test.error_kind(fp"{root}/link".is_symlink(), "fs-metadata")
+  assert fp"{outside}/victim".read_text()? == "kept"
+}
+
+test test_copy_tree_copies_read_only_directories { |ctx|
+  let base = test.temp_dir(ctx, name: "copy-tree-read-only")?
+  let locked = fp"{base}/source/parent/locked"
+  locked.mkdir()
+  fp"{locked}/file".write("data")
+  locked.chmod(0o555)
+  defer locked.chmod(0o755)
+  let copied = fp"{base}/copy/parent/locked"
+  let counts = fs.copy_tree(fp"{base}/source", fp"{base}/copy")?
+  assert counts.files == 1 and counts.dirs == 3
+  assert fp"{copied}/file".read_text()? == "data"
+  assert copied.metadata()?.mode % 512 == 0o555
+  let _ = fs.copy_tree(fp"{base}/source", fp"{base}/copy", overwrite: true)?
+  assert copied.metadata()?.mode % 512 == 0o555
+  copied.chmod(0o755)
+}
+
+test test_rooted_operations_do_not_wait_on_a_fifo { |ctx|
+  let base = test.temp_dir(ctx, name: "rooted-fifo")?
+  fs.mkfifo(fp"{base}/pipe", 0o600)
+  fp"{base}/directory".mkdir()
+  let root = fs.open_root(base)?
+  let script = fp"{base}/operation.xsh"
+  script.write("""proc attempt(root: FsRoot, operation: Str) [fs, error] {
+  match operation {
+    "read_result" => { let _ = root.read_result(p"pipe")? }
+    "read_bytes" => { let _ = root.read_bytes(p"pipe")? }
+    "read_text" => { let _ = root.read_text(p"pipe")? }
+    "install" => { fs.root_install_file(root, p"pipe", root, p"copy", 0o600)? }
+    "metadata" => { let _ = root.metadata(p"pipe")? }
+    else => { root.chmod(p"pipe", 0o640)? }
+  }
+}
+
+proc main(base: Path, operation: Str) [fs, error] {
+  match attempt(fs.open_root(base)?, operation) {
+    Ok(_) => { print "done" }
+    Err(failure) => { print $failure.message }
+  }
+}
+""")
+  for operation in ["read_result", "read_bytes", "read_text", "install", "metadata", "chmod"] {
+    let expected = if operation in ["metadata", "chmod"] { "done\n" } else { "path must name a regular file\n" }
+    let shown = run.text --timeout=10s ${ctx.xsh_bin} $script $base $operation
+    assert shown.ends_with(expected), f"{operation}: {shown}"
+  }
+  test.error_kind(root.read_result(p"pipe"), "not-regular-file")
+  test.error_kind(root.read_bytes(p"pipe"), "not-regular-file")
+  test.error_kind(root.read_text(p"pipe"), "not-regular-file")
+  test.error_kind(fs.root_install_file(root, p"pipe", root, p"copy", 0o600), "not-regular-file")
+  assert fs.stat(fp"{base}/pipe")?.mode % 512 == 0o640
+  assert root.read_result(p"directory")?.state == "read_failure"
+}
+
 test test_stable_tables_sort_files_and_process_records { |ctx|
   let root = test.temp_dir(ctx, name: "table-sort-process")?
   fp"{root}/small".write("a")
@@ -1018,6 +1148,49 @@ proc refused_lock(link: Path, eloop: Int) [fs, error] {
   if let Err(failure) = locked { assert failure.errno == eloop }
 }
 
+test test_fs_lock_applies_mode_only_at_creation { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-create-mode")?
+  let umask = fs.umask()?
+  let default = fp"{dir}/default"
+  let default_lock = fs.lock(default)?
+  assert default.metadata()?.mode % 4096 == 0o666.clear_bits(umask)
+  fs.unlock(default_lock)
+
+  let private = fp"{dir}/private"
+  let private_lock = fs.lock(private, mode: 0o600)?
+  assert private.metadata()?.mode % 4096 == 0o600.clear_bits(umask)
+  fs.unlock(private_lock)
+
+  let existing = fp"{dir}/existing"
+  existing.write("keep", mode: 0o640)
+  let existing_lock = fs.lock(existing, true, true, mode: 0o600)?
+  assert existing_lock.shared
+  assert existing.metadata()?.mode % 4096 == 0o640
+  assert existing.read_text()? == "keep"
+  fs.unlock(existing_lock)
+}
+
+test test_fs_lock_create_mode_respects_child_umask { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-create-umask")?
+  let script = fp"{dir}/lock.xsh"
+  script.write("""
+let lock = fs.lock(p"private", mode: 0o600)?
+fs.unlock(lock)
+""")
+  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script], cwd: dir)
+  assert process.run(command, umask: 0o200)?.ok
+  assert fp"{dir}/private".metadata()?.mode % 4096 == 0o400
+}
+
+test test_fs_lock_rejects_out_of_range_create_modes_before_open { |ctx|
+  let dir = test.temp_dir(ctx, name: "lock-invalid-mode")?
+  let path = fp"{dir}/never-created"
+  for mode in [-1, 0o10000] {
+    test.error_kind(fs.lock(path, mode:), "fs-lock", message: "mode is out of range")
+    assert ! path.exists()?
+  }
+}
+
 test test_fs_lock_identity_matches_open_directory { |ctx|
   let dir = test.temp_dir(ctx, name: "locked-dir")?
   let other = test.temp_dir(ctx, name: "other-dir")?
@@ -1032,6 +1205,31 @@ test test_fs_lock_identity_matches_open_directory { |ctx|
   let alias = lock
   fs.unlock(lock)
   test.error_kind(fs.lock_identity(alias), "fs-lock", message: "lock handle is not active")
+}
+
+test test_fs_rewrite_locked_retains_held_file_and_refuses_other_kinds { |ctx|
+  let dir = test.temp_dir(ctx, name: "locked-rewrite")?
+  let file = fp"{dir}/lease"
+  file.write_atomic("old data and a trailing suffix")
+  let held = fs.lock(file)?
+  let original = fs.lock_identity(held)?
+  let moved = fp"{dir}/moved"
+  file.rename(to: moved)
+  file.write_atomic("replacement")
+  fs.rewrite_locked(held, bytes.from_text("fence"))
+  assert moved.read_text()? == "fence"
+  assert file.read_text()? == "replacement"
+  assert fs.lock_identity(held)? == original
+  assert fs.lock(moved, nonblocking: true) is Err(is WouldBlock)
+  let alias = held
+  fs.unlock(held)
+  test.error_kind(fs.rewrite_locked(alias, bytes.from_text("closed")), "fs-lock", message: "lock handle is not active")
+  let shared = fs.lock(moved, shared: true)?
+  test.error_kind(fs.rewrite_locked(shared, bytes.from_text("shared")), "fs-lock", message: "rewrite requires an exclusive regular-file lock")
+  assert moved.read_text()? == "fence"
+  assert file.read_text()? == "replacement"
+  let directory = fs.lock(dir)?
+  test.error_kind(fs.rewrite_locked(directory, bytes.from_text("directory")), "fs-lock", message: "rewrite requires an exclusive regular-file lock")
 }
 
 test test_fs_lock_nonblocking_distinguishes_contention_from_path_errors { |ctx|
@@ -1050,6 +1248,76 @@ test test_fs_lock_nonblocking_distinguishes_contention_from_path_errors { |ctx|
   fs.unlock(held)
   let again = fs.lock(path, nonblocking: true)?
   fs.unlock(again)
+}
+
+test test_fs_lock_wait_stops_at_a_within_deadline { |ctx|
+  let path = fp"{test.temp_dir(ctx, name: "lock-deadline")?}/held"
+  for case in [{held: false, wanted: false}, {held: false, wanted: true}, {held: true, wanted: false}] {
+    let held = fs.lock(path, shared: case.held)?
+    let started = time.now()
+    var entered = false
+    let result = within 50ms {
+      with waited = fs.lock(path, shared: case.wanted)? { entered = true }
+    }
+    assert result is Err(is Timeout)
+    assert ! entered
+    assert time.now() - started < 10000
+    fs.unlock(held)
+    fs.unlock(fs.lock(path, nonblocking: true)?)
+  }
+}
+
+test test_fs_lock_wait_is_granted_when_the_holder_lets_go { |ctx|
+  let root = test.temp_dir(ctx, name: "lock-handover")?
+  let path = fp"{root}/lock"
+  let count = fp"{root}/count"
+  count.write("0")
+  let result = within 30s {
+    [0, 1, 2, 3] |> par-map(jobs: 4) { |_|
+      with held = fs.lock(path)? {
+        let seen = count.read_text()?.parse_int()?
+        time.sleep(20ms)
+        count.write(f"{seen + 1}")
+      }?
+    }
+  }
+  assert result is Ok(_)
+  assert count.read_text()? == "4"
+}
+
+test test_fs_lock_wait_leaves_no_descriptor_open { |ctx|
+  let path = fp"{test.temp_dir(ctx, name: "lock-descriptors")?}/lock"
+  let output = test.expect(
+    ctx,
+    """let path = Path(args[0])
+let held = fs.lock(path)?
+let before = fs.children(p"/dev/fd")? |> count()
+for _ in range(5) {
+  assert within 1ms { fs.lock(path)?.shared } is Err(is Timeout)
+}
+let after = fs.children(p"/dev/fd")? |> count()
+print f"{after - before}"
+fs.unlock(held)
+""",
+    status: 0,
+    args: [path],
+  )?
+  assert output.stdout == "0\n"
+}
+
+test test_fs_lock_wait_stops_for_a_signal { |ctx|
+  let path = fp"{test.temp_dir(ctx, name: "lock-signal")?}/lock"
+  let script = """let path = Path(args[0])
+let held = fs.lock(path)?
+defer { print "cleanup" }
+run sh -c "(sleep 0.1; kill -TERM $1) > /dev/null 2>&1 &" sh (process.current_pid()?)
+let second = fs.lock(path)?
+print "taken"
+"""
+  let unhooked = test.expect(ctx, script, status: 3, args: [path])?
+  assert unhooked.stdout == "cleanup\n"
+  let hooked = test.expect(ctx, "on TERM [] { print \"hook\" }\n" + script, status: 3, args: [path])?
+  assert hooked.stdout == "hook\ncleanup\n"
 }
 
 test test_fs_lock_directory_contends_on_the_directory { |ctx|
@@ -1094,4 +1362,408 @@ test test_fs_lock_refuses_a_symlink_and_leaves_its_target_alone { |ctx|
   let again = fs.lock(victim)?
   fs.unlock(again)
   assert victim.read_text()? == "keep"
+}
+
+proc foreign_open_file(path: Path) [fs, error] -> Result[FsFile] {
+  let files = [path, fp"{path}.other"] |> par-map(jobs: 2) { |open_path| fs.open_file(open_path, create: true)? }
+  files[0]
+}
+
+test test_fs_file_positioned_io_resize_sync_and_inode_lifetime { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-io")?
+  let path = fp"{dir}/data"
+  let file = fs.open_file(path, create: true, exclusive: true)?
+  assert file.size()? == 0
+  file.write_at(0, "hello")
+  assert file.read_at(0, 3)? == b"hel"
+  assert file.read_at(3, 10)? == b"lo"
+  assert file.read_at(5, 4)? == b""
+  assert file.read_at(100, 4)? == b""
+  assert file.read_at(0, 0)? == b""
+  file.write_at(5, b" world")
+  assert file.size()? == 11
+  assert file.read_at(0, 100)? == b"hello world"
+  file.resize(5)
+  assert file.size()? == 5
+  assert file.read_at(0, 100)? == b"hello"
+  file.resize(8)
+  assert file.size()? == 8
+  assert file.read_at(5, 4)?.len() == 3
+  let id = file.identity()?
+  assert id.ino > 0
+  assert id == file.identity()?
+  file.sync(durability: .Barrier)
+  file.sync(durability: .Full)
+  file.sync()
+  file.sync_data()
+  let renamed = fp"{dir}/renamed"
+  path.rename(to: renamed)
+  assert ! path.exists()?
+  file.write_at(0, b"HELLO")
+  assert file.read_at(0, 5)? == b"HELLO"
+  file.resize(13)
+  file.write_at(13, "tail")
+  assert file.read_at(13, 10)? == b"tail"
+  assert file.size()? == 17
+  file.sync(durability: .Full)
+  assert file.identity()? == id
+  renamed.unlink()
+  assert ! renamed.exists()?
+  file.write_at(0, b"still")
+  assert file.read_at(0, 5)? == b"still"
+  file.resize(2)
+  assert file.read_at(0, 10)? == b"st"
+  file.sync_data()
+  assert file.identity()? == id
+  let alias = file
+  file.close()
+  test.error_kind(alias.read_at(0, 1), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.write_at(0, "x"), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.size(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.identity(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.resize(1), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.sync(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.sync_data(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.close(), "fs-file", message: "file handle is not active")
+}
+
+test test_fs_file_create_modes_read_only_errors_and_scope_release { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-open")?
+  let missing = fp"{dir}/missing"
+  test.error_kind(fs.open_file(missing), "fs-file")
+  let existing = fp"{dir}/existing"
+  existing.write("keep")
+  let first = fs.open_file(existing)?
+  assert first.read_at(0, 10)? == b"keep"
+  first.close()
+  let created_existing = fs.open_file(existing, create: true)?
+  assert created_existing.read_at(0, 10)? == b"keep"
+  created_existing.close()
+  let excluded = fs.open_file(existing, create: true, exclusive: true)
+  test.error_kind(excluded, "fs-file")
+  if let Err(failure) = fs.open_file(existing, create: true, exclusive: true) { assert failure.errno == 17 }
+  test.error_kind(fs.open_file(fp"{dir}/bad", exclusive: true), "fs-file", message: "exclusive requires create")
+
+  let ro = fs.open_file(existing, writable: false)?
+  assert ro.read_at(0, 10)? == b"keep"
+  let denied = ro.write_at(0, "no")
+  test.error_kind(denied, "fs-file")
+  if let Err(failure) = ro.write_at(0, "no") { assert failure.errno == 9 }
+  test.error_kind(ro.resize(1), "fs-file")
+  # A descriptor not open for writing is not a resize target: EINVAL on
+  # both macOS and Linux.
+  if let Err(failure) = ro.resize(1) { assert failure.errno == 22 }
+  fs.set_range(ro, 0, 4, .Shared)
+  test.error_kind(fs.set_range(ro, 0, 4, .Exclusive), "fs-file")
+  ro.close()
+
+  test.error_kind(fs.open_file(dir), "fs-file", message: "open_file requires a regular file")
+  fp"{dir}/link".symlink(to: p"existing")
+  let eloop = if system.uname()?.sysname == "Linux" { 40 } else { 62 }
+  let linked = fs.open_file(fp"{dir}/link")
+  test.error_kind(linked, "fs-file", message: "file path is a symlink")
+  if let Err(failure) = linked { assert failure.errno == eloop }
+
+  let held_path = fp"{dir}/held"
+  let other = fs.open_file(held_path, create: true)?
+  var closed = null
+  with held = fs.open_file(held_path)? {
+    held.write_at(0, "scoped")
+    fs.set_range(held, 0, 0, .Exclusive)
+    assert fs.range_blocked(other, 0, 1, .Shared)?
+    closed = held
+  }?
+  fs.set_range(other, 0, 1, .Exclusive)
+  fs.set_range(other, 0, 1, .Unlocked)
+  if let released = closed {
+    test.error_kind(released.read_at(0, 1), "fs-file", message: "file handle is not active")
+  } else {
+    fail "scope did not keep the closed handle alias"
+  }
+  other.close()
+}
+
+test test_fs_file_foreign_evaluator_rejects_handle { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-foreign")?
+  let foreign = foreign_open_file(fp"{dir}/foreign")?
+  test.error_kind(foreign.read_at(0, 1), "fs-file", message: "file handle is not active")
+  test.error_kind(foreign.size(), "fs-file", message: "file handle is not active")
+  test.error_kind(foreign.close(), "fs-file", message: "file handle is not active")
+}
+
+test test_fs_file_range_locks_release_and_killed_holder { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-ranges")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdefghijklmnopqrstuvwxyz")
+  let a = fs.open_file(path)?
+  let b = fs.open_file(path)?
+
+  fs.set_range(a, 0, 10, .Shared)
+  fs.set_range(b, 0, 10, .Shared)
+  assert fs.range_blocked(b, 0, 10, .Shared)? == false
+  assert fs.range_blocked(b, 0, 10, .Exclusive)?
+  assert fs.range_blocked(b, 0, 10, .Unlocked)? == false
+  assert fs.set_range(b, 0, 10, .Exclusive) is Err(is WouldBlock)
+
+  fs.set_range(a, 20, 10, .Exclusive)
+  assert fs.range_blocked(b, 20, 10, .Shared)?
+  assert fs.range_blocked(b, 20, 10, .Exclusive)?
+  assert fs.range_blocked(b, 30, 10, .Shared)? == false
+  fs.set_range(b, 30, 10, .Shared)
+  let _ = path.read_text()?
+  let unrelated = fs.open_file(path)?
+  let _ = unrelated.read_at(0, 1)?
+  unrelated.close()
+  assert fs.range_blocked(b, 20, 10, .Shared)?
+
+  fs.set_range(b, 0, 10, .Unlocked)
+  fs.set_range(b, 30, 10, .Unlocked)
+  fs.set_range(a, 0, 30, .Exclusive)
+  assert fs.range_blocked(b, 5, 1, .Shared)?
+  assert fs.set_range(b, 5, 1, .Shared) is Err(is WouldBlock)
+  fs.set_range(a, 0, 30, .Shared)
+  assert fs.range_blocked(b, 5, 1, .Shared)? == false
+  assert fs.set_range(b, 5, 1, .Exclusive) is Err(is WouldBlock)
+
+  fs.set_range(a, 25, 0, .Exclusive)
+  assert fs.range_blocked(b, 25, 1, .Shared)?
+  assert fs.range_blocked(b, 100, 1, .Shared)?
+  assert fs.set_range(b, 30, 0, .Exclusive) is Err(is WouldBlock)
+  fs.set_range(a, 25, 0, .Unlocked)
+  assert fs.range_blocked(b, 25, 1, .Shared)? == false
+  fs.set_range(b, 50, 5, .Unlocked)
+
+  let readonly = fs.open_file(path, writable: false)?
+  fs.set_range(readonly, 45, 5, .Shared)
+  test.error_kind(fs.set_range(readonly, 45, 5, .Exclusive), "fs-file")
+  readonly.close()
+
+  fs.set_range(a, 0, 0, .Unlocked)
+  let c = fs.open_file(path)?
+  fs.set_range(c, 0, 0, .Exclusive)
+  c.close()
+  fs.set_range(b, 0, 0, .Exclusive)
+  fs.set_range(b, 0, 0, .Unlocked)
+
+  let a_alias = a
+  let b_alias = b
+  a.close()
+  b.close()
+  test.error_kind(fs.set_range(a_alias, 0, 1, .Shared), "fs-file", message: "file handle is not active")
+  test.error_kind(fs.range_blocked(b_alias, 0, 1, .Shared), "fs-file", message: "file handle is not active")
+
+  let other = fs.open_file(path)?
+  let ready = fp"{dir}/ready"
+  let script = fp"{dir}/holder.xsh"
+  script.write("""
+let path = Path(args[0])
+let ready = Path(args[1])
+let file = fs.open_file(path)?
+fs.set_range(file, 0, 0, .Exclusive)?
+ready.write("ready")
+time.sleep(30s)
+""")
+  let stderr = fp"{dir}/stderr"
+  let holder = spawn process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin, script, path, ready],
+    dir,
+    {},
+    b"",
+    fp"{dir}/stdout",
+    stderr,
+  )?
+  defer {
+    if let Ok(_) = process.kill(holder.pid, signal: "0") {
+      holder.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  let started = time.now()
+  while ! ready.exists() {
+    if time.now() - started > 10000 {
+      test.fail(f"range lock holder did not start: {stderr.read_text()?}")
+    }
+    time.sleep(10ms)
+  }
+  assert fs.range_blocked(other, 0, 1, .Shared)?
+  assert fs.set_range(other, 0, 1, .Exclusive) is Err(is WouldBlock)
+  process.kill(holder.pid, signal: "KILL")
+  let finished = process.wait_timeout([holder], 5s)?
+  guard let done = finished else { fail "range lock holder did not exit" }
+  assert done.status.signaled()
+  fs.set_range(other, 0, 1, .Exclusive)
+  assert ! fs.range_blocked(other, 0, 1, .Shared)?
+  other.close()
+}
+
+proc foreign_open_map(path: Path) [fs, error] -> Result[SharedMap] {
+  let maps = [path, fp"{path}.other"] |> par-map(jobs: 2) { |map_path|
+    let file = fs.open_file(map_path, create: true)?
+    file.write_at(0, "0123456789abcdef")
+    fs.map_shared(file, 16)?
+  }
+  maps[0]
+}
+
+test test_fs_shared_map_byte_and_atomic_operations { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-io")?
+  let path = fp"{dir}/data"
+  let file = fs.open_file(path, create: true)?
+  file.write_at(0, "0123456789abcdef")
+  let map = fs.map_shared(file, 16)?
+  assert map.length()? == 16
+  assert map.read_at(0, 4)? == b"0123"
+  assert map.read_at(12, 4)? == b"cdef"
+  assert map.read_at(14, 2)? == b"ef"
+  assert map.read_at(16, 0)? == b""
+  map.write_at(4, b"WXYZ")
+  assert map.read_at(0, 8)? == b"0123WXYZ"
+  assert map.read_at(0, 16)? == b"0123WXYZ89abcdef"
+  assert file.read_at(0, 16)? == b"0123WXYZ89abcdef"
+  test.error_kind(map.read_at(12, 5), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.read_at(20, 0), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.write_at(12, b"12345"), "fs-map", message: "range exceeds the mapped length")
+
+  map.store_u32(0, 287454020, .Relaxed)
+  assert map.load_u32(0, .Relaxed)? == 287454020
+  map.store_u32(0, 1432778632, .Release)
+  assert map.load_u32(0, .Acquire)? == 1432778632
+  map.store_u32(12, 7, .SeqCst)
+  assert map.load_u32(12, .SeqCst)? == 7
+  assert map.read_at(12, 4)? == bytes.from_ints([7, 0, 0, 0])?
+  test.error_kind(map.fence(.Relaxed), "fs-map", message: "fence requires Acquire, Release, AcqRel or SeqCst memory order")
+  map.fence(.Acquire)
+  map.fence(.Release)
+  map.fence(.AcqRel)
+  map.fence(.SeqCst)
+  test.error_kind(map.load_u32(0, .Release), "fs-map")
+  test.error_kind(map.load_u32(0, .AcqRel), "fs-map")
+  test.error_kind(map.store_u32(0, 1, .Acquire), "fs-map")
+  test.error_kind(map.store_u32(0, 1, .AcqRel), "fs-map")
+  test.error_kind(map.load_u32(2, .SeqCst), "fs-map", message: "load_u32 offset must be aligned to 4 bytes")
+  test.error_kind(map.store_u32(2, 1, .SeqCst), "fs-map", message: "store_u32 offset must be aligned to 4 bytes")
+  test.error_kind(map.load_u32(16, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.store_u32(16, 1, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.store_u32(0, 4294967296, .SeqCst), "fs-map", message: "store_u32 value must fit in 32 bits")
+
+  let alias = map
+  map.close()
+  test.error_kind(alias.length(), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.read_at(0, 1), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.write_at(0, b"x"), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.load_u16(0, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.store_u16(0, 1, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.load_u32(0, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.store_u32(0, 1, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.fence(.SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.close(), "fs-map", message: "shared map is not active")
+  file.close()
+}
+
+test test_fs_shared_map_u16_atomic_operations { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-u16")?
+  let path = fp"{dir}/data"
+  let file = fs.open_file(path, create: true)?
+  file.write_at(0, "0123456789abcdef")
+  let first = fs.map_shared(file, 16)?
+  let second_file = fs.open_file(path)?
+  let second = fs.map_shared(second_file, 16)?
+  assert first.read_at(0, 2)? == b"01"
+  first.store_u16(0, 4660, .Relaxed)
+  assert second.load_u16(0, .Relaxed)? == 4660
+  assert second.read_at(0, 2)? == bytes.from_ints([52, 18])?
+  second.store_u16(2, 65535, .Release)
+  assert first.load_u16(2, .Acquire)? == 65535
+  assert first.read_at(2, 2)? == bytes.from_ints([255, 255])?
+  first.store_u16(14, 7, .SeqCst)
+  assert second.load_u16(14, .SeqCst)? == 7
+  assert second.read_at(14, 2)? == bytes.from_ints([7, 0])?
+  let before = first.read_at(0, 16)?
+  test.error_kind(first.load_u16(1, .SeqCst), "fs-map", message: "load_u16 offset must be aligned to 2 bytes")
+  test.error_kind(first.store_u16(1, 9, .SeqCst), "fs-map", message: "store_u16 offset must be aligned to 2 bytes")
+  test.error_kind(first.store_u16(0, 65536, .SeqCst), "fs-map", message: "store_u16 value must fit in 16 bits")
+  assert first.read_at(0, 16)? == before
+  test.error_kind(first.load_u16(16, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(first.store_u16(16, 1, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(first.load_u16(0, .Release), "fs-map")
+  test.error_kind(first.load_u16(0, .AcqRel), "fs-map")
+  test.error_kind(first.store_u16(0, 1, .Acquire), "fs-map")
+  test.error_kind(first.store_u16(0, 1, .AcqRel), "fs-map")
+  assert first.read_at(0, 16)? == before
+  first.store_u32(4, 287454020, .Release)
+  assert second.load_u32(4, .Acquire)? == 287454020
+  second.store_u32(8, 1432778632, .SeqCst)
+  assert first.load_u32(8, .SeqCst)? == 1432778632
+  test.error_kind(first.load_u32(2, .SeqCst), "fs-map", message: "load_u32 offset must be aligned to 4 bytes")
+  test.error_kind(first.store_u32(2, 1, .SeqCst), "fs-map", message: "store_u32 offset must be aligned to 4 bytes")
+  test.error_kind(first.load_u32(12, .Release), "fs-map")
+  test.error_kind(first.store_u32(12, 1, .Acquire), "fs-map")
+  let alias = first
+  first.close()
+  test.error_kind(alias.load_u16(0, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.store_u16(0, 1, .SeqCst), "fs-map", message: "shared map is not active")
+  second.close()
+  second_file.close()
+  file.close()
+}
+
+test test_fs_shared_map_rejects_bad_mappings_and_guards_truncation { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-open")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdef")
+  let empty = fp"{dir}/empty"
+  empty.write("")
+  let file = fs.open_file(path)?
+  test.error_kind(fs.map_shared(file, 0), "fs-map", message: "mapping length must be greater than zero")
+  test.error_kind(fs.map_shared(file, 17), "fs-map", message: "mapping length exceeds the current file size")
+  let ro = fs.open_file(path, writable: false)?
+  test.error_kind(fs.map_shared(ro, 4), "fs-map", message: "mapping requires a writable file handle")
+  ro.close()
+  let blank = fs.open_file(empty)?
+  test.error_kind(fs.map_shared(blank, 4), "fs-map", message: "mapping length exceeds the current file size")
+  blank.close()
+
+  let map = fs.map_shared(file, 16)?
+  test.error_kind(file.resize(8), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  test.error_kind(path.truncate(8), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  test.error_kind(path.write("short"), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  let source = fp"{dir}/source"
+  source.write("x")
+  test.error_kind(fs.copy_file(source, path, overwrite: true), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  assert path.read_text()? == "0123456789abcdef"
+  file.resize(16)
+  assert map.length()? == 16
+  file.resize(32)
+  assert map.read_at(0, 4)? == b"0123"
+  map.close()
+  file.resize(8)
+  assert file.size()? == 8
+  assert path.read_text()? == "01234567"
+  file.close()
+}
+
+test test_fs_shared_map_scope_release_and_foreign_evaluator { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-scope")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdef")
+  let file = fs.open_file(path)?
+  var closed = null
+  with held = fs.map_shared(file, 16)? {
+    held.store_u32(0, 9, .Release)
+    closed = held
+  }?
+  if let released = closed {
+    test.error_kind(released.read_at(0, 1), "fs-map", message: "shared map is not active")
+  } else {
+    fail "scope did not keep the closed mapping alias"
+  }
+  file.resize(8)
+  assert file.size()? == 8
+  file.close()
+
+  let foreign = foreign_open_map(fp"{dir}/foreign")?
+  test.error_kind(foreign.length(), "fs-map", message: "shared map is not active")
+  test.error_kind(foreign.read_at(0, 1), "fs-map", message: "shared map is not active")
+  test.error_kind(foreign.write_at(0, b"x"), "fs-map", message: "shared map is not active")
+  test.error_kind(foreign.close(), "fs-map", message: "shared map is not active")
 }

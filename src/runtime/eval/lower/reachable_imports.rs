@@ -3,8 +3,8 @@ use crate::sema::types::Type;
 use crate::source::SourceMap;
 use crate::symbol::Name;
 use crate::syntax::arena::{
-    ArenaChild, ArenaCommand, ArenaExprKind, ArenaProgram, ArenaRecordFieldKind,
-    ArenaStmtKind, ArenaUserModule, FunctionDefId, StmtId, SugarView,
+    ArenaCallArgKind, ArenaChild, ArenaCommand, ArenaExprKind, ArenaProgram, ArenaRecordFieldKind,
+    ArenaStmtKind, ArenaTypeDefBody, ArenaUserModule, ExprId, FunctionDefId, StmtId, SugarView,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -19,7 +19,13 @@ struct ImportFunction {
 struct ImportModule {
     functions: FxHashMap<String, Vec<usize>>,
     exports: FxHashSet<Name>,
+    linked_tags: Option<LinkedTags>,
     context: ImportContext,
+}
+
+struct LinkedTags {
+    module_key: Name,
+    variants: FxHashMap<Name, Option<(Name, usize)>>,
 }
 
 struct ImportContext {
@@ -47,34 +53,22 @@ pub(super) fn unreachable_import_functions(
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
 ) -> FxHashSet<FunctionDefId> {
-    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), None).0
+    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), &[]).0
 }
 
-/// The functions a unit or a linking root does not reach, and whether a
-/// linked module escapes as a value, which only a copy of its functions can
-/// serve. Functions of linked modules are never reached: another unit serves
-/// their calls, so nothing they call is reached through them.
-pub(super) fn unreachable_with_links(
-    program: &ArenaProgram,
-    bodies: &CompactBodyFacts,
-    scope: &CompactRootScope<'_>,
-    sources: &SourceMap,
-    unit_root: Option<&str>,
-) -> (FxHashSet<FunctionDefId>, bool) {
-    let (unreachable, escaped) = unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), unit_root);
-    (unreachable, !escaped.is_empty())
-}
-
-/// The functions `scope` does not reach, and the modules of its linked set
-/// that escape as a value, by key: a scope may link only modules outside it.
+/// The functions `scope` does not reach when it keeps every function of the
+/// modules `whole`, and the modules of its linked set that escape as a value,
+/// by key: only a copy of their functions can serve that use. Functions of
+/// linked modules are never reached: another unit serves their calls, so
+/// nothing they call is reached through them.
 pub(super) fn unreachable_and_escaped(
     program: &ArenaProgram,
     bodies: &CompactBodyFacts,
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
-    unit_root: Option<&str>,
+    whole: &[&str],
 ) -> (FxHashSet<FunctionDefId>, FxHashSet<String>) {
-    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), unit_root)
+    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), whole)
 }
 
 fn unreachable_import_functions_excluding(
@@ -83,7 +77,7 @@ fn unreachable_import_functions_excluding(
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
     excluded_root: &FxHashSet<FunctionDefId>,
-    unit_root: Option<&str>,
+    whole: &[&str],
 ) -> (FxHashSet<FunctionDefId>, FxHashSet<String>) {
     let user_modules = scope
         .modules
@@ -105,6 +99,7 @@ fn unreachable_import_functions_excluding(
         let mut by_name = FxHashMap::<String, Vec<usize>>::default();
         for statement in program.module_statements(user_module) {
             let Some(definition) = module_function_definition(program, statement) else { continue };
+            if scope.test_only_functions.contains(&definition) { continue; }
             let name = program.arena.function_def(definition).name.as_str().to_string();
             if !name.bytes().all(is_word_byte) {
                 return (FxHashSet::default(), (*scope.linked_modules).clone());
@@ -112,9 +107,13 @@ fn unreachable_import_functions_excluding(
             by_name.entry(name).or_default().push(functions.len());
             functions.push(ImportFunction { module, definition, statement });
         }
+        let (exports, linked_tags) = module_exports(
+            program, user_module, scope.linked_modules.contains(&user_module.key),
+        );
         modules.push(ImportModule {
             functions: by_name,
-            exports: module_exports(program, user_module),
+            exports,
+            linked_tags,
             context: ImportContext::new(program, Some(module), program.module_statements(user_module), &module_index),
         });
     }
@@ -131,6 +130,7 @@ fn unreachable_import_functions_excluding(
 
     let mut reach = Reach {
         program,
+        bodies,
         sources,
         functions: &functions,
         modules: &modules,
@@ -141,12 +141,12 @@ fn unreachable_import_functions_excluding(
         escaped: FxHashSet::default(),
     };
     reach.keep_modules(typed_namespaces);
-    if let Some(unit_root) = unit_root {
-        let Some(&module) = module_index.get(unit_root) else { return (FxHashSet::default(), (*scope.linked_modules).clone()) };
-        reach.keep_modules(vec![module]);
-    }
+    let Some(whole) = whole.iter().map(|key| module_index.get(key).copied()).collect::<Option<Vec<_>>>() else {
+        return (FxHashSet::default(), (*scope.linked_modules).clone());
+    };
+    reach.keep_modules(whole);
     for statement in program.arena.stmt_ids(scope.root_statements) {
-        if module_function_definition(program, statement).is_none_or(|definition| !excluded_root.contains(&definition)) {
+        if module_function_definition(program, statement).is_none_or(|definition| !excluded_root.contains(&definition) && !scope.test_only_functions.contains(&definition)) {
             reach.visit(statement, &root);
         }
     }
@@ -214,13 +214,14 @@ pub(super) fn unreachable_for_entry(
             }
         }
     }
-    let (imports, _) = unreachable_import_functions_excluding(program, bodies, scope, sources, &excluded, None);
+    let (imports, _) = unreachable_import_functions_excluding(program, bodies, scope, sources, &excluded, &[]);
     excluded.extend(imports);
     excluded
 }
 
 struct Reach<'a> {
     program: &'a ArenaProgram,
+    bodies: &'a CompactBodyFacts,
     sources: &'a SourceMap,
     functions: &'a [ImportFunction],
     modules: &'a [ImportModule],
@@ -235,7 +236,7 @@ impl Reach<'_> {
     fn visit(&mut self, statement: StmtId, context: &ImportContext) {
         self.keep_named_in(statement, context);
         let mut escapes = Vec::new();
-        namespace_escapes(self.program, ArenaChild::Stmt(statement), &context.aliases, self.modules, &mut escapes);
+        namespace_escapes(self.program, self.bodies, ArenaChild::Stmt(statement), &context.aliases, self.modules, &mut escapes);
         self.keep_modules(escapes);
     }
 
@@ -382,8 +383,16 @@ fn statement_aliases(
     aliases
 }
 
-fn module_exports(program: &ArenaProgram, module: &ArenaUserModule) -> FxHashSet<Name> {
+fn module_exports(
+    program: &ArenaProgram,
+    module: &ArenaUserModule,
+    linking: bool,
+) -> (FxHashSet<Name>, Option<LinkedTags>) {
     let mut exports = FxHashSet::default();
+    let mut linked_tags = linking.then(|| LinkedTags {
+        module_key: Name::intern(&module.key),
+        variants: FxHashMap::default(),
+    });
     for statement in program.module_statements(module) {
         let ArenaStmtKind::Export(inner) = program.arena.stmt_kind(statement) else { continue };
         match program.arena.stmt_kind(inner) {
@@ -401,7 +410,20 @@ fn module_exports(program: &ArenaProgram, module: &ArenaUserModule) -> FxHashSet
                 exports.insert(program.arena.function_def(definition).name);
             }
             ArenaStmtKind::TypeDef(definition) => {
-                exports.insert(program.arena.type_def(definition).name);
+                let definition = program.arena.type_def(definition);
+                exports.insert(definition.name);
+                if let Some(tags) = &mut linked_tags
+                    && definition.type_parameters.is_empty()
+                    && let ArenaTypeDefBody::TagUnion(variants) = definition.body
+                {
+                    let nominal = crate::sema::wire_enums::nominal_enum_name(
+                        Some(module.name), definition.name,
+                    );
+                    for variant in program.arena.tag_variants(variants) {
+                        tags.variants.entry(variant.name).and_modify(|existing| *existing = None)
+                            .or_insert(Some((nominal, variant.fields.len())));
+                    }
+                }
             }
             ArenaStmtKind::ErrorDef(definition) => {
                 exports.insert(program.arena.error_def(definition).name);
@@ -430,11 +452,43 @@ fn module_exports(program: &ArenaProgram, module: &ArenaUserModule) -> FxHashSet
             | ArenaStmtKind::Expr(_) => {}
         }
     }
-    exports
+    (exports, linked_tags)
+}
+
+/// The ordinary tag lowering uses the checked constructor, not a module
+/// value. Match only a checked occurrence of that exact declaration.
+fn is_linked_tag_qualification(
+    program: &ArenaProgram,
+    bodies: &CompactBodyFacts,
+    aliases: &FxHashMap<Name, usize>,
+    modules: &[ImportModule],
+    expression: ExprId,
+    field: ExprId,
+    arity: usize,
+) -> bool {
+    let arena = &program.arena;
+    let ArenaExprKind::Field { base, name } = arena.expr_kind(field) else { return false };
+    let ArenaExprKind::Ident(alias) = arena.expr_kind(base) else { return false };
+    // Environment fields have special lowering ahead of ordinary tags.
+    if alias == "env" { return false; }
+    let Some(&module) = aliases.get(&alias) else { return false };
+    let module = &modules[module];
+    if module.exports.contains(&name) { return false; }
+    let Some(tags) = &module.linked_tags else { return false };
+    let Some(Some((nominal, declared_arity))) = tags.variants.get(&name) else { return false };
+    if *declared_arity != arity || bodies.expr_types.get(&expression) != Some(&Type::Tag(*nominal)) {
+        return false;
+    }
+    let bindings = &bodies.resolved_bindings;
+    let Some(binding) = bindings.expressions.get(&base)
+        .and_then(|binding| bindings.declarations.get(binding))
+    else { return false };
+    binding.global && binding.name == alias && binding.kind == BindingKind::Module(tags.module_key)
 }
 
 fn namespace_escapes(
     program: &ArenaProgram,
+    bodies: &CompactBodyFacts,
     root: ArenaChild,
     aliases: &FxHashMap<Name, usize>,
     modules: &[ImportModule],
@@ -459,6 +513,21 @@ fn namespace_escapes(
                 arena.for_each_stmt_child(statement, SugarView::Core, push);
             }
             ArenaChild::Expr(expression) => match arena.expr_kind(expression) {
+                ArenaExprKind::Call { callee, args }
+                    if is_linked_tag_qualification(
+                        program, bodies, aliases, modules, expression, callee, arena.call_args(args).len(),
+                    ) && arena.call_args(args).iter().all(|arg| matches!(&arg.kind, ArenaCallArgKind::Positional(_))) =>
+                {
+                    // The qualification is static; its argument expressions
+                    // still contribute every real namespace use.
+                    for arg in arena.call_args(args) {
+                        if let ArenaCallArgKind::Positional(value) = &arg.kind {
+                            push(ArenaChild::Expr(*value));
+                        }
+                    }
+                }
+                ArenaExprKind::Field { .. }
+                    if is_linked_tag_qualification(program, bodies, aliases, modules, expression, expression, 0) => {}
                 ArenaExprKind::Field { base, name } | ArenaExprKind::NullSafeField { base, name }
                     if let ArenaExprKind::Ident(namespace) = arena.expr_kind(base)
                         && let Some(&module) = aliases.get(&namespace) =>

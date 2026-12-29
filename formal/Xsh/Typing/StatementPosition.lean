@@ -65,4 +65,22 @@ theorem ordinary_statement_verdicts :
     classify .statement .other .discardableSuccess = .discard ∧
     classify .statement .otherResult .discardableSuccess = .ignoredResult := by decide
 
+/-- Only ordinary concrete types. Deferred and erroneous inference is outside
+    this judgment. -/
+inductive AssertionType where
+  | bool | str | other
+  deriving DecidableEq
+
+def assertionDiagnostics (condition : AssertionType) (message : Option AssertionType) : List String :=
+  (if condition == .bool then [] else ["check.assert-condition"]) ++
+  (match message with
+   | none | some .str => []
+   | some _ => ["check.assert-message"])
+
+theorem concrete_assertion_verdicts :
+    assertionDiagnostics .other (some .str) = ["check.assert-condition"] ∧
+    assertionDiagnostics .bool (some .other) = ["check.assert-message"] ∧
+    assertionDiagnostics .bool (some .str) = [] ∧
+    assertionDiagnostics .bool none = [] := by decide
+
 end Xsh.Typing.StatementPosition

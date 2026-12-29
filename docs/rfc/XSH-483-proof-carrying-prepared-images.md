@@ -47,13 +47,13 @@ The immediate-row consumers use checked indexing (for example `immediate_arm`, `
 - **Cache key:**
   - The key binds the runtime identity: ELF build-id, an executable BLAKE3 memoized by a stat stamp, or the Mach-O UUID (`prepared_cache.rs:656-760`).
   - It also binds operand paths, module roots, the entry scope and the source digests (`:107-134`), and the closure manifest plus every closure digest (`:473-490`). Unit keys are built at `:98-105`.
-  - The image itself repeats the source digests and is refused if they differ (`program_image.rs:2470-2474`, magic `XSHIMG06`/`XSHMOD05` at `:2199-2200`).
-- **Integrity:** each file is `header || payload || BLAKE3(body)`. The header carries a magic, the identity, the key, a tag and the length (`prepared_cache.rs:525-546`). The seal is unkeyed BLAKE3 (`:187-218`).
+  - The image itself repeats the source digests and is refused if they differ (`program_image.rs:2470-2474`, magic `XSHIMG07`/`XSHMOD07`).
+- **Integrity:** each file is `header || payload || BLAKE3(payload)`. The header carries a magic, the identity, the key, a tag and the length (`prepared_cache.rs:525-546`); readers compare it with the header they expect. The seal is unkeyed BLAKE3 of the payload, so the image digest a proof binds is already established by the seal and a trusted hit hashes the image once.
 - **Permissions:**
   - The directory must be owned by the effective user ID with mode `& 077 == 0` (`:147-155`).
   - Each file must be a regular file opened `O_NOFOLLOW`, owned by the effective user ID, not group- or other-writable, with `nlink == 1`, and at most 64 MiB (`:165-185`).
   - Writes go to a temp file opened `O_EXCL`, mode 0600, then are renamed into place (`:192-218`).
-- **Stated boundary** (`docs/ARCHITECTURE.md:1470-1476`): the owner and mode checks stop substitution, and verification does not. A substituted image "can still run a different valid program". TODO tickets XSH-313 and XSH-388 and the item at TODO.md:323 already classify verified-but-forged images as "outside the cache trust boundary".
+- **Stated boundary** (`docs/ARCHITECTURE.md:1470-1476`): the owner and mode checks stop substitution, and verification does not. A substituted image "can still run a different valid program". TODO tickets XSH-313 and XSH-388 (since closed for this reason) and the item at TODO.md:323 already classify verified-but-forged images as "outside the cache trust boundary".
 
 ## Constraints
 
@@ -127,11 +127,11 @@ The buildlib gates 1, 2, 3 and 5 stay unmet. XSH stays about 1.8-2.2x mise on re
    - Drive the walk from the existing declarative shape table: `payload_shape()`/`PayloadShape`/`WordRole` (`schema.rs:359,653,2078`; `full.rs:63032-63048`). The image decoder already walks it for symbol positions (`program_image/shapes.rs:356,387`), so new tags cannot silently escape.
    - Acceptance budget: at most 10% of today's full-verify instructions on the same image.
 2. **Proof section, verified once (semantics).**
-   - Append `ProofTables { in_place bitset, ImmediateRows }` with its own magic and `PROOF_FORMAT_VERSION`, plus the BLAKE3 of the image payload it proves. It goes in the same sealed file, so one rename publishes the image and its proof together.
+   - Append `ProofTables { in_place bitset, ImmediateRows }` with its own magic and `PROOF_FORMAT_VERSION`, plus the BLAKE3 of the image payload it proves. It goes in a sealed file of its own beside the image.
    - Field spellings are recomputed, not stored.
 3. **Proof provenance: promote on first hit.**
    - The store path is unchanged, so cold cost is unchanged. It writes the image without a proof.
-   - The first hit runs today's full verify on `decode(bytes)`. On success it atomically rewrites the entry with the proof derived from that exact decoded program. That removes the encoder-asymmetry risk, because the proof is of the bytes that later hits decode.
+   - The first hit runs today's full verify on `decode(bytes)`. On success it atomically stores the proof derived from that exact decoded program. That removes the encoder-asymmetry risk, because the proof is of the bytes that later hits decode.
    - Later hits run: unseal, decode, `verify_structure`, decode the proof, bounds-check the proof against the store (lengths, row and block indices, slot < slot_count, string ranges in the pool), then install it with `in_place.set`.
    - A proof that fails these checks falls back to full verify, not to running.
 4. **Trust conditions.**
@@ -161,7 +161,7 @@ Grounded in the measurements above; to be confirmed on Linux dist builds.
 | 0 | Phase counters (decode / structural / proof / full verify) in profile and receipt; receipt `entry.proof: none\|promoted\|trusted\|refused` (`prepared_cache/receipt.rs`) | S | Rows labelled by actual path |
 | 1 | `verify_structure` from the shape table; audit mapping every `SAFETY:` comment in `src/runtime/eval` to a structural check (CI lint); run it before full verify on today's path (no behavior change) | M (~800 lines plus tests) | Fuzz/ASan corpus clean; ≤10% of full-verify instructions |
 | 2 | Proof codec, bounds validation, promote-on-first-hit, trusted install for entry images; `PROOF_FORMAT_VERSION` and source fingerprint; force-full and oracle env vars; type-state token | M (~600 lines) | Tests below; Linux measurement |
-| 3 | The same for `module.load` and unit images (`lowered_run.rs:1681`, `units.rs:294`) | S-M | Module/unit oracle sweeps cold and warm |
+| 3 | The same for `module.load` and unit images (`load_module_image`) | S-M | Module/unit oracle sweeps cold and warm |
 | 4 | Option (c) allocation work in the verifier (helps cold and first hit) | M | Cold and first-hit instructions down |
 | 5 | Decode cost: lazy or zero-copy sections | M-L | Separate RFC if needed |
 
@@ -169,7 +169,7 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
 
 ## Tests that prove it safe
 
-1. **Corruption (every entry kind: whole, command-N, cli, module, unit, provisional and promoted).** Flip every bit in sampled windows of the header, image, proof and checksum; truncate at 64 cut points; append bytes; empty file. Each must be `Refused`, and the run must fall back to fresh preparation with identical stdout, stderr and status. The receipt must say rejected.
+1. **Corruption (every entry kind: whole, command-N, cli, module, unit, provisional and promoted).** Flip every bit in sampled windows of the header, image, proof and checksum; truncate at 64 cut points; append bytes; empty file. Each must be `Refused`, with identical stdout, stderr and status: a damaged image falls back to fresh preparation (receipt `rejected`), a damaged proof to the full verifier (receipt `refused`).
 2. **Re-sealed structural forgeries** (simulating an attacker or an encoder bug). Mutate ids, ranges, payload widths, string-pool UTF-8, zero block ids, location ids. `verify_structure` must refuse every one.
    - Property test: for every mutation it *accepts*, running all runtime decoders in checked mode (`verified: false`) over every owner must never hit a bounds or shape error, i.e. every unchecked access would have been in bounds.
    - Run the fuzz target under ASan, and the small fixture set under Miri.
@@ -200,16 +200,18 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
   - trusted-hit instructions on `buildlib.xsh` at most 45% of the current warm hit;
   - structural pass at most 10% of full verify;
   - cold and off within ±0.3%;
-  - first hit within +3% (one extra write). Measured +5.6% on `buildlib.xsh` (47.26M to 49.93M `instructions:u`), +5.3% on the `tool_cache` import and +6.3% on `core/awk.xsh`: about 3.6 points of structural pass and 2.2 points of proof encoding and rewrite. Accepted 2026-12-14 as a one-time cost per entry, because trusted hits then run at 31.9% (`buildlib.xsh`), 38.8% and 30.8% of today's warm hit; promote on first hit stays.
+  - first hit within +3% (one extra write). Measured when that write repeated the image, +5.6% on `buildlib.xsh` (47.26M to 49.93M `instructions:u`), +5.3% on the `tool_cache` import and +6.3% on `core/awk.xsh`: about 3.6 points of structural pass and 2.2 points of proof encoding and rewrite. Accepted 2026-12-14 as a one-time cost per entry, because trusted hits then run at 31.9% (`buildlib.xsh`), 38.8% and 30.8% of today's warm hit; promote on first hit stays.
 - **End to end:** buildlib `make campaign` gates 1, 2, 3 and 5 with paired ratios and 95% CIs, against master with #250 and #257. Report honestly whether parity or 0.5x is reached.
 
-## Implementation notes (stages 0-2)
+## Implementation notes (stages 0-3)
 
 - **Source fingerprint.** A proof binds the BLAKE3 of the running executable, memoized by the executable's stat stamp in the cache directory, instead of a git commit and dirty flag from `build.rs`. It tells two dirty builds of one commit apart and needs no build script. Only Linux computes it today; other platforms keep the full verifier on every hit until their qualification.
-- **File layout.** A promoted entry image is one sealed file with header magic `XSHPREP2`, payload `u64 image length || image || proof section`. Provisional entries keep `XSHPREP1`. The proof section is `XSHPRF01 || PROOF_FORMAT_VERSION || executable fingerprint || BLAKE3(image) || symbol table || in-place marks || ImmediateRows`.
-- **Refusal.** A proof of another format, executable or image, or one that names an index outside the program, makes the hit run the full verifier, and the receipt says `refused`. The hit stores the proof it derived, except over a proof of another format or executable: two executables with one ELF build-id and different bytes (stripped or re-signed copies) share entries, and replacing each other's proofs would rewrite the entry on every alternating hit. A hit that cannot write the proof it derived reports `promote_failed`.
-- **Bounds.** The proof check bounds every slot by the largest slot count of any function or driver step, not by the slot count of the function that owns the row; a slot past its own frame reaches only a checked read. It does not check node or row references for cycles, so a forged proof can also overflow the stack or loop; both stay in safe Rust.
-- **Type-state.** Installing a prepared image accepts only a `VerifiedProgram`, which only `FullVerifier::verify_entry_image` (structure, then full verify) or `FullVerifier::trust_entry_image` (structure, then a bounds-checked proof) mint. Programs the builder installs directly still pass as `FullProgram`.
+- **File layout.** The image `KEY.TAG.xshprep` and its proof `KEY.proof-TAG.xshprep` are sealed files whose headers bind the build identity, the key and their own tag. Eviction removes a proof before its image. The proof section is `XSHPRF01 || PROOF_FORMAT_VERSION || executable fingerprint || BLAKE3(image payload) || symbol table || in-place marks || ImmediateRows`; the image's seal digest is that same `BLAKE3(image payload)`.
+- **Refusal.** A proof file that is torn, unsafe or another entry's, a proof of another format, executable or image, or one that names an index outside the program, makes the hit run the full verifier, and the receipt says `refused`. The hit stores the proof it derived, except over a proof of another format or executable: two executables with one ELF build-id and different bytes (stripped or re-signed copies) share entries, and would otherwise replace each other's proofs on every alternating hit. A hit that cannot write the proof it derived reports `promote_failed`.
+- **Bounds.** The proof check bounds every slot by the largest slot count of any function or driver step, not by the slot count of the function that owns the row; a slot past its own frame reaches only a checked read. Immediate operand and row references are checked as depth-bounded forests before installation. These checks bound the immediate tables; they do not re-prove the semantics of a trusted owner-local image.
+- **Type-state.** Installing a prepared image accepts only a `VerifiedProgram`, which only `FullVerifier::verify_image` (structure, then full verify) or `FullVerifier::trust_image` (structure, then a bounds-checked proof) mint. Programs the builder installs directly still pass as `FullProgram`.
+- **Module and unit images.** Their proofs name sources through the image's module layout, as the image does, so a proof stays valid wherever the workspace loaded the modules. A hit promotes an image only after its links and interface were accepted. Links are installed by comparing contracts on every load, trusted or not. The receipt's `phases` say what ran: a trusted hit counts in `proof` and not in `full`.
+- **Entry driver.** The comparison of the script driver and the command line with the parsed entry source runs in the hit that derives the proof, before the proof is stored. It is a function of the image bytes, which hold the source's digest, so a trusted hit skips it and never parses the entry.
 - **Settings.** `XSH_PREPARED_CACHE_VERIFY` set to any non-empty value, `full` included, keeps the full verifier. `XSH_PREPARED_CACHE_ORACLE=1` compares a trusted proof with the full verifier's and round-trips a derived one, panicking on a difference.
 
 ## Open questions
@@ -219,4 +221,4 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
 3. Does any `unsafe` outside `indexed/full` assume a semantic fact? The audit in stage 1 must classify each `unsafe` in `src/runtime/eval`; `lowered_ops.rs:193-217` relies on run-time UTF-8, which looks fine.
 4. Can the verifier be made provably order-independent (no `RandomState` iteration affecting the result or the marks)?
 5. Should the source fingerprint replace or supplement the build-id in the identity for all entries, not just proof-bearing ones?
-6. Do the module and unit warm-hit derivations (`derived_ground_contract`), which read the verified program, need extra binding once their proofs are trusted (relates to XSH-388 and XSH-329)?
+6. Resolved (stage 3): the module and unit warm-hit derivations (`derived_ground_contract`) need no extra binding. They read the program's signature, ground schemas and schema identities, which are image bytes the proof binds by BLAKE3, and the parsed source, which every hit reads again. None of them reads the proof tables.

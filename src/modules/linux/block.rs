@@ -1,7 +1,5 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
-    BLKGETSIZE64, BLKRRPART, BLKSSZGET, BTRFS_FSID_OFFSET, BTRFS_MAGIC_OFFSET, BTRFS_SUPER_OFFSET,
+    BLKGETSIZE64, BLKRRPART, BLKSSZGET, BTRFS_FSID_OFFSET, BTRFS_LABEL_OFFSET, BTRFS_MAGIC_OFFSET, BTRFS_SUPER_OFFSET,
     BTRFS_SUPER_SIZE, BlkidInfo, Device, EXT_FEATURE_COMPAT_OFFSET, EXT_FEATURE_INCOMPAT_OFFSET,
     EXT_FEATURE_RO_COMPAT_OFFSET, EXT_LABEL_OFFSET, EXT_MAGIC_OFFSET, EXT_SUPER_OFFSET,
     EXT_SUPER_SIZE, EXT_UUID_OFFSET, EXT3_FEATURE_HAS_JOURNAL, EXT4_FEATURE_INCOMPAT_64BIT,
@@ -138,11 +136,12 @@ fn path_sort_key(value: &Value) -> Option<String> {
 
 fn read_swap_tags(file: &mut File) -> io::Result<Option<BlkidInfo>> {
     let page = page_size()?;
-    if file.metadata()?.len() < page as u64 {
-        return Ok(None);
-    }
     let mut magic = [0_u8; 10];
-    read_at(file, page as u64 - 10, &mut magic)?;
+    // A block device has no length in its metadata, so only the read tells whether this much is there.
+    match read_at(file, page as u64 - 10, &mut magic) {
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        result => result?,
+    }
     if &magic != b"SWAPSPACE2" {
         return Ok(None);
     }
@@ -237,6 +236,8 @@ fn read_btrfs_tags(file: &mut File) -> io::Result<Option<BlkidInfo>> {
     Ok(Some(BlkidInfo {
         fstype: "btrfs".to_string(),
         uuid: format_uuid(&superblock[BTRFS_FSID_OFFSET..BTRFS_FSID_OFFSET + 16])
+            .unwrap_or_default(),
+        label: read_c_string(&superblock[BTRFS_LABEL_OFFSET..BTRFS_LABEL_OFFSET + 256])
             .unwrap_or_default(),
         ..BlkidInfo::default()
     }))
@@ -387,7 +388,9 @@ pub(super) fn fsck_impl_with_path(
     }
     command.arg(device);
     let output = command.output().map_err(|error| {
-        RuntimeError::new("linux-fsck", format!("executing {program}: {error}")).with_span(span)
+        RuntimeError::new("linux-fsck", format!("executing {program}: {error}"))
+            .with_host_facet(&error)
+            .with_span(span)
     })?;
     let mut errors = Vec::new();
     errors.extend(
@@ -620,6 +623,24 @@ fn partition_table_info(device: &Path) -> io::Result<(String, String)> {
     } else {
         Ok((String::new(), String::new()))
     }
+}
+
+/// The PARTUUID of partition NUMBER, read from the table that the kernel found it in.
+#[cfg(target_os = "linux")]
+pub(super) fn partition_uuid(disk: &Path, sector_size: u64, number: u32) -> io::Result<String> {
+    let mut file = File::open(disk)?;
+    let mut header = [0_u8; GPT_HEADER_SIZE];
+    read_at(&mut file, sector_size, &mut header)?;
+    if header.starts_with(b"EFI PART") {
+        let entries = read_u64_le(&header, 72).saturating_mul(sector_size);
+        let entry = u64::from(number - 1) * u64::from(read_u32_le(&header, 84));
+        let mut guid = [0_u8; 16];
+        read_at(&mut file, entries.saturating_add(entry).saturating_add(16), &mut guid)?;
+        return Ok(format_guid(&guid_from_gpt(&guid)));
+    }
+    let mut identifier = [0_u8; 4];
+    read_at(&mut file, 440, &mut identifier)?;
+    Ok(format!("{:08x}-{number:02x}", u32::from_le_bytes(identifier)))
 }
 
 fn partition_write_error(message: &str, span: Span) -> RuntimeError {

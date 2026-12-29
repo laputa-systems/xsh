@@ -34,7 +34,6 @@ impl Checker {
                 let diagnostics = self.diagnostics.len();
                 self.expect_type(&expected, &materialized, arena.arena.expr_span(id));
                 if self.diagnostics.len() != diagnostics { return Type::Invalid; }
-                self.record_expr_type(arena.arena.expr_span(id), expected.clone());
                 return expected;
             }
             if expected.is_some_and(|expected| matches!(self.type_constraints.resolve(expected), Ok(Type::Inference(_)))) {
@@ -326,7 +325,6 @@ impl Checker {
             let diagnostic_count = self.diagnostics.len();
             self.expect_type(&expected, &actual, span);
             if self.diagnostics.len() != diagnostic_count { return Type::Invalid; }
-            self.expr_types.insert(span, expected.clone());
             return expected;
         }
         let Some(signature) = super::decl::callable_type_from_function_signature(&named.signature)
@@ -357,10 +355,17 @@ impl Checker {
             );
             return Type::Invalid;
         }
+        let own = match self.function_call_contract(&named.signature, span).effects {
+            super::InvocationEffects::Checked(effects) => Type::Callable(Composite::new(TypedCallable {
+                kind: named.kind,
+                sig: super::CallableType { effects, ..signature.clone() },
+            })),
+            super::InvocationEffects::Pending(_) => expected.clone(),
+        };
         if self.collecting_effects && !self.defer_named_callable_fit(&named, target, signature, span) {
             return Type::Invalid;
         }
-        self.expr_types.insert(span, expected.clone());
+        self.expr_types.insert(span, own);
         expected
     }
 
@@ -603,6 +608,33 @@ mod inferred_callable_tests {
         let errors = output.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).collect::<Vec<_>>();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].code, Some(DiagnosticCode::CheckCallSplice), "{errors:?}");
+    }
+
+    #[test]
+    fn inferred_callable_parameter_label_conflict_explains_the_mismatch() {
+        let contract = "pure both(f: pure(n: Int) -> Int) -> Int { f(1) }\n";
+        for (declaration, code) in [
+            ("pure same(v) { v }", DiagnosticCode::CheckTypeMismatch),
+            ("pure same(v: Int) -> Int { v }", DiagnosticCode::CheckCallableMismatch),
+        ] {
+            let source = format!("{contract}{declaration}\nprint ${{both(same)}}\n");
+            let output = checked(&source);
+            let errors = output.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).collect::<Vec<_>>();
+            assert_eq!(errors.len(), 1, "{source}\n{errors:?}");
+            assert_eq!(errors[0].code, Some(code), "{errors:?}");
+            let span = errors[0].labels.iter().find(|label| label.style == crate::diagnostic::LabelStyle::Primary).unwrap().span;
+            assert_eq!(&source[span.range()], "same");
+            assert!(errors[0].message.contains("parameter 1 is named `v`, expected `n`")
+                || errors[0].notes.iter().any(|note| note.contains("parameter 1 is named `v`, expected `n`")),
+                "{errors:?}");
+        }
+        accepts(&format!("{contract}pure same(n) {{ n }}\nprint ${{both(same)}}\n"));
+        accepts(&format!("{contract}pure same(n: Int) -> Int {{ n }}\nprint ${{both(same)}}\n"));
+        let wrong_result = checked(&format!("{contract}pure same(n) {{ n == 1 }}\nprint ${{both(same)}}\n"));
+        let errors = wrong_result.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, Some(DiagnosticCode::CheckTypeMismatch));
+        assert!(!errors[0].notes.iter().any(|note| note.contains("is named")), "{errors:?}");
     }
 
     #[test]

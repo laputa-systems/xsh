@@ -550,7 +550,7 @@ test test_net_transport_error_contracts { |ctx|
 """
 }
 
-proc assert_invalid_net_input(ctx: TestContext, source: Str, kind: Str) [error] {
+proc assert_invalid_net_input(ctx: TestContext, source: Str, kind: Str) [fs, process, error] {
   let failed = test.expect(ctx, source, status: 3, stderr: [kind])?
   assert failed.stdout == "", failed.stdout
 }

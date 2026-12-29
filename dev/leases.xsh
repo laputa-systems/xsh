@@ -31,7 +31,7 @@ export proc entry_kind(entry: Path, follow = false) [fs, error] -> Result[Str?, 
 export error LeaseError = Busy(message: Str) | Unsafe(message: Str)
 
 ## A held native lease. The locks stay held while the owner keeps the value.
-export type NativeLease = {native: Path, locks: List[FsLock]}
+export type NativeLease = {native: Path, performance: FsLock, suite: FsLock}
 
 ## The checkout that owns the `.git` directory: `root` itself, or for a linked
 ## worktree the parent of its common Git directory.
@@ -130,13 +130,15 @@ export proc native_lease(root: Path) [fs, error] -> Result[NativeLease, Error] {
   let performance = acquire(fp"{infra}/final-performance.lock", true)?
   let native = fp"{infra}/native-suite.lock"
   let suite = acquire(native, false)?
-  Ok(NativeLease(native:, locks: [performance, suite]))
+  Ok(NativeLease(native:, performance:, suite:))
 }
 
 ## Fences the next run after an unproven cleanup: publishes the marker beside
 ## the native lease file, then writes the same text into the lease file.
 export proc mark_cleanup_unresolved(lease: NativeLease, detail: Str) [fs, error] {
-  write_cleanup_fence(lease.native, bytes.from_text(cleanup_message(detail)))
+  let message = bytes.from_text(cleanup_message(detail))
+  write_marker(lease.native, message)
+  fs.rewrite_locked(lease.suite, message)
 }
 
 pure cleanup_message(detail: Str) -> Str {

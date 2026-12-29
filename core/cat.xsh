@@ -233,32 +233,33 @@ pure render(data: Bytes, final: Bool, style: Style, state: State) -> Rendered {
 # Render bytes without line numbering or blank-line squeezing as they arrive.
 # Only a trailing CR needs to wait for the next chunk to distinguish CRLF.
 pure render_stream(data: Bytes, style: Style, pending_cr: Bool) -> StreamRendered {
-  var index = 0
+  var position = 0
   var waiting_cr = pending_cr
   let pieces: List[Bytes] = collect {
-    while index < data.len() {
-      let value = data.byte_at(index) ?? 0
-      if waiting_cr {
-        if value == 10 {
-          yield style.cr
-          yield if style.ends { b"$\n" } else { b"\n" }
-          waiting_cr = false
-          index += 1
-          continue
-        }
-        yield convert(b"\r", style)
-        waiting_cr = false
-      }
-
-      if value == 13 {
-        waiting_cr = true
-      } else if value == 10 {
-        yield if style.ends { b"$" } else { b"" }
-        yield b"\n"
+    if waiting_cr and ! data.is_empty() {
+      if data.byte_at(0) == 10 {
+        yield style.cr
+        yield if style.ends { b"$\n" } else { b"\n" }
+        position = 1
       } else {
-        yield convert(data[index..index + 1], style)
+        yield convert(b"\r", style)
       }
-      index += 1
+      waiting_cr = false
+    }
+
+    for item in data[position..].lines() {
+      # Bytes.lines strips one CR before a newline or the chunk end.
+      # Recover that terminator from the original bytes, retaining a lone
+      # trailing CR for the next chunk.
+      let end = position + item.len()
+      let after = data.byte_at(end) ?? -1
+      let crlf = after == 13 and data.byte_at(end + 1) == 10
+      let newline = after == 10 or crlf
+      yield convert(item, style)
+      yield style.cr when crlf
+      yield if style.ends { b"$\n" } else { b"\n" } when newline
+      waiting_cr = after == 13 and ! crlf
+      position = end + (if crlf { 2 } else if after == 10 or waiting_cr { 1 } else { 0 })
     }
   }
 

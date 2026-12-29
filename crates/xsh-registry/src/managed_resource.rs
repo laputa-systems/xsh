@@ -16,6 +16,9 @@ pub enum ResourceKind {
 pub enum ResourceConsumption {
     Wait,
     Operation(RuntimeOp),
+    /// The operation returns another resource that owns the same capability, so
+    /// it ends this handle without releasing anything.
+    Conversion(RuntimeOp),
     SelectedOperation(RuntimeOp),
     Drain,
 }
@@ -116,6 +119,20 @@ resource_table! {
         scope_release: ResourceScopeRelease::Unlock,
         with_release: Some(RuntimeOp::FsUnlockIfHeld),
     }),
+    FsFile => (Type::FsFile, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::FsFileClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::FsFileCloseIfOpen),
+    }),
+    SharedMap => (Type::SharedMap, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::FsMapClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::FsMapCloseIfOpen),
+    }),
     SshSession => (Type::SshSession, ResourceRule {
         kind: ResourceKind::Capability,
         consuming: &[ResourceConsumption::Operation(RuntimeOp::SshClose)],
@@ -139,12 +156,30 @@ resource_table! {
     }),
     TcpConnection => (Type::TcpConnection, ResourceRule {
         kind: ResourceKind::Capability,
-        consuming: &[ResourceConsumption::Operation(RuntimeOp::NetSocketClose)],
+        consuming: &[
+            ResourceConsumption::Operation(RuntimeOp::NetSocketClose),
+            ResourceConsumption::Conversion(RuntimeOp::NetHttp2Client),
+            ResourceConsumption::Conversion(RuntimeOp::NetHttp2Server),
+        ],
         repeat: ResourceRepeat::Error,
         scope_release: ResourceScopeRelease::CloseRoot,
         with_release: Some(RuntimeOp::NetSocketCloseIfOpen),
     }),
     UdpSocket => (Type::UdpSocket, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::NetSocketClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::NetSocketCloseIfOpen),
+    }),
+    HttpStream => (Type::HttpStream, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::NetSocketClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::NetSocketCloseIfOpen),
+    }),
+    Http2Connection => (Type::Http2Connection, ResourceRule {
         kind: ResourceKind::Capability,
         consuming: &[ResourceConsumption::Operation(RuntimeOp::NetSocketClose)],
         repeat: ResourceRepeat::Error,
@@ -197,16 +232,24 @@ mod tests {
             [
                 ManagedResource::FsRoot,
                 ManagedResource::FsLock,
+                ManagedResource::FsFile,
+                ManagedResource::SharedMap,
                 ManagedResource::SshSession,
                 ManagedResource::SqliteDb,
                 ManagedResource::TcpListener,
                 ManagedResource::TcpConnection,
-                ManagedResource::UdpSocket
+                ManagedResource::UdpSocket,
+                ManagedResource::HttpStream,
+                ManagedResource::Http2Connection
             ]
         );
         assert_eq!(ManagedResource::for_with_type(&Type::FsLock), Some(ManagedResource::FsLock));
+        assert_eq!(ManagedResource::for_with_type(&Type::FsFile), Some(ManagedResource::FsFile));
+        assert_eq!(ManagedResource::for_with_type(&Type::SharedMap), Some(ManagedResource::SharedMap));
         assert_eq!(ManagedResource::for_with_type(&Type::ProcessHandle), None);
         assert_eq!(ManagedResource::FsRoot.release_op(), Some(RuntimeOp::FsCloseRootIfOpen));
         assert_eq!(ManagedResource::FsLock.release_op(), Some(RuntimeOp::FsUnlockIfHeld));
+        assert_eq!(ManagedResource::FsFile.release_op(), Some(RuntimeOp::FsFileCloseIfOpen));
+        assert_eq!(ManagedResource::SharedMap.release_op(), Some(RuntimeOp::FsMapCloseIfOpen));
     }
 }

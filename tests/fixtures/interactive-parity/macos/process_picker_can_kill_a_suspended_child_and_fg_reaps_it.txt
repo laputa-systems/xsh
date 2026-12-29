@@ -1,0 +1,4 @@
+== frame no_job cursor=0,0
+|<SHELL>: fg: no suspended job
+== effect resumed
+|false

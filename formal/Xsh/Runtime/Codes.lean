@@ -277,6 +277,9 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "Unsupported", facets := [] },
       { name := "Write", facets := [.hostIo] },
       { name := "Io", facets := [] },
+      { name := "MalformedHead", facets := [] },
+      { name := "HeadTooLarge", facets := [] },
+      { name := "MalformedUrl", facets := [] },
       { name := "Other", facets := [] }] },
   { name := "AssertionError"
     fields := ["message"]
@@ -344,6 +347,7 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "InvalidData", facets := [.invalidData] },
       { name := "Canceled", facets := [.canceled] },
       { name := "Limit", facets := [.captureLimit] },
-      { name := "Engine", facets := [.hostIo] }] }]
+      { name := "Engine", facets := [.hostIo] },
+      { name := "Newer", facets := [] }] }]
 
 end Xsh.Runtime

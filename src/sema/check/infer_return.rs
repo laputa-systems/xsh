@@ -34,6 +34,35 @@ struct ReturnDeclaration {
     statement: StmtId,
 }
 
+struct BindingVisibility<'a> {
+    rows: Vec<(Span, &'a [Name])>,
+}
+
+impl<'a> BindingVisibility<'a> {
+    fn new(declarations: &'a [ReturnDeclaration]) -> Self {
+        let rows = declarations
+            .iter()
+            .filter(|declaration| declaration.function.is_none())
+            .map(|declaration| (declaration.span, declaration.names.as_slice()))
+            .collect();
+        Self::from_rows(rows)
+    }
+
+    fn from_rows(mut rows: Vec<(Span, &'a [Name])>) -> Self {
+        rows.sort_unstable_by_key(|(span, _)| (span.source_id, span.start()));
+        Self { rows }
+    }
+
+    fn hidden_names(&self, body: Span) -> impl Iterator<Item = Name> + '_ {
+        let key = (body.source_id, body.start());
+        let first = self.rows.partition_point(|(span, _)| (span.source_id, span.start()) < key);
+        self.rows[first..]
+            .iter()
+            .take_while(move |(span, _)| span.source_id == body.source_id)
+            .flat_map(|(_, names)| names.iter().copied())
+    }
+}
+
 impl ReturnDeclaration {
     fn definition(&self) -> Option<FunctionDefId> { self.function.map(|(definition, _)| definition) }
     fn kind(&self) -> Option<CallableKind> { self.function.map(|(_, kind)| kind) }
@@ -207,6 +236,7 @@ impl Checker {
         if !declarations.iter().any(|declaration| declaration.definition().is_some()) {
             return;
         }
+        let visibility = BindingVisibility::new(&declarations);
         let function_indices = declarations.iter().enumerate().filter_map(|(index, declaration)| {
             let definition = declaration.definition()?;
             let def = program.arena.function_def(definition);
@@ -292,7 +322,7 @@ impl Checker {
         }
         for component in order {
             if component.iter().any(|index| cyclic.contains(index)) {
-                self.infer_recursive_bodies(program, source, &component, &declarations);
+                self.infer_recursive_bodies(program, source, &component, &declarations, &visibility);
                 continue;
             }
             for &index in &component {
@@ -327,7 +357,11 @@ impl Checker {
                     {
                         let before = self.annotation_facts.len();
                         let reported = self.diagnostics.len();
-                        let annotated = ty.map(|id| self.type_from_arena(program, id));
+                        let mutable = matches!(kind, ArenaStmtKind::Var { .. });
+                        let annotated = match ty {
+                            Some(id) => Some(self.type_from_arena(program, id)),
+                            None => self.local_binding_expectation(program, target, initializer, mutable, decl.span),
+                        };
                         let actual = self.without_pending_call_instantiations(|checker| {
                             checker.check_expr_or_run_arena(
                                 program,
@@ -337,7 +371,10 @@ impl Checker {
                             )
                         });
                         self.diagnostics.truncate(reported);
-                        let ty = annotated.unwrap_or(actual);
+                        let ty = match annotated {
+                            Some(annotated) => annotated,
+                            None => self.infer_local_binding(program, target, initializer, mutable, decl.span, actual),
+                        };
                         let origin = match initializer {
                             ArenaExprOrRun::Expr(expression) => self.stream_expr_origin(program, expression),
                             ArenaExprOrRun::Run(_) => super::stream_origins::StreamOrigins::unproven(&ty),
@@ -345,14 +382,20 @@ impl Checker {
                         let alias = if matches!(kind, ArenaStmtKind::Let { ty: None, .. } | ArenaStmtKind::Const { ty: None, .. }) {
                             match initializer { ArenaExprOrRun::Expr(expression) => self.resolve_callable_alias_target(program, expression), _ => None }
                         } else { None };
+                        let static_import_copy = matches!(kind, ArenaStmtKind::Let { ty: None, .. } | ArenaStmtKind::Const { ty: None, .. })
+                            && self.initializer_names_static_import(program, initializer);
                         self.define_binding_target_arena(
                             program,
                             target,
                             &ty,
-                            matches!(kind, ArenaStmtKind::Var { .. }),
+                            mutable,
                             decl.span,
                             &origin,
                         );
+                        if static_import_copy
+                            && let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind
+                            && let Some(binding) = self.current_scope_mut().get_mut(&name)
+                        { binding.static_import_copy = true; }
                         if let Some(alias) = alias
                             && let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind
                         { self.attach_callable_alias(name, alias, super::expr::expr_or_run_span_arena(program, initializer)); }
@@ -362,12 +405,12 @@ impl Checker {
                 };
                 let def = program.arena.function_def(id);
                 if decl.kind() == Some(CallableKind::Stream) {
-                    self.check_body_before_callers(program, source, decl, &declarations, def);
+                    self.check_body_before_callers(program, source, decl, &visibility, def);
                     self.generalize_pending_function(program, id);
                     continue;
                 }
                 if !def.return_ty_defaulted {
-                    self.check_body_before_callers(program, source, decl, &declarations, def);
+                    self.check_body_before_callers(program, source, decl, &visibility, def);
                     self.generalize_pending_function(program, id);
                     continue;
                 }
@@ -375,7 +418,7 @@ impl Checker {
                     let returns_value = proc_may_return_value(program, def);
                     if !returns_value {
                         let diagnostics_before = self.diagnostics.len();
-                        self.check_body_before_callers(program, source, decl, &declarations, def);
+                        self.check_body_before_callers(program, source, decl, &visibility, def);
                         let owner = self.effect_declaration_id(program, def.body);
                         let completes = self.type_constraints.proc_completion_return(owner).ok().flatten().is_some()
                             && !self.diagnostics[diagnostics_before..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error);
@@ -395,9 +438,9 @@ impl Checker {
                         };
                         let diagnostics_before = self.diagnostics.len();
                         if returns_value {
-                            self.infer_proc_return(program, source, decl, &declarations, def, boundary);
+                            self.infer_proc_return(program, source, decl, &visibility, def, boundary);
                         } else {
-                            self.without_pending_call_instantiations(|checker| checker.infer_proc_return(program, source, decl, &declarations, def, boundary));
+                            self.without_pending_call_instantiations(|checker| checker.infer_proc_return(program, source, decl, &visibility, def, boundary));
                         }
                         if !self.diagnostics[diagnostics_before..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) {
                             let body = program.arena.span(program.arena.block(def.body).span);
@@ -410,15 +453,16 @@ impl Checker {
                             signature.mark_body_checked();
                         }
                     }
-                    self.check_body_before_callers(program, source, decl, &declarations, def);
+                    self.check_body_before_callers(program, source, decl, &visibility, def);
                     self.generalize_pending_function(program, id);
                     continue;
                 }
                 let body_span = program.arena.span(program.arena.block(def.body).span);
                 self.inferred_returns = Some(Vec::new());
                 self.inferred_propagations.clear();
+                self.inferred_pulls.clear();
                 self.inference_reachable = true;
-                self.check_body_before_callers(program, source, decl, &declarations, def);
+                self.check_body_before_callers(program, source, decl, &visibility, def);
                 let candidates = self.inferred_returns.take().unwrap();
                 let schema = Self::common_checked_schema(candidates.iter().map(|candidate| candidate.schema.clone()));
                 let mut inferred = None;
@@ -476,6 +520,8 @@ impl Checker {
                         _ => {}
                     }
                 }
+                let pulls = std::mem::take(&mut self.inferred_pulls);
+                self.finish_inferred_pulls(&ty, pulls);
                 self.function_return_types.insert(body_span, ty.clone());
                 self.update_pending_return_type(program, def, ty.clone());
                 self.update_pending_return_schema(program, def, schema);
@@ -499,6 +545,7 @@ impl Checker {
         source: &str,
         component: &[usize],
         declarations: &[ReturnDeclaration],
+        visibility: &BindingVisibility<'_>,
     ) {
         let definitions = component.iter().filter_map(|&index| declarations[index].definition()).collect::<Vec<_>>();
         let start = self.diagnostics.len();
@@ -533,14 +580,15 @@ impl Checker {
             if !def.return_ty_defaulted || declaration.kind() == Some(CallableKind::Stream)
                 || (declaration.kind() == Some(CallableKind::Proc) && !proc_may_return_value(program, def))
             {
-                self.check_body_before_callers(program, source, declaration, declarations, def);
+                self.check_body_before_callers(program, source, declaration, visibility, def);
                 continue;
             }
             self.inferred_returns = Some(Vec::new());
             self.inferred_propagations.clear();
+            self.inferred_pulls.clear();
             self.inference_reachable = true;
             self.return_conflicts = (declaration.kind() == Some(CallableKind::Proc)).then(Vec::new);
-            self.check_body_before_callers(program, source, declaration, declarations, def);
+            self.check_body_before_callers(program, source, declaration, visibility, def);
             let candidates = self.inferred_returns.take().expect("recursive return checking owns its candidates");
             let inferred_dynamic_return = declaration.kind() == Some(CallableKind::Pure)
                 && candidates.iter().any(|candidate| candidate.ty.contains_any());
@@ -548,6 +596,7 @@ impl Checker {
                 inferred_dynamic_returns.insert(self.effect_declaration_id(program, def.body));
             }
             let errors = std::mem::take(&mut self.inferred_propagations);
+            let pulls = std::mem::take(&mut self.inferred_pulls);
             let body = program.arena.span(program.arena.block(def.body).span);
             let original = self.function_return_types[&body].clone();
             if declaration.kind() == Some(CallableKind::Proc) {
@@ -565,7 +614,7 @@ impl Checker {
                 for candidate in candidates {
                     self.expect_type(&original, &candidate.ty, candidate.span);
                 }
-                propagations.push((original, errors));
+                propagations.push((original, errors, pulls));
             }
         }
         if let Err(error) = self.solve_host_obligations(program) {
@@ -577,8 +626,9 @@ impl Checker {
             let span = declarations[component[0]].span;
             self.error(span, &format!("recursive callable application requirement failed: {error}"), DiagnosticCode::CheckCallableMismatch);
         }
-        for (ty, errors) in propagations {
+        for (ty, errors, pulls) in propagations {
             let ty = self.type_constraints.resolve(&ty).unwrap_or(Type::Invalid);
+            self.finish_inferred_pulls(&ty, pulls);
             for (error, span) in errors {
                 match &ty {
                     Type::Result(_, expected) => self.expect_type(expected, &error, span),
@@ -666,20 +716,13 @@ impl Checker {
         program: &ArenaProgram,
         source: &str,
         decl: &ReturnDeclaration,
-        declarations: &[ReturnDeclaration],
+        visibility: &BindingVisibility<'_>,
         def: &crate::syntax::arena::ArenaFunctionDef,
     ) {
         crate::runtime::process::preparation_checkpoint();
         let visible_scopes = self.scopes.clone();
-        for binding in declarations {
-            if binding.function.is_none()
-                && binding.span.source_id == decl.span.source_id
-                && binding.span.start() >= decl.span.start()
-            {
-                for name in &binding.names {
-                    self.current_scope_mut().remove(name);
-                }
-            }
+        for name in visibility.hidden_names(decl.span) {
+            self.current_scope_mut().remove(&name);
         }
         match decl.kind().expect("a callable declaration owns its body") {
             CallableKind::Pure => self.check_function_arena(program, source, def, true),
@@ -694,7 +737,7 @@ impl Checker {
         program: &ArenaProgram,
         source: &str,
         decl: &ReturnDeclaration,
-        declarations: &[ReturnDeclaration],
+        visibility: &BindingVisibility<'_>,
         def: &crate::syntax::arena::ArenaFunctionDef,
         boundary: Option<&str>,
     ) {
@@ -705,7 +748,7 @@ impl Checker {
         self.return_conflicts = Some(Vec::new());
         self.inference_reachable = true;
         let enclosing_return = self.boundary.current_return.take();
-        self.check_body_before_callers(program, source, decl, declarations, def);
+        self.check_body_before_callers(program, source, decl, visibility, def);
         self.boundary.current_return = enclosing_return;
         let candidates = self.inferred_returns.take().unwrap_or_default();
         let conflicts = self.return_conflicts.take().unwrap_or_default();
@@ -999,10 +1042,19 @@ impl Checker {
                         ok => Type::Result(Box::new(ok), Box::new(error)),
                     };
                 }
+                // An empty record settles a variable only as the expected type,
+                // so it takes that side whichever branch comes first.
+                let (expected, actual) = if matches!(&right, Type::Record(fields) if fields.is_empty())
+                    && matches!(self.type_constraints.resolve(&left), Ok(Type::Inference(_)))
+                {
+                    (&right, &left)
+                } else {
+                    (&left, &right)
+                };
                 let diagnostics = self.diagnostics.len();
-                self.expect_type(&left, &right, span);
+                self.expect_type(expected, actual, span);
                 if self.diagnostics.len() != diagnostics { return Type::Invalid; }
-                self.type_constraints.resolve(&left).unwrap_or(Type::Invalid)
+                self.type_constraints.resolve(expected).unwrap_or(Type::Invalid)
             }
             None if matches!((&left, &right), (Type::Result(left_ok, _), Type::Result(right_ok, _)) if unify_return_shapes(left_ok, right_ok, completion).is_some()) => {
                 self.expect_type(&left, &right, span);
@@ -1201,7 +1253,7 @@ fn declaration_dependency_order(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, FxHas
     (components, cyclic)
 }
 
-fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> Vec<Name> {
+pub(crate) fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> Vec<Name> {
     let mut names = Vec::new();
     let mut work = vec![target];
     while let Some(target) = work.pop() {
@@ -1221,6 +1273,32 @@ fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> Vec<Name> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_inference_visibility_index_preserves_source_and_boundary() {
+        use crate::source::SourceId;
+
+        let here = SourceId::new(0);
+        let elsewhere = SourceId::new(1);
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(here, "print 1");
+        let _symbols = parsed.arena.symbol_owner().enter();
+        let shadowed = Name::intern("shadowed");
+        let other = Name::intern("other");
+        let external = Name::intern("external");
+        let start = |source, offset| Span::at(source, offset);
+        let early = [shadowed];
+        let late = [shadowed, other];
+        let separate = [external];
+        let visibility = BindingVisibility::from_rows(vec![
+            (start(elsewhere, 12), &separate),
+            (start(here, 11), &late),
+            (start(here, 3), &early),
+        ]);
+        assert_eq!(visibility.hidden_names(start(here, 0)).collect::<Vec<_>>(), [shadowed, shadowed, other]);
+        assert_eq!(visibility.hidden_names(start(here, 11)).collect::<Vec<_>>(), [shadowed, other]);
+        assert_eq!(visibility.hidden_names(start(here, 12)).count(), 0);
+        assert_eq!(visibility.hidden_names(start(elsewhere, 0)).collect::<Vec<_>>(), [external]);
+    }
 
     #[test]
     fn null_data_returns_publish_closed_function_contracts() {

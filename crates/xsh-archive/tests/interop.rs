@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use support::{budget, list, open};
 use xsh_archive::{
-    Collision, Compression, CreateOptions, EntryKind, EntryMeta, ErrorKind, Format, Modes, Policy,
+    Collision, Compression, CreateOptions, EntryKind, EntryMeta, Format, Modes, Policy,
     Special, create, extract,
 };
 
@@ -287,11 +287,12 @@ fn archives_written_by_xsh_are_read_by_gnu_tar_and_bsdtar() {
 }
 
 #[test]
-fn gnu_sparse_archives_are_refused_instead_of_extracted_as_compacted_files() {
+fn gnu_sparse_archives_extract_with_their_holes_expanded() {
     let Some(oracle) = oracle() else { return };
     let base = tempfile::tempdir().unwrap();
     oracle.run(base.path(), &format!("{BUILD_TREES}\ncd ..\n{WRITE_WITH_REFERENCE_TOOLS}"));
-    let mut refused = 0;
+    let expected = fs::read(base.path().join("sparsesrc/sparse")).unwrap();
+    let mut extracted = 0;
     for entry in fs::read_dir(base.path().join("archives")).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -300,10 +301,9 @@ fn gnu_sparse_archives_are_refused_instead_of_extracted_as_compacted_files() {
         }
         let mut archive = open(fs::read(&path).unwrap(), Format::Tar, Compression::Auto).unwrap();
         let out = base.path().join(format!("out-{name}"));
-        let error = extract(&mut archive, &out, &Policy::default(), &budget()).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Unsupported, "{name}: {error}");
-        assert!(!out.exists(), "{name}");
-        refused += 1;
+        extract(&mut archive, &out, &Policy::default(), &budget()).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(fs::read(out.join("sparse")).unwrap() == expected, "{name}");
+        extracted += 1;
     }
-    assert_eq!(refused, 4);
+    assert_eq!(extracted, 4);
 }

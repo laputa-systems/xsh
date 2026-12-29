@@ -92,6 +92,16 @@ const ALLOW: &[(&str, &str)] = &[
         "ioctl",
         "raw ioctl request codes — rustix's typed ioctl is not a drop-in",
     ),
+    // The kernel reports 0 for a process outside the caller's PID namespace;
+    // rustix's `getpgid` and `getsid` return a nonzero `Pid` and assert.
+    (
+        "getpgid",
+        "group of a process outside the PID namespace is 0 — rustix asserts",
+    ),
+    (
+        "getsid",
+        "session of a process outside the PID namespace is 0 — rustix asserts",
+    ),
     // `fcntl(F_GETFD)` on a raw number checks that a caller-supplied
     // descriptor is open before `BorrowedFd::borrow_raw`, whose contract
     // requires an open descriptor; rustix's `fcntl_getfd` already takes one.
@@ -117,6 +127,13 @@ const ALLOW: &[(&str, &str)] = &[
     (
         "mknod",
         "rustix mknodat is not built for Apple targets — macOS device nodes use the platform mknod",
+    ),
+    // `libc::flock` names the request struct passed to fcntl(F_OFD_SETLK) and
+    // fcntl(F_OFD_GETLK); rustix's fcntl_getlk/fcntl_lock expose only the
+    // process-scoped POSIX commands, not open-file-description locks.
+    (
+        "flock",
+        "OFD byte-range lock request struct — rustix has no F_OFD_SETLK/F_OFD_GETLK wrapper",
     ),
 ];
 

@@ -1,0 +1,54 @@
+{
+  "id": "pre4-incident-timeline",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "pagination",
+    "json"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Build one timeline from several paged event sources. The program takes one or more arguments, each a source name; the names are distinct. Zero arguments is a usage error: print a message to standard error, print nothing to standard output, make no service calls, and exit with status 2.\n\nSort the source names into ascending byte order and handle them in that order, finishing one source before starting the next; make one service call at a time. For each source, read its events with `events_page` (`svc.eventsPage` in TypeScript), passing the source name as `source`, the offset as `offset`, and `limit` 3. Start with offset 0 and increase the offset by 3 while each page holds exactly 3 events; stop after the first page that holds fewer than 3 events (an empty page included). Each event is `{id, at, message}`, where `at` is a UTC time written `YYYY-MM-DDTHH:MM:SSZ` and is compared as text.\n\nIf any `events_page` call fails, whatever the failure kind: do not retry it, make no further calls for that source, remember the source name as unavailable, and continue with the next source; keep any events already read from that source.\n\nAn event's `id` identifies it. Consider events in the order they are read (source order as above, pages in offset order, events in the page's listed order). If an `id` has already been kept, ignore the event, even if its other fields differ, and increment the duplicate count; otherwise keep it.\n\nPrint one line to standard output: a JSON object `{\"events\": [...], \"unavailable\": [...], \"duplicates\": N}`. `events` lists the kept events in ascending byte order of `at`, with ties broken by ascending byte order of `id`; each event is an object with its `id`, `at` and `message`. `unavailable` lists the unavailable source names in ascending byte order. `duplicates` is the number of ignored duplicate occurrences. Print nothing to standard error. Exit with status 0 when no source was unavailable, and with status 4 when at least one source was unavailable. Change no files.",
+  "variants": [
+    "public",
+    "boundary",
+    "outage",
+    "ties",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Event": {
+      "type": "{id: Str, at: Str, message: Str}",
+      "doc": "One timeline event. `at` is a UTC time written YYYY-MM-DDTHH:MM:SSZ."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "events.page",
+      "effect": "read",
+      "input": {
+        "source": "Str",
+        "offset": "Int",
+        "limit": "Int"
+      },
+      "output": "List[Event]",
+      "description": "Lists events of one source: at most `limit` of them, starting at position `offset`."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "language:core.results",
+    "language:stream.sort-by",
+    "method:List.len",
+    "method:Map.set",
+    "language:core.membership",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

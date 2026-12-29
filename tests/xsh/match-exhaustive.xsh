@@ -446,7 +446,8 @@ proc show(t: Tok) {
 show(A)
 """,
   )?
-  assert count(stderr, "err[check.pattern-type]") == 2, stderr
+  assert count(stderr, "err[check.pattern-constructor]: unknown constructor pattern") == 2, stderr
+  assert count(stderr, "err[") == 2, stderr
 }
 
 # An enum follows the rule of an error family: variant patterns that together

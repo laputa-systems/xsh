@@ -92,6 +92,37 @@ test declarations_enforce_effects_and_result_unit { |ctx|
   }
 }
 
+proc check_effect_fixture(ctx: TestContext, source: Str, status: Int, diagnostics: List[Str]) [fs, process, error] {
+  let fixture = test.temp_file(ctx, name: "effect-check.xsh", contents: bytes.from_text(source))?
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let checked = run.capture --text $xsht check $fixture
+  assert checked.status.shell_code()? == status, checked.stderr
+  for diagnostic in diagnostics {
+    assert diagnostic in checked.stderr, checked.stderr
+  }
+}
+
+test declarations_require_registered_host_effects_without_running_their_bodies { |ctx|
+  let cases = [
+    {body: "let _ = cpu.count()", effects: "env", missing: ["env"]},
+    {body: "let _ = path.absolute(p\"relative\")", effects: "fs", missing: ["fs"]},
+    {body: "let _ = test.run_script(ctx, \"\")", effects: "fs, process", missing: ["fs", "process"]},
+  ]
+  for case in cases {
+    let body = " { |ctx| " + case.body + " }"
+    let diagnostics = ["check.effect-violation", @[f"requires the `{effect}` effect" for effect in case.missing]]
+    check_effect_fixture(ctx, "test restricted []" + body, 2, diagnostics)
+    check_effect_fixture(ctx, f"test allowed [{case.effects}]" + body, 0, [])
+  }
+  check_effect_fixture(ctx, "test implicit { let _ = cpu.count() }", 0, [])
+  check_effect_fixture(ctx, "test pure_values [] { let _ = Path(\"relative\"); let _ = hash.sha256(b\"\") }", 0, [])
+  check_effect_fixture(ctx, "test path_digest [] { let _ = hash.sha256(p\"not-read\") }", 2,
+    ["check.effect-violation", "requires the `fs` effect"])
+  check_effect_fixture(ctx, "test path_digest [fs] { let _ = hash.sha256(p\"not-read\") }", 0, [])
+  check_effect_fixture(ctx, "test test_local [] { |ctx| let _ = test.temp_path(ctx) }", 0, [])
+  check_effect_fixture(ctx, "pure cpu_observation() -> Int { cpu.count() }", 2, ["check.pure-effect"])
+}
+
 test main_does_not_execute { |ctx|
   let result = test.run_xsh(
     ctx,

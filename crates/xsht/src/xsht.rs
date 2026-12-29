@@ -16,6 +16,8 @@ pub(crate) mod export_analysis;
 pub mod format;
 #[path = "grep.rs"]
 pub mod grep;
+#[path = "guide.rs"]
+pub(crate) mod guide;
 #[path = "help.rs"]
 pub(crate) mod help;
 #[path = "help_text.rs"]
@@ -41,6 +43,8 @@ pub(crate) mod test {
         pub(crate) list_json: bool,
         pub(crate) exact: bool,
         pub(crate) exact_ids: Vec<String>,
+        pub(crate) isolate_files: bool,
+        pub(crate) worker_directory: Option<std::path::PathBuf>,
         pub(crate) exact_ids_file: Option<std::path::PathBuf>,
         pub(crate) events_jsonl: Option<std::path::PathBuf>,
         pub(crate) progress: bool,

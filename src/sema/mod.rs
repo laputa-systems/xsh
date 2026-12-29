@@ -6,6 +6,7 @@ pub(crate) mod cli_entry;
 pub mod constants;
 pub mod constraints;
 pub(crate) mod inference_work;
+pub(crate) mod json_schema;
 pub(crate) mod effects;
 pub(crate) mod guarded_requirements;
 pub mod projection;

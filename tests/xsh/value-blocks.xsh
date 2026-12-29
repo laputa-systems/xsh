@@ -301,6 +301,19 @@ after
 """
 }
 
+test test_single_value_block_releases_discarded_lock { |ctx|
+  let dir = test.temp_dir(ctx, name: "value-block-lock")?
+  let lock_path = fp"{dir}/lock"
+  let acquired = { fs.lock(lock_path, nonblocking: true) is Ok(_) }
+  assert acquired, "the value block must acquire the lock"
+  {
+    let held = fs.lock(lock_path, nonblocking: true)?
+    assert fs.lock(lock_path, nonblocking: true) is Err(_), "a live lock must exclude a second acquisition"
+  }
+  let reacquired = fs.lock(lock_path, nonblocking: true) is Ok(_)
+  assert reacquired, "a lock must be available after the scope ends"
+}
+
 test test_value_blocks_return_through_loop_and_retry { |ctx|
   let output = test.expect(
     ctx,
@@ -390,6 +403,7 @@ test test_value_callbacks_keep_inner_loop_targets {
       }
       visits += selected
     }
+
     visits
   }
   assert continuing == [4]
@@ -404,6 +418,7 @@ test test_value_callbacks_keep_inner_loop_targets {
       }
       visits += selected
     }
+
     visits
   }
   assert breaking == [1]
@@ -537,4 +552,59 @@ pure value_block_subtract(depth: Int) -> Int {
 test test_value_branch_identifier_subtraction_is_a_value {
   assert value_block_subtract(3) == 2
   assert value_block_subtract(0) == 0
+}
+
+test test_value_blocks_run_inside_loops {
+  var picked = [-1]
+  var total = 0
+  for i in range(6) {
+    let word = if i < 2 {
+      i
+    } else if i < 4 {
+      i * 10
+    } else {
+      total
+    }
+    total += word
+    picked += [if word > 20 { word - total } else { word }]
+  }
+
+  assert picked == [-1, 0, 1, 20, -21, -51, -102]
+  let given: List[Str?] = ["  a ", null, "b"]
+  let names = collect {
+    for name in given {
+      yield if name == null { "none" } else { f"<{name.trim()}>" }
+    }
+  }
+  assert names == ["<a>", "none", "<b>"]
+}
+
+proc value_block_quotient(values: List[Int], divisor: Int) -> Result[Int] {
+  var last = 0
+  for value in values {
+    last = if value > 2 { value / divisor } else { value }
+  }
+
+  Ok(last)
+}
+
+test test_value_block_in_a_loop_reports_its_failure { |ctx|
+  assert value_block_quotient([1, 2], 0)? == 2
+  assert value_block_quotient([8], 2)? == 4
+  let output = test.run_script(
+    ctx,
+    r"""
+proc quotient(divisor: Int) -> Int {
+  var last = 0
+  for value in range(4) {
+    last = if value > 2 { value / divisor } else { value }
+  }
+  last
+}
+print $quotient(0)
+""",
+  )
+  assert output.status != 0
+  assert "division by zero" in output.stderr, output.stderr
+  assert "value / divisor" in output.stderr, output.stderr
 }

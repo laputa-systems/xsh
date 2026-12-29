@@ -1,0 +1,40 @@
+{
+  "id": "pre4-log-rotate",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "filesystem-update",
+    "data-preservation",
+    "argument-validation"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Rotate the log files of one directory. The program takes exactly three arguments: `DIR`, `MAX_BYTES` and `KEEP`. `DIR` must be an existing directory. `MAX_BYTES` and `KEEP` must each be written as one or more ASCII digits `0` through `9`, with no sign or other character, and their values must be greater than zero; leading zeros are allowed. Any other number of arguments, an invalid `DIR`, or an invalid `MAX_BYTES` or `KEEP` is a usage error: print a message to standard error, print nothing to standard output, change nothing, and exit with status 2.\n\nIn `DIR`, the live log is the regular file named `app.log`. If there is no entry named `app.log`, nothing is rotated: print nothing, change nothing, and exit with status 0. If an entry named `app.log` exists but is not a regular file (for example a directory or a symbolic link), that is a usage error as described above.\n\nA rotated log is a regular file directly in `DIR` whose name is `app.log.` followed by a positive decimal integer written with no leading zero: one or more digits `0` through `9` starting with `1` through `9`. Its number is that integer. Any other entry in `DIR` is not a rotated log and must be left untouched, including a name such as `app.log.0` or `app.log.05` or a directory or symbolic link with a rotated-log name. Symbolic links are never followed.\n\nLet `SIZE` be the byte size of `app.log`. If `SIZE` is less than or equal to `MAX_BYTES`, nothing is rotated: print nothing, leave every entry unchanged (including rotated logs whose number is at least `KEEP`), and exit with status 0.\n\nOtherwise, when `SIZE` is greater than `MAX_BYTES`, rotate:\n\n1. Consider the existing rotated logs from the largest number down to the smallest. A rotated log with number `N` where `N + 1` is greater than `KEEP` is removed. Any other rotated log with number `N` is renamed to `app.log.N+1`. Because the numbers are handled from largest to smallest, no existing log is overwritten and no content is lost except the logs removed by this rule.\n2. Rename `app.log` to `app.log.1`.\n\nA rename keeps the file's content and mode. No other entry in `DIR` is created, removed, renamed or modified. Print nothing to standard output and nothing to standard error, and exit with status 0.",
+  "variants": [
+    "public",
+    "boundary",
+    "keep",
+    "gap",
+    "usage",
+    "absent",
+    "live-link",
+    "usage-dir"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "language:core.regex-literals",
+    "method:Regex.captures",
+    "method:Str.parse_int",
+    "method:Path.rename",
+    "method:Path.remove",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

@@ -393,4 +393,5 @@ will point at the Lean, not at `SPEC.md`), `docs/ARCHITECTURE.md`,
 `docs/DEVELOPMENT.md`, `docs/TESTING.md`, `docs/RELENG.md`, `docs/roadmap.md`,
 `docs/SYNTAX-AUDIT.md`, `docs/PERFORMANCE-INFERENCE.md`, and the teaching
 pages (`docs/user-tour.md`, `docs/getting-started.md`, `docs/agent-context.md`,
-`docs/python-porting-guide.md`, `docs/typescript-porting-guide.md`).
+`docs/shell-porting-guide.md`, `docs/python-porting-guide.md`,
+`docs/python-porting-cases.md`, `docs/typescript-porting-guide.md`).

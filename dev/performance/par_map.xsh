@@ -140,8 +140,10 @@ export pure verdict(name: Str, a: Map[Float], b: Map[Float]) -> Str {
     "nested",
   )
   if name.starts_with("setup") {
-    return "confirmed: repeated worker creation" when b["workers"] > a["workers"]
-    return "refuted: no extra workers"
+    # These are worker assignments, not thread creations: ordinary par-map
+    # can run later stages on threads that its caller kept idle.
+    return "inconclusive: worker assignments increased; thread creation unmeasured" when b["workers"] > a["workers"]
+    return "inconclusive: worker assignments did not increase; thread creation unmeasured"
   }
 
   "inconclusive: parent cloning and per-worker allocation bytes are unobserved"

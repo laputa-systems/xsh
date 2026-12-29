@@ -131,6 +131,57 @@ print "ready"
 "#;
 
 #[test]
+fn unix_pid1_event_lists_ready_descriptors_beside_wakeups_and_children() {
+    let output = run_temp_script("pid1-ready-descriptors", r#"
+unix.pid1_setup([], allow_non_pid1: true)
+
+proc service(script: Str) [process, error] -> Result[Int] {
+  Ok(unix.spawn_process_group(process.command_argv("/bin/sh", ["sh", "-c", script]), notify: true)?.notify_fd)
+}
+
+tempdir dir {
+  let fifo = fp"{dir}/wake"
+  fs.mkfifo(fifo, 0o600)
+  let wake = unix.open_fd(fifo, write: true, nonblock: true)?
+  defer unix.close_fd(wake)
+  let silent = service("exec sleep 60")?
+  let started = time.monotonic()?
+  assert unix.wait_pid1_event(timeout: 300ms, ready_fds: [silent])?.kind == "timeout"
+  assert time.monotonic()? - started >= 300000000
+
+  let loud = service("printf x >&$NOTIFY_FD; exec sleep 60")?
+  let event = unix.wait_pid1_event(timeout: 20s, wake_fd: wake, ready_fds: [silent, loud])?
+  assert event.kind == "ready", event.kind
+  assert event.ready == [loud]
+  assert unix.write_fd(wake, b"w")? == 1
+  let both = unix.wait_pid1_event(timeout: 20s, wake_fd: wake, ready_fds: [silent, loud])?
+  assert both.kind == "poll" and both.ready == [loud], both.kind
+  assert unix.read_fd(wake, 1)? == b"w"
+  assert unix.notify_ready(loud)?
+  assert unix.wait_pid1_event(timeout: 0ms, ready_fds: [silent, loud])?.kind == "timeout"
+
+  let closed = service("eval 'exec '$NOTIFY_FD'>&-'; exec sleep 60")?
+  assert unix.wait_pid1_event(timeout: 20s, ready_fds: [silent, closed])?.ready == [closed]
+  assert ! unix.notify_ready(closed)?
+  assert unix.wait_pid1_event(timeout: 0ms, ready_fds: [closed])?.ready == [closed]
+  assert unix.wait_pid1_event(timeout: 0ms, ready_fds: [silent])?.kind == "timeout"
+
+  let brief = service("printf x >&$NOTIFY_FD")?
+  let ended = unix.wait_pid1_event(timeout: 20s, ready_fds: [silent])?
+  assert ended.kind == "children" and ended.ready.is_empty(), ended.kind
+  assert unix.wait_pid1_event(timeout: 20s, ready_fds: [silent, brief])?.ready == [brief]
+
+  for fd in [silent, loud, closed, brief] { unix.notify_close(fd) }
+  assert unix.wait_pid1_event(timeout: 0ms, ready_fds: [silent]) is Err(_)
+  assert unix.wait_pid1_event(timeout: 0ms, ready_fds: [-1]) is Err(_)
+}
+print "ready"
+"#);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ready\n");
+}
+
+#[test]
 fn unix_pid1_wake_descriptor_preserves_signal_delivery() {
     let ready = temp_path("pid1-wake-signal-ready");
     let _ = std::fs::remove_file(&ready);

@@ -222,6 +222,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "Linux real filesystem helpers intentionally operate on host filesystems",
     ),
     (
+        "src/modules/linux/real/fstab.rs",
+        "fstab mounting intentionally reads the fstab, /proc and /sys, and resolves the host's own mount points",
+    ),
+    (
         "src/modules/linux/real/kernel.rs",
         "Linux real kernel helpers intentionally operate on host kernel state",
     ),
@@ -232,6 +236,10 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "src/modules/linux/real/net.rs",
         "Linux real network helpers intentionally operate on host network state",
+    ),
+    (
+        "src/modules/linux/kvm.rs",
+        "KVM runtime ops inspect the host KVM device, /proc/self/fd to identify vCPU descriptors, and drive guest memory slots",
     ),
     (
         "src/modules/linux/tests.rs",
@@ -306,6 +314,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "lowered Linux calls perform host operations on explicit device and destination paths",
     ),
     (
+        "src/runtime/eval/lowered_run/module_unix.rs",
+        "a logged child writes to the log paths its caller names",
+    ),
+    (
         "src/runtime/eval/stream.rs",
         "lowered runtime line streams wrap files opened from explicit path methods",
     ),
@@ -364,6 +376,10 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "src/loader.rs",
         "script loader reads user-supplied source and module paths",
+    ),
+    (
+        "src/loader/module_graph.rs",
+        "module graph reads the module root and entries supplied on the command line",
     ),
 ];
 

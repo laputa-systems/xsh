@@ -1,9 +1,13 @@
-//! Payload-free enums that standard modules declare for their closed option sets.
+//! Enums that standard modules declare: closed option sets, and events whose
+//! variants each carry one record.
 //!
 //! A variant is selected only by its target-typed spelling (`.Tar`): the
 //! expected type is the parameter, record field or comparison operand that
 //! names the enum. Variants are never bare names or module members, so two
 //! enums may share a variant name without a collision.
+
+use crate::records;
+use crate::types::Type;
 
 pub struct BuiltinEnum {
     pub name: &'static str,
@@ -15,18 +19,24 @@ pub struct BuiltinVariant {
     pub name: &'static str,
     pub summary: &'static str,
     pub wire: Option<&'static str>,
+    pub payload: Option<fn() -> Type>,
 }
 
 const fn variant(name: &'static str, summary: &'static str) -> BuiltinVariant {
-    BuiltinVariant { name, summary, wire: None }
+    BuiltinVariant { name, summary, wire: None, payload: None }
 }
 
 const fn wired_variant(name: &'static str, wire: &'static str, summary: &'static str) -> BuiltinVariant {
-    BuiltinVariant { name, summary, wire: Some(wire) }
+    BuiltinVariant { name, summary, wire: Some(wire), payload: None }
+}
+
+const fn event(name: &'static str, payload: fn() -> Type, summary: &'static str) -> BuiltinVariant {
+    BuiltinVariant { name, summary, wire: None, payload: Some(payload) }
 }
 
 pub const ARCHIVE_FORMAT: &str = "archive.Format";
 pub const ARCHIVE_COMPRESSION: &str = "archive.Compression";
+pub const COMPRESSION_FORMAT: &str = "compression.Format";
 pub const ARCHIVE_COLLISION: &str = "archive.Collision";
 pub const ARCHIVE_LINKS: &str = "archive.Links";
 pub const ARCHIVE_SPECIAL: &str = "archive.Special";
@@ -37,7 +47,11 @@ pub const SSH_CERTAINTY: &str = "ssh.Certainty";
 pub const SQLITE_OPEN_MODE: &str = "sqlite.OpenMode";
 pub const SQLITE_TRANSACTION_MODE: &str = "sqlite.TransactionMode";
 pub const FS_DURABILITY: &str = "fs.Durability";
+pub const FS_RANGE_MODE: &str = "fs.RangeMode";
+pub const FS_MEMORY_ORDER: &str = "fs.MemoryOrder";
 pub const NET_SHUTDOWN: &str = "net.Shutdown";
+pub const NET_TLS_VERSION: &str = "net.TlsVersion";
+pub const NET_HTTP2_EVENT: &str = "net.Http2Event";
 
 static BUILTIN_ENUMS: &[BuiltinEnum] = &[
     BuiltinEnum {
@@ -49,12 +63,53 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
         ],
     },
     BuiltinEnum {
+        name: FS_RANGE_MODE,
+        summary: "What a byte-range lock does to the range.",
+        variants: &[
+            variant("Shared", "A read lock: other handles may hold shared locks on the range, not an exclusive lock."),
+            variant("Exclusive", "A write lock: no other handle may hold a shared or exclusive lock on the range."),
+            variant("Unlocked", "Release this handle's lock on the range."),
+        ],
+    },
+    BuiltinEnum {
+        name: FS_MEMORY_ORDER,
+        summary: "The ordering an atomic access or fence gives its memory operations.",
+        variants: &[
+            variant("Relaxed", "No ordering or synchronization with other operations; valid for load and store."),
+            variant("Acquire", "An acquire order: no later read or write is reordered before it, and it synchronizes with a release store that wrote the value it read. Valid for load and fence."),
+            variant("Release", "A release order: no earlier read or write is reordered after it, and it synchronizes with an acquire load that reads the value it stored. Valid for store and fence."),
+            variant("AcqRel", "An acquire and a release together. Valid for fence; loads take Acquire and stores take Release."),
+            variant("SeqCst", "Sequentially consistent with every other SeqCst operation and fence in the program. Valid for load, store and fence."),
+        ],
+    },
+    BuiltinEnum {
         name: NET_SHUTDOWN,
         summary: "Which directions of a TCP connection a shutdown ends.",
         variants: &[
             variant("Read", "No further bytes are received; reads report end of stream."),
             variant("Write", "The peer reads end of stream after the bytes already written; reading stays open."),
             variant("Both", "Ends both directions."),
+        ],
+    },
+    BuiltinEnum {
+        name: NET_TLS_VERSION,
+        summary: "The TLS protocol version a server is limited to.",
+        variants: &[
+            variant("Tls12", "TLS 1.2 only."),
+            variant("Tls13", "TLS 1.3 only."),
+        ],
+    },
+    BuiltinEnum {
+        name: NET_HTTP2_EVENT,
+        summary: "What an HTTP/2 peer did, in the order it did it on each stream.",
+        variants: &[
+            event("Request", records::http2_request_type, "A client opened the stream id. end is true when the request has no body."),
+            event("Response", records::http2_response_type, "The final answer to a request; interim 1xx answers are skipped. end is true when it has no body or trailers."),
+            event("Data", records::http2_data_type, "Part of a body. end is true for the last part, which may be empty."),
+            event("Trailers", records::http2_trailers_type, "The headers after a body, always the peer's last word on the stream."),
+            event("Reset", records::http2_reset_type, "The stream ended early and takes no more calls. code is the peer's HTTP/2 error code; 7 (REFUSED_STREAM) means the peer never handled it, so it is safe to send again."),
+            event("Writable", records::http2_writable_type, "A stream whose send_some took less than it was given takes more now."),
+            event("Closed", records::http2_closed_type, "The connection ended; no event follows. code is the HTTP/2 error code it ended with, 0 for a normal end."),
         ],
     },
     BuiltinEnum {
@@ -95,6 +150,15 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
             variant("Xz", "xz."),
             variant("Lzma", "The legacy lzma-alone format."),
             variant("Zstd", "Zstandard."),
+        ],
+    },
+    BuiltinEnum {
+        name: COMPRESSION_FORMAT,
+        summary: "The framing of a DEFLATE stream held in memory.",
+        variants: &[
+            variant("Gzip", "RFC 1952: a header and a CRC-32 trailer. Decoding accepts concatenated members."),
+            variant("Zlib", "RFC 1950: a two-byte header and an Adler-32 trailer."),
+            variant("Deflate", "RFC 1951: raw DEFLATE, without a header or a checksum."),
         ],
     },
     BuiltinEnum {

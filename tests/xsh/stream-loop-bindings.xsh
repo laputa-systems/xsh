@@ -53,3 +53,39 @@ print f"lines length={length}"
     "",
   ].join("\n"), output.stdout
 }
+
+test test_top_level_bindings_open_line_streams { |ctx|
+  let data = test.temp_dir(ctx, name: "line-streams")?
+  fp"{data}/a.txt".write("one\ntwo\n")
+  for source in [
+    r"""for found in [p"DATA/a.txt"] { let lines = found.lines()?; print ${lines |> count()} }""",
+    r"""for found in [p"DATA/a.txt"] { let lines = found.bytes_lines()?; print ${lines |> count()} }""",
+    r"""for _ in range(1) { for found in [p"DATA/a.txt"] { print ${found.lines()? |> count()} } }""",
+    r"""type Entry = {path: Path, size: Int}
+for entry in [Entry(path: p"DATA/a.txt", size: 1)] { print ${entry.path.lines()? |> count()} }""",
+    r"""type Entry = {path: Path, size: Int}
+for entry in [Entry(path: p"DATA/a.txt", size: 1)] {
+  let found = entry.path
+  if entry.size == 1 { print ${found.lines()? |> count()} }
+}""",
+    r"""type Entry = {path: Path, size: Int}
+for {path, size} in [Entry(path: p"DATA/a.txt", size: 1)] { print ${path.lines()? |> count()} }""",
+    r"""for entry in fs.children(p"DATA")? { print ${entry.path.lines()? |> count()} }""",
+    r"""for entry in fs.children(p"DATA")? |> where .name == "a.txt" { print ${entry.path.lines()? |> count()} }""",
+    r"""fs.children(p"DATA")? |> each { |entry| print ${entry.path.lines()? |> count()} }""",
+    r"""let table: Map[Str, Path] = {a: p"DATA/a.txt"}
+for entry in table { print ${entry.value.lines()? |> count()} }""",
+    r"""let maybe: Path? = p"DATA/a.txt"
+if let found = maybe { print ${found.lines()? |> count()} }""",
+    r"""let outcome: Result[Path] = Ok(p"DATA/a.txt")
+match outcome {
+  Ok(found) => { print ${found.lines()? |> count()} }
+  Err(problem) => { print ${problem.message} }
+}""",
+    r"""for count in [found.lines()? |> count() for found in [p"DATA/a.txt"]] { print $count }""",
+  ] {
+    let output = test.run_script(ctx, source.replace("DATA", with: f"{data}"))?
+    assert output.status == 0, source + output.stderr
+    assert output.stdout == "2\n", source + output.stdout
+  }
+}

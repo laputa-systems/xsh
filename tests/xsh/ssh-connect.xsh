@@ -254,7 +254,7 @@ proc leave_early(options: Record) [fs, net, error] -> Result[SshSession, Error] 
   }
 }
 
-proc open_both(a: Base, b: Base, wrong_pin: Str, fingerprint_a: Str, fingerprint_b: Str) [net, error] -> Result[List[Str], Error] {
+proc open_both(a: Base, b: Base, wrong_pin: Str, fingerprint_a: Str, fingerprint_b: Str) [fs, net, error] -> Result[List[Str], Error] {
   let first = {...a, host_key: fingerprint_a}
   let second = {...b, host_key: fingerprint_b}
   let third = {...b, host_key: wrong_pin}

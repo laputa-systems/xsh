@@ -11,6 +11,8 @@
 //! * A `bounds` row checks a callee with a declared clause, called from a caller
 //!   with an optional clause inside nested `without` blocks, and compares
 //!   whether the checker reports an effect error with `Bounds.scopedCheck`.
+//! * A `form` row checks a concrete ordinary language form instead of a callee,
+//!   with its direct requirements classified by Lean.
 
 use super::infer_effects::{EffectDeclarationId, EffectGraph, EffectSummary};
 use super::Checker;
@@ -118,29 +120,73 @@ impl BoundsCase {
     }
 
     fn source(&self) -> String {
-        let mut source = format!("proc callee() {} {{}}\n", Self::clause_text(self.callee));
-        let clause = self.clause.map(|bits| format!(" {}", Self::clause_text(bits))).unwrap_or_default();
-        source.push_str(&format!("proc caller(){clause} {{\n"));
-        for group in &self.path {
-            let names: Vec<&str> = group.iter().map(Effect::as_str).collect();
-            source.push_str(&format!("without {} {{\n", names.join(", ")));
-        }
-        source.push_str("callee()\n");
-        source.push_str(&"}\n".repeat(self.path.len() + 1));
-        source
+        let callee = format!("proc callee() {} {{}}\n", Self::clause_text(self.callee));
+        callee + &caller_source(self.clause, &self.path, "callee()")
     }
 
     fn rust_accepts(&self) -> bool {
-        let source = self.source();
-        let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
-        assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
-        let checked = Checker::check_arena(&parsed.arena, &source);
-        let errors: Vec<_> = checked.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
-        assert!(
-            errors.iter().all(|d| matches!(d.code, Some(DiagnosticCode::CheckEffectViolation | DiagnosticCode::CheckWithoutEffect))),
-            "{source}\nunexpected diagnostics: {errors:?}"
-        );
-        errors.is_empty()
+        rust_accepts(&self.source())
+    }
+}
+
+fn caller_source(clause: Option<usize>, path: &[Vec<Effect>], body: &str) -> String {
+    let clause = clause.map(|bits| format!(" {}", BoundsCase::clause_text(bits))).unwrap_or_default();
+    let mut source = format!("proc caller(){clause} {{\n");
+    for group in path {
+        let names: Vec<&str> = group.iter().map(Effect::as_str).collect();
+        source.push_str(&format!("without {} {{\n", names.join(", ")));
+    }
+    source.push_str(body);
+    source.push('\n');
+    source.push_str(&"}\n".repeat(path.len() + 1));
+    source
+}
+
+fn rust_accepts(source: &str) -> bool {
+    let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+    assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
+    let checked = Checker::check_arena(&parsed.arena, source);
+    let errors: Vec<_> = checked.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
+    assert!(
+        errors.iter().all(|d| matches!(d.code, Some(DiagnosticCode::CheckEffectViolation | DiagnosticCode::CheckWithoutEffect))),
+        "{source}\nunexpected diagnostics: {errors:?}"
+    );
+    errors.is_empty()
+}
+
+struct FormCase {
+    name: String,
+    clause: Option<usize>,
+    path: Vec<Vec<Effect>>,
+    accepted: bool,
+}
+
+impl FormCase {
+    fn source(&self) -> String {
+        // The operands, discarded results and body below isolate the form's
+        // own requirements rather than adding independent host operations.
+        let body = match self.name.as_str() {
+            "run-status" => "let _ = run.status true",
+            "spawn" => "let _ = spawn run true",
+            "cd" => r#"let _ = cd (p".") { 42 }"#,
+            "wait-until" => "wait until true within 1ms",
+            other => panic!("unknown form `{other}`"),
+        };
+        caller_source(self.clause, &self.path, body)
+    }
+}
+
+fn parse_path(path: &str) -> Vec<Vec<Effect>> {
+    if path == "-" { Vec::new() } else {
+        path.split('/').map(|group| group.split(',').map(effect_named).collect()).collect()
+    }
+}
+
+fn accepted(verdict: &str) -> bool {
+    match verdict {
+        "ok" => true,
+        "reject" => false,
+        other => panic!("unknown verdict `{other}`"),
     }
 }
 
@@ -152,11 +198,12 @@ fn current(graphs: &mut [GraphCase]) -> &mut GraphCase {
     graphs.last_mut().expect("row before the first graph")
 }
 
-fn corpus() -> (Vec<GraphCase>, Vec<BoundsCase>) {
+fn corpus() -> (Vec<GraphCase>, Vec<BoundsCase>, Vec<FormCase>) {
     let mut lines = CORPUS.lines();
     assert_eq!(lines.next(), Some("effect-solver-v1"), "missing corpus header");
     let mut graphs: Vec<GraphCase> = Vec::new();
     let mut bounds = Vec::new();
+    let mut forms = Vec::new();
     for line in lines {
         let words: Vec<&str> = line.split(' ').collect();
         match words.as_slice() {
@@ -186,31 +233,30 @@ fn corpus() -> (Vec<GraphCase>, Vec<BoundsCase>) {
                 graph.solved.push((number(bits), (*unknown_chain).to_owned()));
             }
             ["bounds", clause, path, callee, verdict] => {
-                let path = if *path == "-" {
-                    Vec::new()
-                } else {
-                    path.split('/').map(|group| group.split(',').map(effect_named).collect()).collect()
-                };
                 bounds.push(BoundsCase {
                     clause: (*clause != "-").then(|| number(clause)),
-                    path,
+                    path: parse_path(path),
                     callee: number(callee),
-                    accepted: match *verdict {
-                        "ok" => true,
-                        "reject" => false,
-                        other => panic!("unknown verdict `{other}`"),
-                    },
+                    accepted: accepted(verdict),
+                });
+            }
+            ["form", name, clause, path, verdict] => {
+                forms.push(FormCase {
+                    name: (*name).to_owned(),
+                    clause: (*clause != "-").then(|| number(clause)),
+                    path: parse_path(path),
+                    accepted: accepted(verdict),
                 });
             }
             _ => panic!("malformed corpus row `{line}`"),
         }
     }
-    (graphs, bounds)
+    (graphs, bounds, forms)
 }
 
 #[test]
 fn rust_effect_solver_matches_the_lean_joint_solver() {
-    let (graphs, _) = corpus();
+    let (graphs, _, _) = corpus();
     assert_eq!(graphs.len(), 400, "incomplete corpus");
     for graph in &graphs {
         assert_eq!(graph.solved.len(), graph.nodes.len(), "graph {}: incomplete solution", graph.index);
@@ -220,9 +266,26 @@ fn rust_effect_solver_matches_the_lean_joint_solver() {
 
 #[test]
 fn rust_effect_bounds_match_the_lean_scoped_check() {
-    let (_, bounds) = corpus();
+    let (_, bounds, _) = corpus();
     assert_eq!(bounds.len(), 7 * 9 * 64, "incomplete corpus");
     for case in &bounds {
         assert_eq!(case.rust_accepts(), case.accepted, "Rust and Lean disagree on\n{}", case.source());
+    }
+}
+
+
+#[test]
+fn production_matches_lean_ordinary_form_effects() {
+    let (_, _, forms) = corpus();
+    assert_eq!(forms.len(), 4 * 10 * 8, "incomplete form corpus");
+    for name in ["run-status", "spawn", "cd", "wait-until"] {
+        let cases = forms.iter().filter(|case| case.name == name).collect::<Vec<_>>();
+        assert_eq!(cases.len(), 10 * 8, "{name}: incomplete corpus");
+        assert!(cases.iter().any(|case| case.accepted) && cases.iter().any(|case| !case.accepted),
+            "{name}: missing positive or negative controls");
+        for case in cases {
+            let source = case.source();
+            assert_eq!(rust_accepts(&source), case.accepted, "{name}: Rust and Lean disagree on\n{source}");
+        }
     }
 }

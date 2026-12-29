@@ -9,6 +9,41 @@ export enum Kind: Str { File = "file", Directory = "directory" }
   root
 }
 
+test test_imported_enum_patterns_bind_payloads_in_order { |ctx|
+  let root = test.temp_dir(ctx, name: "enum.payload")?
+  fp"{root}/pair.xsh".write("""##! Pair values.
+## One or two numbers.
+export enum Value { Both(Int, Int), Single(Int) }
+""")
+  let executed = test.run_xsh(
+    ctx,
+    r"""use pair
+pure value(v: pair.Value) -> Int {
+  match v {
+    pair.Both(a, b) => a - b
+    pair.Single(x) => x
+  }
+}
+let both = pair.Both(7, 2)
+if both is pair.Both(_, 2) {
+  print value(both)
+}
+print value(pair.Single(3))
+""",
+    env: {XSH_MODULE_PATH: root},
+  )?
+  assert executed.success, executed.stderr
+  assert executed.stdout == "5\n3\n", executed.stdout
+
+  let rejected = test.run_xsh(
+    ctx,
+    "use pair\nprint (pair.Both(7, 2) is pair.Both(_, _, _))\n",
+    env: {XSH_MODULE_PATH: root},
+  )?
+  assert rejected.status == 2, rejected.stderr
+  assert "check.pattern-arity" in rejected.stderr, rejected.stderr
+}
+
 test test_imported_enum_diagnostics_name_the_declaration_at_every_depth { |ctx|
   let root = enum_modules(ctx)?
   for example in [

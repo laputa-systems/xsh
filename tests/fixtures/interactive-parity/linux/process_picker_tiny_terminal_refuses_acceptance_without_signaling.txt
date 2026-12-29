@@ -1,0 +1,3 @@
+== frame usable cursor=0,0
+== effect survives
+|true

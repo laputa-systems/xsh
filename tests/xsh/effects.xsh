@@ -335,3 +335,28 @@ pure bad(build: Proc) -> Result[Unit] {
     "check.pure-effect",
   )
 }
+
+test test_failing_call_that_ends_a_branch_needs_no_effect_clause { |ctx|
+  let prelude = r"""error Step = Bad(message: Str)
+proc step(fail: Bool) { if fail { return Err(Step.Bad("stopped")) } }
+"""
+  for body in [
+    "if flag { step(true) } else { step(false) }",
+    "if flag { step(true) } else { print \"skipped\" }",
+    "if flag { if flag { step(true) } else { step(false) } } else { step(false) }",
+    "match flag { true => step(true)\n else => { step(false) } }",
+    "if let Ok(_) = step(false) { step(true) } else { step(false) }",
+  ] {
+    let result = test.run_xsh(ctx, prelude + f"proc work(flag: Bool) {{ {body} }}\nlet outcome = work(true)\nassert outcome is Err(_)\nprint \"failed\"\n")?
+    assert result.status == 0, f"{body}: {result.stderr}"
+    assert result.stdout == "failed\n", body
+    let bounded = test.run_xsh(ctx, prelude + f"proc work(flag: Bool) [io] {{ {body} }}\nlet _ = work(true)\n")?
+    assert bounded.status == 2, body
+    assert "statement failure propagation requires the `error` effect" in bounded.stderr, bounded.stderr
+  }
+  let generic = test.run_xsh(ctx, r"""proc start(plan: Command, key) [process] { if key == key { unix.exec(plan) } else { unix.exec(plan) } }
+if env("HOME") == null { start(process.command_argv("true", ["true"]), 1) }
+""")?
+  assert generic.status == 2, generic.stdout
+  assert "statement failure propagation requires the `error` effect" in generic.stderr, generic.stderr
+}

@@ -95,9 +95,7 @@ fn lint_callable_aliases_with_check(
             };
             matches!(program.arena.expr(expression).kind, ArenaExprKind::Ident(name) if name == parameter.name)
         }) { continue; }
-        if before.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code != Some(DiagnosticCode::CheckRedundantParens)
-        }) {
+        if !before.diagnostics.is_empty() {
             return Vec::new();
         }
         let Some(original_contract) = same_signature(program, &before, definition, target) else {
@@ -173,9 +171,7 @@ fn lint_callable_aliases_with_check(
                                 == shape
                         })
                     });
-                if checked.diagnostics.iter().all(|diagnostic| {
-                    diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-                }) && equivalent && contract_preserved {
+                if checked.diagnostics.is_empty() && equivalent && contract_preserved {
                     diagnostic = diagnostic.with_fix_hint(FixHint::replacement(
                         outer.span,
                         "preserve the original callable signature",

@@ -270,11 +270,8 @@ fn sysctl_u64(name: &str, span: Span) -> Result<u64, RuntimeError> {
         )
     };
     if rc != 0 {
-        return Err(RuntimeError::new(
-            "system-sysctl",
-            std::io::Error::last_os_error().to_string(),
-        )
-        .with_span(span));
+        let error = std::io::Error::last_os_error();
+        return Err(RuntimeError::host("system-sysctl", &error).with_span(span));
     }
     Ok(value)
 }
@@ -295,11 +292,8 @@ fn sysctl_string(name: &str, span: Span) -> Result<String, RuntimeError> {
         )
     };
     if rc != 0 {
-        return Err(RuntimeError::new(
-            "system-sysctl",
-            std::io::Error::last_os_error().to_string(),
-        )
-        .with_span(span));
+        let error = std::io::Error::last_os_error();
+        return Err(RuntimeError::host("system-sysctl", &error).with_span(span));
     }
     let mut buffer = vec![0u8; size];
     let rc = unsafe {
@@ -312,11 +306,8 @@ fn sysctl_string(name: &str, span: Span) -> Result<String, RuntimeError> {
         )
     };
     if rc != 0 {
-        return Err(RuntimeError::new(
-            "system-sysctl",
-            std::io::Error::last_os_error().to_string(),
-        )
-        .with_span(span));
+        let error = std::io::Error::last_os_error();
+        return Err(RuntimeError::host("system-sysctl", &error).with_span(span));
     }
     if let Some(last) = buffer.last()
         && *last == 0

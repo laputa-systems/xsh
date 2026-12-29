@@ -172,7 +172,7 @@ cargo_steps.run_build(stages.command(
   }
 }
 
-test test_native_dist_forwards_linker_args_to_both_cargo_builds { |ctx|
+test test_native_dist_forwards_linker_args_to_every_cargo_build { |ctx|
   let root = test.temp_dir(ctx, name: "native-dist-linker")?
   let tools = fp"{root}/tools"
   let log = fp"{root}/cargo.log"
@@ -194,6 +194,7 @@ match dist.build_distribution({context_source}, policy, false) {{
 }}
 """
   let triple = "x86_64-unknown-linux-musl"
+  fp"{root}/target/{triple}/dist".mkdir()
   let build = f"build --locked --profile dist --target {triple}"
   for entry in [
     {linker: "/usr/local/bin/xsh-mold-linker", prefix: "-Wl,"},
@@ -216,14 +217,15 @@ match dist.build_distribution({context_source}, policy, false) {{
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: linker,
     })?
     let lines = log.read_lines()?
-    assert lines.len() == 2
-    assert lines[0].starts_with(f"{build} -p xsh -p xshi ")
+    assert lines.len() == 3
+    assert lines[0].starts_with(f"{build} -p xsh --no-default-features --features xsh/net xsh/ssh xsh/tools xsh/allocator-bun --bin xsh ")
     assert lines[1].starts_with(f"{build} -p xsht ")
+    assert lines[2].starts_with(f"{build} -p xsh --no-default-features --features xsh/net xsh/ssh xsh/tools xsh/allocator-bun --bin xsh-test-helper ")
     for line in lines {
       assert f"linker={linker} " in line, line
       assert "-C debuginfo=1" in line, line
       assert "-C target-feature=+crt-static" in line, line
-      for flag in ["--defsym=__isoc23_sscanf=sscanf", "--defsym=__isoc23_strtol=strtol", "--build-id=sha1"] {
+      for flag in ["--defsym=__isoc23_sscanf=sscanf", "--defsym=__isoc23_strtol=strtol", "--build-id=sha1", "--icf=safe"] {
         assert f"link-arg={prefix}{flag}" in line, line
       }
       let wrong = if prefix == "" { "-Wl," } else { "" }
@@ -691,6 +693,8 @@ docs.build_release(ctx)?
     "[test-soundness target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-lib-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-lib target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-xsht-unit-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-xsht-unit target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-allocator-unit-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-allocator-unit target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-allocator-raw-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
@@ -720,6 +724,12 @@ docs.build_release(ctx)?
       f"[test-ssh-{harness} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
+  for unit in ["test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation", @[step.stage for step in test_workflows.library_tests()]] {
+    expected_stdout += [
+      f"[{unit}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[{unit} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    ]
+  }
   test.expect(
     ctx,
     script,
@@ -737,7 +747,7 @@ docs.build_release(ctx)?
   let preloaded = f"preload={library}"
   var expected_log = [
     f"build --release --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht rustflags=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol linker={linker} {preloaded}",
-    f"build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bins -p xsht --bin xsht -p xshi --bin xshi {preloaded}",
+    f"build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bins -p xsht --bin xsht {preloaded}",
   ]
   for target in ["integration", "ambient_fs_policy", "symbol_plateau", "core_compat_boundaries", "core_compat_extra", "fs_transfer"] {
     expected_log += [
@@ -750,6 +760,8 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-fuzz --test soundness preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib preload=",
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --lib --no-run {preloaded}",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --lib preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --lib --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --lib preload=",
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test allocator --no-run {preloaded}",
@@ -773,6 +785,20 @@ docs.build_release(ctx)?
     expected_log += [
       f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client {selection} --no-run {preloaded}",
       f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client {selection} preload=",
+    ]
+  }
+  for selection in ["-p xshi --lib", "-p xsh --test xshi_cli", "-p xsh --test xshi_parity", "-p xshi --test stdlib_preparation"] {
+    let arguments = if selection == "-p xsh --test xshi_parity" { "-- --test-threads=4 " } else { "" }
+    expected_log += [
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} --no-run {preloaded}",
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} {arguments}preload=",
+    ]
+  }
+  for step in test_workflows.library_tests() {
+    let selection = step.selection.join(" ")
+    expected_log += [
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} --no-run {preloaded}",
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} preload=",
     ]
   }
   assert log.read_lines()? == expected_log
@@ -844,7 +870,7 @@ docs.build_release(ctx)?
   )?
   assert log.read_lines()? == [
     f"build --release --target x86_64-unknown-linux-musl -p xsh --bin xsh -p xsht --bin xsht rustflags=-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol linker={linker} preload=",
-    "build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bins -p xsht --bin xsht -p xshi --bin xshi preload=",
+    "build --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --bins -p xsht --bin xsht preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test integration -- --skip split:: --skip runtime::coverage:: preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test ambient_fs_policy -- --skip split:: --skip runtime::coverage:: preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test symbol_plateau -- --skip split:: --skip runtime::coverage:: preload=",
@@ -853,6 +879,7 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test fs_transfer -- --skip split:: --skip runtime::coverage:: preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-fuzz --test soundness preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --lib preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --lib preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --lib preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test allocator preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh-allocator --test fork preload=",
@@ -864,6 +891,11 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --lib preload=",
     @[f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --test {harness} preload=" for harness in test_workflows.ssh_offline_harnesses],
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --lib preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test xshi_cli preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsh --test xshi_parity -- --test-threads=4 preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --test stdlib_preparation preload=",
+    @[f"test --locked --profile verification --target x86_64-unknown-linux-musl {step.selection.join(" ")} preload=" for step in test_workflows.library_tests()],
   ]
 }
 

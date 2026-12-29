@@ -30,6 +30,18 @@ test test_slice_existing_list_and_unicode_scalar_normalization {
   assert b"abc"[..4294967296] == b"abc"
 }
 
+test test_text_slices_select_the_same_characters_as_split_in_long_text {
+  let text = ["aé漢🦀-" for _ in range(40)].join("")
+  let characters = text.split("")
+  let count = characters.len()
+  assert count == 200
+  for index in range(count + 2) {
+    assert text[index..index + 1] == characters[index..index + 1].join("")
+    assert text[..index] == characters[..index].join("")
+    assert text[7..][index..] == characters[7..][index..].join("")
+  }
+}
+
 test test_slice_bytes_normalization_and_nested_views { |ctx|
   let output = test.run_script(
     ctx,
@@ -67,6 +79,39 @@ test test_slice_list_aliases_keep_value_semantics {
   assert data == [1, 2, 3]
   data += [8]
   assert selected == [2, 3, 9]
+}
+
+test test_slice_whole_list_preserves_nested_value_semantics {
+  var data = [[1, 2], [3, 4]]
+  var all = data[-100..100]
+  let short = all[1..]
+  data[0][1] = 20
+  all[1][0] += 30
+  all += [[5, 6]]
+  assert data == [[1, 20], [3, 4]]
+  assert all == [[1, 2], [33, 4], [5, 6]]
+  assert short == [[3, 4]]
+  assert all[..] == all
+  assert all[3..1] == []
+}
+
+test test_slice_whole_list_retains_its_resource_through_return { |ctx|
+  test.expect(
+    ctx,
+    r"""proc select() [fs, error] -> Result[List[FsRoot]] {
+  let root = fs.tempdir()?
+  let items = [root]
+  Ok(items[..1])
+}
+let items = select()?
+let root = items[0]
+assert root.exists(p".")?
+let location = root.host_path()?
+root.close()
+assert ! location.exists()?
+""",
+    status: 0,
+  )?
 }
 
 test test_slice_evaluates_receiver_and_bounds_once_in_order { |ctx|

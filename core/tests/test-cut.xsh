@@ -39,12 +39,33 @@ test test_cut_keeps_adjacent_range_boundaries { |ctx|
   assert output == "ab:cd\n"
 }
 
+test test_cut_no_partial_places_output_delimiters_at_selected_range_starts { |ctx|
+  let crossing = test.temp_file(ctx, name: "crossing", contents: bytes.from_text("aée\n"))?
+  let gap = test.temp_file(ctx, name: "gap", contents: bytes.from_text("a🙂X\n"))?
+  let script = fp"{ctx.core_dir}/cut.xsh"
+  for row in [
+    {input: crossing, ranges: "1-2,3-4", expected: "aée\n"},
+    {input: crossing, ranges: "1,2-4", expected: "a:ée\n"},
+    {input: gap, ranges: "1-2,5-", expected: "aX\n"},
+    {input: gap, ranges: "1-2,6-", expected: "a:X\n"},
+  ] {
+    let result = run.capture --text LC_ALL=C.UTF-8 ${ctx.xsh_bin} $script -- -n -b $row.ranges -O : $row.input
+    assert result.status.exited_with(0) and result.stderr == "", result.stderr
+    assert result.stdout == row.expected, row.ranges
+  }
+  let complement = run.capture --text LC_ALL=C.UTF-8 ${ctx.xsh_bin} $script -- -n -b 3-4 --complement -O : $gap
+  assert complement.status.exited_with(0) and complement.stderr == "", complement.stderr
+  assert complement.stdout == "aX\n"
+}
+
 test test_cut_whitespace_and_merged_fields { |ctx|
   let input = test.temp_file(ctx, name: "words", contents: b"  one\ttwo   three  \n")?
   let trimmed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- --whitespace-delimited=trimmed -f 1,3 $input
   assert trimmed == "one\tthree\n"
   let merged = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F 1,3 -O : $input
-  assert merged == "one:three\n"
+  assert merged == ":two\n"
+  let merged_trimmed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F 1,3 --whitespace-delimited=trimmed -O : $input
+  assert merged_trimmed == "one:three\n"
 }
 
 test test_cut_unicode_field_delimiter { |ctx|
@@ -67,6 +88,47 @@ test test_cut_rejects_repeated_modes_and_keeps_fields_abbreviation { |ctx|
   let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -f1 -f2 $input 2> $error
   assert status.exited_with(1)
   assert "only one list may be specified" in error.read_text()?
+}
+
+test test_cut_range_lists_keep_empty_items_at_real_separators { |ctx|
+  let input = test.temp_file(ctx, name: "cut-items", contents: b"abcd\n")?
+  let delimited = test.temp_file(ctx, name: "cut-fields", contents: b"a:b:c:d\n")?
+  let script = fp"{ctx.core_dir}/cut.xsh"
+  for item in [
+    {mode: "-b", message: "byte/character positions are numbered from 1"},
+    {mode: "-c", message: "byte/character positions are numbered from 1"},
+    {mode: "-f", message: "fields are numbered from 1"},
+  ] {
+    for spec in ["", ",1", "1,", "1,,3", "1, 3", "1  3", "1\t\t3"] {
+      let result = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- $item.mode $spec $input
+      assert result.status.exited_with(1) and result.stdout == "", spec
+      assert result.stderr == f"cut: {item.message}\nTry 'cut --help' for more information.\n", result.stderr
+    }
+  }
+  for spec in ["1,3", "1 3", "1\t3", "3,1-2,2"] {
+    let expected = if spec == "3,1-2,2" { "abc\n" } else { "ac\n" }
+    let bytes = run.text LC_ALL=C ${ctx.xsh_bin} $script -- -b $spec $input
+    let characters = run.text LC_ALL=C ${ctx.xsh_bin} $script -- -c $spec $input
+    let fields = run.text LC_ALL=C ${ctx.xsh_bin} $script -- -d: -f $spec $delimited
+    assert bytes == expected and characters == expected, spec
+    assert fields == (if spec == "3,1-2,2" { "a:b:c\n" } else { "a:c\n" }), spec
+  }
+}
+
+test test_cut_range_errors_keep_the_original_suffix { |ctx|
+  let input = test.temp_file(ctx, name: "cut-bad-range", contents: b"abcd\n")?
+  let script = fp"{ctx.core_dir}/cut.xsh"
+  for item in [
+    {mode: "-b", spec: "1\n2,3", message: "invalid byte/character position '\\n2,3'"},
+    {mode: "-c", spec: "1\r2,3", message: "invalid byte/character position '\\r2,3'"},
+    {mode: "-f", spec: "1\u{b}2,3", message: "invalid field value '\\v2,3'"},
+    {mode: "-b", spec: "1-2x,3", message: "invalid byte/character position 'x,3'"},
+    {mode: "-f", spec: "1,2é3,4", message: "invalid field value '\\303\\2513,4'"},
+  ] {
+    let result = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- $item.mode $item.spec $input
+    assert result.status.exited_with(1) and result.stdout == "", result.stderr
+    assert result.stderr == f"cut: {item.message}\nTry 'cut --help' for more information.\n", result.stderr
+  }
 }
 
 test test_cut_range_zero_start_and_decreasing_end_are_distinct_errors { |ctx|
@@ -147,7 +209,7 @@ test test_cut_delimited_fields_keep_undecodable_bytes { |ctx|
       {args: ["-d,", "-f2"], expected: b"a\xff\n\xff\n\n\n\n"},
       {args: ["-d,", "-f1,3-"], expected: b",,b\xfe,\n\xff\nx,,y\n\n\n"},
       {args: ["-s", "-d,", "-f2"], expected: b"a\xff\n\n\n"},
-      {args: ["-d,", "-F2,3"], expected: b"a\xff b\xfe\n\xff\ny\n\n\n"},
+      {args: ["-d,", "-F2,3"], expected: b"a\xff \n\xff\n \n\n\n"},
       {args: ["-d,", "-F1"], expected: b"\n\xff\nx\n\n\n"},
       {args: ["-z", "-d,", "-f2"], expected: b"a\xff\0"},
     ] {
@@ -157,4 +219,29 @@ test test_cut_delimited_fields_keep_undecodable_bytes { |ctx|
       assert stdout.read_bytes()? == case.expected, f"{locale} {case.args.join(" ")}"
     }
   }
+}
+
+test test_cut_merged_fields_keep_outer_empty_fields { |ctx|
+  let input = test.temp_file(ctx, name: "outer-fields", contents: b"  word  \nword \n word\nplain\n   \n\nx y\n")?
+  let selected = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 -s $input
+  assert selected == b"word\n\nword\n\ny\n"
+  let plain = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 $input
+  assert plain == b"word\n\nword\nplain\n\n\ny\n"
+  let trimmed = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 --whitespace-delimited=trimmed -s $input
+  assert trimmed == b"y\n"
+
+  let unicode = test.temp_file(ctx, name: "unicode-outer-fields", contents: bytes.from_text("\u{2003}one\u{2003}two\u{3000}three\u{2003}\n"))?
+  let utf8 = run.bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F1,3 -O : $unicode
+  assert utf8 == b":two\n"
+}
+
+test test_cut_merged_mode_preserves_explicit_empty_fields { |ctx|
+  let input = test.temp_file(ctx, name: "explicit-fields", contents: b",,foo,,bar,,,baz,,\n")?
+  let selected = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 -d, $input
+  assert selected == b"\n"
+  let all = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F1- -d, $input
+  assert all == b"  foo  bar   baz  \n"
+  let unicode = test.temp_file(ctx, name: "unicode-fields", contents: bytes.from_text("🗿a🗿🗿b🗿\nx🗿🗿y\n"))?
+  let selected_utf8 = run.bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2,3 -d "🗿" $unicode
+  assert selected_utf8 == b"a \n y\n"
 }

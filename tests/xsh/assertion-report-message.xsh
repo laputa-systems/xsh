@@ -28,3 +28,23 @@ test test_captured_integer_comparison_assertion_keeps_rendered_operands { |ctx|
     assert output.stderr == "", output.stderr
   }
 }
+
+test test_comparison_assertion_prints_what_a_result_error_or_variant_holds { |ctx|
+  let declarations = """error Fault = Missing(path: Str) | Slow
+enum Shape { Dot, Line(Int, Str) }
+pure found(n: Int) -> Result[Int, Fault] { if n > 0 { Ok(n) } else { Err(Fault.Missing(path: "/a")) } }
+pure shape(n: Int) -> Shape { if n > 0 { .Line(n, "x") } else { .Dot } }
+pure plain() -> Result[Unit, Error] { error.fail("no luck") }
+"""
+  for row in [
+    {source: "assert found(1) == Ok(2)", left: "Ok(1)", right: "Ok(2)"},
+    {source: "assert found(0) == Ok(2)", left: "Err(Fault.Missing(path: \"/a\"))", right: "Ok(2)"},
+    {source: "assert found(1) == Err(Fault.Slow())", left: "Ok(1)", right: "Err(Fault.Slow)"},
+    {source: "assert shape(3) == .Dot", left: "Line(3, \"x\")", right: "Dot"},
+    {source: "assert [shape(0)] == [Line(1, \"y\")]", left: "[Dot]", right: "[Line(1, \"y\")]"},
+    {source: "assert plain() == Ok(())", left: "Err(Error.validation(message: \"no luck\"))", right: "Ok(())"},
+  ] {
+    let output = test.expect(ctx, declarations + row.source, status: 3)?
+    assert f"\nleft: {row.left}\nright: {row.right}\n" in output.stderr, output.stderr
+  }
+}

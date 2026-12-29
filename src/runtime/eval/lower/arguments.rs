@@ -510,16 +510,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let ty = self.canonicalize_checked_type(arg.ty.clone());
                 if !self.scratch.borrow_mut().record_producer_context(value, ty) { return None; }
             }
-            if let ArgumentValueSource::Expression(expression) = arg.value
-                && self.bodies.api_calls.get(&expression).is_some_and(|call| call.sig.op == RuntimeOp::SetEmpty)
-                && matches!(arg.ty, Type::Set(_))
-                && compact_checked_type_is_concrete(&arg.ty)
-            {
-                let ty = self.canonicalize_checked_type(arg.ty.clone());
-                let mut scratch = self.scratch.borrow_mut();
-                if matches!(scratch.expressions[value.index()], BuildExprRow::ModuleCall { op: RuntimeOp::SetEmpty, .. })
-                    && !scratch.record_producer_context(value, ty)
-                { return None; }
+            if let ArgumentValueSource::Expression(expression) = arg.value {
+                self.record_empty_set_context(expression, value, &arg.ty)?;
             }
             let slot = slots.reserve("call argument");
             bindings.push((value, slot));
@@ -541,6 +533,38 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             });
         }
         Some(LoweredArgumentValues { arguments, bindings })
+    }
+
+    pub(super) fn types_its_record_field(&self, value: ExprId, field: &Type) -> bool {
+        match self.program.arena.expr_kind(value) {
+            ArenaExprKind::List(_) | ArenaExprKind::Record(_) => true,
+            ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..)
+            | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::Bytes(..)
+            | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Ident(..)
+            | ArenaExprKind::Field { .. } | ArenaExprKind::Index { .. } | ArenaExprKind::Unary { .. }
+            | ArenaExprKind::Binary { .. } | ArenaExprKind::Call { .. } | ArenaExprKind::Try(..) => {
+                self.checked_expr_type(value).is_some_and(|ty| !ty.contains_any() || ty == *field)
+                    || self.bodies.api_calls.get(&value).is_some_and(|call| call.sig.op == RuntimeOp::SetEmpty)
+            }
+            ArenaExprKind::Regex(..) | ArenaExprKind::Item | ArenaExprKind::NullSafeField { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::EnvString(..)
+            | ArenaExprKind::EnvPathList | ArenaExprKind::GlobStr(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::If { .. }
+            | ArenaExprKind::Match { .. } | ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::Pipeline { .. }
+            | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::Capture(..)
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(..) | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. } | ArenaExprKind::Collect { .. }
+            | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(..) | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. }
+            | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => false,
+        }
+    }
+
+    pub(super) fn record_empty_set_context(&self, expression: ExprId, value: BuildExprId, ty: &Type) -> Option<()> {
+        if self.bodies.api_calls.get(&expression).is_none_or(|call| call.sig.op != RuntimeOp::SetEmpty)
+            || !matches!(ty, Type::Set(_))
+            || !compact_checked_type_is_concrete(ty)
+        { return Some(()); }
+        let ty = self.canonicalize_checked_type(ty.clone());
+        let mut scratch = self.scratch.borrow_mut();
+        (!matches!(scratch.expressions[value.index()], BuildExprRow::ModuleCall { op: RuntimeOp::SetEmpty, .. })
+            || scratch.record_producer_context(value, ty)).then_some(())
     }
 
     /// Sequence slot initialization around an ordinary value expression.
@@ -565,6 +589,51 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         value
     }
 
+    /// Gives `call` the bound values themselves when its operands are exactly
+    /// the bindings in their written order, each read once: the call then
+    /// evaluates them in that order anyway, and no slot has to hold them. A
+    /// path written in the call keeps its slot, where the verifier proves that
+    /// a `RelPath` parameter gets a relative one.
+    fn pass_bound_operands(&mut self, call: BuildExprId, bindings: &[(BuildExprId, usize)]) -> bool {
+        let scratch = &mut *self.scratch.borrow_mut();
+        if bindings.iter().any(|(value, _)| matches!(scratch.expressions[value.index()], BuildExprRow::Path(_) | BuildExprRow::PathFmtString { .. })) {
+            return false;
+        }
+        let mut bound = bindings.iter();
+        let mut reads_next = |operand: BuildExprId| {
+            matches!((bound.next(), &scratch.expressions[operand.index()]), (Some((_, slot)), BuildExprRow::Param(read)) if slot == read)
+        };
+        let ordered = match &scratch.expressions[call.index()] {
+            BuildExprRow::Call { args, .. } | BuildExprRow::DirectPureCall { args, .. } => args.iter().all(|argument| match argument {
+                LoweredCallArg::Default(_) => true,
+                LoweredCallArg::Single(value) => reads_next(*value),
+                LoweredCallArg::Splice(_) => false,
+            }),
+            BuildExprRow::ModuleCall { args, .. } => args.iter().flatten().all(|&value| reads_next(value)),
+            BuildExprRow::Method { receiver, args, .. } => reads_next(*receiver) && args.iter().all(|&value| reads_next(value)),
+            _ => false,
+        };
+        if !ordered || bound.next().is_some() {
+            return false;
+        }
+        let mut values = bindings.iter().map(|&(value, _)| value);
+        let mut pass = |operand: &mut BuildExprId| *operand = values.next().expect("each operand reads one binding");
+        match &mut scratch.expressions[call.index()] {
+            BuildExprRow::Call { args, .. } | BuildExprRow::DirectPureCall { args, .. } => {
+                for argument in args {
+                    if let LoweredCallArg::Single(value) = argument { pass(value); }
+                }
+            }
+            BuildExprRow::ModuleCall { args, .. } => args.iter_mut().flatten().for_each(pass),
+            BuildExprRow::Method { receiver, args, .. } => {
+                pass(receiver);
+                args.iter_mut().for_each(pass);
+            }
+            _ => unreachable!("only a call has ordered operands"),
+        }
+        true
+    }
+
     pub(super) fn lower_named_spread_call(
         &mut self,
         id: ExprId,
@@ -587,8 +656,23 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .ok()?;
         let mut bindings = Vec::new();
         let mut overrides = Vec::new();
-        if let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee) {
-            let namespace = self
+        let receiver = match self.program.arena.expr_kind(callee) {
+            ArenaExprKind::Field { base, name } => Some((base, name, false)),
+            // An explicit Result hop must propagate the receiver failure before
+            // preparing any named arguments. Optional hops are already guarded
+            // by their enclosing match.
+            ArenaExprKind::NullSafeField { base, name }
+                if !slots.postfix_receivers.contains_key(&base)
+                    // The value of a callable record field is bound below.
+                    && matches!(self.checked_expr_type(base), Some(Type::Result(ok, _))
+                        if !matches!(*ok, Type::Record(_)) || !self.bodies.typed_callable_calls.contains_key(&id)) =>
+            {
+                Some((base, name, true))
+            }
+            _ => None,
+        };
+        if let Some((base, name, guarded_result)) = receiver {
+            let namespace = !guarded_result && (self
                 .resolved_compact_error_family_key(base)
                 .and_then(|key| compact_error_family_info(self.declarations, key))
                 .is_some()
@@ -602,13 +686,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .bodies
                     .resolved_type_expressions
                     .instantiations
-                    .contains_key(&id);
+                    .contains_key(&id));
             if !namespace {
-                // As the checker reads it, a method `Result` does not define is
-                // called on the `Ok` value, so the failure leaves before the arguments run.
+                // Explicit Result hops and implicit calls to methods not
+                // defined on Result use the Ok payload before arguments run.
                 let unwrapped = match self.checked_expr_type(base) {
                     Some(Type::Result(ok, _))
-                        if api_spec()
+                        if guarded_result || api_spec()
                             .method_overloads(crate::modules::MethodReceiver::Result, &name.as_str())
                             .is_none() =>
                     {
@@ -675,6 +759,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 current_function,
                 item_slot,
             )?;
+            if !expanded.iter().any(|argument| argument.ty.contains_typed_callable())
+                && self.pass_bound_operands(value, &bindings)
+            {
+                return Some(value);
+            }
             Some(self.wrap_argument_bindings(
                 value,
                 bindings,
@@ -916,7 +1005,7 @@ mod named_spread_lowering_tests {
             sources: Some(&sources),
             current_namespace: None,
             functions: None,
-            top_level_known: crate::runtime::eval::lower::FxHashMap::default(),
+            top_level_known: Default::default(),
             output: super::super::CompactLowerConstructProbeOutput::default(),
             last_blocker_detail: None,
             stdlib_linkage: super::super::StdlibLowerLinkage::Local,

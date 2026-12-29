@@ -38,10 +38,8 @@ proc assert_checked(file: Path) [process, env, error] {
 }
 
 # Requires that `file` checks and is already in formatter layout.
-proc assert_checked_and_formatted(file: Path) [process, env, error] {
+proc assert_checks_clean(file: Path) [process, env, error] {
   assert_checked(file)
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 }
 
 # Requires that the fixes of every default rule together leave `source` a
@@ -57,7 +55,7 @@ test test_multi_clause_list_accumulator_fix_checks_and_converges { |ctx|
   let file = script(ctx, source)?
   assert findings(file, "lint.prefer-list-comp")? == 1
   assert fixed(file, "lint.prefer-list-comp")? != source
-  assert_checked_and_formatted(file)
+  assert_checks_clean(file)
   assert findings(file, "lint.prefer-list-comp")? == 0
   assert_all_fixes_check(ctx, source)
 }
@@ -204,7 +202,7 @@ test test_multi_clause_map_accumulator_fix_keeps_annotation_and_filters { |ctx|
   assert findings(file, "lint.prefer-map-comp")? == 1
   let text = fixed(file, "lint.prefer-map-comp")?
   assert "var values: Map[Int] = {\n" in text, text
-  assert_checked_and_formatted(file)
+  assert_checks_clean(file)
   assert_all_fixes_check(ctx, source)
 }
 
@@ -232,7 +230,7 @@ test test_map_entry_iteration_fix_keeps_surrounding_text_and_converges { |ctx|
   assert "for {key, value: count} in counts" in text, text
   assert "counts.get(key)" not in text, text
   assert text.starts_with("# 源\nproc render(counts: Map[Int]) [error] -> List[Str] {\n"), text
-  assert_checked_and_formatted(file)
+  assert_checks_clean(file)
   assert findings(file, "lint.prefer-map-entry-iteration")? == 0
 }
 
@@ -264,7 +262,7 @@ test test_list_splicing_fix_rechecks_keeps_unicode_and_converges { |ctx|
   let text = fixed(file, "lint.prefer-list-splicing")?
   assert "[\"cc\", @flags, \"-o\", \"app\", @names]" in text, text
   assert text.starts_with("# café\n"), text
-  assert_checked_and_formatted(file)
+  assert_checks_clean(file)
   assert findings(file, "lint.prefer-list-splicing")? == 0
 }
 

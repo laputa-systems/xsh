@@ -207,6 +207,9 @@ let e = 100.0.log(10.0)
 let f = 0.0.sin()
 let g = 0.0.cos()
 let h = 0.0.tan()
+let h1 = 0.0.asin()
+let h2 = 0.0.acos()
+let h3 = 0.0.atan()
 let i = (-3.0).abs()
 """,
   )
@@ -408,5 +411,25 @@ test test_checker_rejects_reveal_type_bad_argument_shapes { |ctx|
     assert checked.status.exited_with(2), f"{case.source}: {checked.stderr}"
     assert f"[{case.code}]" in checked.stderr, f"{case.source}: {checked.stderr}"
     assert "revealed type" not in checked.stderr, f"{case.source}: {checked.stderr}"
+  }
+}
+
+test test_checker_reports_an_unannotated_callee_of_an_optional_return { |ctx|
+  for guarded in [
+    """  let value = entry.get(key)?.require(Str)?
+  guard value != "" else { return Err(error.failure("empty")) }
+  value
+""",
+    """  return Err(error.failure("empty")) when key == ""
+  entry.get(key)?.require(Str)?
+""",
+  ] {
+    let source = "pure text(entry, key) {\n" + guarded + """}
+pure optional_text(entry, key) {
+  return Ok(text(entry, key)?) when key in entry
+  Ok("")
+}
+"""
+    expect_rejected(ctx, source, ["check.try-error"])
   }
 }

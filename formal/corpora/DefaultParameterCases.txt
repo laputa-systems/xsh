@@ -1,0 +1,199 @@
+# case, checker errors
+
+null	check.infer-param
+pure choose(value = null) -> Int { 1 }
+
+empty-list	check.infer-param
+pure choose(value = []) -> Int { 1 }
+
+empty-record	check.infer-param
+pure choose(value = {}) -> Int { 1 }
+
+empty-map	check.infer-param
+pure choose(value = map.empty()) -> Int { 1 }
+
+any	check.infer-param
+pure known() -> Any { 1 }
+pure choose(value = known()) -> Int { 1 }
+
+nested-null	check.infer-param
+pure choose(value = {name:null}) -> Int { 1 }
+
+nested-empty-record	check.infer-param
+pure choose(value = {nested:{}}) -> Int { 1 }
+
+nested-empty-list	check.infer-param
+pure choose(value = {nested:[]}) -> Int { 1 }
+
+nested-any	check.infer-param
+pure known() -> Any { 1 }
+pure choose(value = {field:known()}) -> Int { 1 }
+
+optional-any	check.infer-param
+pure known() -> Any? { null }
+pure choose(value=known()) -> Int { 1 }
+
+list-any	check.infer-param
+pure known() -> List[Any] { [1] }
+pure choose(value=known()) -> Int { 1 }
+
+map-any	check.infer-param
+pure known() -> Map[Str,Any] { map.empty() }
+pure choose(value=known()) -> Int { 1 }
+
+result-any	check.infer-param
+pure known() -> Result[Any] { Ok(1) }
+pure choose(value=known()) -> Int { 1 }
+
+result-any-error	check.infer-param
+pure known() -> Result[Int,Any] { Ok(1) }
+pure choose(value=known()) -> Int { 1 }
+
+list-empty-record	check.infer-param
+pure choose(value=[{}]) -> Int { 1 }
+
+body-not-anchor	check.infer-param
+pure choose(value = []) -> Int { let checked:List[Int]=value; checked.len() }
+
+caller-not-anchor	check.infer-param
+pure choose(value = []) -> Int { 1 }
+assert choose([1])==1
+
+ground-int	-
+pure choose(value=1) -> Int { value }
+assert choose()==1
+assert choose(9)==9
+
+ground-record	-
+pure choose(value={nested:{name:"n"}}) -> Str { value.nested.name }
+assert choose()=="n"
+
+ground-list	-
+pure choose(value=[1,2]) -> Int { value[0] }
+assert choose()==1
+
+ground-optional	-
+pure known() -> Int? { null }
+pure choose(value=known()) -> Int? { value }
+assert choose()==null
+
+ground-result	-
+pure known() -> Result[Int] { Ok(1) }
+pure choose(value=known()) -> Result[Int] { value }
+assert choose()==Ok(1)
+
+typed-empty-list	-
+pure known() -> List[Int] { [] }
+pure choose(value=known()) -> Int { value.len() }
+assert choose()==0
+
+typed-empty-map	-
+pure known() -> Map[Str,Int] { map.empty() }
+pure choose(value=known()) -> Int { value.len() }
+assert choose()==0
+
+typed-empty-set	-
+pure known() -> Set[Int] { set.from([]) }
+pure choose(value=known()) -> Int { value.len() }
+assert choose()==0
+
+record-optional-null	-
+pure known() -> Int? { null }
+pure choose(value={field:known()}) -> Int? { value.field }
+assert choose()==null
+
+annotated-null	-
+pure choose(value:Int?=null) -> Int? { value }
+assert choose()==null
+
+annotated-list	-
+pure choose(value:List[Int]=[]) -> Int { value.len() }
+assert choose()==0
+
+annotated-map	-
+pure choose(value:Map[Str,Int]=map.empty()) -> Int { value.len() }
+assert choose()==0
+
+annotated-any	-
+pure choose(value:Any=1) -> Int { 1 }
+assert choose()==1
+
+annotated-mismatch	check.type-mismatch
+pure choose(value:Int="wrong") -> Int { value }
+
+known-declaration-later	-
+pure choose(value=known()) -> Int { value }
+pure known() -> Int { 9 }
+assert choose()==9
+
+parameter-hidden	check.unresolved-name
+pure choose(left:Int,right:Int=left) -> Int { right }
+
+defaulted-parameter-hidden	check.infer-param,check.unresolved-name
+pure choose(left:Int=1,right=left) -> Int { right }
+
+self-parameter-hidden	check.infer-param,check.unresolved-name
+pure choose(left=left) -> Int { left }
+
+declaration-name-selected	-
+let left=5
+pure choose(left:Int=1,right=left) -> Int { right }
+assert choose(3)==5
+
+declaration-caller-shadow	-
+let value=5
+pure choose(value=value) -> Int { value }
+{let value=9; assert choose()==5 }
+
+declaration-live-binding	-
+var source=5
+proc choose(value=source) -> Int { value }
+source=9
+assert choose()==9
+
+later-binding-hidden	check.unresolved-name
+pure choose(value:Int=outer)->Int { value }
+let outer=5
+
+duplicate	check.duplicate-name
+pure choose(a:Int=1,a:Int=2) -> Int { a }
+
+required-after-default	check.default-param
+pure choose(a:Int=1,b:Int) -> Int { b }
+
+rest-not-last	check.rest-position
+pure choose(...a:List[Int],b:Int) -> Int { b }
+
+rest-not-list	check.rest-type
+pure choose(...a:Int) -> Int { 1 }
+
+two-rest	check.rest-position
+pure choose(...a:List[Int],...b:List[Int]) -> Int { 1 }
+
+faults-independent	check.duplicate-name,check.rest-position,check.rest-type,check.default-param
+pure choose(a:Int=1,...a:Int,b:Int) -> Int { b }
+
+rest-after-default	-
+pure choose(a:Int=1,...b:List[Int]) -> Int { a+b.len() }
+assert choose()==1
+assert choose(2,3,4)==4
+
+inferred-rest-list	-
+pure choose(...b) -> Int { b.len() }
+assert choose(2,3,4)==3
+
+ordered-default-execution	-
+var trace=0
+proc mark(value:Int) -> Int { trace=trace*10+value; value }
+proc choose(a=mark(1), b=mark(2)) -> Int { a+b }
+assert choose(b:mark(3))==4
+assert trace==31
+trace=0
+assert choose()==3
+assert trace==12
+trace=0
+assert choose(mark(8),mark(9))==17
+assert trace==89
+trace=0
+assert choose(8,9)==17
+assert trace==0

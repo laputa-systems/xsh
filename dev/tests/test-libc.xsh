@@ -4,9 +4,9 @@ use targets
 const lock_line = "x86_64-unknown-linux-musl https://example.invalid/a.tar.xz 10 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 test test_crabc_is_the_dist_default_and_musl_the_named_fallback {
-  assert libc.parse_provider("")? == libc.Crabc
-  assert libc.parse_provider("crabc")? == libc.Crabc
-  assert libc.parse_provider("musl")? == libc.Musl
+  assert libc.parse_provider("")? == .Crabc
+  assert libc.parse_provider("crabc")? == .Crabc
+  assert libc.parse_provider("musl")? == .Musl
   match libc.parse_provider("glibc") {
     Ok(_) => test.fail("an unknown provider was accepted")
     Err(error) => assert error.message == "LibcError.UnknownProvider"
@@ -17,7 +17,7 @@ test test_darwin_dist_has_no_libc_provider {
   env ({XSH_LIBC: "crabc"}) {
     assert libc.dist_provider(targets.resolve("aarch64-apple-darwin")?)? == null
     assert libc.dist_provider(targets.resolve("aarch64-unknown-linux-musl")?)? == libc.Crabc
-  }?
+  }
   env ({XSH_LIBC: "musl"}) {
     assert libc.dist_provider(targets.resolve("x86_64-unknown-linux-musl")?)? == libc.Musl
   }?
@@ -52,7 +52,7 @@ test test_lock_rejects_duplicates_plain_http_and_malformed_digests {
 
 test test_crabc_environment_moves_the_target_link_and_c_headers_to_the_product {
   let x86 = targets.resolve("x86_64-unknown-linux-musl")?
-  let base = targets.distribution_env(x86.triple, "", "--target=x86_64-unknown-linux-musl -I/usr/include", "27.0")?
+  let base = targets.distribution_env(x86, "", "--target=x86_64-unknown-linux-musl -I/usr/include", "27.0")?
   let selected = libc.crabc_environment(x86, base, "/opt/crabc", "/work", "rust-lld")?.require(Map[Str])?
   assert selected["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER"] == "/work/dev/crabc-linker.sh"
   assert selected["CC_x86_64_unknown_linux_musl"] == "/work/dev/crabc-cc.sh"
@@ -64,11 +64,16 @@ test test_crabc_environment_moves_the_target_link_and_c_headers_to_the_product {
   assert rustflags.starts_with(base.require(Map[Str])?["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"])
   assert rustflags.ends_with("--cfg=rustix_use_libc -C link-self-contained=no")
 
+  let portable = targets.portable(x86)?
+  let portable_base = targets.distribution_env(portable, "", "", "27.0")?
+  let portable_selected = libc.crabc_environment(portable, portable_base, "/opt/crabc", "/work", "rust-lld")?.require(Map[Str])?
+  assert portable_selected["CFLAGS_x86_64_unknown_linux_musl"] == "-march=x86-64"
+
   let arm = targets.resolve("aarch64-unknown-linux-musl")?
-  let arm_base = targets.distribution_env(arm.triple, "", "", "27.0")?
+  let arm_base = targets.distribution_env(arm, "", "", "27.0")?
   let arm_selected = libc.crabc_environment(arm, arm_base, "/opt/crabc", "/work", "rust-lld")?.require(Map[Str])?
   assert arm_selected["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"].ends_with("-C link-self-contained=no -C link-arg=-static-pie")
-  assert arm_selected["CFLAGS_aarch64_unknown_linux_musl"] == "-mcpu=neoverse-n2+nosve+nosve2"
+  assert arm_selected["CFLAGS_aarch64_unknown_linux_musl"] == "-march=armv8-a+crypto"
 }
 
 test test_trace_admits_only_cargo_outputs_and_the_crabc_product {

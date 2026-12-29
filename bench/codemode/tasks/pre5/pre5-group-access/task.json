@@ -1,0 +1,71 @@
+{
+  "id": "pre5-group-access",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "graph-traversal",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Report which users can reach a resource through its granted groups. Take exactly one nonempty argument, the resource ID. Treat it as opaque text and pass it unchanged; spaces, punctuation, and non-ASCII characters are allowed. A missing, extra, or empty argument is a usage error: make no service calls, print a nonempty diagnostic to standard error and nothing to standard output, and exit with status 2.\n\nFor valid arguments, call `access_roots` (`svc.accessRoots` in TypeScript) once, passing the ID as `resource`. It always succeeds and returns a list of directly granted group IDs. Read each reachable group with `directory_members` (`svc.directoryMembers` in TypeScript), passing its ID as `group`. A successful read returns `{groups, users}`: `groups` lists directly nested group IDs and `users` lists direct user IDs. Group and user IDs are ASCII. Lists may be unsorted and may repeat IDs. Groups may form cycles.\n\nRead groups in breadth-first order. Start a FIFO queue with the directly granted groups in ascending UTF-8 byte order. After a successful read, append the nested groups in ascending UTF-8 byte order, behind any groups already queued. A group already queued or read is never added again, including a group whose read failed. Make one call at a time, waiting for its result before making the next. If a group read fails, record the group ID and the failure kind, do not retry, and continue with the queue. That read supplies no users or nested groups.\n\nA user's path is a list of group IDs: it starts with a directly granted group, follows nesting, and ends with a group that lists the user directly. Do not include the resource or the user ID in the path. Consider only paths supported by successful reads. Report each reachable user once, using the path with the fewest group IDs. For equal lengths, choose the lexicographically smallest list, comparing group IDs at the first differing position in ascending UTF-8 byte order.\n\nPrint exactly one JSON document to standard output: `{\"users\":[{\"user\":ID,\"via\":[GROUP,...]},...],\"unread\":[{\"group\":ID,\"kind\":KIND},...]}`. Sort `users` by user ID in ascending UTF-8 byte order. List `unread` in failed-call order, using the service's failure kind name for `kind`. Use empty arrays when there are no rows. Exit with status 0 when no group read failed, including when there are no directly granted groups. Exit with status 4 when any group read failed, still printing the report from successful reads. On valid arguments print nothing to standard error. In all cases, print nothing else, make no other service calls, and leave all files under /work unchanged.",
+  "variants": [
+    "public",
+    "ties",
+    "cycles",
+    "outage",
+    "empty",
+    "malformed",
+    "usage",
+    "extra"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 30,
+  "types": {
+    "GroupMembers": {
+      "type": "{groups: List[Str], users: List[Str]}",
+      "doc": "Direct nested groups and direct users of a group."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "access.roots",
+      "effect": "read",
+      "input": {
+        "resource": "Str"
+      },
+      "output": "List[Str]",
+      "description": "Lists the groups directly granted access to a resource."
+    },
+    {
+      "id": "directory.members",
+      "effect": "read",
+      "input": {
+        "group": "Str"
+      },
+      "output": "GroupMembers",
+      "description": "Lists the direct nested groups and direct users of a group."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.get",
+    "method:List.is_empty",
+    "method:List.len",
+    "method:Map.get",
+    "language:core.exit",
+    "language:core.fallback",
+    "language:core.guarded-control",
+    "language:core.list-concatenation",
+    "language:core.pattern-tests",
+    "language:core.postfix-question",
+    "language:core.print",
+    "language:core.value-pipelines",
+    "language:stream.sort"
+  ],
+  "ts_modules": []
+}

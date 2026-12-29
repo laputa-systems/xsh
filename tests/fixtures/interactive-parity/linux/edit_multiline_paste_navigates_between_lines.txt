@@ -3,26 +3,46 @@
 |  two
 |  three'
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'one
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 two
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 three'
 == frame up cursor=1,5
 |testuser@<HOST> ~ $ echo 'one
 |  two
 |  three'
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'one
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 two
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 three'
 == frame up_again cursor=0,23
 |testuser@<HOST> ~ $ echo 'one
 |  two
 |  three'
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'one
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 two
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 three'
 == frame edit_middle_line cursor=0,24
 |testuser@<HOST> ~ $ echXo 'one
 |  two
 |  three'
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echXo
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'one
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 two
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 three'
 == frame down_to_last cursor=2,5
 |testuser@<HOST> ~ $ echXo 'one
 |  two
 |  three'
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echXo
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'one
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 two
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 three'
 == frame submitted cursor=5,20
 |testuser@<HOST> ~ $ echXo 'one
 |  two
@@ -31,4 +51,8 @@
 |
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echXo
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'one
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 two
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 three'
 @5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

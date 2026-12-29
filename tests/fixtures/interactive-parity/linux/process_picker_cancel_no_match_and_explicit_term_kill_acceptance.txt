@@ -1,0 +1,21 @@
+== frame term cursor=0,0
+|status:0
+== frame kill cursor=0,0
+|status:0
+|status:0
+== effect term_survives_cancel
+|true
+== effect term_survives_no_match
+|true
+== effect term_reported
+|true
+== effect term_signal
+|Some(15)
+== effect kill_survives_cancel
+|true
+== effect kill_survives_no_match
+|true
+== effect kill_reported
+|true
+== effect kill_signal
+|Some(9)

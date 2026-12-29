@@ -1,7 +1,8 @@
 # Agent Guide
 
-XSH is a standalone scripting language, toolchain, and core command collection.
+XSH is a standalone statically checked systems language, toolchain, and core command collection. Its broader purpose is to unify programmable userspace: builds, configuration, services, system operations, developer tools and agent integrations around typed values and legible effects. Read [the stack and vision](docs/stack.md) for the architecture, real consumers and boundaries.
 
+Agents using XSH in another project can start with the [XSH skill](skills/xsh/SKILL.md).
 Read the [XSH Charter](docs/charter.md) before design or priority decisions.
 
 For fleet-owned work, read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md):
@@ -13,7 +14,7 @@ the topic owner below. For capability or architecture work, apply the
 userspace growth remove machinery rather than duplicate its responsibilities.
 
 For Ubuntu bootstrap and default verification, see [Development](docs/DEVELOPMENT.md).
-Start with the [Python](docs/python-porting-guide.md) or
+Start with the [Rust](docs/rust-porting-guide.md), [shell](docs/shell-porting-guide.md), [Python](docs/python-porting-guide.md) or
 [TypeScript and JavaScript](docs/typescript-porting-guide.md) porting guide
 and add any reusable lessons from your port.
 
@@ -23,12 +24,15 @@ and add any reusable lessons from your port.
 
 - Build: `cargo dev build`; run the narrowest applicable check with `cargo dev gate PATH...`.
 - Cargo steps of the dev tooling compile with Forge when it is installed; dist, coverage and the Release workflow stay on LLVM. See [Codegen backend](docs/DEVELOPMENT.md#codegen-backend).
+- Linux amd64/arm64 is Tier 1, Asterinas a strategic Tier 1 target and macOS arm64 Tier 2; Tier 2 never constrains Tier 1 design or performance, macOS benchmarks are never authoritative, and glibc is out of scope. See [Platform policy](docs/ARCHITECTURE.md#platform-policy).
 - Linux `dist` products link Crabc from `dev/crabc.lock`; `XSH_LIBC=musl` builds the stock musl fallback, and every other build links musl. See [C library](docs/RELENG.md#c-library).
+- `.niceforge/` holds the Niceforge lint gate, which cannot yet be sealed; see [Niceforge](docs/DEVELOPMENT.md#niceforge).
 - Run Linux verification with `cargo dev test linux` through `Dockerfile.test`; see [Testing](docs/TESTING.md) for manual commands and profiles.
 - Native XSH tests own language behavior; Rust tests cover host boundaries the native harness cannot express.
 - Process tests use verification or release binaries; reserve release for final and performance checks.
 - Bug fixes and features merge on green Test and Lint. Do not hold them for performance gates or benchmarks; measure only when the change's purpose is performance, and file a suspected regression in TODO.md.
 - Publish a release from a green commit without waiting for hosted runners when they are busy: [Publish a release](docs/RELENG.md#publish-a-release).
+- Do not open a PR for each small change. Every PR runs the full hosted suite, and those queued runs delay every other change and the releases. Collect finished small changes on one integration branch, keep one commit for each, and open one PR for the batch. A change gets its own PR only when it is large, needs the owner's decision, or repairs a red master. When a batch includes a change that already has a PR, cancel that PR's runs and let the batch close it.
 - Keep master green. A PR whose own tests fail stays out of a batch and gets a comment naming the failure; it does not hold the other PRs. A test that fails intermittently on master gets a TODO.md entry with its failure and an owner the same day, rather than blocking merges.
 - Run one full native suite at a time; bound ad-hoc probes and clean up owned processes.
 - Linux verification uses the pinned container and target flags.
@@ -45,6 +49,7 @@ and add any reusable lessons from your port.
 | which documents may hold prose, and which are on their way out | `dev/prose.xsh` |
 | native SSH and remote execution | [SSH](docs/ssh.md) |
 | API signatures, commands, grammar and lints | `xsht api`, `xsht help COMMAND`, [grammar](formal/Xsh/Syntax/Grammar/Productions.lean), `xsht lint --list` |
+| platform tiers, C library standing, Tier 2 limits | [Platform policy](docs/ARCHITECTURE.md#platform-policy) |
 | architecture, invariants, contribution and content tiers | [Architecture](docs/ARCHITECTURE.md) |
 | design principles and syntax rationale | [Design](docs/DESIGN.md) |
 | builds, test gates, profiles, platforms, generated docs | [Testing](docs/TESTING.md) |

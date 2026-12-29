@@ -1,4 +1,3 @@
-#![allow(clippy::single_call_fn)]
 use crate::records::{linux_sample_type, linux_module_plan_type, linux_blockdev_info_type, linux_privileges_type, linux_namespace_type};
 use crate::records::linux_system_v_semaphore_element_type;
 
@@ -8,7 +7,7 @@ use super::{
     ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleFnSig, ModuleSig, RuntimeOp, Type,
     archive_entry_type, btree_map, default_param, diff_result_type, dns_host_type, dns_lookup_type,
     elf_info_type, env_entry_type, env_path_entry_type, env_raw_entry_type, fs_copy_tree_result_type,
-    fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
+    fs_file_type, fs_filesystem_stats_type, fs_lock_type, fs_shared_map_type, fs_mount_type, fs_remove_manifest_result_type,
     fs_root_type, group_record_type, hash_check_line_type, linux_blkid_type,
     linux_block_device_type, linux_disk_usage_type, linux_file_attrs_type, linux_fsck_type,
     linux_loop_device_type, linux_meminfo_type, linux_modinfo_type,
@@ -16,7 +15,7 @@ use super::{
     linux_rfkill_type, linux_uevent_type, measured_command_type, mime_info_type,
     mime_parse_type, labeled_param, module_sig, net_pool_type, net_response_type, param, patch_result_type,
     process_entry_type, process_port_type, process_stats_type, process_thread_type,
-    process_wait_any_type, result, script_sig, script_sig_with_arg_check, sig, sig_with_arg_check,
+    process_capture_type, process_wait_any_type, result, script_sig, script_sig_with_arg_check, sig, sig_with_arg_check,
     signal_record_type, spawn_record_type, system_execution_units_type, system_memory_type,
     system_os_release_type, uname_record_type, unix_child_event_type, unix_id_type,
     unix_kill_all_result_type, unix_logged_process_group_type, unix_pid1_event_type,
@@ -331,7 +330,9 @@ fn applet_module() -> ModuleSig {
     ])
 }
 
-pub(in crate::signature) fn archive_source_type() -> Type {
+/// The one union with a stream member: a registered operation reads an archive
+/// from any of these sources and never tests a stream's items.
+pub fn archive_source_type() -> Type {
     Type::Union(vec![
         Type::Path,
         Type::Bytes,
@@ -811,6 +812,127 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "read_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadLe,
+            ),
+        ),
+        (
+            "read_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadBe,
+            ),
+        ),
+        (
+            "with_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithLe,
+            ),
+        ),
+        (
+            "with_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBe,
+            ),
+        ),
+        (
+            "with_bytes",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::UInt),
+                    param("patch", Type::Bytes),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBytes,
+            ),
+        ),
+        (
+            "pack_signed",
+            sig(
+                vec![
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::BytesPackSigned,
+            ),
+        ),
+        (
+            "unpack_signed",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Int),
+                true,
+                RuntimeOp::BytesUnpackSigned,
+            ),
+        ),
+        (
+            "read_signed",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadSigned,
+            ),
+        ),
+        (
+            "pack_float",
+            sig(
+                vec![
+                    param("value", Type::Float),
+                    param("format", Type::Str),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::BytesPackFloat,
+            ),
+        ),
+        (
             "unpack_float",
             sig(
                 vec![
@@ -909,7 +1031,7 @@ fn bytes_module() -> ModuleSig {
 fn cpu_module() -> ModuleSig {
     module_sig(vec![(
         "count",
-        sig(Vec::new(), Type::Int, true, RuntimeOp::CpuCount),
+        sig(Vec::new(), Type::Int, false, RuntimeOp::CpuCount),
     )])
 }
 
@@ -1081,23 +1203,250 @@ fn compression_module() -> ModuleSig {
     module_sig(vec![
         ("transform", sig(vec![default_param("source", Type::Optional(Box::new(Type::Path))), default_param("destination", Type::Optional(Box::new(Type::Path))), default_param("format", Type::Str), default_param("decode", Type::Bool), default_param("level", Type::Int), default_param("test", Type::Bool), default_param("metadata", Type::Bool), default_param("overwrite", Type::Bool), default_param("pass_through", Type::Bool)], result(Type::Unit), false, RuntimeOp::CompressionTransform)),
         ("gzip_name", sig(vec![param("source", Type::Path)], result(Type::Optional(Box::new(Type::Path))), false, RuntimeOp::CompressionGzipName)),
+        ("compress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), default_param("level", Type::Int)], archive_result(Type::Bytes), true, RuntimeOp::CompressionCompress)),
+        ("decompress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), param("max_bytes", Type::UInt)], archive_result(Type::Bytes), true, RuntimeOp::CompressionDecompress)),
     ])
 }
 
 fn crypto_module() -> ModuleSig {
-    module_sig(vec![(
-        "ed25519_verify",
-        sig(
-            vec![
-                param("message", Type::Bytes),
-                param("public_key", Type::Bytes),
-                param("signature", Type::Bytes),
-            ],
-            result(Type::Bool),
-            true,
-            RuntimeOp::CryptoEd25519Verify,
+    module_sig(vec![
+        (
+            "ed25519_verify",
+            sig(
+                vec![
+                    param("message", Type::Bytes),
+                    param("public_key", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoEd25519Verify,
+            ),
         ),
-    )])
+        (
+            "ed25519_public",
+            sig(
+                vec![param("secret", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoEd25519Public,
+            ),
+        ),
+        (
+            "ed25519_sign",
+            sig(
+                vec![param("secret", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoEd25519Sign,
+            ),
+        ),
+        (
+            "hmac_sha256",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Digest),
+                true,
+                RuntimeOp::CryptoHmacSha256,
+            ),
+        ),
+        (
+            "hmac_sha256_verify",
+            sig(
+                vec![param("key", Type::Bytes), param("message", Type::Bytes), param("tag", Type::Bytes)],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoHmacSha256Verify,
+            ),
+        ),
+        (
+            "pbkdf2_hmac_sha256",
+            sig(
+                vec![
+                    param("password", Type::Bytes),
+                    param("salt", Type::Bytes),
+                    param("iterations", Type::Int),
+                    param("length", Type::Int),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoPbkdf2HmacSha256,
+            ),
+        ),
+        (
+            "p256_public",
+            sig(
+                vec![param("secret", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoP256Public,
+            ),
+        ),
+        (
+            "p256_ecdsa_sign",
+            sig(
+                vec![param("secret", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoP256EcdsaSign,
+            ),
+        ),
+        (
+            "p256_ecdsa_verify",
+            sig(
+                vec![
+                    param("public_key", Type::Bytes),
+                    param("message", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoP256EcdsaVerify,
+            ),
+        ),
+        (
+            "p256_ecdh",
+            sig(
+                vec![param("secret", Type::Bytes), param("peer_public", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoP256Ecdh,
+            ),
+        ),
+        (
+            "aes128_gcm_seal",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("plaintext", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoAes128GcmSeal,
+            ),
+        ),
+        (
+            "aes128_gcm_open",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("sealed", Type::Bytes),
+                ],
+                result(Type::Optional(Box::new(Type::Bytes))),
+                true,
+                RuntimeOp::CryptoAes128GcmOpen,
+            ),
+        ),
+        (
+            "x25519_public",
+            sig(
+                vec![param("secret", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoX25519Public,
+            ),
+        ),
+        (
+            "x25519_shared",
+            sig(
+                vec![param("secret", Type::Bytes), param("peer_public", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoX25519Shared,
+            ),
+        ),
+        (
+            "chacha20poly1305_seal",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("plaintext", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoChaCha20Poly1305Seal,
+            ),
+        ),
+        (
+            "chacha20poly1305_open",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("sealed", Type::Bytes),
+                ],
+                result(Type::Optional(Box::new(Type::Bytes))),
+                true,
+                RuntimeOp::CryptoChaCha20Poly1305Open,
+            ),
+        ),
+        (
+            "xchacha20poly1305_seal",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("plaintext", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoXChaCha20Poly1305Seal,
+            ),
+        ),
+        (
+            "xchacha20poly1305_open",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("sealed", Type::Bytes),
+                ],
+                result(Type::Optional(Box::new(Type::Bytes))),
+                true,
+                RuntimeOp::CryptoXChaCha20Poly1305Open,
+            ),
+        ),
+        (
+            "hkdf_sha256_extract",
+            sig(
+                vec![param("salt", Type::Bytes), param("ikm", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoHkdfSha256Extract,
+            ),
+        ),
+        (
+            "hkdf_sha256_expand",
+            sig(
+                vec![param("prk", Type::Bytes), param("info", Type::Bytes), param("length", Type::Int)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoHkdfSha256Expand,
+            ),
+        ),
+        (
+            "rsa_verify_pkcs1_sha256",
+            sig(
+                vec![
+                    param("public_key", Type::Bytes),
+                    param("message", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoRsaVerifyPkcs1Sha256,
+            ),
+        ),
+    ])
 }
 
 fn shlex_module() -> ModuleSig {
@@ -1141,6 +1490,9 @@ fn module_module() -> ModuleSig {
             false,
             RuntimeOp::ModuleLoad,
         ),
+    ), (
+        "path",
+        sig(Vec::new(), Type::Optional(Box::new(Type::Path)), true, RuntimeOp::ModulePath),
     )])
 }
 
@@ -1169,6 +1521,38 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "wait_ready",
+            sig(
+                vec![
+                    param("readable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("writable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("listeners", Type::List(Box::new(Type::TcpListener))),
+                    default_param("timeout", Type::Duration),
+                    default_param("http2", Type::List(Box::new(Type::Http2Connection))),
+                ],
+                net_result(crate::records::net_ready_type()),
+                false,
+                RuntimeOp::NetWaitReady,
+            ),
+        ),
+        (
+            "wait_any",
+            sig(
+                vec![
+                    param("udp", Type::List(Box::new(Type::UdpSocket))),
+                    default_param("udp_writable", Type::List(Box::new(Type::UdpSocket))),
+                    default_param("tls_readable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("tls_writable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("listeners", Type::List(Box::new(Type::TcpListener))),
+                    default_param("files", Type::List(Box::new(Type::FsFile))),
+                    default_param("timeout", Type::Duration),
+                ],
+                net_result(crate::records::net_wait_any_type()),
+                false,
+                RuntimeOp::NetWaitAny,
+            ),
+        ),
+        (
             "udp_bind",
             sig(
                 vec![
@@ -1192,6 +1576,24 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "parse_request_head",
+            sig(
+                vec![param("bytes", Type::Bytes)],
+                net_result(Type::Optional(Box::new(crate::records::net_request_head_type()))),
+                true,
+                RuntimeOp::NetParseRequestHead,
+            ),
+        ),
+        (
+            "parse_url",
+            sig(
+                vec![param("text", Type::Str), default_param("base", Type::Optional(Box::new(Type::Str)))],
+                net_result(crate::records::net_url_type()),
+                true,
+                RuntimeOp::NetParseUrl,
+            ),
+        ),
+        (
             "request",
             sig(
                 vec![param("request", Type::Record(BTreeMap::new()))],
@@ -1207,6 +1609,15 @@ fn net_module() -> ModuleSig {
                 result(Type::NetJob),
                 false,
                 RuntimeOp::NetStart,
+            ),
+        ),
+        (
+            "open",
+            sig(
+                vec![param("request", Type::Record(BTreeMap::new()))],
+                net_result(Type::HttpStream),
+                false,
+                RuntimeOp::NetOpen,
             ),
         ),
         (
@@ -1305,6 +1716,10 @@ pub(in crate::signature) fn sqlite_table() -> Type {
     ]))
 }
 
+fn sqlite_steps() -> Type {
+    Type::List(Box::new(Type::List(Box::new(Type::Str))))
+}
+
 fn sqlite_module() -> ModuleSig {
     module_sig(vec![
         ("open", sig(vec![
@@ -1315,6 +1730,22 @@ fn sqlite_module() -> ModuleSig {
         ("memory", sig(vec![
             default_param("busy_timeout", Type::Duration),
         ], sqlite_result(Type::SqliteDb), false, RuntimeOp::SqliteMemory)),
+        ("rows", script_sig(vec![
+            param("db", Type::SqliteDb),
+            param("sql", Type::Str),
+            default_param("params", Type::List(Box::new(sqlite_cell(true)))),
+        ], sqlite_result(Type::List(Box::new(Type::Map(Box::new(Type::Str), Box::new(Type::Any))))), false, RuntimeOp::SqliteRows, "sqlite", "rows")),
+        ("migrate", script_sig(vec![
+            param("db", Type::SqliteDb),
+            param("steps", sqlite_steps()),
+        ], sqlite_result(Type::Unit), false, RuntimeOp::SqliteMigrate, "sqlite", "migrate")),
+        ("check", script_sig(vec![
+            param("steps", sqlite_steps()),
+            param("statements", Type::List(Box::new(Type::Record(BTreeMap::from([
+                ("sql".to_owned(), Type::Str),
+                ("params".to_owned(), Type::Int),
+            ]))))),
+        ], sqlite_result(Type::List(Box::new(Type::Str))), false, RuntimeOp::SqliteCheck, "sqlite", "check")),
     ])
 }
 
@@ -1410,7 +1841,10 @@ fn ssh_module() -> ModuleSig {
 }
 
 fn random_module() -> ModuleSig {
-    module_sig(vec![("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes))])
+    module_sig(vec![
+        ("bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomBytes)),
+        ("secure_bytes", sig(vec![param("count", Type::Int)], result(Type::Bytes), false, RuntimeOp::RandomSecureBytes)),
+    ])
 }
 
 fn env_module() -> ModuleSig {
@@ -1511,21 +1945,21 @@ fn env_module() -> ModuleSig {
     ])
 }
 
-fn fs_scan_entry_type() -> Type {
+fn fs_found_type() -> Type {
     Type::Record(BTreeMap::from([
-        ("allocated".to_owned(), Type::Int),
-        ("apparent".to_owned(), Type::Int),
-        ("done".to_owned(), Type::Bool),
         ("error".to_owned(), Type::Optional(Box::new(Type::Str))),
-        ("index".to_owned(), Type::Int),
         ("kind".to_owned(), Type::Str),
-        ("modified".to_owned(), Type::Optional(Box::new(Type::Int))),
-        ("name".to_owned(), Type::Bytes),
-        ("nlink".to_owned(), Type::Int),
-        ("omitted".to_owned(), Type::Bool),
-        ("parent".to_owned(), Type::Int),
         ("path".to_owned(), Type::Path),
-        ("state".to_owned(), Type::Str),
+    ]))
+}
+
+fn fs_removed_type() -> Type {
+    Type::Record(BTreeMap::from([
+        ("failed".to_owned(), Type::Int),
+        ("failure".to_owned(), Type::Optional(Box::new(Type::Str))),
+        ("removed".to_owned(), Type::Int),
+        ("skipped".to_owned(), Type::Int),
+        ("tree".to_owned(), Type::FsTree),
     ]))
 }
 
@@ -1606,11 +2040,48 @@ fn fs_module() -> ModuleSig {
                 vec![
                     param("path", Type::Path),
                     default_param("exclude", Type::List(Box::new(Type::Path))),
-                    default_param("one_file_system", Type::Bool),
                 ],
-                result(Type::Stream(Box::new(fs_scan_entry_type()))),
+                result(Type::FsTree),
                 false,
                 RuntimeOp::FsScan,
+            ),
+        ),
+        (
+            "remove_scanned",
+            sig(
+                vec![param("tree", Type::FsTree), param("nodes", Type::List(Box::new(Type::Int)))],
+                result(fs_removed_type()),
+                false,
+                RuntimeOp::FsRemoveScanned,
+            ),
+        ),
+        (
+            "discover",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    param("names", Type::List(Box::new(Type::Str))),
+                    default_param("skip", Type::List(Box::new(Type::Str))),
+                    default_param("keep", Type::List(Box::new(Type::Str))),
+                    default_param("one_file_system", Type::Bool),
+                ],
+                result(Type::List(Box::new(fs_found_type()))),
+                false,
+                RuntimeOp::FsDiscover,
+            ),
+        ),
+        (
+            "tree_is_stale",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    param("before_ns", Type::Int),
+                    param("uid", Type::Int),
+                    default_param("without", Type::List(Box::new(Type::Str))),
+                ],
+                result(Type::Bool),
+                false,
+                RuntimeOp::FsTreeIsStale,
             ),
         ),
         (
@@ -2127,10 +2598,71 @@ fn fs_module() -> ModuleSig {
                     param("path", Type::Path),
                     default_param("shared", Type::Bool),
                     default_param("nonblocking", Type::Bool),
+                    default_param("mode", Type::Int),
                 ],
                 result(fs_lock_type()),
                 false,
                 RuntimeOp::FsLock,
+            ),
+        ),
+        (
+            "open_file",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    default_param("writable", Type::Bool),
+                    default_param("create", Type::Bool),
+                    default_param("exclusive", Type::Bool),
+                ],
+                result(fs_file_type()),
+                false,
+                RuntimeOp::FsOpenFile,
+            ),
+        ),
+        (
+            "map_shared",
+            sig(
+                vec![param("file", fs_file_type()), param("length", Type::UInt)],
+                result(fs_shared_map_type()),
+                false,
+                RuntimeOp::FsMapShared,
+            ),
+        ),
+        (
+            "set_range",
+            sig(
+                vec![
+                    param("file", fs_file_type()),
+                    param("offset", Type::UInt),
+                    param("length", Type::UInt),
+                    param("mode", Type::Enum(crate::enums::FS_RANGE_MODE)),
+                ],
+                result(Type::Unit),
+                false,
+                RuntimeOp::FsSetRange,
+            ),
+        ),
+        (
+            "range_blocked",
+            sig(
+                vec![
+                    param("file", fs_file_type()),
+                    param("offset", Type::UInt),
+                    param("length", Type::UInt),
+                    param("mode", Type::Enum(crate::enums::FS_RANGE_MODE)),
+                ],
+                result(Type::Bool),
+                false,
+                RuntimeOp::FsRangeBlocked,
+            ),
+        ),
+        (
+            "rewrite_locked",
+            sig(
+                vec![param("lock", fs_lock_type()), param("data", Type::Bytes)],
+                result(Type::Unit),
+                false,
+                RuntimeOp::FsRewriteLocked,
             ),
         ),
         (
@@ -2416,7 +2948,10 @@ fn declared_keys_sig(op: RuntimeOp, path_item: Type) -> ModuleFnSig {
 }
 
 fn json_module() -> ModuleSig {
+    let mut schema = sig(vec![], Type::Map(Box::new(Type::Str), Box::new(Type::Any)), true, RuntimeOp::JsonSchema);
+    schema.binding = ImplBinding::TypeConstant;
     module_sig(vec![
+        ("schema", schema),
         ("declared_keys", declared_keys_sig(RuntimeOp::JsonDeclaredKeys, Type::Union(vec![Type::Str, Type::Int]))),
         (
             "decode",
@@ -2589,7 +3124,7 @@ fn linux_module() -> ModuleSig {
         ("bind", sig(vec![param("fd", Type::Int), param("address", crate::records::linux_socket_address_argument_type())], result(Type::Unit), false, RuntimeOp::LinuxBind)),
         ("listen", sig(vec![param("fd", Type::Int), default_param("backlog", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxListen)),
         ("accept", sig(vec![param("fd", Type::Int), default_param("nonblock", Type::Bool)], result(crate::records::linux_accepted_socket_type()), false, RuntimeOp::LinuxAccept)),
-        ("sendto", sig(vec![param("fd", Type::Int), param("data", Type::Bytes), default_param("address", Type::Optional(Box::new(crate::records::linux_socket_address_argument_type()))), default_param("flags", Type::Int)], result(Type::Int), false, RuntimeOp::LinuxSendto)),
+        ("sendto", sig(vec![param("fd", Type::Int), param("data", Type::Bytes), default_param("address", Type::Optional(Box::new(crate::records::linux_socket_address_argument_type()))), default_param("flags", Type::Int), default_param("rights", Type::List(Box::new(Type::Int))), default_param("credentials", Type::Bool)], result(Type::Int), false, RuntimeOp::LinuxSendto)),
         ("recvfrom", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int), default_param("flags", Type::Int), default_param("rights", Type::Str)], result(crate::records::linux_received_message_type()), false, RuntimeOp::LinuxRecvfrom)),
         ("shutdown", sig(vec![param("fd", Type::Int), param("how", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxShutdown)),
         ("getsockname", sig(vec![param("fd", Type::Int)], result(crate::records::linux_socket_address_type()), false, RuntimeOp::LinuxGetsockname)),
@@ -2604,6 +3139,14 @@ fn linux_module() -> ModuleSig {
         ("netlink_route_request", sig(vec![param("message_type", Type::Int), param("flags", Type::Int), param("payload", Type::Bytes), param("timeout_ms", Type::Int)], result(crate::records::linux_netlink_ack_type()), false, RuntimeOp::LinuxNetlinkRouteRequest)),
         ("genl_family_id", sig(vec![param("name", Type::Str)], result(Type::Int), false, RuntimeOp::LinuxGenlFamilyId)),
         ("ioctl", sig(vec![param("fd", Type::Int), param("request", Type::Int), param("input", Type::Bytes), param("out_len", Type::Int)], result(Type::Bytes), false, RuntimeOp::LinuxIoctl)),
+        ("kvm_set_memory", sig(vec![param("vm", Type::Int), param("slot", Type::UInt), param("guest_address", Type::UInt), param("memory", fs_shared_map_type()), param("offset", Type::UInt), param("length", Type::UInt), default_param("log_dirty", Type::Bool), default_param("read_only", Type::Bool)], result(Type::Unit), false, RuntimeOp::LinuxKvmSetMemory)),
+        ("kvm_dirty_log", sig(vec![param("vm", Type::Int), param("slot", Type::UInt), param("pages", Type::UInt)], result(Type::Bytes), false, RuntimeOp::LinuxKvmDirtyLog)),
+        ("kvm_map_vcpu", sig(vec![param("kvm", Type::Int), param("vcpu", Type::Int)], result(fs_shared_map_type()), false, RuntimeOp::LinuxKvmMapVcpu)),
+        ("kvm_exit_fd", sig(vec![param("page", fs_shared_map_type())], result(Type::Int), false, RuntimeOp::LinuxKvmExitDescriptor)),
+        ("kvm_run", sig(vec![param("page", fs_shared_map_type())], result(Type::Unit), false, RuntimeOp::LinuxKvmRun)),
+        ("kvm_take_exit", sig(vec![param("page", fs_shared_map_type())], result(Type::Bool), false, RuntimeOp::LinuxKvmTakeExit)),
+        ("kvm_stop", sig(vec![param("page", fs_shared_map_type())], result(Type::Bool), false, RuntimeOp::LinuxKvmStop)),
+        ("set_seccomp_filter", sig(vec![param("program", Type::Bytes)], result(Type::Unit), false, RuntimeOp::LinuxSetSeccompFilter)),
 
         ("privileges", sig(vec![], result(linux_privileges_type()), false, RuntimeOp::LinuxPrivileges)),
         ("set_capabilities", sig(vec![labeled_param("effective", Type::List(Box::new(Type::Int))), labeled_param("permitted", Type::List(Box::new(Type::Int))), labeled_param("inheritable", Type::List(Box::new(Type::Int)))], result(Type::Unit), false, RuntimeOp::LinuxSetCapabilities)),
@@ -3258,8 +3801,11 @@ fn unix_module() -> ModuleSig {
         ("take_signals", sig(Vec::new(), result(Type::List(Box::new(Type::Str))), false, RuntimeOp::UnixTakeSignals)),
         ("cpu_features", sig(Vec::new(), Type::List(Box::new(Type::Str)), false, RuntimeOp::UnixCpuFeatures)),
         ("connect_stream", sig(vec![param("path", Type::Path), param("timeout", Type::Duration)], result(Type::Int), false, RuntimeOp::UnixConnectStream)),
+        ("listen_stream", sig(vec![param("path", Type::Path)], result(Type::Int), false, RuntimeOp::UnixListenStream)),
+        ("accept_stream", sig(vec![param("fd", Type::Int), param("timeout", Type::Duration)], result(Type::Int), false, RuntimeOp::UnixAcceptStream)),
         ("read_fd", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int)], result(Type::Bytes), false, RuntimeOp::UnixReadFd)),
         ("write_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteFd)),
+        ("write_all_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Unit), false, RuntimeOp::UnixWriteAllFd)),
         ("seek_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), default_param("whence", Type::Str)], result(Type::Int), false, RuntimeOp::UnixSeekFd)),
         ("fadvise", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("length", Type::Int), param("advice", Type::Str)], result(Type::Unit), false, RuntimeOp::UnixFadvise)),
 
@@ -3291,6 +3837,7 @@ fn unix_module() -> ModuleSig {
                 vec![
                     default_param("timeout", Type::Duration),
                     default_param("wake_fd", Type::Optional(Box::new(Type::Int))),
+                    default_param("ready_fds", Type::List(Box::new(Type::Int))),
                 ],
                 result(unix_pid1_event_type()),
                 false,
@@ -3330,6 +3877,7 @@ fn unix_module() -> ModuleSig {
                     param("command", Type::Command),
                     param("log", Type::Path),
                     default_param("notify", Type::Bool),
+                    default_param("stderr", Type::Optional(Box::new(Type::Path))),
                 ],
                 result(unix_spawned_child_type()),
                 false,
@@ -4050,12 +4598,71 @@ fn process_module() -> ModuleSig {
             ),
         ),
         (
+            "capture",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    default_param("max_output", Type::Int),
+                    default_param("address_space", Type::Optional(Box::new(Type::Int))),
+                ],
+                Type::Result(Box::new(process_capture_type()), Box::new(Type::ProcessError)),
+                false,
+                RuntimeOp::ProcessCapture,
+            ),
+        ),
+        (
+            "with_cgroup",
+            sig(
+                vec![param("command", Type::Command), param("path", Type::Path)],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithCgroup,
+            ),
+        ),
+        (
+            "with_confinement",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    labeled_param("read", Type::List(Box::new(Type::Path))),
+                    labeled_param("write", Type::List(Box::new(Type::Path))),
+                    labeled_param("tcp", Type::Bool),
+                ],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithConfinement,
+            ),
+        ),
+        (
+            "with_credentials",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    labeled_param("uid", Type::Int),
+                    labeled_param("gid", Type::Int),
+                    labeled_param("groups", Type::List(Box::new(Type::Int))),
+                ],
+                result(Type::Command),
+                true,
+                RuntimeOp::ProcessWithCredentials,
+            ),
+        ),
+        (
             "spawn",
             sig(
                 vec![param("command", Type::Command), default_param("umask", Type::Int)],
                 result(spawn_record_type()),
                 false,
                 RuntimeOp::ProcessSpawn,
+            ),
+        ),
+        (
+            "spawn_duplex",
+            sig(
+                vec![param("command", Type::Command), param("lifetime", Type::Duration)],
+                Type::Result(Box::new(Type::ProcessHandle), Box::new(Type::ProcessError)),
+                false,
+                RuntimeOp::ProcessSpawnDuplex,
             ),
         ),
         (
@@ -5040,7 +5647,7 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
         ),
         "FsEntry" => (
             "Describes one filesystem directory entry and its metadata.",
-            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read.",
+            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read. name and ext are lossy text views; name_bytes preserves the raw filename bytes.",
             &["filesystem", "metadata", "record"],
         ),
         "FsCopyFileResult" => (

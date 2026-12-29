@@ -233,8 +233,7 @@ print done
 
 test test_pattern_predicate_lint_keeps_a_declined_fix_declined_after_another_fix { |ctx|
   # The annotation has a fix and the boolean match does not, because of the
-  # comment. The fixed file is formatted; the comment must stay before its
-  # arm, or a second round would rewrite the match across it.
+  # comment. The comment must stay before its arm, or a second round would rewrite the match across it.
   let source = """const count: Int = 1
 let value = Ok(7)
 let selected = match value {
@@ -249,7 +248,7 @@ let value = Ok(7)
 let selected = match value {
   # Preserve this explanation.
   Ok(_) => true,
-  else => false,
+  else => false
 }
 print done
 """

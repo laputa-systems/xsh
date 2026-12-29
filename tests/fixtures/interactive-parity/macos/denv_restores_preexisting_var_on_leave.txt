@@ -19,7 +19,7 @@
 |inside
 |
 |testuser@<HOST> ~/project $ cd ..
-|denv: -EXISTING
+|denv: +EXISTING
 |testuser@<HOST> ~ $ echo $EXISTING
 |outside
 |

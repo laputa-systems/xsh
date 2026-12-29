@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 rust-version = "1.89"
-name = "graviola"
+name = "laputa-graviola"
 version = "0.4.5"
 build = false
 autolib = false

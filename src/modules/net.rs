@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::value::RecordMap;
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
@@ -12,7 +10,7 @@ use std::time::Duration;
 pub(crate) use xsh_net::{
     NetAgent, NetAgentKey, NetBody, NetCallOptions, NetDownload, NetHeader, NetOperation,
     NetOperationMetrics, NetPoolOptions, NetProtocol, NetRequest, NetRuntimeOwner, NetUpload,
-    RedirectLimit,
+    ProxyEnvironment, RedirectLimit,
 };
 
 #[cfg(not(feature = "net"))]
@@ -57,8 +55,20 @@ pub(crate) struct NetAgentKey {
     pub(crate) tls_verify: bool,
     pub(crate) ca_certificate: Option<PathBuf>,
     pub(crate) system_ca_file: Option<PathBuf>,
+    pub(crate) proxy: ProxyEnvironment,
     pub(crate) max_idle_per_host: usize,
     pub(crate) idle_timeout: Duration,
+}
+
+#[cfg(not(feature = "net"))]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub(crate) struct ProxyEnvironment;
+
+#[cfg(not(feature = "net"))]
+impl ProxyEnvironment {
+    pub(crate) fn read(_variable: impl Fn(&str) -> Option<String>) -> Self {
+        Self
+    }
 }
 
 #[cfg(not(feature = "net"))]
@@ -164,6 +174,7 @@ pub(crate) struct NetCallOptions {
     pub(crate) tls_verify: bool,
     pub(crate) ca_certificate: Option<PathBuf>,
     pub(crate) system_ca_file: Option<PathBuf>,
+    pub(crate) proxy: ProxyEnvironment,
 }
 
 #[cfg(feature = "net")]
@@ -173,6 +184,50 @@ pub(crate) fn validate_root_bundle(pem: &[u8], span: Span) -> Result<(), Runtime
 
 #[cfg(not(feature = "net"))]
 pub(crate) fn validate_root_bundle(_pem: &[u8], span: Span) -> Result<(), RuntimeError> {
+    Err(net_disabled(span))
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn parse_request_head(bytes: &[u8], span: Span) -> Result<Value, RuntimeError> {
+    let Some(head) = xsh_net::parse_request_head(bytes).map_err(|error| runtime_error(error, span))? else {
+        return Ok(Value::Null);
+    };
+    Ok(Value::Record(RecordMap::from([
+        (Arc::from("method"), Value::Str(head.method.into())),
+        (Arc::from("target"), Value::Str(head.target.into())),
+        (Arc::from("version"), Value::Str(head.version.into())),
+        (Arc::from("headers"), headers_value(head.headers)),
+        (Arc::from("consumed"), Value::Int(head.consumed as i64)),
+    ])))
+}
+
+#[cfg(not(feature = "net"))]
+pub(crate) fn parse_request_head(_bytes: &[u8], span: Span) -> Result<Value, RuntimeError> {
+    Err(net_disabled(span))
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn parse_url(text: &str, base: Option<&str>, span: Span) -> Result<Value, RuntimeError> {
+    let url = xsh_net::parse_url(text, base).map_err(|error| runtime_error(error, span))?;
+    let optional = |text: Option<String>| text.map_or(Value::Null, |text| Value::Str(text.into()));
+    let params = url.params.into_iter().map(|(name, value)| named_value(name, value)).collect();
+    Ok(Value::Record(RecordMap::from([
+        (Arc::from("href"), Value::Str(url.href.into())),
+        (Arc::from("origin"), optional(url.origin)),
+        (Arc::from("scheme"), Value::Str(url.scheme.into())),
+        (Arc::from("username"), Value::Str(url.username.into())),
+        (Arc::from("password"), Value::Str(url.password.into())),
+        (Arc::from("host"), optional(url.host)),
+        (Arc::from("port"), url.port.map_or(Value::Null, |port| Value::Int(port.into()))),
+        (Arc::from("path"), Value::Str(url.path.into())),
+        (Arc::from("query"), optional(url.query)),
+        (Arc::from("params"), Value::List(params)),
+        (Arc::from("fragment"), optional(url.fragment)),
+    ])))
+}
+
+#[cfg(not(feature = "net"))]
+pub(crate) fn parse_url(_text: &str, _base: Option<&str>, span: Span) -> Result<Value, RuntimeError> {
     Err(net_disabled(span))
 }
 
@@ -235,6 +290,13 @@ pub(crate) fn submit_request(
     runtime
         .submit_request(agent, request, protocol)
         .map_err(|error| runtime_error(error, span))
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn open_response(
+    runtime: &mut NetRuntimeOwner, agent: NetAgent, request: NetRequest, span: Span,
+) -> Result<xsh_net::ResponseStream, RuntimeError> {
+    runtime.open_response(agent, request).map_err(|error| runtime_error(error, span))
 }
 
 #[cfg(feature = "net")]
@@ -341,21 +403,29 @@ pub(crate) fn receive_any(
 
 #[cfg(feature = "net")]
 pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
-    let headers = response
-        .headers
-        .into_iter()
-        .map(|header| {
-            Value::Record(RecordMap::from([
-                (Arc::from("name"), Value::Str(header.name.into())),
-                (Arc::from("value"), Value::Str(header.value.into())),
-            ]))
-        })
-        .collect();
+    Value::Record(response_record(response))
+}
+
+#[cfg(feature = "net")]
+fn headers_value(headers: Vec<NetHeader>) -> Value {
+    Value::List(headers.into_iter().map(|header| named_value(header.name, header.value)).collect())
+}
+
+#[cfg(feature = "net")]
+fn named_value(name: String, value: String) -> Value {
+    Value::Record(RecordMap::from([
+        (Arc::from("name"), Value::Str(name.into())),
+        (Arc::from("value"), Value::Str(value.into())),
+    ]))
+}
+
+#[cfg(feature = "net")]
+pub(crate) fn response_record(response: xsh_net::NetResponse) -> RecordMap {
     let mut fields = std::collections::BTreeMap::from([
         (Arc::from("status"), Value::Int(response.status)),
         (Arc::from("reason"), Value::Str(response.reason.into())),
         (Arc::from("bytes"), Value::Int(response.bytes)),
-        (Arc::from("headers"), Value::List(headers)),
+        (Arc::from("headers"), headers_value(response.headers)),
         (Arc::from("url"), Value::Str(response.url.into())),
         (
             Arc::from("effective_url"),
@@ -367,7 +437,7 @@ pub(crate) fn response_value(response: xsh_net::NetResponse) -> Value {
         fields.insert(Arc::from("body"), Value::Bytes(body));
         fields.insert(Arc::from("truncated"), Value::Bool(response.truncated));
     }
-    Value::Record(RecordMap::from(fields))
+    RecordMap::from(fields)
 }
 
 /// The ways a socket operation fails.
@@ -378,6 +448,8 @@ pub(crate) enum SocketFailure {
     ConnectTimeout,
     Timeout,
     Tls,
+    #[cfg(feature = "net")]
+    Certificate,
     Io,
     Closed,
 }
@@ -390,6 +462,8 @@ impl SocketFailure {
             Self::ConnectTimeout => "net-connect-timeout",
             Self::Timeout => "net-timeout",
             Self::Tls => "net-tls",
+            #[cfg(feature = "net")]
+            Self::Certificate => "net-certificate",
             Self::Io => "net-io",
             Self::Closed => "net-closed",
         }
@@ -398,6 +472,12 @@ impl SocketFailure {
 
 pub(crate) fn socket_error(failure: SocketFailure, message: String, span: Span) -> RuntimeError {
     net_error(failure.kind(), message, None, span)
+}
+
+/// A head HTTP/2 does not allow.
+#[cfg(feature = "net")]
+pub(crate) fn header_error(message: String, span: Span) -> RuntimeError {
+    net_error("net-header", message, None, span)
 }
 
 /// The `NetError` variant a transport failure kind belongs to. The engine's
@@ -410,7 +490,7 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-timeout" | "net-headers-timeout" | "net-tls-timeout" | "net-body-idle-timeout" => {
             "Timeout"
         }
-        "net-connect" => "Connect",
+        "net-connect" | "net-proxy" => "Connect",
         "net-tls" => "Tls",
         "net-hardware" => "Hardware",
         "net-certificate" => "Certificate",
@@ -422,6 +502,9 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-scheme" | "net-method" => "Unsupported",
         "net-write" | "net-dest" | "net-rename" => "Write",
         "net-io" | "net-closed" => "Io",
+        "net-malformed-head" => "MalformedHead",
+        "net-head-too-large" => "HeadTooLarge",
+        "net-malformed-url" => "MalformedUrl",
         _ => "Other",
     }
 }

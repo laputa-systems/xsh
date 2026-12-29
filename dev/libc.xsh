@@ -116,9 +116,9 @@ proc cache_directory() [env, error] -> Result[Path, Error] {
 }
 
 # Downloads, verifies and extracts one pinned archive into `destination`.
-proc install(selected: Pin, destination: Path) [fs, process, error, io] -> Result[Unit, Error] {
+proc install(selected: Pin, destination: Path) [fs, process, error, io] {
   let parent = destination.parent()
-  parent.mkdir(parents: true)
+  parent.mkdir()
   let staging = fs.tempdir_in(parent)?
   let work = staging.host_path()?
   let download = fp"{work}/archive.tar.xz"
@@ -131,7 +131,7 @@ proc install(selected: Pin, destination: Path) [fs, process, error, io] -> Resul
   }
   let extracted = fp"{work}/extracted"
   extracted.mkdir()
-  archive.extract(download, extracted, .Tar, compression: .Xz)?
+  archive.extract(download, extracted, .Tar, compression: .Xz)
   let tree = fp"{extracted}/crabc-static-{selected.target}"
   if let problem = product_problem(tree)? {
     return Err(LibcError.MissingProduct(detail: f"{selected.url}: {problem}"))

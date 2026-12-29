@@ -1,5 +1,6 @@
 import Xsh.IR.Raw.Agreement
 import Xsh.IR.Raw.Exported
+import Xsh.IR.Raw.FixtureText
 
 /-!
 The exported points document is accepted, and documents that differ from it in one recorded
@@ -9,16 +10,6 @@ fact are rejected. Each theorem evaluates the whole document in the kernel.
 namespace Xsh.IR.Raw
 
 open Xsh.Conformance.Transport
-
-/-- Replace the first occurrence of `needle` in a code list. -/
-def replaceCodes (needle replacement : List Nat) : List Nat → List Nat
-  | [] => []
-  | code :: rest =>
-      if needle.isPrefixOf (code :: rest) then replacement ++ (code :: rest).drop needle.length
-      else code :: replaceCodes needle replacement rest
-
-def mutate (needle replacement : String) (codes : ExchangeCodes) : ExchangeCodes :=
-  replaceCodes (codesOf needle) (codesOf replacement) codes
 
 def mutatedExport (needle replacement : String) : ExchangeCodes := mutate needle replacement exportedDocumentCodes
 

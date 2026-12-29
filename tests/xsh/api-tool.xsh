@@ -35,6 +35,13 @@ pure occurrences(text: Str, needle: Str) -> Int {
   text.split(needle).len() - 1
 }
 
+test test_api_path_mutations_explain_their_defaults {
+  api(["--strict", "method:Path.rename"])? |> assert_contains(
+    _, ["overwrite option defaults to false", "overwrite: true", "symbolic link", "separate"])
+  api(["--strict", "method:Path.mkdir"])? |> assert_contains(
+    _, ["parents option defaults to true", "parents: false", "existing directory"])
+}
+
 test test_api_fs_root_lists_native_receiver_operations {
   api(["method:FsRoot.read_bytes", "method:FsRoot.mkdir", "method:FsRoot.close"])? |> assert_contains(
     _,
@@ -123,7 +130,7 @@ test test_api_boolean_guards_explains_exits_refinements_and_no_error_input {
 test test_api_core_explains_redundant_parentheses {
   api(["language:core.parentheses"])? |> assert_contains(
     _,
-    ["check.redundant-parens", "total += size + 1", "total += (size + 1) * 2"],
+    ["lint.redundant-parens", "total += size + 1", "total += (size + 1) * 2"],
   )
 }
 
@@ -151,7 +158,6 @@ test test_api_without_query_is_a_standalone_onboarding_guide {
       "XSH API getting started",
       "proc main(...argv: List[Str])",
       "xsht check hello.xsh",
-      "xsht fmt hello.xsh",
       "xsht lint hello.xsh",
       "xsht api module:fs",
       "xsht api api:fs.files",
@@ -326,9 +332,10 @@ test test_api_enum_query_without_a_match_is_missing {
 }
 
 test test_api_typed_codec_renders_schema_operands_separately_from_values {
-  let text = api(["api:codec.decode_as", "api:codec.read_as"])?
+  let text = api(["api:codec.decode_as", "api:codec.read_as", "api:json.schema"])?
   assert "codec.decode_as(format: Str, text: Str, T) -> Result[T, Error]" in text, text
   assert "codec.read_as(format: Str, path: Path, T) -> Result[T, Error]" in text, text
+  assert "json.schema(T) -> Map[Any]" in text, text
   assert "T: Any" not in text, text
 }
 
@@ -818,4 +825,62 @@ test test_api_local_inference_describes_one_fixed_type_and_static_contributions 
       "mutable local `set.empty()`",
     ],
   )
+}
+
+type ApiVariant = {name: Str, summary: Str}
+type ApiMatch = {id: Str, kind: Str, variants: List[ApiVariant]}
+type ApiReply = {schema_version: Int, query: Str, status: Str, matches: List[ApiMatch]}
+
+proc exact_jsonl_api(query: Str) -> Result[ApiMatch] {
+  let stdout = api(["--format", "jsonl", query])?
+  let lines = stdout.lines()
+  assert lines.len() == 1, stdout
+  let reply = json.decode(lines[0])?.require(ApiReply)?
+  assert reply.schema_version == 1
+  assert reply.query == query
+  assert reply.status == "exact"
+  assert reply.matches.len() == 1
+  Ok(reply.matches[0])
+}
+
+test test_api_enum_jsonl_keeps_archive_variants_and_purposes {
+  let item = exact_jsonl_api("enum:archive.Format")?
+  assert item.id == "enum.archive.Format"
+  assert item.kind == "enum"
+  assert item.variants == [
+    {name: "Tar", summary: "A tar archive: ustar, GNU or pax headers."},
+    {name: "Zip", summary: "A ZIP archive. It needs a seekable input and compresses its own entries."},
+    {name: "Cpio", summary: "A cpio archive in the newc (070701) or crc (070702) format."},
+  ]
+}
+
+test test_api_error_jsonl_keeps_every_process_error_variant {
+  let item = exact_jsonl_api("error:ProcessError")?
+  assert item.id == "error.ProcessError"
+  assert item.kind == "error"
+  assert [variant.name for variant in item.variants] == [
+    "NotFound", "PermissionDenied", "NonzeroExit", "UnexpectedExit",
+    "Signal", "Timeout", "Canceled", "CaptureLimit", "InvalidUtf8",
+    "PipelineFailure", "ExecFailure", "Spawn", "Io", "Redirection",
+    "InvalidTarget", "Unknown",
+  ]
+  assert item.variants |> all .summary == ""
+}
+
+test test_api_enum_module_selector_lists_only_archive_enums {
+  let stdout = api(["enum:archive"])?
+  let lines = stdout.lines()
+  assert lines[0] == "query: enum:archive", stdout
+  assert lines[1] == "status: matches", stdout
+  let ids = lines |> where .starts_with("api: ")
+  assert ids == [
+    "api: enum.archive.Collision",
+    "api: enum.archive.Compression",
+    "api: enum.archive.EntryKind",
+    "api: enum.archive.Format",
+    "api: enum.archive.Links",
+    "api: enum.archive.Modes",
+    "api: enum.archive.Ownership",
+    "api: enum.archive.Special",
+  ], stdout
 }

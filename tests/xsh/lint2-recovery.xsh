@@ -203,7 +203,7 @@ test test_yield_delegation_keeps_nontransparent_forwarding_loops { |ctx|
 
   for source in [
     "stream rows(values: Result[List[Int]]) [error] -> Stream[Int] { for item in values { yield item } }\n",
-    "stream rows(values: Stream[Int]) [] -> Stream[Int] { for item in values |> map { |number| number + 1 } { yield item } }\n",
+    "stream rows(values: Stream[Int]) [error] -> Stream[Int] { for item in values |> map { |number| number + 1 } { yield item } }\n",
   ] {
     assert findings(script(ctx, source)?, "lint.prefer-yield-delegation")? == 0, source
   }

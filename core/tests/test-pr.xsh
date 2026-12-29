@@ -27,8 +27,28 @@ test test_pr_tabs_and_formfeed_pages { |ctx|
   let compressed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/pr.xsh" -- -t -e4 -i4 $input
   assert compressed == "a\tb\n"
   let page = test.temp_file(ctx, name: "pages", contents: b"a\x0cb\n")?
-  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/pr.xsh" -- -t $page
-  assert output == "a\nb\n"
+  let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/pr.xsh" -- -t $page
+  assert output == b"a\n\x0cb\n"
+  let no_pages = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/pr.xsh" -- -T $page
+  assert no_pages == b"a\nb\n"
+}
+
+test test_pr_headerless_input_formfeeds_at_page_boundaries { |ctx|
+  let app = fp"{ctx.core_dir}/pr.xsh"
+  let input = test.temp_file(ctx, name: "pages", contents: b"a\nb\n\x0cc\nd\x0ce\n")?
+  let explicit = run.bytes ${ctx.xsh_bin} $app -- --omit-header -l2 $input
+  assert explicit == b"a\nb\nc\nd\n\x0ce\n"
+  let ranged = run.bytes ${ctx.xsh_bin} $app -- -t -l2 +2:2 $input
+  assert ranged == b"c\nd\n\x0c"
+  let ends = test.temp_file(ctx, name: "ends", contents: b"\x0c\x0ca\n\x0c")?
+  let formfeed = run.bytes ${ctx.xsh_bin} $app -- -tF $ends
+  assert formfeed == b"\x0c\x0ca\n\x0c"
+  let lines = test.temp_file(ctx, name: "lines", contents: b"a\nb\nc\n")?
+  let no_generated_breaks = run.bytes ${ctx.xsh_bin} $app -- -tF -l2 $lines
+  assert no_generated_breaks == b"a\nb\nc\n"
+  let doubled = test.temp_file(ctx, name: "double", contents: b"a\nb\n\x0cc\x0cd\n")?
+  let one_column = run.bytes ${ctx.xsh_bin} $app -- -td $doubled
+  assert one_column == b"a\n\nb\n\n\x0cc\n\x0cd\n\n"
 }
 
 test test_pr_number_field_clips_digits_and_counted_columns_align { |ctx|

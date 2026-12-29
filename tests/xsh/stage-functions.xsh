@@ -511,3 +511,35 @@ proc main() [error] {
     assert assertion_condition, assertion_message
   }
 }
+
+test test_loop_inside_a_stage_callback_keeps_the_binding_type { |ctx|
+  let modules = test.temp_dir(ctx, name: "stage-callback-loop")?
+  fp"{modules}/counts.xsh".write("""##! Values from a stage callback.
+## One item per input.
+export let items = range(2) |> map { |who|
+  for step in [1] { if step > who { continue } }
+  f"m{who}"
+} |> collect
+""")
+  let output = test.run_xsh(
+    ctx,
+    r"""use counts
+let seen = range(2) |> par-map(jobs: 2) { |who|
+  if who == 0 {
+    for step in [1] { print $step }
+    "y"
+  } else { "x" }
+}
+let sums = range(3) |> map { |who|
+  var total = who
+  while true { total += 1; if total > 4 { break } }
+  total
+}
+proc join(items: List[Str]) -> Str { items.join(",") }
+print ${join(seen)} ${sums.len()} ${sums[2]} ${join(counts.items)}
+""",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  assert output.status == 0, output.stderr
+  assert output.stdout == "1\ny,x 3 5 m0,m1\n"
+}

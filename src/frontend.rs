@@ -39,16 +39,17 @@ pub mod load {
         CheckedEntry, CompactFileDeclarationSummary, CompactFileExport, CompactFileImport,
         ArenaEntryInput, CompactFileUnit, CompactModuleGraph, CompactModuleImportEdge,
         EntrySource, LoadedArenaEntry, LoadedArenaWorkspace, LoadedImport, LoadedModule,
-        LoadCancelled, ModuleLoader, StdlibLinkage, UserModuleResolution, add_source_bytes,
-        entry_source_from_bytes, entry_source_from_text, module_key, parse_load_check_bytes,
+        LoadCancelled, ModuleGraph, ModuleGraphImport, ModuleGraphNode, ModuleGraphTarget, ModuleLoader, StdlibLinkage, UserModuleResolution, add_source_bytes,
+        entry_source_from_bytes, entry_source_from_text, module_key, offer_missing_imports, parse_load_check_bytes,
         parse_load_check_entry_source, parse_load_check_entry_source_with_token_table,
         parse_load_check_file, parse_load_check_text, parse_load_entries_shared_arena_only,
         parse_load_entries_shared_arena_only_with_cancellation,
         parse_load_entry_source_arena_only, parse_load_entry_source_arena_only_with_overrides,
         parse_load_entry_source_arena_only_with_linkage, parse_load_entry_source_compact_file_unit,
         parse_load_entry_source_shared_arena_only, parse_script, parse_script_with_module_roots,
-        prepare_stdlib_catalog_module, resolve_user_module,
+        prepare_stdlib_catalog_module, resolve_module_graph, resolve_user_module,
     };
+    pub use crate::stdlib::{StdlibLibrary, library_by_key};
     pub use crate::project::{
         PROJECT_CONFIG_FILE_NAME, configured_module_path, default_module_path, module_roots,
         nearest_project_config_dir, project_module_roots, read_project_config,

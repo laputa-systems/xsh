@@ -156,3 +156,44 @@ test test_basename_invalid_utf8_arguments { |ctx|
   assert second.exit_code()? == 0
   assert stdout.read_bytes()? == b"some-\xc0-file\n"
 }
+
+type RawBasenameCase = {arguments: List[Union[Str, Path]], expected: Bytes}
+
+test test_basename_parses_raw_attached_suffixes { |ctx|
+  let root = test.temp_dir(ctx, name: "basename-raw-options")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/basename.xsh", "--"]
+  let first = b"dir/foo.\xff" as Path
+  let second = b"other/bar.\xff" as Path
+  let separate = b".\xff" as Path
+  let full = b"--suffix=.\xff" as Path
+  let abbreviated = b"--suf=.\xff" as Path
+  let short = b"-s.\xff" as Path
+  let bundled = b"-zs.\xff" as Path
+  let dash = b"-x\xff" as Path
+  let cases: List[RawBasenameCase] = [
+    {arguments: [full, first], expected: b"foo\n"},
+    {arguments: [abbreviated, first, second], expected: b"foo\nbar\n"},
+    {arguments: [short, first], expected: b"foo\n"},
+    {arguments: [bundled, first, second], expected: b"foo\0bar\0"},
+    {arguments: ["--suffix", separate, first], expected: b"foo\n"},
+    {arguments: [first, separate], expected: b"foo\n"},
+    {arguments: ["dir/foo-x", "-x"], expected: b"foo\n"},
+    {arguments: [b"dir/foo-x\xff" as Path, dash], expected: b"foo\n"},
+    {arguments: ["--", dash], expected: b"-x\xff\n"},
+  ]
+  for row in cases {
+    let plan = process.command_argv(ctx.xsh_bin, prefix.extend(row.arguments), root, {LC_ALL: "C"}, b"", out, err)
+    let status = process.run(plan)?
+    assert status.exited_with(0)
+    assert out.read_bytes()? == row.expected
+    assert err.read_bytes()? == b""
+  }
+  let invalid_arguments: List[Union[Str, Path]] = [b"--unknown=\xff" as Path]
+  let invalid = process.command_argv(ctx.xsh_bin, prefix.extend(invalid_arguments), root, {LC_ALL: "C"}, b"", out, err)
+  let invalid_status = process.run(invalid)?
+  assert invalid_status.exited_with(1)
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b"basename: unrecognized option '--unknown=\xff'\nTry 'basename --help' for more information.\n"
+}

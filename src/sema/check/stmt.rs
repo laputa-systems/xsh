@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::sema::types::Composite;
 use super::TagVariantInfo;
 use super::expr::{expr_or_run_span_arena, list_literal_is_empty};
@@ -25,6 +23,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(super) use super::proof::{ConditionNarrowings, Narrowing};
+
+/// A field a record pattern names and the record does not have. `shorthand` is
+/// a field written without a binding of its own, `{name}`.
+struct UnknownDestructuredField {
+    name: Name,
+    span: Span,
+    shorthand: bool,
+}
+
+const STREAM_PULL: &str = "pulling a stream that can fail";
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TailCheckingPurpose { Value, ProcCompletion }
@@ -58,7 +66,6 @@ pub(crate) fn block_callable_body_cannot_fall_through_arena(
     block_id: BlockId,
     tail_is_value: bool,
     expression_types: &FxHashMap<ExprId, Type>,
-    tag_variants: &FxHashMap<Name, TagVariantInfo>,
     conversions: &FxHashMap<ExprId, super::Conversion>,
     argument_bindings: &BTreeMap<Span, super::CheckedArguments>,
     checked_control_flow: &super::CheckedControlFlowFacts,
@@ -67,7 +74,6 @@ pub(crate) fn block_callable_body_cannot_fall_through_arena(
     let cardinality_cache = StreamCardinalityCache::default();
     let facts = FlowFacts {
         expression_types_by_id: Some(expression_types),
-        tag_variants: Some(tag_variants),
         conversions_by_id: Some(conversions),
         builtin_calls: Some(&checked_control_flow.builtin_calls),
         cardinality_preserving_collection_calls: Some(
@@ -105,7 +111,6 @@ struct FlowFacts<'a> {
     expression_types: Option<&'a BTreeMap<Span, Type>>,
     checker_expression_types: Option<&'a super::fact_slots::ExpressionTypes>,
     expression_types_by_id: Option<&'a FxHashMap<ExprId, Type>>,
-    tag_variants: Option<&'a FxHashMap<Name, TagVariantInfo>>,
     conversions: Option<&'a BTreeMap<Span, super::Conversion>>,
     conversions_by_id: Option<&'a FxHashMap<ExprId, super::Conversion>>,
     builtin_calls: Option<&'a BTreeMap<Span, super::CheckedBuiltinCall>>,
@@ -181,7 +186,6 @@ impl FlowFacts<'static> {
         expression_types: None,
         checker_expression_types: None,
         expression_types_by_id: None,
-        tag_variants: None,
         conversions: None,
         conversions_by_id: None,
         builtin_calls: None,
@@ -807,8 +811,11 @@ fn pattern_matches_every_subject(
             pattern_matches_every_subject(arena, inner, subject, facts)
         }
         crate::syntax::arena::ArenaPatternKind::Binding(name) => facts
-            .tag_variants
-            .map(|variants| !variants.contains_key(&name))
+            .bindings
+            .map(|bindings| {
+                let span = arena.arena.span(arena.arena.pattern(pattern).span);
+                bindings.declaration_sites.contains_key(&(span, name))
+            })
             .unwrap_or_else(|| {
                 !matches!(
                     expression_type(arena, subject, facts),
@@ -819,27 +826,6 @@ fn pattern_matches_every_subject(
             .arena
             .pattern_ids(patterns)
             .any(|pattern| pattern_matches_every_subject(arena, pattern, subject, facts)),
-        _ => false,
-    }
-}
-
-fn tag_pattern_covers_variant(
-    arena: &ArenaProgram,
-    pattern: crate::syntax::arena::PatternId,
-    variant: Name,
-) -> bool {
-    use crate::syntax::arena::ArenaPatternKind;
-    match arena.arena.pattern(pattern).kind {
-        ArenaPatternKind::Group(inner) | ArenaPatternKind::Alias { pattern: inner, .. } => {
-            tag_pattern_covers_variant(arena, inner, variant)
-        }
-        ArenaPatternKind::Alternation(patterns) => arena
-            .arena
-            .pattern_ids(patterns)
-            .any(|pattern| tag_pattern_covers_variant(arena, pattern, variant)),
-        ArenaPatternKind::Binding(name)
-        | ArenaPatternKind::Constructor { name, .. }
-            if unqualified_name(name) == variant => true,
         _ => false,
     }
 }
@@ -864,21 +850,7 @@ fn match_is_exhaustive_with_facts(
             patterns_are_exhaustive_arena(arena, ty, patterns.iter().copied(), &exhaustiveness)
         })
     });
-    let tag_exhaustive = matches!(expression_type(arena, subject, facts), Some(Type::Tag(type_name))
-        if facts.tag_variants.is_some_and(|variants| {
-            let variant_names = variants
-                .iter()
-                .filter(|(_, info)| info.type_name == *type_name)
-                .map(|(name, _)| unqualified_name(*name))
-                .collect::<BTreeSet<_>>();
-            !variant_names.is_empty()
-                && variant_names.iter().all(|variant| {
-                    patterns.iter().any(|pattern| {
-                        tag_pattern_covers_variant(arena, *pattern, *variant)
-                    })
-                })
-        }));
-    bool_exhaustive || checked_exhaustive || tag_exhaustive
+    bool_exhaustive || checked_exhaustive
 }
 
 fn match_arm_control_flow(
@@ -1169,8 +1141,8 @@ fn materialized_pipeline_control_flow(
     let pipeline_stages = pipeline_flow_stages(arena, stages, structured);
     let downstream_pulls = pipeline_downstream_pulls(arena, &pipeline_stages, facts);
     if flow.completes
-        && !downstream_pulls[0].never
-        && latent_stream_error_source(arena, input, facts)
+        && (result_iteration_source(arena, input, facts)
+            || !downstream_pulls[0].never && latent_stream_error_source(arena, input, facts))
     {
         flow.propagates = true;
     }
@@ -1686,7 +1658,7 @@ fn expression_cardinality_uncached(
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }
@@ -2166,7 +2138,7 @@ fn expr_control_flow_inner(
         | ArenaExprKind::Run(_)
         | ArenaExprKind::Spawn(_)
         | ArenaExprKind::Wait(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::ValueBlock(_)
         | ArenaExprKind::ErrorContext { .. } => eager_expr_children_control_flow(arena, id, facts),
@@ -2294,6 +2266,10 @@ impl Checker {
         false
     }
 
+    pub(super) fn stream_pipeline_never_pulls(&self, arena: &ArenaProgram, stages: ArenaRange) -> bool {
+        pipeline_downstream_pulls(arena, &pipeline_flow_stages(arena, stages, true), &self.checked_flow_facts())[0].never
+    }
+
     pub(super) fn stream_loop_body_may_enter(&self, arena: &ArenaProgram, kind: super::stream_origins::StreamLoopKind) -> bool {
         match kind {
             super::stream_origins::StreamLoopKind::For(iter) => expression_cardinality(arena, iter, &self.checked_flow_facts()) != StreamCardinality::Empty,
@@ -2330,7 +2306,6 @@ impl Checker {
             checker_expression_types: Some(&self.expr_types),
             expression_types: None,
             expression_types_by_id: None,
-            tag_variants: Some(&self.tag_variants),
             conversions: Some(&self.conversions),
             conversions_by_id: None,
             builtin_calls: Some(&self.builtin_calls),
@@ -2432,6 +2407,8 @@ pub(super) struct VariantCoverage {
     /// Enum variants and `Ok`/`Err`, by unqualified name, matched whatever
     /// their payload is.
     pub(super) constructors: FxHashSet<Name>,
+    /// The same names, where the payload pattern leaves some payload unmatched.
+    pub(super) partial_constructors: FxHashSet<Name>,
     /// Error variants matched whatever their payload is.
     pub(super) error_variants: FxHashSet<Name>,
     /// Facets tested for, by unqualified name.
@@ -2525,6 +2502,9 @@ pub(super) fn collect_variant_coverage(
         {
             coverage.constructors.insert(unqualified_name(name));
         }
+        ArenaPatternKind::Constructor { name, .. } => {
+            coverage.partial_constructors.insert(unqualified_name(name));
+        }
         ArenaPatternKind::ErrorVariant {
             family,
             variant,
@@ -2543,7 +2523,13 @@ pub(super) fn collect_variant_coverage(
                 .iter()
                 .all(|field| pattern_is_irrefutable(arena, field.pattern, facts.tag_variants))
             {
-                coverage.error_variants.insert(variant);
+                // `Enum.Variant` is rejected where it stands, so it covers
+                // what its bare spelling would.
+                if facts.tag_variants.get(&variant).is_some_and(|info| info.type_name == family) {
+                    coverage.constructors.insert(variant);
+                } else {
+                    coverage.error_variants.insert(variant);
+                }
             }
         }
         ArenaPatternKind::Facet(name) => {
@@ -2566,8 +2552,7 @@ pub(super) fn collect_variant_coverage(
                 coverage.booleans[usize::from(value)] = true;
             }
         }
-        ArenaPatternKind::Constructor { .. }
-        | ArenaPatternKind::Record { .. }
+        ArenaPatternKind::Record { .. }
         | ArenaPatternKind::List { .. }
         | ArenaPatternKind::Tuple(_)
         | ArenaPatternKind::Text(_)
@@ -2755,9 +2740,11 @@ impl Checker {
                     }
                 };
                 let mut names = FxHashSet::default();
+                let mut unknown = Vec::new();
                 for field in arena.arena.destructure_fields(*fields) {
                     let field_span = arena.arena.span(field.span);
-                    if !names.insert(field.name) {
+                    let repeated = !names.insert(field.name);
+                    if repeated {
                         self.error(
                             field_span,
                             "duplicate destructured field",
@@ -2776,15 +2763,16 @@ impl Checker {
                         record_fields.and_then(|fields| fields.get(&field.name)).cloned().unwrap_or(Type::Unknown)
                     };
                     if !inferred_record
+                        && !repeated
                         && let Some(record_fields) = record_fields
                         && !record_fields.is_empty()
                         && !record_fields.contains_key(&field.name)
                     {
-                        self.error(
-                            field_span,
-                            "unknown destructured field",
-                            DiagnosticCode::CheckDestructureField,
+                        let shorthand = matches!(
+                            &arena.arena.binding_target(field.target).kind,
+                            ArenaBindingTargetKind::Name(name) if *name == field.name
                         );
+                        unknown.push(UnknownDestructuredField { name: field.name, span: field_span, shorthand });
                     }
                     let field_origin = self.project_stream_origin(origin, &[super::stream_origins::StreamProjection::Field(field.name)], field_span);
                     self.define_binding_target_arena(
@@ -2796,7 +2784,55 @@ impl Checker {
                         &field_origin,
                     );
                 }
+                if let Some(record_fields) = record_fields {
+                    self.report_unknown_destructured_fields(&unknown, &names, record_fields);
+                }
             }
+        }
+    }
+
+    /// Names the fields a destructured record has. A `Map` yields
+    /// `{key, value}` records, so a pattern that names its own bindings
+    /// instead, as in `for {name, count} in counts`, gets one diagnostic with
+    /// the pattern to write. Which name stands for which field is a guess from
+    /// their order, so the help carries no replacement to apply.
+    fn report_unknown_destructured_fields(
+        &mut self,
+        unknown: &[UnknownDestructuredField],
+        selected: &FxHashSet<Name>,
+        fields: &BTreeMap<Name, Type>,
+    ) {
+        let entry = [Name::intern("key"), Name::intern("value")];
+        let unbound: Vec<Name> = entry.into_iter().filter(|name| !selected.contains(name)).collect();
+        let renames = fields.len() == entry.len()
+            && entry.iter().all(|name| fields.contains_key(name))
+            && unbound.len() == unknown.len()
+            && unknown.iter().all(|field| field.shorthand);
+        let mut known: Vec<String> = fields.keys().map(|name| format!("`{name}`")).collect();
+        known.sort();
+        let note = format!("the fields are {}", known.join(", "));
+        let report = |name: Name, span: Span| {
+            Diagnostic::error(format!("unknown destructured field `{name}`"))
+                .with_code(DiagnosticCode::CheckDestructureField)
+                .with_label(Label::primary(span, "the record has no field of this name"))
+                .with_note(note.clone())
+        };
+        if renames && let Some(first) = unknown.first() {
+            let pairs: Vec<String> =
+                unbound.iter().zip(unknown).map(|(field, binding)| format!("{field}: {}", binding.name)).collect();
+            self.diagnostics.push(report(first.name, first.span).with_fix_hint(FixHint::new(format!(
+                "name the field before the binding: `{}`",
+                pairs.join(", ")
+            ))));
+            return;
+        }
+        for UnknownDestructuredField { name, span, .. } in unknown {
+            let mut diagnostic = report(*name, *span);
+            let candidates = fields.keys().map(|field| field.as_str().to_string());
+            if let Some(nearby) = super::method::nearest_name(name.as_str().as_ref(), candidates) {
+                diagnostic = diagnostic.with_note(format!("did you mean `{nearby}`?"));
+            }
+            self.diagnostics.push(diagnostic);
         }
     }
 
@@ -3045,6 +3081,50 @@ impl Checker {
         statement: Span,
     ) -> bool {
         self.reject_bool_statement_with_source_fix(Some(source), ty, statement)
+    }
+
+    /// A direct proc invocation can deliberately return a flag that its caller
+    /// ignores. Inserting an assertion would choose behavior for the caller.
+    /// Keep the exact comparison and pure-predicate repairs.
+    fn bool_statement_expression_source<'a>(
+        &self,
+        arena: &ArenaProgram,
+        source: &'a str,
+        ty: &Type,
+        mut expression: ExprId,
+    ) -> Option<&'a str> {
+        use crate::sema::types::CallableKind;
+
+        if *ty != Type::Bool {
+            return Some(source);
+        }
+        let callee = loop {
+            match arena.arena.expr_kind(expression) {
+                ArenaExprKind::Try(inner) => expression = inner,
+                ArenaExprKind::ValuePipelineCall { call, .. } => expression = call,
+                ArenaExprKind::Call { callee, .. } => break callee,
+                _ => return Some(source),
+            }
+        };
+        let span = arena.arena.expr_span(expression);
+        let effectful = self.api_calls.get(&span).is_some_and(|call| !call.sig.pure)
+            || self.typed_callable_calls.get(&span).is_some_and(|callable| callable.kind != CallableKind::Pure)
+            || self.static_callable_aliases.get(&arena.arena.expr_span(callee)).is_some_and(|alias| alias.kind != CallableKind::Pure)
+            || self.scheme_callable_calls.get(&crate::sema::schemes::InstantiationSite::call(span))
+                .and_then(|id| self.scheme_callable_relationship(*id).ok())
+                .is_some_and(|relationship| relationship.canonical().scheme().kind() != CallableKind::Pure)
+            || matches!(
+                arena.arena.expr_kind(callee),
+                ArenaExprKind::Ident(name) if self.procs.contains_key(&name)
+                    && matches!(self.lookup_value_binding_for_expr(arena, callee), super::ValueBindingLookup::NoSite)
+            )
+            || self.resolve_callable_alias_target(arena, callee).is_some_and(|alias| alias.kind != CallableKind::Pure)
+            || match self.expr_types.get_expr(arena, callee) {
+                Some(Type::Function(kind)) => *kind != CallableKind::Pure,
+                Some(Type::Callable(callable)) => callable.kind != CallableKind::Pure,
+                _ => false,
+            };
+        (!effectful).then_some(source)
     }
 
     pub(super) fn reject_bool_statement_without_source_fix(
@@ -3341,6 +3421,7 @@ impl Checker {
     }
 
     pub(super) fn check_stmt_arena(&mut self, arena: &ArenaProgram, source: &str, id: StmtId) {
+        crate::runtime::process::preparation_checkpoint();
         self.record_guarded_node(arena.arena.stmt_span(id));
         self.stream_origin_inputs.flow_memo.begin();
         self.check_stmt_arena_inner(arena, source, id);
@@ -3552,14 +3633,6 @@ impl Checker {
                 if self.boundary.retry_attempt_depth == 0 {
                     self.assertion_effect_spans.insert(stmt.span);
                 }
-                self.check_propagation_by(
-                    &Type::Result(
-                        Box::new(Type::Unit),
-                        Box::new(Type::ErrorFamily(Type::assertion_error_family())),
-                    ),
-                    stmt.span,
-                    "`assert`",
-                );
                 let condition_ty = self.check_expr_with_schema_arena(
                     arena,
                     source,
@@ -3597,6 +3670,14 @@ impl Checker {
                         );
                     }
                 }
+                self.check_propagation_by(
+                    &Type::Result(
+                        Box::new(Type::Unit),
+                        Box::new(Type::ErrorFamily(Type::assertion_error_family())),
+                    ),
+                    stmt.span,
+                    "`assert`",
+                );
                 let facts = self.infer_condition_narrowings_arena(arena, condition);
                 self.apply_narrowings(&facts.when_true);
             }
@@ -3643,7 +3724,8 @@ impl Checker {
                 };
                 self.record_inert_expression_discard(arena, ArenaExprOrRun::Expr(expr_id));
                 let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr_span(expr_id));
-                if !self.reject_bool_statement(source, &ty, stmt.span) {
+                let bool_fix_source = self.bool_statement_expression_source(arena, source, &ty, expr_id);
+                if !self.reject_bool_statement_with_source_fix(bool_fix_source, &ty, stmt.span) {
                     self.record_statement_error(&ty, stmt.span);
                 }
                 if !matches!(arena.arena.expr_kind(expr_id), ArenaExprKind::StructuredPipeline { .. }) || self.stream_expr_may_complete(arena, expr_id) {
@@ -4408,28 +4490,71 @@ impl Checker {
 
     pub(super) fn checked_iteration_item(&mut self, ty: &Type, span: Span) -> Option<Type> {
         let Type::Inference(variable) = ty else { return ty.iteration_item_type() };
-        use crate::sema::schemes::{IterationPolicy, IterationRequirement, IterationSourceKind};
+        use crate::sema::schemes::{IterationRequirement, IterationSourceKind};
         let level = self.type_constraints.type_level(*variable).expect("a resolved iteration source belongs to its inference problem");
         let item = self.type_constraints.fresh_at_level(span, level);
-        let policy = if self.boundary.retry_attempt_depth > 0 {
-            IterationPolicy::IterablePropagates(Type::Error)
-        } else if self.boundary.current_effects.as_ref().is_some_and(|effects| !Self::effects_covers(effects, &super::Effect::Error)) {
-            IterationPolicy::IterableInfallible
-        } else {
-            match &self.boundary.current_return {
-                Some(super::ReturnContext::Function(Type::Result(_, error))) => IterationPolicy::IterablePropagates((**error).clone()),
-                Some(super::ReturnContext::Producer) | None => IterationPolicy::IterablePropagates(Type::Error),
-                Some(super::ReturnContext::Function(Type::Unknown)) if !self.boundary.in_pure => IterationPolicy::IterablePropagates(Type::Error),
-                Some(super::ReturnContext::Function(_)) => IterationPolicy::IterableInfallible,
-            }
-        };
-        if let IterationPolicy::IterablePropagates(error) = &policy {
-            self.check_propagation(&Type::Result(Box::new(Type::Unit), Box::new(error.clone())), span);
-        }
-        match self.type_constraints.require_iteration(ty, &IterationRequirement { item: item.clone(), policy, source_kind: IterationSourceKind::DirectOrResult }, span) {
+        let policy = self.inferred_iteration_policy(span);
+        match self.require_inferred_pull(ty, IterationRequirement { item: item.clone(), policy, source_kind: IterationSourceKind::DirectOrResult }, span) {
             Ok(()) => Some(self.type_constraints.resolve(&item).expect("a checked iteration item has a resolvable relationship")),
             Err(_) => None,
         }
+    }
+
+    /// The errors a source of unknown type may fail with here: the declared
+    /// `Err` of the enclosing `try` or `retry`, none where the effect clause
+    /// leaves `error` out, the declared `Err` of a function that returns a
+    /// `Result`, and any where a failure fails the call instead.
+    fn admitted_iteration_failure(&self) -> Option<Type> {
+        if let Some(admitted) = self.boundary.error_boundary_admits.last() { return Some(admitted.clone()); }
+        if self.boundary.current_effects.as_ref().is_some_and(|effects| !Self::effects_covers(effects, &super::Effect::Error)) { return None; }
+        Some(match &self.boundary.current_return {
+            Some(super::ReturnContext::Function(Type::Result(_, error))) => (**error).clone(),
+            Some(super::ReturnContext::Function(Type::Unknown)) if !self.boundary.in_pure => Type::Error,
+            Some(super::ReturnContext::Function(_)) => Type::Any,
+            Some(super::ReturnContext::Producer) | None => Type::Error,
+        })
+    }
+
+    pub(super) fn inferred_iteration_policy(&mut self, span: Span) -> crate::sema::schemes::IterationPolicy<Type> {
+        use crate::sema::schemes::IterationPolicy;
+        let Some(error) = self.admitted_iteration_failure() else { return IterationPolicy::IterableInfallible };
+        self.check_propagation(&Self::iteration_failure(&error), span);
+        IterationPolicy::IterablePropagates(error)
+    }
+
+    pub(super) fn inferred_pipeline_policy(&mut self, span: Span) -> crate::sema::schemes::IterationPolicy<Type> {
+        use crate::sema::schemes::IterationPolicy;
+        let Some(error) = self.admitted_iteration_failure() else { return IterationPolicy::PipelineInfallible };
+        self.check_pipeline_source_propagation(&Self::iteration_failure(&error), span, "a pipeline over an inferred source");
+        IterationPolicy::PipelinePropagates(error)
+    }
+
+    pub(super) fn require_inferred_pull(&mut self, source: &Type, required: crate::sema::schemes::IterationRequirement<Type>, span: Span) -> Result<(), crate::sema::constraints::ConstraintConflict> {
+        self.type_constraints.require_iteration(source, &required, span)?;
+        if required.policy.error() == Some(&Type::Any) && self.boundary.current_return == Some(super::ReturnContext::Function(Type::Unknown)) {
+            self.inferred_pulls.push((source.clone(), required, span));
+        }
+        Ok(())
+    }
+
+    /// Holds the pulls of a pure function to the error of its inferred return.
+    pub(super) fn finish_inferred_pulls(&mut self, returned: &Type, pulls: Vec<(Type, crate::sema::schemes::IterationRequirement<Type>, Span)>) {
+        let Type::Result(_, error) = returned else { return };
+        for (source, mut required, span) in pulls {
+            required.policy = if required.policy.is_pipeline() {
+                crate::sema::schemes::IterationPolicy::PipelinePropagates((**error).clone())
+            } else {
+                crate::sema::schemes::IterationPolicy::IterablePropagates((**error).clone())
+            };
+            if let Err(conflict) = self.type_constraints.require_iteration(&source, &required, span) {
+                self.report_inferred_type_conflict(conflict);
+            }
+        }
+    }
+
+    fn iteration_failure(admitted: &Type) -> Type {
+        let error = if *admitted == Type::Any { Type::Error } else { admitted.clone() };
+        Type::Result(Box::new(Type::Unit), Box::new(error))
     }
 
     pub(super) fn check_iteration_propagation_arena(
@@ -4447,16 +4572,34 @@ impl Checker {
     }
 
     pub(super) fn check_stream_pull_arena(&mut self, arena: &ArenaProgram, source: ExprId, source_ty: &Type) {
-        if !source_ty.is_result() && !matches!(source_ty.unvalidated(), Type::Stream(_)) { return; }
         if let Some(span) = self.fallible_stream_pull(arena, source, source_ty) {
             self.check_stream_pull_failure(span);
         }
     }
 
+    /// Charges the failures of a pipeline source of known type. A source of
+    /// unknown type carries them in its iteration requirement instead. The
+    /// `Err` of a `Result` leaves whether or not a stage pulls.
+    pub(super) fn check_pipeline_input_pull(&mut self, arena: &ArenaProgram, source: Option<ExprId>, ty: &Type, span: Span, pulls: bool) {
+        let Ok(ty) = self.type_constraints.resolve(ty) else { return };
+        if ty.is_result_iteration_source() {
+            self.check_pipeline_source_propagation(&ty, span, "a pipeline over a `Result` source");
+        }
+        if !pulls { return; }
+        let failing = match source {
+            Some(source) => self.fallible_stream_pull(arena, source, &ty),
+            None => matches!(ty.result_ok().unwrap_or(&ty).unvalidated(), Type::Stream(_)).then_some(span),
+        };
+        if let Some(span) = failing {
+            self.check_pipeline_source_propagation(&Self::iteration_failure(&Type::Error), span, STREAM_PULL);
+        }
+    }
+
     fn fallible_stream_pull(&mut self, arena: &ArenaProgram, source: ExprId, source_ty: &Type) -> Option<Span> {
-        let stream = matches!(source_ty.result_ok().unwrap_or(source_ty).unvalidated(), Type::Stream(_));
+        if !source_ty.is_result() && !source_ty.admits_stream() { return None; }
+        let stream = source_ty.result_ok().unwrap_or(source_ty).admits_stream();
         let span = arena.arena.expr_span(source);
-        let origin = if source_ty.is_result() {
+        let origin = if source_ty.is_result() || self.expr_types.get_expr(arena, source).is_some_and(Type::is_result) {
             self.stream_expr_origin(arena, source).project(&[super::stream_origins::StreamProjection::Success])
         } else { Ok(self.stream_expr_origin(arena, source)) };
         let latent = match origin {
@@ -4471,15 +4614,7 @@ impl Checker {
     }
 
     pub(super) fn check_stream_pull_failure(&mut self, span: Span) {
-        if self.boundary.retry_attempt_depth > 0 { return; }
-        let Some(super::ReturnContext::Function(Type::Result(_, error))) = &self.boundary.current_return else { return };
-        if error.contains_inference() || Type::Error.matches_expected(error) { return; }
-        let label = format!("cannot propagate {} from function returning {error}", Type::Error);
-        self.diagnostics.push(
-            Diagnostic::error("incompatible propagated error")
-                .with_code(DiagnosticCode::CheckTryError)
-                .with_label(Label::primary(span, label)),
-        );
+        self.check_pipeline_source_propagation(&Self::iteration_failure(&Type::Error), span, STREAM_PULL);
     }
 
     fn check_for_arena(
@@ -4736,7 +4871,6 @@ impl Checker {
     /// A subject that is a stable binding or field path is narrowed for the
     /// following statements exactly as `guard subject != null` narrows it, so
     /// code that kept using the subject after a null test still checks.
-    #[allow(clippy::too_many_arguments)]
     fn check_optional_guard_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -4953,6 +5087,10 @@ impl Checker {
     }
 
     pub(super) fn push_deferred_capture_scope(&mut self) {
+        if !self.scopes.iter().any(|scope| scope.values().any(|binding| binding.mutable)) {
+            self.push_scope();
+            return;
+        }
         let visible = self
             .scopes
             .iter()
@@ -5154,7 +5292,7 @@ impl Checker {
         self.publish_parameter_types(arena, def);
         for (index, (name, span, ty, schema)) in param_types.into_iter().enumerate() {
             let mut binding = Binding::new(ty, false);
-            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index);
+            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index, matches!(binding.ty, Type::Any));
             binding.schemas = super::BindingSchemaFacts { expectation: schema.clone(), origin: schema };
             self.define(name, binding, span);
         }
@@ -5360,7 +5498,7 @@ impl Checker {
         for (index, (name, span, ty, schema)) in param_types.into_iter().enumerate() {
             let mut binding = Binding::new(ty, false);
             binding.schemas = super::BindingSchemaFacts { expectation: schema.clone(), origin: schema };
-            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index);
+            binding.stream_origins = super::stream_origins::StreamOrigins::formal(stream_owner, index, matches!(binding.ty, Type::Any));
             self.define(name, binding, span);
         }
         self.check_value_block_arena(arena, source, def.body, &Type::Unit);
@@ -5596,6 +5734,24 @@ impl Checker {
                 DiagnosticCode::CheckDestructureType,
             );
         }
+        // A discard keeps no declared receiver, so nothing reads an instance.
+        if let ArenaExprOrRun::Expr(expression) = initializer
+            && matches!(arena.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name == "_")
+            && matches!(actual, Type::Module(_))
+        {
+            self.call_instantiations.remove(&crate::sema::schemes::InstantiationSite::value(arena.arena.expr_span(expression)));
+        }
+        let names_static_import = !mutable && self.initializer_names_static_import(arena, initializer);
+        let static_import_copy = names_static_import && ty.is_none();
+        // An immutable annotated alias may still name this exact import.
+        // The contract remains the type of the binding; the import key is
+        // used only when selecting an exact callable instance for a call.
+        let static_contract_source = if names_static_import && ty.is_some()
+            && let Some(Type::Module(contract)) = expected.as_ref()
+            && matches!(contract.origin, crate::sema::types::ModuleOrigin::Contract(_))
+            && let Type::Module(module) = &actual
+            && let crate::sema::types::ModuleOrigin::Static(key) = module.origin
+        { Some(key) } else { None };
         let final_ty = if ty.is_none() {
             self.infer_local_binding(arena, target, initializer, mutable, span, actual)
         } else {
@@ -5679,10 +5835,20 @@ impl Checker {
             && let Some(binding) = self.current_scope_mut().get_mut(&name)
         {
             binding.boolean_proof = boolean_proof;
+            binding.static_import_copy = static_import_copy;
+            binding.static_contract_source = static_contract_source;
             binding.latent_stream_error = latent_stream_error;
             binding.stream_origins = stream_origins;
         }
         self.set_binding_schema_arena(arena, target, super::BindingSchemaFacts { expectation: schema, origin });
+    }
+
+    /// Whether an immutable binding with this initializer names a static import.
+    pub(super) fn initializer_names_static_import(&self, arena: &ArenaProgram, initializer: ArenaExprOrRun) -> bool {
+        matches!(initializer, ArenaExprOrRun::Expr(expression)
+            if matches!(arena.arena.expr_kind(expression), ArenaExprKind::Ident(_))
+                && self.lookup_value_binding_for_expr(arena, expression).binding()
+                    .is_some_and(|binding| matches!(binding.ty, Type::Module(_)) && binding.names_static_import()))
     }
 
     fn expression_may_have_latent_stream_error(
@@ -5756,7 +5922,7 @@ impl Checker {
             | ArenaExprKind::Spawn(_)
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -6042,10 +6208,9 @@ impl Checker {
         target: AssignTargetId,
         selected: &Binding,
     ) {
-        let path = super::loop_back_edge::assign_target_path(arena, target)
-            .map(|(_, path)| path)
-            .unwrap_or_default();
-        self.forget_binding_projection(selected, &path);
+        if let Some((name, path)) = super::loop_back_edge::assign_target_path(arena, target) {
+            self.forget_binding_projection(name, selected, &path);
+        }
     }
 
     pub(super) fn invalidate_mutable_narrowings(&mut self) {
@@ -6898,7 +7063,7 @@ impl Checker {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -7183,7 +7348,7 @@ impl Checker {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Loop { .. }
@@ -7281,7 +7446,8 @@ impl Checker {
             };
             self.record_inert_expression_discard(arena, ArenaExprOrRun::Expr(expr_id));
             let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr_span(expr_id));
-            if self.reject_bool_statement(source, &ty, stmt.span) {
+            let bool_fix_source = self.bool_statement_expression_source(arena, source, &ty, expr_id);
+            if self.reject_bool_statement_with_source_fix(bool_fix_source, &ty, stmt.span) {
                 return;
             }
             self.record_statement_error(&ty, stmt.span);
@@ -7443,8 +7609,9 @@ impl Checker {
                     }
                     return actual;
                 }
+                let bool_fix_source = self.bool_statement_expression_source(arena, source, &actual, expr_id);
                 return self.check_unit_statement_value_tail(
-                    Some(source),
+                    bool_fix_source,
                     &actual,
                     stmt.span,
                     arena.arena.expr_span(expr_id),
@@ -7458,7 +7625,14 @@ impl Checker {
             if let ArenaStmtKind::TailBareIdent(name) = stmt.kind
                 && let super::ValueBindingLookup::Found(binding) = self.lookup_value_binding_for_tail(name, id)
             {
-                self.record_expr_type(stmt.span, binding.ty.clone());
+                let returned = binding.ty.clone();
+                self.record_expr_type(stmt.span, returned.clone());
+                if let Some(expected) = expected.filter(|ty| ty.is_result_unit())
+                    && let Ok(actual @ Type::Result(..)) = self.type_constraints.resolve(&returned)
+                    && actual.contains_inference()
+                {
+                    self.expect_type(expected, &actual, stmt.span);
+                }
             }
             return Type::Unit;
         }
@@ -7558,6 +7732,12 @@ impl Checker {
                             .insert(stmt.span, super::StatementPosition::Statement);
                         self.propagating_statements.insert(stmt.span);
                     }
+                } else if expected.is_none()
+                    && purpose == TailCheckingPurpose::ProcCompletion
+                    && expr_ty_auto_propagates(&ty)
+                    && !tail_stmt_uses_result_context_arena(arena, id)
+                {
+                    self.record_statement_error(&ty, stmt.span);
                 }
                 ty
             }
@@ -7579,15 +7759,21 @@ impl Checker {
                     ty
                 };
                 self.record_expr_type(stmt.span, ty.clone());
-                ty
+                match expectation {
+                    Some(super::types::TypeExpectation::Required(expected))
+                        if self.lookup_value_binding_for_tail(name, id).binding().is_some_and(super::Binding::names_static_import) =>
+                        self.materialize_static_contract_value(arena, stmt.span, expected.result_ok().unwrap_or(expected), &ty).unwrap_or(ty),
+                    _ => ty,
+                }
             }
             ArenaStmtKind::Command(command_id) => {
                 let command_stmt = arena.arena.command_stmt(command_id);
                 if self.boundary.in_pure {
-                    self.error(
+                    self.error_with_note(
                         stmt.span,
                         "commands are not allowed in pure functions",
                         DiagnosticCode::CheckPureCommand,
+                        super::command::PURE_COMMAND_NOTE,
                     );
                 }
                 let ty = self.check_command_arena(arena, source, &command_stmt.command, stmt.span);
@@ -8033,7 +8219,7 @@ impl Checker {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -8161,7 +8347,7 @@ pub(super) fn tail_expr_uses_result_context_arena(arena: &ArenaProgram, expr: Ex
         | ArenaExprKind::Spawn(_)
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }
@@ -8323,7 +8509,7 @@ fn statement_tail_needs_value_context_arena(arena: &ArenaProgram, expr: ExprId) 
         | ArenaExprKind::Spawn(_)
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { schema: Some(_), .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { schema: Some(_), .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }

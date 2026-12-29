@@ -86,6 +86,7 @@ test test_oracles_at_small_sizes {
     var generic = 0
     var pipeline = 0
     var stage = 0
+    var byte_sum = 0
     for i in range(n) {
       inline += 2 * i + 1
       branch += if i % 2 == 0 { i } else { -i }
@@ -94,12 +95,14 @@ test test_oracles_at_small_sizes {
       generic += i
       pipeline += if (2 * i + 1) % 3 != 0 { 2 * i + 1 } else { 0 }
       stage += i + 1
+      byte_sum += i % 4 + 1
     }
 
     assert ab.expected_output("inline", n)? == f"{inline}\n"
     assert ab.expected_output("branch", n)? == f"{branch}\n"
     assert ab.expected_output("boolean", n)? == f"{boolean}\n"
     assert ab.expected_output("above-limit", n)? == f"{above}\n"
+    assert ab.expected_output("bytes", n)? == f"{byte_sum}\n"
     assert ab.expected_output("generic", n)? == f"{generic}\n"
     assert ab.expected_output("pipeline", n)? == f"{pipeline}\n"
     assert ab.expected_output("stage", n)? == f"{stage}\n"
@@ -282,7 +285,7 @@ test test_report_lines_match_the_python_layout {
 }
 
 test test_usage_errors_match_argparse {
-  let choices = "'inline', 'import', 'generic', 'callable', 'bindings', 'pipeline', 'record', 'stage', 'local-return', 'branch', 'boolean', 'record-return', 'nested', 'higher-order', 'constrained', 'import-constrained', 'at-limit', 'above-limit'"
+  let choices = "'inline', 'import', 'generic', 'callable', 'bindings', 'pipeline', 'record', 'stage', 'local-return', 'branch', 'boolean', 'record-return', 'nested', 'higher-order', 'constrained', 'import-constrained', 'at-limit', 'above-limit', 'bytes'"
   let cases = [
     {argv: ["--repeats", "0"], message: "--repeats must be positive"},
     {argv: ["--size", "0"], message: "--size must be between 1 and 1000000"},

@@ -143,6 +143,12 @@ validation fails when the current `XSH_MODULE_PATH` resolves a module outside
 ];
 
 pub(crate) const FMT: &[HelpSection] = &[HelpSection {
+    title: "Who runs it",
+    text: r#"
+For a person who wants their own files laid out. Agents, checks, fixes and
+builds do not run it, and no check depends on layout.
+"#,
+}, HelpSection {
     title: "Configuration",
     text: r#"
 The width is `[format] line-width` (default 120). Directory discovery also
@@ -170,13 +176,19 @@ turns it on even when its `[lint]` switch is off, but `[lint.RULE] exclude`
 still applies. Inferred-return rules stay off when `[check] annotate` writes
 returns.
 
-A fix scoped by `--only` edits only the selected spans and formats no other
-bytes; an unscoped fix formats each rewritten file. Every fix candidate is
-reparsed and rechecked, and a fix is declined when it adds checker diagnostics
-or drops comments. `--runless` reports external-command use unless
-`[lint] runless-except` permits the command. `--list` prints the rule catalog;
-`--format jsonl` prints it for tools. Rule switches and excludes are in
-`xsht help config`.
+`--only exact` selects the repairs of rejected source that can mean only one
+program, such as a detached `else` or `&&` for `and`. It leaves out fixes that
+choose for the author, such as discarding an ignored result. `xsht lint --fix
+--only exact FILE` is therefore safe to run before reading the errors.
+
+A fix changes only the text it replaces and never formats the file. Every fix
+candidate is reparsed and rechecked, and a fix is declined when it adds checker diagnostics
+or drops comments. Before that, `--fix` repairs rejected spellings that have one
+exact replacement, such as a detached `else`. Those repairs are kept while
+other errors remain; a file under an invalid config is left unchanged.
+`--runless` reports external-command use unless `[lint] runless-except` permits
+the command. `--list` prints the rule catalog; `--format jsonl` prints it for
+tools. Rule switches and excludes are in `xsht help config`.
 "#,
     },
     HelpSection {
@@ -210,6 +222,12 @@ not model subcommands, or flag arguments beyond `value-flags`.
     HelpSection {
         title: "Rule notes",
         text: r#"
+Lint reports findings in the selected files and in the modules they import from
+the same repository. An imported module of another repository, such as a pinned
+dependency on `XSH_MODULE_PATH`, is checked but reports no lint finding, and
+`--fix` does not write it; one line names the modules this left out. Select a
+file to lint it.
+
 `lint.unused-callable` reports an unexported callable that no bundle entry
 reaches. A `proc main` or `cli main` is an entry in every module, also in an
 imported one, because the same file may run as a script; native tests are
@@ -251,6 +269,97 @@ needed for contextual typing.
 `lint.prefer-atomically-replace` reports a temporary-file publication only when
 its final rename uses `overwrite: true`; a rename that refuses an existing
 destination does not replace the same way.
+"#,
+    },
+];
+
+pub(crate) const MODULE_GRAPH: &[HelpSection] = &[
+    HelpSection {
+        title: "Resolution",
+        text: r#"
+The loader that runs a program resolves each `use`. It looks beside the
+importing file and then in DIR. `XSH_MODULE_PATH` and `xsht-config.ini` take no
+part, so the same files always give the same graph. Nothing is type-checked or
+run.
+"#,
+    },
+    HelpSection {
+        title: "Output",
+        text: r#"
+One JSON object on stdout:
+
+- `schema_version`: 1. A change in the meaning of a field changes it.
+- `runtime_revision`: the 40-digit commit this `xsht` was built from, or `null`
+for a build of a modified tree or without a recorded commit.
+- `entries`: the entries, as given.
+- `modules`: every file the entries load, themselves included, sorted by
+`path`, its slash path below DIR. `imports` lists the file's `use` statements in
+order.
+
+Each import has its dotted `name` and a `resolution`: `standard` for a module of
+this executable; `library` for an embedded `stdlib.NAME`, with NAME in
+`library`; or `file`, with the `path` of an entry in `modules`.
+"#,
+    },
+    HelpSection {
+        title: "Exit status",
+        text: r#"
+0 prints the graph. 2 prints nothing on stdout and reports every problem on
+stderr, each at the import that has it: a module that is missing, with the
+candidate files; one that cannot be read or parsed; an import cycle; a file that
+conflicts with an embedded library; an imported `cli main`. Bad arguments also
+exit with 2.
+"#,
+    },
+];
+
+pub(crate) const SURFACE: &[HelpSection] = &[
+    HelpSection {
+        title: "Output",
+        text: r#"
+`xsht surface --format jsonl FILE...` writes one JSON object per input file on
+stdout, in the order given; `--root DIR` discovers `*.xsh` files under DIR as
+`xsht check` does and prints rows in sorted path order. `jsonl` is the only
+format and the default. Fields:
+
+- `file`: the input path as given or discovered.
+- `status`: `ok`, `parse_error` or `check_error`.
+- `diagnostics`: each diagnostic's `code` and `severity`, matching
+`xsht check --format json`; a diagnostic without a code uses
+`diagnostic.uncoded`. A file that cannot be read yields `parse_error` with code
+`io.read-error`.
+- `imports`: direct resolved import source paths. `deps`: their transitive
+closure, direct imports included, without the file itself. Paths are relative
+to the working directory when below it. Embedded standard-library modules are
+not file paths and are omitted.
+- `api`: sorted canonical `xsht api` ids used by the file, each with `id`,
+`kind` and `count`. Module calls, methods, records, enums, error families and
+language references use the catalog ids. A module call emits
+`module.MODULE.FUNCTION` and `module.MODULE`; a method call emits
+`method.RECEIVER.METHOD` from the checker's receiver type. When that type is
+unavailable, a method id is emitted only when exactly one receiver defines the
+method name.
+- `language`: sorted language construct tags (`language.control.if`,
+`language.expr.pipe`, `language.decl.record`, and so on) with kind `construct`,
+and effect tags (`language.effect.fs`) with kind `effect`.
+- `effects`: capability families written in effect clauses or required by
+resolved API calls and command forms.
+- `type_forms`: type forms referenced by annotations, declarations and checked
+expression types (`record`, `enum`, `error`, `Result`, `Optional`, `List`,
+`Map`, `Set`, `Str`, `Int`, and so on).
+
+A parsed file whose check fails still yields the syntactic surface. A parse
+failure yields diagnostics and whatever syntactic surface the recovered arena
+still exposes; a file that could not be read yields an empty surface.
+`repo` is not derived and is omitted.
+"#,
+    },
+    HelpSection {
+        title: "Exit status",
+        text: r#"
+0 emits a row for every input file, including files with parse or check
+errors. 2 reports bad arguments, configuration or discovery failures on
+stderr.
 "#,
     },
 ];
@@ -337,7 +446,9 @@ each worker slot across executions, not RSS and not a concurrent live total.
 Cross-thread frees debit the freeing thread, not the allocating site.
 `unobserved` lists the remaining gaps.
 
-Ordinary `par-map` merges worker profiles into the parent report. The fused
+Ordinary and queue-fed `par-map` merge worker calls into the parent report.
+Queue-fed stages report callback attribution but not worker lifetime timings.
+The fused
 `par-map`/`reduce` route omits worker attribution and increments
 `completeness.dropped`.
 "#,
@@ -421,7 +532,31 @@ pub(crate) const TEST: &[HelpSection] = &[
 `xsht test` discovers native `test NAME { ... }` declarations under `tests/`,
 or under the config's `test_roots` (see `xsht help config`). It does not take
 trace options. Selected declarations of one source module share one prepared
-program.
+program, and all of them run on threads of one process.
+"#,
+    },
+    HelpSection {
+        title: "Isolation (--isolate-files)",
+        text: r#"
+`--isolate-files` runs each test file in a process of its own. A test that
+aborts, or that a signal ends, then fails with its ID and the signal, a new
+process runs the rest of its file, and every other test still reports a
+result. Selection, skips, failures, timeouts, output, coverage and exit status
+are otherwise those of an ordinary run.
+
+The differences: tests of one file run one after another, `--jobs` counts
+files, and each process checks its file again, which costs CPU time. A test
+reads an empty standard input. Finding and checking the test files still
+happens in the runner itself, so a crash there ends the run. Each process
+prepares its own file and evaluates its top-level declarations, so a crash
+there ends only that file.
+
+Processes that a test leaves behind are killed when its file's process ends.
+On Linux that covers every descendant and needs procfs with child lists; on
+macOS it covers the ones that stay in the process's session. A process that
+does not respond within 30 seconds of its test's limit is killed and the test
+reports the timeout. `--isolate-files` cannot combine with `--list` or
+`--list-json`.
 "#,
     },
     HelpSection {
@@ -429,7 +564,8 @@ program.
         text: r#"
 `FILTER` selects the IDs that contain it, and `--exact` selects the one ID
 equal to it; several FILTERs select every ID any of them selects. Running,
-`--list` and `--list-json` all reject an absent exact ID.
+`--list` and `--list-json` all reject an absent exact ID. Running also rejects
+a FILTER that selects nothing; the listing options print an empty list.
 `--exact-id` freezes a set across modules. `--exact-ids-file` reads the set
 from a JSON array of strings: the array and each ID must be nonempty, and the
 file must be a regular file of at most 16 MiB (a symlink to one is accepted).
@@ -491,7 +627,8 @@ lifecycle and reports event-write and cleanup errors.
 With event output enabled, the runner flushes each `case_started` row before
 running that case, even with parallel workers. After a process abort, inspect
 complete start rows without a matching finish to find the possible active IDs.
-A missing finish does not by itself identify the cause of an abort.
+A missing finish does not by itself identify the cause of an abort;
+`--isolate-files` does.
 
 A consumer must reject unknown schemas, malformed or duplicate records, invalid
 order, missing terminal outcomes and streams without the final row: a partial
@@ -499,7 +636,8 @@ file cannot establish success. It must also require the process status to agree
 with the final row, because a failed final write or flush can leave readable
 bytes while the runner exits unsuccessfully. Durations describe execution and
 scheduling, not performance. Nested `test.run_*` results keep their raw child
-`status`; native cases run in-process and have no child exit status.
+`status`; native cases have no exit status of their own, and one whose isolated
+process died has the signal in its reason's `detail`.
 "#,
     },
     HelpSection {
@@ -582,7 +720,8 @@ in the current directory.
 - `exclude`: globs that discovery skips.
 - `module_path`: module roots, searched after file-relative lookup and
 `XSH_MODULE_PATH` (default: the config's directory).
-- `test_roots`: where `xsht test` looks (default `tests/`).
+- `test_roots`: where `xsht test` looks (default `tests/`). Each entry must
+exist.
 - `[check] annotate`: the classes a bare `xsht check --annotate` writes.
 - `[format] line-width`: a positive integer (default 120).
 - `[format] exclude`: globs that `xsht fmt` discovery also skips.
@@ -590,7 +729,7 @@ in the current directory.
 retired switches, are errors. `true` turns on a rule that is off by default
 and `false` turns off one that is on. Off by default:
 `prefer-inferred-pure-returns`, `prefer-inferred-proc-returns`, `prefer-set`,
-`prefer-text-pattern`. On by default: `prefer-inferred-private-effects`,
+`prefer-text-pattern`, `enum-test-chain`. On by default: `prefer-inferred-private-effects`,
 `prefer-env-string`, `prefer-item-shorthand`, `prefer-tempdir-scope`.
 - `[lint] runless-except`: commands that `xsht lint --runless` permits.
 - `[lint.RULE] exclude`: globs where one rule does not apply; RULE must be a

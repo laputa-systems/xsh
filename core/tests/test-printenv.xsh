@@ -76,3 +76,48 @@ test test_printenv_values_are_printed_as_bytes { |ctx|
   let listed = applet_run(ctx, [], vars:)?
   assert b"RAW_VALUE=/tmp/lib.so\xff" in listed.bytes.lines()
 }
+
+# The process environment API accepts text names. Use the host env utility only
+# to pass the private fixture's raw name to the standalone applet.
+proc applet_run_with_raw_name(ctx: TestContext, args: List[Bytes], force_frames: Bool) -> Result[Ran] {
+  let root = test.temp_dir(ctx, name: "printenv-raw-name")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let script = fp"{ctx.core_dir}/printenv.xsh"
+  let env_tool = p"/usr/bin/env"
+  let marker: List[Path] = if force_frames { [p"XSH_INTERNAL_TEST_FORCE_FRAMES=1"] } else { [] }
+  let argv = [
+    env_tool,
+    p"-i",
+    p"--",
+    p"LC_ALL=C",
+    p"XSH_PREPARED_CACHE=off",
+    @marker,
+    b"RAW\xff=first\xfe" as Path,
+    b"-RAW\xff=after-options" as Path,
+    p"KEY=second",
+    ctx.xsh_bin,
+    script,
+    p"--",
+  ].extend([arg as Path for arg in args])
+  let plan = process.command_argv(env_tool, argv, cwd: root, stdout: out, stderr: err, env_clear: true)
+  let status = process.run(plan)?
+  let raw = out.read_bytes()?
+  Ok({status: status.exit_code()?, stdout: raw.utf8() ?? "", stderr: err.read_text()?, bytes: raw})
+}
+
+test test_printenv_looks_up_non_utf8_environment_names { |ctx|
+  for force_frames in [false, true] {
+    let named = applet_run_with_raw_name(ctx, [b"RAW\xff"], force_frames)?
+    assert named.status == 0, named.stderr
+    assert named.bytes == b"first\xfe\n" and named.stderr == ""
+
+    let after_options = applet_run_with_raw_name(ctx, [b"--", b"-RAW\xff"], force_frames)?
+    assert after_options.status == 0 and after_options.bytes == b"after-options\n"
+    assert after_options.stderr == ""
+
+    let mixed = applet_run_with_raw_name(ctx, [b"-0", b"MISSING", b"RAW\xff", b"RAW\xff=bad", b"KEY"], force_frames)?
+    assert mixed.status == 1, mixed.stderr
+    assert mixed.bytes == b"first\xfe\0second\0" and mixed.stderr == ""
+  }
+}

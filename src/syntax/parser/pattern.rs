@@ -146,7 +146,20 @@ impl<'a> Parser<'a> {
             }
             (pattern, ArenaArmSpelling::Pattern)
         };
-        let guard = if self.at_keyword(Keyword::If) {
+        let foreign_guard = self.at_keyword(Keyword::When);
+        if foreign_guard && spelling == ArenaArmSpelling::Pattern {
+            let span = self.current_span();
+            self.diagnostics.push(
+                crate::diagnostic::Diagnostic::error("a match guard is written `if`, not `when`")
+                    .with_code(DiagnosticCode::ParseMatchGuard)
+                    .with_label(crate::diagnostic::Label::primary(span, "use `if` here"))
+                    .with_edit(
+                        self.source,
+                        crate::diagnostic::FixHint::replacement(span, "write `if`", "if").exact(),
+                    ),
+            );
+        }
+        let guard = if foreign_guard || self.at_keyword(Keyword::If) {
             if spelling == ArenaArmSpelling::Else {
                 self.diagnostic_here(
                     "an `else` match arm takes no guard; write `_ if COND =>` for a guarded arm",
@@ -485,15 +498,7 @@ impl<'a> Parser<'a> {
                     let family_or_variant =
                         self.expect_ident("expected error variant after `.`")?;
                     if self.consume(TokenKindMatch::LParen).is_some() {
-                        let arg = if self.at(TokenKindMatch::RParen) {
-                            None
-                        } else {
-                            Some(self.parse_pattern_arena_only(arena)?.0)
-                        };
-                        self.expect(
-                            TokenKindMatch::RParen,
-                            "expected `)` after constructor pattern",
-                        );
+                        let arg = self.parse_constructor_pattern_args_arena_only(arena)?;
                         let span = self.span(span.start(), self.previous_end());
                         return Some((
                             arena.push_pattern_constructor(
@@ -628,7 +633,14 @@ impl<'a> Parser<'a> {
                 }
                 let mut elements = Vec::new();
                 let mut rest = None;
+                let mut attempted = 0usize;
                 while !self.at(TokenKindMatch::RBracket) && !self.at(TokenKindMatch::Eof) {
+                    if attempted != 0 && attempted & 255 == 0
+                        && let Some(checkpoint) = self.nested_preparation_checkpoint
+                    {
+                        checkpoint();
+                    }
+                    attempted += 1;
                     if rest.is_some() {
                         self.diagnostic_here(
                             "list rest must occur once, at the end",

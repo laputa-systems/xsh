@@ -43,11 +43,11 @@ private def receiverName : MethodReceiver → String
   | .pathConstructor => "pathConstructor" | .result => "result" | .envPathList => "envPathList"
   | .path => "path" | .int => "int" | .float => "float" | .list => "list" | .map => "map"
   | .record => "record" | .stream => "stream" | .str => "str" | .bytes => "bytes"
-  | .status => "status" | .digest => "digest" | .regex => "regex"
-  | .processHandle => "processHandle" | .netJob => "netJob" | .fsRoot => "fsRoot"
+  | .status => "status" | .digest => "digest" | .fsTree => "fsTree" | .regex => "regex"
+  | .processHandle => "processHandle" | .netJob => "netJob" | .fsRoot => "fsRoot" | .fsFile => "fsFile" | .sharedMap => "sharedMap"
   | .nonEmpty => "nonEmpty" | .relPath => "relPath" | .set => "set" | .sqliteDb => "sqliteDb"
   | .tcpListener => "tcpListener" | .tcpConnection => "tcpConnection"
-  | .udpSocket => "udpSocket"
+  | .udpSocket => "udpSocket" | .httpStream => "httpStream" | .http2Connection => "http2Connection"
 
 private def receiversText (receivers : List MethodReceiver) : String :=
   "&[" ++ ", ".intercalate (receivers.map fun r => "MethodReceiver::" ++ capitalize (receiverName r)) ++ "]"

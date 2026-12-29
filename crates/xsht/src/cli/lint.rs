@@ -1,11 +1,12 @@
 use crate::xsht::cli::timing::{Stage, StageTimings};
 use crate::xsht::cli::{
     CliOutput, ConfigCache, DiscoveryFor, XshConfig, cancellation_output, discover_scripts,
-    is_path_excluded, load_config, text_bytes,
+    is_path_excluded, load_config, repository_root, text_bytes,
 };
 use crate::xsht::config::FileToolConfig;
 use crate::xsht::edit::{
-    SourceEdit, apply_cst_guarded_edits, apply_cst_guarded_migration_edits, migration_lint_code,
+    SourceEdit, apply_cst_guarded_edits, migration_lint_code,
+    repair_rejected_spelling, selected_diagnostic, selected_fix_hint,
 };
 use crate::xsht::export_analysis::{self, ExportModule};
 use crate::xsht::lint::{
@@ -23,14 +24,14 @@ use xsh::diagnostic::{
 };
 use xsh::frontend::check::{CheckBundleView, CheckOptions};
 use xsh::frontend::load::{
-    LoadedImport as WorkspaceImport, LoadedModule, ModuleLoader, module_key,
+    LoadedImport as WorkspaceImport, LoadedModule, ModuleLoader, module_key, offer_missing_imports,
 };
 use xsh::frontend::source::{SourceId, SourceMap};
 use xsh::frontend::symbols::SymbolOwner;
 use xsh::frontend::syntax::arena::{
     ArenaProgram, ArenaProgramBuilder, ArenaRange,
 };
-use xsh::frontend::syntax::grouping::grouping_diagnostics_in_range;
+use xsh::frontend::syntax::grouping::grouping_errors;
 use xsh::frontend::syntax::parser::Parser;
 pub fn lint_files(
     files: &[String],
@@ -51,6 +52,18 @@ pub fn lint_files_timed(
     fix: bool,
     runless: bool,
     only: Option<Vec<DiagnosticCode>>,
+    deny_notes: bool,
+    timings: &StageTimings,
+) -> CliOutput {
+    lint_files_selected_timed(files, fix, runless, only, false, deny_notes, timings)
+}
+
+pub(crate) fn lint_files_selected_timed(
+    files: &[String],
+    fix: bool,
+    runless: bool,
+    only: Option<Vec<DiagnosticCode>>,
+    exact: bool,
     deny_notes: bool,
     timings: &StageTimings,
 ) -> CliOutput {
@@ -92,7 +105,24 @@ pub fn lint_files_timed(
     };
 
     discovered.only = only;
+    discovered.exact = exact;
     let config_cache = ConfigCache::default();
+    if fix
+        && let Err(message) = timings.time(Stage::Fix, || {
+            repair_rejected_files(&discovered, &config_cache)
+        })
+    {
+        return CliOutput {
+            status: 4,
+            stdout: Vec::new(),
+            stderr: text_bytes(format!("xsht: {message}\n")),
+            trace_text: String::new(),
+            syscall_summary: None,
+        };
+    }
+    if let Some(output) = cancellation_output() {
+        return output;
+    }
     let mut results = lint_workspace(&discovered, fix, runless, &config_cache, timings);
     if let Some(output) = cancellation_output() {
         return output;
@@ -105,6 +135,7 @@ pub fn lint_files_timed(
     for result in results {
         match result.kind {
             LintResultKind::Clean => {}
+            LintResultKind::Skipped(message) => stderr.push_str(&message),
             LintResultKind::ReadError(message) => {
                 status = status.max(2);
                 stderr.push_str(&message);
@@ -177,6 +208,35 @@ pub fn lint_files_timed(
     }
 }
 
+/// Repairs rejected spellings on disk before the workspace is loaded. A file
+/// with other errors keeps its repairs, and the run then reports the rest. A
+/// file under an invalid config is not repaired.
+fn repair_rejected_files(
+    discovered: &LintDiscovery,
+    config_cache: &ConfigCache,
+) -> Result<(), String> {
+    for file in &discovered.files {
+        // An invalid config or an unreadable file is reported when the
+        // workspace loads the file, which then stays as it was. An applet a
+        // command signature names is source, which this run may repair.
+        if config_cache.nearest_config_for_file(Path::new(file)).is_err() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        let repaired = repair_rejected_spelling(&text, discovered.only.as_deref(), discovered.exact);
+        // A pending signal ends the command, which then writes no file.
+        if cancellation_output().is_some() {
+            return Ok(());
+        }
+        if let Some(repaired) = repaired {
+            fs::write(file, repaired).map_err(|err| format!("failed to write '{file}': {err}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// The printed findings of one run, with notes apart from the findings that
 /// fail it.
 #[derive(Default)]
@@ -212,6 +272,7 @@ struct LintDiscovery {
     files: Vec<String>,
     explicit_roots: FxHashSet<String>,
     only: Option<Vec<DiagnosticCode>>,
+    exact: bool,
 }
 
 fn discover_lint_files(files: &[String], cwd_config: &XshConfig) -> Result<LintDiscovery, String> {
@@ -235,6 +296,7 @@ fn discover_lint_files(files: &[String], cwd_config: &XshConfig) -> Result<LintD
         files,
         explicit_roots,
         only: None,
+        exact: false,
     })
 }
 
@@ -245,6 +307,8 @@ struct LintResult {
 
 enum LintResultKind {
     Clean,
+    /// Names the modules this run checked without linting. Not a finding.
+    Skipped(String),
     ReadError(String),
     Diagnostics {
         status: u8,
@@ -286,6 +350,62 @@ struct LintWorkspaceRootPending {
     modules: Vec<(String, crate::xsht::lint::LintOutput)>,
 }
 
+/// A library XSH ships, such as `stdlib.git`, or a module of another
+/// repository, such as a pinned dependency. The program that imports it cannot
+/// edit it, so its own findings are not that program's.
+fn is_foreign(key: &str, module: &WorkspaceModule) -> bool {
+    module.config.foreign || xsh::frontend::load::library_by_key(key).is_some()
+}
+
+/// Marks the imported modules that lie in another repository than every
+/// selected file. When a repository cannot be determined the module stays the
+/// importer's, so its findings are reported.
+fn mark_foreign_modules(modules: &mut FxHashMap<String, WorkspaceModule>, selected: &[String]) {
+    let mut repositories = FxHashMap::<PathBuf, Option<Option<PathBuf>>>::default();
+    let mut repository = |path: &Path| {
+        let directory = path.parent()?;
+        repositories
+            .entry(directory.to_path_buf())
+            .or_insert_with(|| repository_root(directory).ok())
+            .clone()
+    };
+    let Some(own) = selected
+        .iter()
+        .map(|key| repository(&modules.get(key)?.path))
+        .collect::<Option<FxHashSet<_>>>()
+    else {
+        return;
+    };
+    for (key, module) in modules {
+        module.config.foreign = selected.binary_search(key).is_err()
+            && repository(&module.path).is_some_and(|root| !own.contains(&root));
+    }
+}
+
+/// The line that names the modules `mark_foreign_modules` marked, if any.
+fn skipped_modules_line(modules: &FxHashMap<String, WorkspaceModule>) -> Option<String> {
+    const NAMED: usize = 5;
+    let mut paths = modules
+        .values()
+        .filter(|module| module.config.foreign)
+        .map(|module| module.path.display().to_string())
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    let count = paths.len();
+    let plural = if count == 1 { "" } else { "s" };
+    let more = count.saturating_sub(NAMED);
+    paths.truncate(NAMED);
+    if more > 0 {
+        paths.push(format!("{more} more"));
+    }
+    (count > 0).then(|| {
+        format!(
+            "xsht lint: did not lint {count} imported module{plural} of another repository: {}\n",
+            paths.join(", ")
+        )
+    })
+}
+
 enum ImportedModuleOwnership<'a> {
     Claimed(&'a Mutex<FxHashSet<String>>),
     Planned(&'a FxHashSet<String>),
@@ -325,11 +445,15 @@ enum FixedTextValidationError {
 #[derive(Clone)]
 struct ResolvedLintConfig {
     lint_options: LintOptions,
+    exact: bool,
     line_width: usize,
     module_roots: Vec<PathBuf>,
     /// `[dead-code] public-api`: this module's exports are a published
     /// interface, so the workspace unused-export rule reports nothing in it.
     public_api: bool,
+    /// The file is not selected and lies in another repository than every
+    /// selected file.
+    foreign: bool,
 }
 
 struct WorkspaceModule {
@@ -524,7 +648,9 @@ fn lint_workspace_with_parallelism(
     let mut program = builder.finish();
     for module in modules.values_mut() {
         module.config.lint_options.only.clone_from(&discovery.only);
+        module.config.exact = discovery.exact;
     }
+    mark_foreign_modules(&mut modules, &candidate_keys);
     let explicit_roots = discovery
         .explicit_roots
         .iter()
@@ -568,6 +694,12 @@ fn lint_workspace_with_parallelism(
             kind: LintResultKind::ReadError(error),
         });
         index += 1;
+    }
+    if let Some(line) = skipped_modules_line(&workspace.modules) {
+        results.push(LintResult {
+            index: usize::MAX,
+            kind: LintResultKind::Skipped(line),
+        });
     }
     let linted_modules = Mutex::new(FxHashSet::default());
     let workers = worker_count_for_parallelism(workspace.roots.len(), available);
@@ -736,6 +868,11 @@ fn lint_workspace_root(
         .relevant_diagnostics
         .iter()
         .chain(&ready.checked.diagnostics)
+        .filter(|diagnostic| {
+            !ready.reachable.iter().filter_map(|key| workspace.modules.get(key)).any(|module| {
+                module.config.foreign && diagnostic_mentions_source(diagnostic, module.source_id)
+            })
+        })
         .any(|diagnostic| {
             migration_lint_code(diagnostic.code).is_some_and(|code| {
                 lint_code_selected(
@@ -808,6 +945,7 @@ fn check_lint_workspace_root(
         })
     });
     offer_module_record_require_fixes(&mut checked, &workspace.sources);
+    offer_missing_imports(&mut checked.diagnostics, &workspace.sources, &root_module.config.module_roots);
     // A check error leaves the checked facts incomplete, so the file is not
     // linted. A check warning does not: it is reported beside the lints.
     let unrelated_check_error = checked.diagnostics.iter().any(|diagnostic| {
@@ -872,7 +1010,7 @@ fn lint_checked_workspace_root(
             continue;
         };
         let collect_callable_edges = callable_edge_facts.claim(module.source_id);
-        if key != root && !imported_module_ownership.includes(&key) {
+        if key != root && (is_foreign(&key, module) || !imported_module_ownership.includes(&key)) {
             if collect_callable_edges {
                 let view = workspace.module_view(&key);
                 let facts = collect_workspace_module_callable_edges(
@@ -1007,6 +1145,7 @@ fn finish_lint_workspace_root(
 ) -> Vec<LintResult> {
     let checked_diagnostics = pending.checked_diagnostics;
     let only = workspace.modules[root].config.lint_options.only.as_deref();
+    let exact = workspace.modules[root].config.exact;
     let mut results = Vec::new();
     for (key, mut linted) in pending.modules {
         if cancellation_output().is_some() {
@@ -1034,14 +1173,14 @@ fn finish_lint_workspace_root(
         let module_grouping = if key == root {
             Vec::new()
         } else {
-            grouping_diagnostics_in_range(&workspace.program, module.statements, &module.text)
+            grouping_errors(&workspace.program, module.statements, &module.text)
         };
         if !fix {
             linted.diagnostics.extend(
                 checked_diagnostics
                     .iter()
                     .filter(|diagnostic| {
-                        (spelling_only(diagnostic) || reported_check_finding(diagnostic))
+                        reported_check_finding(diagnostic)
                             && diagnostic_mentions_source(diagnostic, module.source_id)
                     })
                     .cloned(),
@@ -1050,7 +1189,7 @@ fn finish_lint_workspace_root(
         }
         let excluded_rules = &module.config.lint_options.excluded_rules;
         linted.diagnostics.retain(|diagnostic| {
-            lint_code_selected(only, diagnostic.code)
+            selected_diagnostic(only, exact, diagnostic)
                 && !diagnostic
                     .code
                     .is_some_and(|code| excluded_rules.contains(&code))
@@ -1066,7 +1205,7 @@ fn finish_lint_workspace_root(
             .collect::<Vec<_>>();
         let check_diagnostics = file_check_diagnostics
             .iter()
-            .filter(|diagnostic| lint_code_selected(only, diagnostic.code))
+            .filter(|diagnostic| selected_diagnostic(only, exact, diagnostic))
             .cloned()
             .collect::<Vec<_>>();
         let result = if fix {
@@ -1177,7 +1316,7 @@ fn migrate_workspace_syntax(
                 })
                 .cloned(),
         );
-        let text = if migration_diagnostics.is_empty() {
+        let text = if migration_diagnostics.is_empty() || module.config.foreign {
             module.text.clone()
         } else {
             let fixes = collect_fix_spans_for_source(&migration_diagnostics, module.source_id);
@@ -1189,7 +1328,7 @@ fn migrate_workspace_syntax(
                     replacement,
                 })
                 .collect::<Vec<_>>();
-            match apply_cst_guarded_migration_edits(
+            match apply_cst_guarded_edits(
                 &module.path.to_string_lossy(),
                 &module.text,
                 &edits,
@@ -1247,6 +1386,7 @@ fn migrate_workspace_syntax(
     let diagnostics = candidate
         .modules
         .values()
+        .filter(|module| !module.config.foreign)
         .flat_map(|module| module.diagnostics.iter().cloned())
         .collect::<Vec<_>>();
     if !diagnostics.is_empty() {
@@ -1521,6 +1661,7 @@ impl LintWorkspace {
                     test_file: options.native_test_file,
                     public_api: module.config.public_api,
                     enabled: options.dead_code
+                        && !is_foreign(key, module)
                         && !options
                             .excluded_rules
                             .contains(&DiagnosticCode::LintUnusedExport),
@@ -1570,18 +1711,11 @@ fn callable_reachability_sources(workspace: &LintWorkspace) -> FxHashSet<SourceI
     sources
 }
 
-/// Source parentheses that do not change the parse leave every checked fact
-/// intact, so they never hide lint diagnostics.
 /// A check diagnostic `xsht lint` reports as the checker's own finding: not
-/// one a lint code stands for, and not a spelling the lint run judges.
+/// one a lint code stands for.
 fn reported_check_finding(diagnostic: &Diagnostic) -> bool {
     migration_lint_code(diagnostic.code).is_none()
         && diagnostic.code != Some(DiagnosticCode::CheckRemovedMembership)
-        && !spelling_only(diagnostic)
-}
-
-fn spelling_only(diagnostic: &Diagnostic) -> bool {
-    diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
 }
 
 fn diagnostic_mentions_source(diagnostic: &Diagnostic, source_id: SourceId) -> bool {
@@ -1607,10 +1741,11 @@ fn lint_workspace_node_with_fixes(
     sources: &SourceMap,
     is_module: bool,
 ) -> LintResult {
-    let mut fixes = collect_fix_spans_for_source(lint_diagnostics, module.source_id);
-    fixes.extend(collect_fix_spans_for_source(
+    let mut fixes = collect_selected_fix_spans_for_source(lint_diagnostics, module.source_id, &module.config);
+    fixes.extend(collect_selected_fix_spans_for_source(
         check_diagnostics,
         module.source_id,
+        &module.config,
     ));
     if fixes.is_empty() {
         let mut diagnostics = render_diagnostics_with_keys(check_diagnostics, sources);
@@ -1770,6 +1905,7 @@ fn lint_config_for_file(
         #[cfg(test)]
         message_payload_constructors: None,
         prefer_text_pattern: tool_config.config.lint.prefer_text_pattern,
+        enum_test_chain: tool_config.config.lint.enum_test_chain,
         prefer_inferred_proc_returns: tool_config.config.lint.prefer_inferred_proc_returns,
         annotation_policy_writes_returns: configured_return_annotations,
         prefer_set: tool_config.config.lint.prefer_set,
@@ -1840,6 +1976,7 @@ fn lint_config_for_file(
     };
     Ok(ResolvedLintConfig {
         lint_options,
+        exact: false,
         line_width,
         module_roots,
         public_api: is_path_excluded(
@@ -1847,11 +1984,11 @@ fn lint_config_for_file(
             Path::new(file),
             &tool_config.config.dead_code.public_api,
         ),
+        foreign: false,
     })
 }
 
 #[cfg(test)]
-#[allow(clippy::single_call_fn)]
 fn lint_one_file_with_fixes(
     index: usize,
     file: &str,
@@ -2050,7 +2187,7 @@ fn validate_fixed_text(
     let selected = checked
         .diagnostics
         .iter()
-        .filter(|diagnostic| lint_code_selected(only, diagnostic.code))
+        .filter(|diagnostic| selected_diagnostic(only, config.exact, diagnostic))
         .cloned()
         .collect::<Vec<_>>();
     Ok(render_diagnostics_with_keys(
@@ -2085,11 +2222,22 @@ fn apply_cst_fixes(
         .diagnostics
         .iter()
         .any(|diagnostic| migration_lint_code(diagnostic.code).is_some());
-    // An `--only` selection applies exactly the selected edits; formatting the
-    // whole file would rewrite unrelated code.
     let only = config.lint_options.only.as_deref();
     let mut candidate = text.to_owned();
-    let mut fixes = fixes.to_vec();
+    let mut original_check_diagnostics = original_check_diagnostics.to_vec();
+    // The checker cannot judge the uses of a module the file does not import.
+    // The import is added alone, and the later rounds answer to what the
+    // checker then finds.
+    let imports = original_check_diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckMissingImport))
+        .flat_map(|diagnostic| &diagnostic.fix_hints)
+        .filter_map(|hint| Some((hint.span?.start(), hint.span?.end(), hint.replacement.clone()?)))
+        .filter(|import| fixes.contains(import))
+        .collect::<Vec<_>>();
+    let mut importing = !imports.is_empty();
+    let before_import = importing.then(|| original_check_diagnostics.clone());
+    let mut fixes = if importing { imports } else { fixes.to_vec() };
     let mut seen = FxHashSet::default();
     seen.insert(candidate.clone());
     let mut remaining_diagnostics = None;
@@ -2108,11 +2256,7 @@ fn apply_cst_fixes(
                 replacement: replacement.clone(),
             })
             .collect::<Vec<_>>();
-        let next = if only.is_some() {
-            apply_cst_guarded_migration_edits(file, &candidate, &edits)?
-        } else {
-            apply_cst_guarded_edits(file, &candidate, &edits, config.line_width)?
-        };
+        let next = apply_cst_guarded_edits(file, &candidate, &edits)?;
         let Some(next) = next else {
             return Ok(None);
         };
@@ -2120,7 +2264,7 @@ fn apply_cst_fixes(
             let diagnostics = match remaining_diagnostics {
                 Some(diagnostics) => diagnostics,
                 None => {
-                    match validate_fixed_text(file, &candidate, config, original_check_diagnostics)
+                    match validate_fixed_text(file, &candidate, config, &original_check_diagnostics)
                     {
                         Ok(diagnostics) => diagnostics,
                         Err(FixedTextValidationError::Diagnostics(diagnostics)) => {
@@ -2162,21 +2306,22 @@ fn apply_cst_fixes(
                 .take()
                 .expect("checked program after clean parse"),
         );
-        if !check_diagnostics_are_preserved(original_check_diagnostics, &checked.diagnostics) {
+        if std::mem::take(&mut importing) {
+            original_check_diagnostics.clone_from(&checked.diagnostics);
+        } else if !check_diagnostics_are_preserved(&original_check_diagnostics, &checked.diagnostics) {
             return Err(DiagnosticRenderer::new().render(&checked.diagnostics, &sources));
         }
-        // Only the selected codes are reported; the rest of the file's check
-        // diagnostics were there before and are not this run's subject.
-        let selected_checks = checked
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| lint_code_selected(only, diagnostic.code))
-            .cloned()
-            .collect::<Vec<_>>();
-        remaining_diagnostics = Some(render_diagnostics_with_keys(
-            &selected_checks,
-            &sources,
-        ));
+        // Only the selected codes are reported, and what an added import let the
+        // checker find; the rest of the file's check diagnostics were there
+        // before and are not this run's subject.
+        let mut known = before_import.as_deref().map(check_diagnostic_counts);
+        let mut selected_checks = checked.diagnostics.clone();
+        selected_checks.retain(|diagnostic| {
+            let revealed = known.as_mut().is_some_and(|known| !take_known_check_diagnostic(known, diagnostic));
+            revealed || selected_diagnostic(only, config.exact, diagnostic)
+        });
+        remaining_diagnostics = Some(render_diagnostics_with_keys(&selected_checks, &sources));
+        selected_checks.retain(|diagnostic| selected_diagnostic(only, config.exact, diagnostic));
         if migrating_syntax {
             return Ok(Some(ValidatedFixedText {
                 text: candidate,
@@ -2202,10 +2347,11 @@ fn apply_cst_fixes(
                 config.line_width,
             )
         };
-        fixes = collect_fix_spans_for_source(&linted.diagnostics, snapshot.source_id);
-        fixes.extend(collect_fix_spans_for_source(
+        fixes = collect_selected_fix_spans_for_source(&linted.diagnostics, snapshot.source_id, config);
+        fixes.extend(collect_selected_fix_spans_for_source(
             &selected_checks,
             snapshot.source_id,
+            config,
         ));
         if fixes.is_empty() {
             return Ok(Some(ValidatedFixedText {
@@ -2234,7 +2380,6 @@ fn render_diagnostics_with_keys(
 }
 
 #[cfg(test)]
-#[allow(clippy::single_call_fn)]
 fn collect_fix_spans(diagnostics: &[Diagnostic]) -> Vec<(usize, usize, String)> {
     collect_fix_spans_by_code(diagnostics, |_| true)
 }
@@ -2246,7 +2391,20 @@ fn collect_fix_spans_for_source(
     collect_fix_spans_filtered(
         diagnostics,
         |_| true,
-        |hint| hint.span.is_some_and(|span| span.source_id == source_id),
+        |_, hint| hint.span.is_some_and(|span| span.source_id == source_id),
+    )
+}
+
+fn collect_selected_fix_spans_for_source(
+    diagnostics: &[Diagnostic],
+    source_id: SourceId,
+    config: &ResolvedLintConfig,
+) -> Vec<(usize, usize, String)> {
+    collect_fix_spans_filtered(
+        diagnostics,
+        |_| true,
+        |diagnostic, hint| hint.span.is_some_and(|span| span.source_id == source_id)
+            && selected_fix_hint(config.lint_options.only.as_deref(), config.exact, diagnostic, hint),
     )
 }
 
@@ -2255,19 +2413,21 @@ fn collect_fix_spans_by_code(
     diagnostics: &[Diagnostic],
     include: impl Fn(&Diagnostic) -> bool,
 ) -> Vec<(usize, usize, String)> {
-    collect_fix_spans_filtered(diagnostics, include, |_| true)
+    collect_fix_spans_filtered(diagnostics, include, |_, _| true)
 }
 
 fn collect_fix_spans_filtered(
     diagnostics: &[Diagnostic],
     include: impl Fn(&Diagnostic) -> bool,
-    include_hint: impl Fn(&xsh::diagnostic::FixHint) -> bool,
+    include_hint: impl Fn(&Diagnostic, &xsh::diagnostic::FixHint) -> bool,
 ) -> Vec<(usize, usize, String)> {
     let mut fixes: Vec<_> = diagnostics
         .iter()
         .filter(|d| include(d))
-        .flat_map(|d| d.fix_hints.iter())
-        .filter(|hint| include_hint(hint))
+        .flat_map(|d| {
+            let include_hint = &include_hint;
+            d.fix_hints.iter().filter(move |hint| include_hint(d, hint))
+        })
         .filter(|h| !h.dangerous)
         .filter_map(|h| {
             let span = h.span?;
@@ -2317,30 +2477,31 @@ fn check_diagnostic_signature(diagnostic: &Diagnostic) -> String {
 }
 
 fn check_diagnostics_are_preserved(original: &[Diagnostic], current: &[Diagnostic]) -> bool {
-    let mut remaining = FxHashMap::default();
-    for diagnostic in original {
-        *remaining
-            .entry(check_diagnostic_signature(diagnostic))
-            .or_insert(0usize) += 1;
-    }
-    // Removing a pair of parentheses lets the pairs inside it be judged on the
-    // next round, so their count may grow while the fixes converge.
-    for diagnostic in current
+    let mut known = check_diagnostic_counts(original);
+    current
         .iter()
-        .filter(|diagnostic| diagnostic.code != Some(DiagnosticCode::CheckRedundantParens))
-    {
-        let Some(count) = remaining.get_mut(&check_diagnostic_signature(diagnostic)) else {
-            return false;
-        };
-        if *count == 0 {
-            return false;
-        }
-        *count -= 1;
-    }
-    true
+        .all(|diagnostic| take_known_check_diagnostic(&mut known, diagnostic))
 }
 
-#[allow(clippy::single_call_fn)]
+fn check_diagnostic_counts(diagnostics: &[Diagnostic]) -> FxHashMap<String, usize> {
+    let mut counts = FxHashMap::default();
+    for diagnostic in diagnostics {
+        *counts.entry(check_diagnostic_signature(diagnostic)).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Uses up one counted diagnostic like this one, if any is left.
+fn take_known_check_diagnostic(known: &mut FxHashMap<String, usize>, diagnostic: &Diagnostic) -> bool {
+    match known.get_mut(&check_diagnostic_signature(diagnostic)) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
 fn diagnostic_key(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
     let span = diagnostic
         .labels
@@ -2375,7 +2536,7 @@ fn diagnostic_key(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
 mod tests {
     use crate::xsht::cli::lint::{
         CallableEdgeFactStore, ConfigCache, LintResultKind, LintWorkspace, ResolvedLintConfig,
-        workspace_modules, apply_cst_fixes, collect_fix_spans, discover_lint_files,
+        workspace_modules, apply_cst_fixes, collect_fix_spans, collect_selected_fix_spans_for_source, discover_lint_files,
         lint_config_for_file, lint_one_file_with_fixes, lint_workspace, unapplied_fixes_reason,
     };
     use crate::xsht::cli::timing::StageTimings;
@@ -2395,10 +2556,35 @@ mod tests {
     fn config() -> ResolvedLintConfig {
         ResolvedLintConfig {
             lint_options: LintOptions::default(),
+            exact: false,
             line_width: DEFAULT_LINE_WIDTH,
             module_roots: Vec::<PathBuf>::new(),
             public_api: false,
+            foreign: false,
         }
+    }
+
+    #[test]
+    fn exact_admission_is_per_edit_and_explicit_codes_widen_it() {
+        let id = SourceId::new(0);
+        let span = |start| Span::new(id, start, start + 1);
+        let diagnostic = Diagnostic::error("mixed repair")
+            .with_code(DiagnosticCode::CheckUnresolvedName)
+            .with_fix_hint(FixHint::replacement(span(0), "exact", "x").exact())
+            .with_fix_hint(FixHint::replacement(span(2), "inexact", "y"))
+            .with_fix_hint(FixHint::replacement(span(4), "dangerous", "z").exact().dangerous());
+        let mut config = config();
+        config.exact = true;
+        config.lint_options.only = Some(Vec::new());
+        assert_eq!(
+            collect_selected_fix_spans_for_source(std::slice::from_ref(&diagnostic), id, &config),
+            vec![(0, 1, "x".to_owned())],
+        );
+        config.lint_options.only = Some(vec![DiagnosticCode::CheckUnresolvedName]);
+        assert_eq!(
+            collect_selected_fix_spans_for_source(&[diagnostic], id, &config),
+            vec![(0, 1, "x".to_owned()), (2, 3, "y".to_owned())],
+        );
     }
 
     /// A repaired private clause names exactly its inferred effects, so the
@@ -2606,6 +2792,95 @@ mod tests {
         for path in paths {
             assert_eq!(fs::read_to_string(path).unwrap(), source);
         }
+    }
+
+    #[test]
+    fn lint_reports_a_module_of_another_repository_only_when_it_is_selected() {
+        let fixture = TempDir::new().unwrap();
+        let app = fixture.path().join("app");
+        let library = fixture.path().join("library");
+        fs::create_dir_all(app.join(".git")).unwrap();
+        fs::create_dir(app.join("nested")).unwrap();
+        fs::create_dir_all(library.join(".git")).unwrap();
+        let config = format!("module_path = .\n  {}\n", library.display());
+        fs::write(app.join("xsht-config.ini"), config).unwrap();
+        fs::write(app.join("nested/xsht-config.ini"), "").unwrap();
+        let pinned = library.join("pinned.xsh");
+        let pinned_source = "##! Pinned.\n## One.\nexport pure one() -> Int { return 1 }\n## Two.\nexport pure two() -> Int { return 2 }\n";
+        fs::write(&pinned, pinned_source).unwrap();
+        let own = app.join("own.xsh");
+        fs::write(&own, "##! Own.\n## Three.\nexport pure three() -> Int { return 3 }\n").unwrap();
+        let nested = app.join("nested/part.xsh");
+        fs::write(&nested, "##! Part.\n## Four.\nexport pure four() -> Int { return 4 }\n").unwrap();
+        let entry = app.join("entry.xsh");
+        fs::write(
+            &entry,
+            "use nested.part\nuse own\nuse pinned\nprint own.three()\nprint part.four()\nprint pinned.one()\n",
+        )
+        .unwrap();
+        let run = |paths: &[&PathBuf], fix| {
+            let paths = paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let discovery =
+                discover_lint_files(&paths, &crate::xsht::cli::XshConfig::default()).unwrap();
+            super::lint_workspace(&discovery, fix, false, &ConfigCache::default(), &StageTimings::start())
+        };
+        let findings = |paths: &[&PathBuf]| {
+            run(paths, false)
+                .into_iter()
+                .flat_map(|result| match result.kind {
+                    LintResultKind::Clean | LintResultKind::Skipped(_) => Vec::new(),
+                    LintResultKind::Diagnostics { status, diagnostics } => {
+                        assert_eq!(status, 1);
+                        diagnostics
+                            .into_iter()
+                            .map(|diagnostic| (diagnostic.key, diagnostic.text))
+                            .collect()
+                    }
+                    _ => panic!("read-only valid workspace must only return lint diagnostics"),
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+                .into_values()
+                .collect::<Vec<_>>()
+        };
+        let skipped = |paths: &[&PathBuf]| {
+            run(paths, false)
+                .into_iter()
+                .filter_map(|result| match result.kind {
+                    LintResultKind::Skipped(line) => Some(line),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            skipped(&[&entry]),
+            [format!(
+                "xsht lint: did not lint 1 imported module of another repository: {}\n",
+                pinned.canonicalize().unwrap().display()
+            )]
+        );
+        assert!(skipped(&[&entry, &pinned]).is_empty());
+
+        let importer = findings(&[&entry]);
+        assert_eq!(importer.len(), 2, "{importer:?}");
+        assert!(importer.iter().any(|text| text.contains("own.xsh")), "{importer:?}");
+        assert!(importer.iter().any(|text| text.contains("part.xsh")), "{importer:?}");
+
+        let both = findings(&[&entry, &pinned]);
+        assert_eq!(both.iter().filter(|text| text.contains("pinned.xsh")).count(), 3, "{both:?}");
+        assert!(both.iter().any(|text| text.contains("lint.unused-export")), "{both:?}");
+
+        let mut written = run(&[&entry], true)
+            .into_iter()
+            .filter_map(|result| match result.kind {
+                LintResultKind::Write { file, .. } => Some(file),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        written.sort_unstable();
+        assert_eq!(written, [nested.to_string_lossy(), own.to_string_lossy()]);
     }
 
     #[test]

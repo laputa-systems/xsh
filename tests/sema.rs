@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
@@ -739,16 +737,16 @@ let dynamic = cli.commands([], "build", commands, fallback())?
 fn checker_cli_constant_descriptors_match_inline_and_compact_facts() {
     let source = r#"
 const schema = {
-  item: {kind: "Int", form: "ITEM", required: false},
   defaulted: {kind: "Int", form: "DEFAULT", default: 5},
+  item: {kind: "Int", form: "ITEM", required: false},
   repeated: "List[UInt]",
   flag: {kind: "Bool", flag: false},
 }
 
 let constant = cli.parse([], schema)?
 let inline = cli.parse([], {
-  item: {kind: "Int", form: "ITEM", required: false},
   defaulted: {kind: "Int", form: "DEFAULT", default: 5},
+  item: {kind: "Int", form: "ITEM", required: false},
   repeated: "List[UInt]",
   flag: {kind: "Bool", flag: false},
 })?

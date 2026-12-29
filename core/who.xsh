@@ -367,16 +367,8 @@ proc describe(plan: Plan, entry: UnixUtmp, tz: Tz, now: Int) [fs, process, env, 
 # READ_UTMP_CHECK_PIDS does) a user session whose process is gone is dropped.
 # An explicit FILE is reported as written.
 proc drop_dead_sessions(sessions: List[UnixUtmp]) [process] -> List[UnixUtmp] {
-  [entry for entry in sessions if entry.kind != "user_process" or entry.pid <= 0 or process_exists(entry.pid)]
+  [entry for entry in sessions if entry.kind != "user_process" or entry.pid <= 0 or gnu.process_exists(entry.pid)]
 }
-
-proc process_exists(pid: Int) [process] -> Bool {
-  match process.kill(pid, "EXIT") {
-    Ok(_) => true
-    Err(failure) => failure.errno != 3
-  }
-}
-
 proc main(...argv: List[Str]) [fs, process, env, time, error, io] {
   let opts: WhoOptions = cli.applet(
     argv,

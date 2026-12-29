@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -8,7 +6,7 @@ use xsh::diagnostic::{Diagnostic, DiagnosticCode};
 use xsh::frontend::source::{SourceId, Span};
 use xsh::frontend::symbols::{Name, Symbol};
 use xsh::frontend::syntax::arena::{
-    ArenaBindingTargetKind, ArenaCommand, ArenaCommandArg,
+    ArenaBindingTargetKind, ArenaBlockParam, ArenaCommand, ArenaCommandArg,
     ArenaCommandArgKind, ArenaCompQualifier, ArenaEnvAssignment, ArenaEnvAssignmentValue,
     ArenaExprKind, ArenaExprOrRun, ArenaFmtPart, ArenaModuleContractEntryKind, ArenaPatternKind,
     ArenaPipeStageKind, ArenaProgram, ArenaRange, ArenaRecordFieldKind, ArenaRedirectionTarget,
@@ -206,6 +204,7 @@ struct Writer<'a> {
     arm_statement: bool,
     /// Blocks whose parameter is written before the brace (`tempdir NAME {`).
     binder_blocks: rustc_hash::FxHashSet<BlockId>,
+    settled_params: rustc_hash::FxHashMap<BlockId, ArenaRange>,
     /// Set by a desugared print: a sugar statement is written as its
     /// expansion instead of as the user spelled it.
     expand_sugar: bool,
@@ -553,6 +552,7 @@ impl Formatter {
             sugar_ranges: Arc::default(),
             hidden_names: Arc::default(),
             binder_blocks: rustc_hash::FxHashSet::default(),
+            settled_params: rustc_hash::FxHashMap::default(),
             brackets_before: std::iter::once(0)
                 .chain(source.bytes().scan(0u32, |count, byte| {
                     *count += u32::from(matches!(byte, b'(' | b'[' | b'{'));
@@ -839,10 +839,10 @@ impl<'a> Writer<'a> {
                 // as author-broken and laid it out differently.
                 self.write_expr_or_run_safe(value, output);
             }
-            ArenaStmtKind::ProcDef(def) => self.write_function("proc", *def, indent, output),
-            ArenaStmtKind::CliMain(def) => self.write_function("cli", *def, indent, output),
-            ArenaStmtKind::PureDef(def) => self.write_function("pure", *def, indent, output),
-            ArenaStmtKind::StreamDef(def) => self.write_function("stream", *def, indent, output),
+            ArenaStmtKind::ProcDef(def) => self.write_function("proc", *def, stmt.span, indent, output),
+            ArenaStmtKind::CliMain(def) => self.write_function("cli", *def, stmt.span, indent, output),
+            ArenaStmtKind::PureDef(def) => self.write_function("pure", *def, stmt.span, indent, output),
+            ArenaStmtKind::StreamDef(def) => self.write_function("stream", *def, stmt.span, indent, output),
             ArenaStmtKind::SignalHook(hook_id) => self.write_signal_hook(*hook_id, indent, output),
             ArenaStmtKind::Return(value) => {
                 output.push_str("return");
@@ -1043,29 +1043,15 @@ impl<'a> Writer<'a> {
     ) {
         use xsh::frontend::syntax::arena::ArenaTypeDefBody;
         let def = self.arena.type_def(def_id).clone();
-        if matches!(def.body, ArenaTypeDefBody::TagUnion(_))
-            && self.comments[self.next_comment..]
+        if matches!(
+            def.body,
+            ArenaTypeDefBody::TagUnion(_) | ArenaTypeDefBody::RecordSchema(_)
+        ) && self.comments[self.next_comment..]
                 .iter()
                 .any(|comment| span.range().contains(&comment.span.start()))
         {
-            // Keep variant and payload comments at their authored positions.
-            let raw = self
-                .source
-                .get(span.range())
-                .unwrap_or("")
-                .trim_end_matches(['\n', '\r']);
-            output.push_str(
-                raw.strip_prefix("export")
-                    .map(str::trim_start)
-                    .unwrap_or(raw),
-            );
-            while self
-                .comments
-                .get(self.next_comment)
-                .is_some_and(|comment| comment.span.start() < span.end())
-            {
-                self.next_comment += 1;
-            }
+            // Keep variant, payload and field comments at their authored positions.
+            self.write_authored_declaration(span, output);
             return;
         }
         if def.nominal {
@@ -1169,6 +1155,24 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A declaration as written, without its `export` prefix or the layout
+    /// after it: the caller writes both.
+    fn write_authored_declaration(&mut self, span: Span, output: &mut String) {
+        let raw = self.source.get(span.range()).unwrap_or("").trim_end();
+        output.push_str(
+            raw.strip_prefix("export")
+                .map(str::trim_start)
+                .unwrap_or(raw),
+        );
+        while self
+            .comments
+            .get(self.next_comment)
+            .is_some_and(|comment| comment.span.start() < span.end())
+        {
+            self.next_comment += 1;
+        }
+    }
+
     /// An error family on one line while that fits, and otherwise with one
     /// variant per line, each but the last ending in `|`.
     fn write_error_def(
@@ -1180,11 +1184,6 @@ impl<'a> Writer<'a> {
     ) {
         let def = self.arena.error_def(def_id).clone();
         let variants = self.arena.error_variants(def.variants).to_vec();
-        let raw = self
-            .source
-            .get(span.range())
-            .unwrap_or("")
-            .trim_end_matches(['\n', '\r']);
         let body_end = variants
             .last()
             .map_or(span.start(), |variant| self.arena.span(variant.span).end());
@@ -1193,18 +1192,7 @@ impl<'a> Writer<'a> {
             .any(|comment| comment.span.start() >= span.start() && comment.span.start() < body_end)
         {
             // Keep variant comments at their authored positions.
-            output.push_str(
-                raw.strip_prefix("export")
-                    .map(str::trim_start)
-                    .unwrap_or(raw),
-            );
-            while self
-                .comments
-                .get(self.next_comment)
-                .is_some_and(|comment| comment.span.start() < span.end())
-            {
-                self.next_comment += 1;
-            }
+            self.write_authored_declaration(span, output);
             return;
         }
         let mut parts = Vec::with_capacity(variants.len());
@@ -1252,6 +1240,7 @@ impl<'a> Writer<'a> {
         &mut self,
         keyword: &str,
         def_id: FunctionDefId,
+        span: Span,
         indent: usize,
         output: &mut String,
     ) {
@@ -1277,6 +1266,21 @@ impl<'a> Writer<'a> {
             output.push(' ');
             self.write_block(body, indent, output);
             return;
+        }
+        let body_span = self.arena.span(self.arena.block(body).span);
+        if span.source_id == body_span.source_id
+            && span.start() <= body_span.start()
+            && body_span.start() <= span.end()
+            && self.has_comment_in(span.start(), body_span.start())
+        {
+            let header = Span::new(span.source_id, span.start(), body_span.start());
+            if !self.holds_sugar(header) {
+                // Keep the authored parameter layout without freezing the body.
+                self.write_authored_declaration(header, output);
+                output.push(' ');
+                self.write_block(body, indent, output);
+                return;
+            }
         }
         let params_empty = self.arena.function_def(def_id).params.is_empty();
         let inline = self.render_inline(|writer, inline| {
@@ -1939,11 +1943,14 @@ impl<'a> Writer<'a> {
             .any(|comment| (start..end).contains(&comment.span.start()))
     }
 
+    fn written_block_params(&self, block_id: BlockId) -> &'a [ArenaBlockParam] {
+        let own = self.arena.block(block_id).params;
+        self.arena
+            .block_params(self.settled_params.get(&block_id).copied().unwrap_or(own))
+    }
+
     fn write_block_params(&self, block_id: BlockId, output: &mut String) {
-        let params = self
-            .arena
-            .block_params(self.arena.block(block_id).params)
-            .to_vec();
+        let params = self.written_block_params(block_id);
         if params.is_empty() || self.binder_blocks.contains(&block_id) {
             return;
         }
@@ -2011,7 +2018,7 @@ impl<'a> Writer<'a> {
         preserve_value_shape: bool,
     ) {
         let block = self.arena.block(block_id);
-        let params = self.arena.block_params(block.params).to_vec();
+        let params = self.written_block_params(block_id);
         let stmts: Vec<StmtId> = self.arena.stmt_ids(block.statements).collect();
         // Comments before the closing brace stay inside the block.
         let close = self.arena.span(block.span).end().saturating_sub(1);
@@ -2959,6 +2966,11 @@ impl<'a> Writer<'a> {
                 self.write_expr(*input, child(*input), output); output.push_str(", ");
                 self.write_type(*schema, output); output.push(')');
             }
+            ArenaExprKind::JsonSchema(schema) => {
+                output.push_str("json.schema(");
+                self.write_type(*schema, output);
+                output.push(')');
+            }
             ArenaExprKind::Require { value, schema, unknown_fields } => {
                 let start = output.len();
                 self.write_expr(*value, child(*value), output);
@@ -3766,6 +3778,12 @@ impl<'a> Writer<'a> {
         {
             self.write_call_args(stage.args, false, output);
         }
+        let callback = self.arena.written_callback(stage);
+        if let Some(callback) = callback
+            && self.arena.settled_capture(stage).is_some()
+        {
+            self.settled_params.insert(callback.body, callback.params);
+        }
         if let Some(expr) = self.inline_stream_block_expr(stage) {
             output.push(' ');
             let predicate =
@@ -3773,13 +3791,13 @@ impl<'a> Writer<'a> {
             // A leading parenthesis immediately after the stage name belongs
             // to its argument list, so preserve the callback's delimiters.
             if stage.args.is_empty() && predicate.starts_with('(') {
-                self.write_block(stage.block.unwrap(), indent, output);
+                self.write_block(callback.unwrap().body, indent, output);
             } else {
                 output.push_str(&predicate);
             }
-        } else if let Some(block) = stage.block {
+        } else if let Some(callback) = callback {
             output.push(' ');
-            self.write_block(block, indent, output);
+            self.write_block(callback.body, indent, output);
         }
     }
 
@@ -3921,6 +3939,11 @@ impl<'a> Writer<'a> {
                 output.push(']');
             }
             ArenaTypeExprKind::Callable(callable) => {
+                let span = self.arena.type_expr_span(ty);
+                if self.has_comment_in(span.start(), span.end()) && !self.holds_sugar(span) {
+                    self.write_authored_declaration(span, output);
+                    return;
+                }
                 output.push_str(if callable.pure { "pure" } else { "proc" });
                 self.write_params(callable.params, output);
                 if let Some(effects) = callable.effects {
@@ -4086,6 +4109,11 @@ impl<'a> Writer<'a> {
         output: &mut String,
     ) {
         output.push_str("export ");
+        let span = self.arena.span(entry.span);
+        if self.has_comment_in(span.start(), span.end()) && !self.holds_sugar(span) {
+            self.write_authored_declaration(span, output);
+            return;
+        }
         if entry.optional {
             output.push_str("optional ");
         }
@@ -4764,6 +4792,7 @@ impl<'a> Writer<'a> {
             after_expression: false,
             arm_statement: false,
             binder_blocks: self.binder_blocks.clone(),
+            settled_params: self.settled_params.clone(),
             expand_sugar: self.expand_sugar,
             sugar_ranges: Arc::clone(&self.sugar_ranges),
             hidden_names: Arc::clone(&self.hidden_names),
@@ -4891,7 +4920,7 @@ impl<'a> Writer<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4949,7 +4978,7 @@ impl<'a> Writer<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }

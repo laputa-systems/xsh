@@ -127,6 +127,13 @@ test test_summaries_report_median_and_range_per_metric {
   assert "\"cycles\":{\"max\":30.0,\"median\":20.0,\"min\":10.0}" in written, written
 }
 
+test test_describe_floats_preserves_signed_zero_tie_order {
+  let result = core_bench.describe_floats([0.0, -0.0])?
+  assert json.encode(result.min)? == "0.0"
+  assert json.encode(result.max)? == "-0.0"
+  assert core_bench.describe_floats([]) is Err(_)
+}
+
 test test_unequal_or_partial_samples_are_rejected {
   let one = core_bench.Sample(wall_ns: 1000000000, cpu_ns: 1000000000, cycles: null)
   let uneven: Map[List[core_bench.Sample]] = {a: [one], b: []}
@@ -560,7 +567,13 @@ type Timing = {cpu: Distribution, wall: Distribution}
 
 type Report = {samples: Int, cycles: Bool, cases: Map[Timing]}
 
-type Comparison = {native_identity: Str, summary: Map[Timing]}
+type Comparison = {
+  commands: Map[List[Str]],
+  executables: Map[Str],
+  native_identity: Str,
+  python_version: Str,
+  summary: Map[Timing],
+}
 
 type Outcome = {status: Int, stdout: Str, stderr: Str}
 
@@ -643,7 +656,7 @@ test test_the_bench_entry_fails_with_exit_1_when_a_run_misses_its_oracle { |ctx|
 }
 
 test test_the_bench_entry_compares_text_commands_when_python_is_present { |ctx|
-  if let Ok(_) = process.which("python3") {
+  if let Ok(python) = process.which("python3") {
     let directory = scratch(ctx, "entry-compare")?
     let xsh = fp"{directory}/xsh"
     script(xsh, "shift 2\nexec sort \"$@\"\n")
@@ -669,9 +682,18 @@ test test_the_bench_entry_compares_text_commands_when_python_is_present { |ctx|
     let data = json.decode(written.read_text()?)?.require(Map[Comparison])?
     let compared = data.get("core-sort-small")?
     assert compared.native_identity != ""
+    let argv = compared.commands.get("python")?
+    let reference = fp"{fs.cwd()?}/dev/performance/core_reference.py"
+    assert argv[0..4] == [python.display(), "-B", reference.display(), "sort"], "Python comparator argv differs"
+    assert compared.executables.get("python")? == python.resolve()?.display()
+    let version = run.text --timeout=5s $python -I -c "import sys; sys.stdout.write(sys.version)"
+    assert version != ""
+    assert compared.python_version == version, compared.python_version
     for key in ["xsh", "native", "python"] {
       assert compared.summary.get(key)?.wall.median > 0.0, key
     }
+  } else {
+    test.skip("requires the independent python3 comparator")
   }
 }
 

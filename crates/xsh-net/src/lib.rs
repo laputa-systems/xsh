@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use async_executor::Executor;
 use async_io::Async;
 use crossbeam_channel::RecvTimeoutError;
@@ -11,7 +9,7 @@ use hickory_proto::op::{Header, Message, MessageType, OpCode, Query, ResponseCod
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinDecoder};
 use http::{Request, Response};
-use http::header::{HeaderValue, USER_AGENT};
+use http::header::{HeaderValue, PROXY_AUTHORIZATION, USER_AGENT};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use rustc_hash::FxHashSet;
@@ -33,20 +31,31 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod http2;
+mod proxy;
+mod request_head;
+mod response_stream;
 mod rooted_download;
 mod runtime;
-mod tls_server;
+mod tls_stream;
 mod trust;
+mod url;
 
+pub use http2::{Http2Event, Http2Refusal, Http2Session, Http2Step, Http2Transport, http2_not_agreed};
+pub use proxy::ProxyEnvironment;
+pub use request_head::{RequestHead, parse_request_head};
+pub use response_stream::{BodyRead, ResponseStream};
+pub use self::url::{ParsedUrl, parse_url};
 pub use runtime::{
     NetOperation, NetOperationMetrics, NetProtocol, NetRuntimeOwner, NetRuntimeSnapshot,
     NetRuntimeState, receive_any,
 };
-pub use tls_server::{TlsServerCredentials, TlsServerStream, TlsStep};
+pub use tls_stream::{
+    TlsClientTrust, TlsServerCredentials, TlsStep, TlsStream, TlsVersion, client_handshake_error, tls_connect,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetError {
@@ -621,6 +630,8 @@ pub struct NetAgentKey {
     /// the system trust store lives. HTTPS requests snapshot the file and reject
     /// later changes until the client is recreated. Plain HTTP does not read it.
     pub system_ca_file: Option<PathBuf>,
+    /// The proxy settings of the caller's environment.
+    pub proxy: ProxyEnvironment,
     pub max_idle_per_host: usize,
     pub idle_timeout: Duration,
 }
@@ -710,7 +721,7 @@ pub struct NetUpload {
     pub max_body_bytes: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetHeader {
     pub name: String,
     pub value: String,
@@ -729,6 +740,7 @@ pub struct NetCallOptions {
     pub tls_verify: bool,
     pub ca_certificate: Option<PathBuf>,
     pub system_ca_file: Option<PathBuf>,
+    pub proxy: ProxyEnvironment,
 }
 
 #[derive(Clone, Debug)]
@@ -781,10 +793,12 @@ pub fn validate_upload(upload: &NetUpload) -> NetResult<()> {
 pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetResult<NetAgent> {
     let trust = Arc::new(trust::TrustGuard::new(key)?);
     let tls_config = tls_config_for_key(key, Arc::clone(&trust))?;
+    let proxy = Arc::new(key.proxy.clone());
     let h1_client = h12_client(
         Arc::clone(&executor),
         tls_config.clone(),
         Arc::clone(&trust),
+        Arc::clone(&proxy),
         key.max_idle_per_host,
         key.idle_timeout,
         true,
@@ -793,6 +807,7 @@ pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetRes
         Arc::clone(&executor),
         tls_config.clone(),
         Arc::clone(&trust),
+        Arc::clone(&proxy),
         key.max_idle_per_host,
         key.idle_timeout,
         false,
@@ -807,12 +822,15 @@ pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetRes
 struct GuardedClient {
     inner: H12Client<Full<Bytes>>,
     trust: Arc<trust::TrustGuard>,
+    proxy: Arc<ProxyEnvironment>,
+    executor: Arc<Executor<'static>>,
 }
 
 fn h12_client(
     executor: Arc<Executor<'static>>,
     mut tls_config: ClientConfig,
     trust: Arc<trust::TrustGuard>,
+    proxy: Arc<ProxyEnvironment>,
     max_idle_per_host: usize,
     idle_timeout: Duration,
     http1_only: bool,
@@ -821,10 +839,10 @@ fn h12_client(
         tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     }
     let connector = H12Connector::builder()
-        .tcp_dialer(ResolvedTcpDialer)
+        .tcp_dialer(ResolvedTcpDialer { proxy: Arc::clone(&proxy) })
         .tls_config(tls_config)
         .build();
-    let mut builder = H12Client::builder(h12_executor(executor));
+    let mut builder = H12Client::builder(h12_executor(Arc::clone(&executor)));
     builder.connector(connector);
     if let Some(limit) = NonZeroUsize::new(max_idle_per_host) {
         builder.pool_max_idle_per_host(limit);
@@ -835,7 +853,7 @@ fn h12_client(
     if http1_only {
         builder.protocol(H12Protocol::Http1Only);
     }
-    GuardedClient { inner: builder.build(), trust }
+    GuardedClient { inner: builder.build(), trust, proxy, executor }
 }
 
 type H12Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -853,10 +871,13 @@ fn h12_executor(executor: Arc<Executor<'static>>) -> H12Executor {
     H12Executor(executor)
 }
 
-struct ResolvedTcpDialer;
+struct ResolvedTcpDialer {
+    proxy: Arc<ProxyEnvironment>,
+}
 
 impl TcpDialer for ResolvedTcpDialer {
     fn connect(&self, origin: http::Uri, options: H12RequestOptions) -> TcpDialFuture {
+        let environment = Arc::clone(&self.proxy);
         Box::pin(async move {
             let host = origin
                 .host()
@@ -882,25 +903,18 @@ impl TcpDialer for ResolvedTcpDialer {
                     );
                 }
             };
-            let addresses = async_with_timeout_kind(
-                options.dns_timeout(),
-                "net-dns-timeout",
-                "DNS resolution timed out",
-                async_resolve_socket_addrs(host, port, AddressFamily::Any),
-            )
-            .await
-            .map_err(|error| -> h12tiny_client::DialError { Box::new(error) })?;
-            let stream = async_with_timeout_kind(
-                options.connect_timeout(),
-                "net-connect-timeout",
-                "TCP connection establishment timed out",
-                async move {
-                    async_connect_resolved_tcp(addresses)
-                        .await
-                        .map_err(net_transport_error)
-                },
-            )
-            .await
+            // An `http` request through a proxy never gets here: `h12_send`
+            // forwards it.
+            let proxy = if origin.scheme_str() == Some("https") {
+                environment.proxy_for("https", &host)
+            } else {
+                Ok(None)
+            };
+            let stream = match proxy {
+                Ok(Some(proxy)) => proxy.tunnel(&host, port, options).await,
+                Ok(None) => proxy::dial(host, port, options.dns_timeout(), options.connect_timeout()).await,
+                Err(error) => Err(error),
+            }
             .map_err(|error| -> h12tiny_client::DialError { Box::new(error) })?;
             let local_addr = stream.get_ref().local_addr().ok();
             let peer_addr = stream.get_ref().peer_addr().ok();
@@ -920,6 +934,9 @@ async fn async_connect_resolved_tcp(
         };
         let socket = rnet::socket_with(family, rnet::SocketType::STREAM, tcp_socket_flags(), None)?;
         configure_tcp_socket(&socket)?;
+        // Without this a request over a new TLS session waits for the server to
+        // acknowledge the handshake, which it may delay by about 40 ms.
+        rnet::sockopt::set_tcp_nodelay(&socket, true)?;
         match rnet::connect(&socket, &addr) {
             Ok(()) => match Async::new(std::net::TcpStream::from(socket)) {
                 Ok(stream) => return Ok(stream),
@@ -988,6 +1005,7 @@ fn h12_error(error: H12Error) -> NetError {
         }
         source = error.source();
     }
+    let tls = rustls_failure(&error);
     let kind = match error.kind() {
         H12ErrorKind::UnsupportedScheme => "net-scheme",
         H12ErrorKind::AbsoluteUriRequired => "net-url",
@@ -995,7 +1013,7 @@ fn h12_error(error: H12Error) -> NetError {
         H12ErrorKind::ConnectTimeout => "net-connect-timeout",
         H12ErrorKind::TlsTimeout => "net-tls-timeout",
         H12ErrorKind::HeadersTimeout => "net-headers-timeout",
-        H12ErrorKind::Tls if is_certificate_failure(&error) => "net-certificate",
+        H12ErrorKind::Tls if matches!(tls, Some(rustls::Error::InvalidCertificate(_))) => "net-certificate",
         H12ErrorKind::Tls | H12ErrorKind::Alpn => "net-tls",
         H12ErrorKind::Connect => "net-connect",
         H12ErrorKind::SendRequest => "net-empty-reply",
@@ -1004,29 +1022,33 @@ fn h12_error(error: H12Error) -> NetError {
         H12ErrorKind::ProtocolUnavailable => "net-protocol",
         _ => "net-io",
     };
-    NetError::new(kind, error.to_string())
+    let message = match tls {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
+    };
+    NetError::new(kind, message)
 }
 
-/// Whether a TLS failure is the peer's certificate being rejected. The
+/// The rustls error behind a TLS failure. The
 /// handshake error reaches us as an `io::Error` wrapping the rustls error, and
 /// `io::Error::source` skips that wrapper, so the wrapped error is inspected
 /// explicitly.
-fn is_certificate_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+fn rustls_failure<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
     let mut source = Some(error);
     while let Some(error) = source {
-        if let Some(rustls::Error::InvalidCertificate(_)) = error.downcast_ref::<rustls::Error>() {
-            return true;
+        if let Some(failure) = error.downcast_ref::<rustls::Error>() {
+            return Some(failure);
         }
-        if let Some(inner) = error
+        if let Some(failure) = error
             .downcast_ref::<io::Error>()
             .and_then(io::Error::get_ref)
-            && is_certificate_failure(inner)
+            .and_then(|inner| rustls_failure(inner))
         {
-            return true;
+            return Some(failure);
         }
         source = error.source();
     }
-    false
+    None
 }
 
 fn h12_request(request: &HttpRequest) -> NetResult<Request<Full<Bytes>>> {
@@ -1057,11 +1079,21 @@ async fn h12_send(
     request: &HttpRequest,
     config: &RequestConfig,
 ) -> NetResult<Response<Incoming>> {
-    if request.url.scheme == "https" {
+    let https = request.url.scheme == "https";
+    if https {
         client.trust.check()?;
     }
+    let mut outgoing = h12_request(request)?;
+    if !https && let Some(proxy) = client.proxy.proxy_for("http", &request.url.host)? {
+        return proxy.forward(&request.url, outgoing, config, &client.executor).await;
+    }
+    // From here on the server reads the headers itself, through a tunnel or not,
+    // so what the caller meant for the proxy stays here.
+    if client.proxy.serves(&request.url.scheme) {
+        outgoing.headers_mut().remove(PROXY_AUTHORIZATION);
+    }
     client.inner
-        .request_with_options(h12_request(request)?, h12_request_options(config))
+        .request_with_options(outgoing, h12_request_options(config))
         .await
         .map_err(|error| {
             if request.url.scheme == "https"
@@ -1114,6 +1146,28 @@ fn response_reason<B>(response: &Response<B>) -> String {
     text
 }
 
+/// A header value as text. A server may send any byte above 0x7F; one that is
+/// not part of UTF-8 text is shown as `\xNN`, as in a reason phrase.
+fn header_text(value: &HeaderValue) -> String {
+    let mut text = String::new();
+    for chunk in value.as_bytes().utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().escape_ascii().map(char::from));
+    }
+    text
+}
+
+fn response_headers(response: &Response<Incoming>) -> Vec<NetHeader> {
+    response
+        .headers()
+        .iter()
+        .map(|(name, value)| NetHeader {
+            name: response_header_name(name.as_str()),
+            value: header_text(value),
+        })
+        .collect()
+}
+
 async fn h12_collect_response(
     response: Response<Incoming>,
     max_body_bytes: u64,
@@ -1121,14 +1175,7 @@ async fn h12_collect_response(
 ) -> NetResult<HttpResponse> {
     let status = response.status().as_u16();
     let reason = response_reason(&response);
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| NetHeader {
-            name: response_header_name(name.as_str()),
-            value: value.to_str().unwrap_or_default().to_string(),
-        })
-        .collect();
+    let headers = response_headers(&response);
     let mut body = response.into_body();
     let mut bytes = Vec::new();
     let mut truncated = false;
@@ -1295,21 +1342,23 @@ fn follow_redirect(request: &mut HttpRequest, status: u16, target: UrlParts) {
     request.url = target;
 }
 
-async fn h12_request_with_redirects(
+/// Sends `request`, following redirects, until a response is the result of the
+/// request. Returns it with the number of redirects followed and leaves the
+/// request that produced it in `request`.
+async fn final_response(
     client: &GuardedClient,
-    mut request: HttpRequest,
+    request: &mut HttpRequest,
     config: &RequestConfig,
-    max_body_bytes: u64,
-) -> NetResult<HttpResponse> {
+) -> NetResult<(Response<Incoming>, usize)> {
     let mut followed = 0_usize;
     loop {
-        let response = h12_send(client, &request, config).await?;
+        let response = h12_send(client, request, config).await?;
         let status = response.status().as_u16();
         let location = location_header(&response);
         let step = redirect_step(status, location.as_deref(), &request.url, followed, config)?;
         if let RedirectStep::Follow(target) = step {
             h12_discard_response(response, config).await?;
-            follow_redirect(&mut request, status, target);
+            follow_redirect(request, status, target);
             followed += 1;
             continue;
         }
@@ -1319,11 +1368,21 @@ async fn h12_request_with_redirects(
         {
             return Err(NetError::http_status(&response));
         }
-        let mut response = h12_collect_response(response, max_body_bytes, config).await?;
-        response.effective_url = request.url.absolute();
-        response.redirects = followed;
-        return Ok(response);
+        return Ok((response, followed));
     }
+}
+
+async fn h12_request_with_redirects(
+    client: &GuardedClient,
+    mut request: HttpRequest,
+    config: &RequestConfig,
+    max_body_bytes: u64,
+) -> NetResult<HttpResponse> {
+    let (response, followed) = final_response(client, &mut request, config).await?;
+    let mut response = h12_collect_response(response, max_body_bytes, config).await?;
+    response.effective_url = request.url.absolute();
+    response.redirects = followed;
+    Ok(response)
 }
 
 async fn h12_response_record(
@@ -1343,21 +1402,13 @@ async fn h12_write_download_response(
     response: Response<Incoming>,
     output: DownloadSink,
     limit: u64,
-    overwrite: bool,
     config: &RequestConfig,
 ) -> NetResult<NetResponse> {
     let status = response.status().as_u16() as i64;
     let reason = response_reason(&response);
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| NetHeader {
-            name: response_header_name(name.as_str()),
-            value: value.to_str().unwrap_or_default().to_string(),
-        })
-        .collect();
+    let headers = response_headers(&response);
     let output_to_open = output.clone();
-    runtime.run_file(move || output_to_open.acquire(overwrite)).await?;
+    runtime.run_file(move || output_to_open.acquire()).await?;
     let mut body = response.into_body();
     let mut bytes = 0_u64;
     while let Some(frame) = next_response_frame(&mut body, config).await? {
@@ -1399,51 +1450,21 @@ async fn h12_download_with_redirects(
     output: DownloadSink,
 ) -> NetResult<NetResponse> {
     let mut request = request;
-    let mut followed = 0_usize;
-    loop {
-        let response = h12_send(client, &request, config).await?;
-        let status = response.status().as_u16();
-        let location = location_header(&response);
-        let step = redirect_step(status, location.as_deref(), &request.url, followed, config)?;
-        if let RedirectStep::Follow(target) = step {
-            h12_discard_response(response, config).await?;
-            follow_redirect(&mut request, status, target);
-            followed += 1;
-            continue;
-        }
-        if config.fail_status
-            && matches!(step, RedirectStep::Final)
-            && !(200..300).contains(&status)
-        {
-            return Err(NetError::http_status(&response));
-        }
-        let result = h12_write_download_response(
-            runtime,
-            response,
-            output.clone(),
-            download.max_body_bytes.unwrap_or(u64::MAX),
-            download.overwrite,
-            config,
-        )
-        .await;
-        let response = result?;
-        if let DownloadSink::Ambient(output) = &output {
-            if download.atomic {
-                let output = Arc::clone(output);
-                let destination = download.dest.clone();
-                let overwrite = download.overwrite;
-                runtime.run_file(move || output.publish(&destination, overwrite)).await?;
-            } else {
-                output.keep();
-            }
-        }
-        return Ok(NetResponse {
-            url: download.url.clone(),
-            effective_url: request.url.absolute(),
-            redirect_count: followed as i64,
-            ..response
-        });
-    }
+    let (response, followed) = final_response(client, &mut request, config).await?;
+    let response = h12_write_download_response(
+        runtime,
+        response,
+        output,
+        download.max_body_bytes.unwrap_or(u64::MAX),
+        config,
+    )
+    .await?;
+    Ok(NetResponse {
+        url: download.url.clone(),
+        effective_url: request.url.absolute(),
+        redirect_count: followed as i64,
+        ..response
+    })
 }
 
 async fn async_with_timeout<T>(
@@ -1665,9 +1686,9 @@ enum DownloadSink {
 }
 
 impl DownloadSink {
-    fn acquire(&self, overwrite: bool) -> NetResult<()> {
+    fn acquire(&self) -> NetResult<()> {
         match self {
-            Self::Ambient(output) => output.acquire(overwrite),
+            Self::Ambient(output) => output.acquire(),
             Self::Rooted(output) => output.prepare(),
         }
     }
@@ -1678,21 +1699,71 @@ impl DownloadSink {
             Self::Rooted(output) => output.append(data),
         }
     }
+
+    fn finish(&self, result: NetResult<NetResponse>) -> NetResult<NetResponse> {
+        match self {
+            Self::Ambient(output) => output.finish(result),
+            Self::Rooted(output) => output.finish(result),
+        }
+    }
 }
 
+/// The destination of one download into an ambient path. File commands that
+/// run after `finish` have no effect on the file system.
 struct DownloadOutput {
-    path: PathBuf,
-    file: Mutex<Option<File>>,
+    dest: PathBuf,
+    overwrite: bool,
     atomic: bool,
-    removable: AtomicBool,
-    published: AtomicBool,
+    state: Mutex<OutputState>,
+}
+
+#[derive(Default)]
+struct OutputState {
+    file: Option<File>,
+    partial: Option<PathBuf>,
+    finished: bool,
 }
 
 impl DownloadOutput {
-    fn acquire(&self, overwrite: bool) -> NetResult<()> {
+    fn new(download: &NetDownload) -> Self {
+        Self {
+            dest: download.dest.clone(), overwrite: download.overwrite, atomic: download.atomic,
+            state: Mutex::default(),
+        }
+    }
+
+    fn open_state(&self) -> NetResult<std::sync::MutexGuard<'_, OutputState>> {
+        let state = self.state.lock().map_err(|_| NetError::new("net-write", "download file lock poisoned"))?;
+        if state.finished {
+            return Err(NetError::new("net-canceled", "download already finished"));
+        }
+        Ok(state)
+    }
+
+    fn prepare(&self) -> NetResult<()> {
+        let mut state = self.open_state()?;
+        if !self.overwrite && self.dest.exists() {
+            return Err(NetError::new("net-dest", "destination exists"));
+        }
+        if let Some(parent) = self.dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|error| NetError::from_io("net-dest", error))?;
+        }
+        if self.atomic {
+            let (path, file) = create_download_staging(&self.dest)
+                .map_err(|error| NetError::from_io("net-write", error))?;
+            state.partial = Some(path);
+            state.file = Some(file);
+        }
+        Ok(())
+    }
+
+    fn acquire(&self) -> NetResult<()> {
+        let mut state = self.open_state()?;
         if !self.atomic {
-            let file = OpenOptions::new().write(true).create(true).create_new(!overwrite)
-                .custom_flags(libc::O_NONBLOCK).open(&self.path)
+            let file = OpenOptions::new().write(true).create(true).create_new(!self.overwrite)
+                .custom_flags(libc::O_NONBLOCK).open(&self.dest)
                 .map_err(|error| NetError::from_io("net-write", error))?;
             let file_type = file.metadata().map_err(|error| NetError::from_io("net-write", error))?.file_type();
             if file_type.is_char_device() {
@@ -1700,61 +1771,42 @@ impl DownloadOutput {
             } else if !file_type.is_file() {
                 return Err(NetError::new("net-write", "download destination must be a regular file or character device"));
             } else {
-                if overwrite {
+                if self.overwrite {
                     file.set_len(0).map_err(|error| NetError::from_io("net-write", error))?;
                 }
-                self.removable.store(true, Ordering::Release);
+                state.partial = Some(self.dest.clone());
             }
-            *self.file.lock().map_err(|_| NetError::new("net-write", "download file lock poisoned"))? = Some(file);
+            state.file = Some(file);
         }
         Ok(())
     }
 
     fn append(&self, data: &[u8]) -> NetResult<()> {
-        self.file.lock().map_err(|_| NetError::new("net-write", "download file lock poisoned"))?
-            .as_mut().ok_or_else(|| NetError::new("net-write", "download output not acquired"))?
+        self.open_state()?
+            .file.as_mut().ok_or_else(|| NetError::new("net-write", "download output not acquired"))?
             .write_all(data).map_err(|error| NetError::from_io("net-write", error))
     }
 
-    fn publish(&self, destination: &Path, overwrite: bool) -> NetResult<()> {
-        finalize_atomic_download(&self.path, destination, overwrite)?;
-        self.keep();
-        Ok(())
-    }
-
-    fn keep(&self) {
-        self.published.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for DownloadOutput {
-    fn drop(&mut self) {
-        if self.removable.load(Ordering::Acquire) && !self.published.load(Ordering::Acquire) {
-            let _ = fs::remove_file(&self.path);
+    /// Publishes a completed download or removes a partial one before the
+    /// result reaches the caller.
+    fn finish(&self, result: NetResult<NetResponse>) -> NetResult<NetResponse> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.finished = true;
+        state.file = None;
+        let Some(partial) = state.partial.take() else {
+            return result;
+        };
+        let result = result.and_then(|response| {
+            if self.atomic {
+                finalize_atomic_download(&partial, &self.dest, self.overwrite)?;
+            }
+            Ok(response)
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&partial);
         }
+        result
     }
-}
-
-fn prepare_download_destination(download: &NetDownload) -> NetResult<Arc<DownloadOutput>> {
-    if !download.overwrite && download.dest.exists() {
-        return Err(NetError::new("net-dest", "destination exists"));
-    }
-    if let Some(parent) = download.dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|error| NetError::from_io("net-dest", error))?;
-    }
-    let (path, file) = if download.atomic {
-        let (path, file) = create_download_staging(&download.dest)
-            .map_err(|error| NetError::from_io("net-write", error))?;
-        (path, Some(file))
-    } else {
-        (download.dest.clone(), None)
-    };
-    Ok(Arc::new(DownloadOutput {
-        path, file: Mutex::new(file), atomic: download.atomic,
-        removable: AtomicBool::new(download.atomic), published: AtomicBool::new(false),
-    }))
 }
 
 fn finalize_atomic_download(output: &Path, destination: &Path, overwrite: bool) -> NetResult<()> {
@@ -1856,10 +1908,12 @@ fn create_download_staging(dest: &Path) -> io::Result<(PathBuf, File)> {
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let prefix = xsh_root::staging::atomic_temp_prefix(leaf);
-    let staged = xsh_root::staging::atomic_temp_builder(&prefix)
-        // DownloadOutput retains ownership of cancellation and publication.
-        .disable_cleanup(true)
-        .make_in(parent, |candidate| OpenOptions::new().write(true).create_new(true).open(candidate))?;
+    let mut builder = xsh_root::staging::atomic_temp_builder(&prefix);
+    // DownloadOutput retains ownership of cancellation and publication.
+    builder.disable_cleanup(true);
+    let staged = xsh_root::staging::create_temp(&builder, parent, |candidate| {
+        OpenOptions::new().write(true).create_new(true).open(candidate)
+    })?;
     let path = staged.path().to_path_buf();
     Ok((path, staged.into_parts().0))
 }
@@ -1913,7 +1967,7 @@ fn tls_config_for_key(key: &NetAgentKey, trust: Arc<trust::TrustGuard>) -> NetRe
     Ok(config)
 }
 
-fn hardware_error(error: graviola_cpu::MissingFeature) -> NetError {
+fn hardware_error(error: graviola_cpu::MissingFeatures) -> NetError {
     NetError::new("net-hardware", error.to_string())
 }
 
@@ -2245,7 +2299,7 @@ mod download_publication_tests {
 
     fn agent(owner: &NetRuntimeOwner) -> NetAgent {
         make_agent(&NetAgentKey { pool: "download-test".into(), tls_verify: false,
-            ca_certificate: None, system_ca_file: None, max_idle_per_host: 1,
+            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), max_idle_per_host: 1,
             idle_timeout: Duration::from_secs(1) }, owner.executor()).unwrap()
     }
 
@@ -2521,7 +2575,9 @@ mod download_publication_tests {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
         let dir = directory("long-staging");
-        let leaf = [vec![b'x'; 242], vec![0xff; 13]].concat();
+        // APFS refuses a name that is not UTF-8, so the cut falls between two characters there.
+        let tail = if cfg!(target_os = "macos") { "é".repeat(7).into_bytes() } else { vec![0xff; 13] };
+        let leaf = [vec![b'x'; 255 - tail.len()], tail].concat();
         let dest = dir.join(std::ffi::OsString::from_vec(leaf.clone()));
         let (path, file) = create_download_staging(&dest).unwrap();
         let name = path.file_name().unwrap().as_bytes();
@@ -2574,6 +2630,23 @@ mod body_limit_tests {
         (url, server)
     }
 
+    #[test]
+    fn header_values_beyond_ascii_reach_the_caller() {
+        let (url, server) = serve(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nX-Utf8: caf\xc3\xa9\r\nX-Latin1: caf\xe9 1\r\n\r\n"
+                .to_vec(),
+        );
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        let op = owner.submit_request(agent(&owner), request(url, 2), NetProtocol::Http1).unwrap();
+        let headers = op.receive().unwrap().unwrap().headers;
+        let value = |name: &str| {
+            headers.iter().find(|header| header.name.eq_ignore_ascii_case(name)).unwrap().value.clone()
+        };
+        assert_eq!((value("x-utf8").as_str(), value("x-latin1").as_str()), ("caf\u{e9}", r"caf\xe9 1"));
+        server.join().unwrap();
+        owner.shutdown();
+    }
+
     fn not_found(body: &[u8]) -> Vec<u8> {
         let mut response = format!(
             "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -2586,7 +2659,7 @@ mod body_limit_tests {
 
     fn agent(owner: &NetRuntimeOwner) -> NetAgent {
         make_agent(&NetAgentKey { pool: "body-limit-test".into(), tls_verify: false,
-            ca_certificate: None, system_ca_file: None, max_idle_per_host: 1,
+            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), max_idle_per_host: 1,
             idle_timeout: Duration::from_secs(1) }, owner.executor()).unwrap()
     }
 

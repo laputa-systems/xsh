@@ -1,6 +1,6 @@
 use super::common::error_value;
 use super::common::{cstring_text, io_error, ok_unit};
-use super::{FstabEntry, MountEntry};
+use super::MountEntry;
 use crate::modules::linux::str_value;
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
@@ -27,28 +27,6 @@ pub(crate) fn mount(
     })
 }
 
-pub(crate) fn mount_all(span: Span) -> Result<Value, RuntimeError> {
-    let entries = match read_fstab("/etc/fstab") {
-        Ok(entries) => entries,
-        Err(error) => return Ok(io_error("linux-mount-all", error, span)),
-    };
-    for entry in entries {
-        if entry.vfstype == "swap" || option_present(&entry.mntops, "noauto") {
-            continue;
-        }
-        if let Err(error) = mount_one(
-            entry.spec.as_bytes(),
-            Path::new(&entry.file),
-            &entry.vfstype,
-            &entry.mntops,
-            span,
-        ) {
-            return Ok(Value::err(Value::Error(Box::new(error))));
-        }
-    }
-    Ok(ok_unit())
-}
-
 pub(crate) fn umount_all(types: &[String], span: Span) -> Result<Value, RuntimeError> {
     let mounts = match read_mounts("/proc/mounts") {
         Ok(mounts) => mounts,
@@ -63,27 +41,6 @@ pub(crate) fn umount_all(types: &[String], span: Span) -> Result<Value, RuntimeE
             && error != Errno::NOENT
         {
             return Ok(io_error("linux-umount-all", io::Error::from(error), span));
-        }
-    }
-    Ok(ok_unit())
-}
-
-pub(crate) fn swapon_all(span: Span) -> Result<Value, RuntimeError> {
-    let entries = match read_fstab("/etc/fstab") {
-        Ok(entries) => entries,
-        Err(error) => return Ok(io_error("linux-swapon-all", error, span)),
-    };
-    for entry in entries {
-        if entry.vfstype != "swap" || option_present(&entry.mntops, "noauto") {
-            continue;
-        }
-        let device = cstring_text(&entry.spec, "linux-swapon-all", span)?;
-        let rc = unsafe { libc::swapon(device.as_ptr(), 0) };
-        if rc != 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::EBUSY) {
-                return Ok(io_error("linux-swapon-all", error, span));
-            }
         }
     }
     Ok(ok_unit())
@@ -128,7 +85,7 @@ pub(crate) fn root_device(span: Span) -> Result<Value, RuntimeError> {
     ))
 }
 
-fn mount_one(
+pub(super) fn mount_one(
     source: &[u8],
     target: &Path,
     fstype: &str,
@@ -144,7 +101,13 @@ fn mount_one(
     // turn precedes an ordinary new mount. rustix exposes each operation as its
     // own call, so we mirror that priority here.
     let result = if spec.remount {
-        mount_remount(target, spec.flags, data.unwrap_or(""))
+        // With MS_BIND the flags change this mount alone, not its filesystem.
+        let scope = if spec.bind {
+            MountFlags::BIND
+        } else {
+            MountFlags::empty()
+        };
+        mount_remount(target, spec.flags | scope, data.unwrap_or(""))
     } else if spec.bind {
         if spec.recursive {
             mount_bind_recursive(source, target)
@@ -199,17 +162,25 @@ fn mount_options(options: &[String]) -> MountSpec {
     };
     for option in options {
         match option.as_str() {
-            "" | "defaults" | "rw" => {}
+            "" | "defaults" => {}
             "ro" => spec.flags |= MountFlags::RDONLY,
+            "rw" => spec.flags -= MountFlags::RDONLY,
             "nosuid" => spec.flags |= MountFlags::NOSUID,
+            "suid" => spec.flags -= MountFlags::NOSUID,
             "nodev" => spec.flags |= MountFlags::NODEV,
+            "dev" => spec.flags -= MountFlags::NODEV,
             "noexec" => spec.flags |= MountFlags::NOEXEC,
+            "exec" => spec.flags -= MountFlags::NOEXEC,
             "sync" => spec.flags |= MountFlags::SYNCHRONOUS,
+            "async" => spec.flags -= MountFlags::SYNCHRONOUS,
             "dirsync" => spec.flags |= MountFlags::DIRSYNC,
             "remount" => spec.remount = true,
             "mand" => spec.flags |= MountFlags::PERMIT_MANDATORY_FILE_LOCKING,
+            "nomand" => spec.flags -= MountFlags::PERMIT_MANDATORY_FILE_LOCKING,
             "noatime" => spec.flags |= MountFlags::NOATIME,
+            "atime" => spec.flags -= MountFlags::NOATIME,
             "nodiratime" => spec.flags |= MountFlags::NODIRATIME,
+            "diratime" => spec.flags -= MountFlags::NODIRATIME,
             "bind" => spec.bind = true,
             "rbind" => {
                 spec.bind = true;
@@ -218,6 +189,7 @@ fn mount_options(options: &[String]) -> MountSpec {
             "move" => spec.relocate = true,
             "rec" => spec.recursive = true,
             "silent" => spec.flags |= MountFlags::SILENT,
+            "loud" => spec.flags -= MountFlags::SILENT,
             // rustix has no `MS_POSIXACL` constant; it is bit 1 << 16.
             "posixacl" => spec.flags |= MountFlags::from_bits_retain(1 << 16),
             "unbindable" => spec.propagation |= MountPropagationFlags::UNBINDABLE,
@@ -225,37 +197,28 @@ fn mount_options(options: &[String]) -> MountSpec {
             "slave" => spec.propagation |= MountPropagationFlags::DOWNSTREAM,
             "shared" => spec.propagation |= MountPropagationFlags::SHARED,
             "relatime" => spec.flags |= MountFlags::RELATIME,
+            "norelatime" => spec.flags -= MountFlags::RELATIME,
             "strictatime" => spec.flags |= MountFlags::STRICTATIME,
+            "nostrictatime" => spec.flags -= MountFlags::STRICTATIME,
+            // What a mount that users may do themselves implies. A later option can lift it.
+            "user" | "users" => {
+                spec.flags |= MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+            }
+            "owner" | "group" => spec.flags |= MountFlags::NOSUID | MountFlags::NODEV,
+            // These tell mount(8) and service managers something and mean nothing to a filesystem.
+            "auto" | "noauto" | "nofail" | "nouser" | "nousers" | "noowner" | "nogroup"
+            | "_netdev" => {}
+            value if value.starts_with("x-") || value.starts_with("X-") => {}
+            value if value.starts_with("comment=") => {}
             value => spec.data.push(value.to_string()),
         }
     }
     spec
 }
 
-fn read_fstab(path: &str) -> io::Result<Vec<FstabEntry>> {
-    let text = fs::read_to_string(path)?;
-    Ok(text.lines().filter_map(parse_fstab_line).collect())
-}
-
-fn parse_fstab_line(line: &str) -> Option<FstabEntry> {
-    let line = line.split('#').next()?.trim();
-    if line.is_empty() {
-        return None;
-    }
-    let fields = line.split_whitespace().collect::<Vec<_>>();
-    if fields.len() < 4 {
-        return None;
-    }
-    Some(FstabEntry {
-        spec: unescape_field(fields[0]),
-        file: unescape_field(fields[1]),
-        vfstype: fields[2].to_string(),
-        mntops: fields[3]
-            .split(',')
-            .filter(|option| !option.is_empty())
-            .map(str::to_string)
-            .collect(),
-    })
+/// Whether OPTIONS ask for something that holds for one mount, such as `ro` or `nosuid`.
+pub(super) fn sets_flags(options: &[String]) -> bool {
+    !mount_options(options).flags.is_empty()
 }
 
 pub(super) fn read_mounts(path: &str) -> io::Result<Vec<MountEntry>> {
@@ -275,15 +238,6 @@ fn parse_mount_line(line: &str) -> Option<MountEntry> {
     })
 }
 
-fn option_present(options: &[String], target: &str) -> bool {
-    options.iter().any(|option| {
-        option == target
-            || option
-                .split_once('=')
-                .is_some_and(|(name, _)| name == target)
-    })
-}
-
 fn type_filter_matches(filters: &[String], fstype: &str) -> bool {
     let excluded = filters
         .iter()
@@ -300,26 +254,24 @@ fn type_filter_matches(filters: &[String], fstype: &str) -> bool {
     included.is_empty() || included.contains(&fstype)
 }
 
-fn unescape_field(value: &str) -> String {
-    let mut result = String::with_capacity(value.len());
+/// Undo the octal escapes that fstab and the kernel use, such as `\040` for a space.
+pub(super) fn unescape_field(value: &str) -> String {
     let bytes = value.as_bytes();
+    let mut result = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'\\' && index + 3 < bytes.len() {
-            let octal = &value[index + 1..index + 4];
-            if octal
-                .as_bytes()
-                .iter()
-                .all(|byte| (b'0'..=b'7').contains(byte))
-                && let Ok(decoded) = u8::from_str_radix(octal, 8)
-            {
-                result.push(decoded as char);
-                index += 4;
-                continue;
-            }
+        if let Some(b"\\") = bytes.get(index..index + 1)
+            && let Some(digits) = bytes.get(index + 1..index + 4)
+            && let Ok(digits) = std::str::from_utf8(digits)
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+            && let Ok(decoded) = u8::from_str_radix(digits, 8)
+        {
+            result.push(decoded);
+            index += 4;
+        } else {
+            result.push(bytes[index]);
+            index += 1;
         }
-        result.push(bytes[index] as char);
-        index += 1;
     }
-    result
+    String::from_utf8_lossy(&result).into_owned()
 }

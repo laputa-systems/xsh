@@ -187,6 +187,38 @@ pub(crate) fn image_phase<T>(phase: ImagePhase, operation: impl FnOnce() -> T) -
 pub(crate) fn module(lookup: Lookup, store: Store) {
     MODULE_LOOKUPS[lookup as usize].fetch_add(1, Ordering::Relaxed);
     MODULE_STORES[store as usize].fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    MODULE_RECEIPT_TEST_CAPTURE.with(|capture| {
+        if let Some(events) = capture.borrow_mut().as_mut() {
+            events.push((lookup, store));
+        }
+    });
+}
+
+#[cfg(test)]
+thread_local! {
+    // Isolate assertions on one preparation from other tests using the
+    // process-wide receipt counters.
+    static MODULE_RECEIPT_TEST_CAPTURE: RefCell<Option<Vec<(Lookup, Store)>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn capture_module_receipts<T>(operation: impl FnOnce() -> T) -> (T, Vec<(Lookup, Store)>) {
+    struct ResetCapture;
+    impl Drop for ResetCapture {
+        fn drop(&mut self) {
+            MODULE_RECEIPT_TEST_CAPTURE.with(|capture| drop(capture.take()));
+        }
+    }
+    let _reset = MODULE_RECEIPT_TEST_CAPTURE.with(|capture| {
+        let mut capture = capture.borrow_mut();
+        assert!(capture.is_none(), "nested module receipt capture");
+        *capture = Some(Vec::new());
+        ResetCapture
+    });
+    let result = operation();
+    let events = MODULE_RECEIPT_TEST_CAPTURE.with(|capture| capture.take().expect("active module receipt capture"));
+    (result, events)
 }
 
 pub(crate) fn write_if_requested() {

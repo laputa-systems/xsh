@@ -46,17 +46,17 @@ impl RootedDownload {
         let prefix = xsh_root::staging::atomic_temp_prefix(
             self.leaf.file_name().expect("validated download leaf"),
         );
-        let staged = xsh_root::staging::atomic_temp_builder(&prefix)
-            // RootedDownload owns cleanup through the already-open directory.
-            .disable_cleanup(true)
-            // tempfile anchors relative bases to the ambient CWD. This
-            // absolute placeholder is never opened: only the generated name
-            // is used, and all filesystem work uses the retained parent.
-            .make_in("/", |candidate| {
-                let name = candidate.file_name().expect("generated staging leaf");
-                self.parent.open_with(Path::new(name), &options)
-            })
-            .map_err(|error| NetError::from_io("net-write", error))?;
+        let mut builder = xsh_root::staging::atomic_temp_builder(&prefix);
+        // RootedDownload owns cleanup through the already-open directory.
+        builder.disable_cleanup(true);
+        // tempfile anchors relative bases to the ambient CWD. This
+        // absolute placeholder is never opened: only the generated name
+        // is used, and all filesystem work uses the retained parent.
+        let staged = xsh_root::staging::create_temp(&builder, Path::new("/"), |candidate| {
+            let name = candidate.file_name().expect("generated staging leaf");
+            self.parent.open_with(Path::new(name), &options)
+        })
+        .map_err(|error| NetError::from_io("net-write", error))?;
         let staging = PathBuf::from(staged.path().file_name().expect("generated staging leaf"));
         *state = State::Writing { staging, file: staged.into_parts().0 };
         Ok(())

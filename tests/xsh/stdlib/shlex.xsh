@@ -45,6 +45,23 @@ b""",
 b' c"""
 }
 
+test test_shlex_join_preserves_empty_unicode_and_apostrophe_boundaries {
+  let words = ["", "é'", "", "A=B", ""]
+  let joined = shlex.join(words)
+  assert joined == "'' 'é'\\''' '' 'A=B' ''"
+  assert shlex.split(joined)? == words
+}
+
+test test_shlex_join_borrows_retained_words_and_trimmed_views {
+  let padded = "  é'  "
+  let words = ["", padded.trim(), "A=B", ""]
+  let retained = [@words, @words, @words, @words, @words]
+  let joined = shlex.join(retained)
+  assert shlex.split(joined)? == retained
+  assert shlex.join(retained) == joined
+  assert shlex.join(["", padded.trim(), "A=B", ""]) == shlex.join(words)
+}
+
 test test_shlex_split_preserves_literal_syntax_and_quote_fragments {
   let no_words: List[Str] = []
   assert shlex.split(" \t\r\n")? == no_words

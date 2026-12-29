@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub use crate::map_key::{MapKey, MapKeyRef};
 mod error_cause;
 mod resource_values;
@@ -154,6 +152,11 @@ fn intern_dynamic_record_shape(fields: Box<[Name]>) -> Result<Arc<RecordShapeDat
 #[inline]
 fn unique_sorted_fields(mut fields: Vec<(Name, Value)>) -> (Box<[Name]>, Vec<Value>) {
     fields.sort_by_key(|(name, _)| *name);
+    collect_sorted_fields(fields.into_iter())
+}
+
+#[inline]
+fn collect_sorted_fields(fields: impl ExactSizeIterator<Item = (Name, Value)>) -> (Box<[Name]>, Vec<Value>) {
     let mut names = Vec::with_capacity(fields.len());
     let mut values = Vec::with_capacity(fields.len());
     for (name, value) in fields {
@@ -275,6 +278,7 @@ impl FsEntryValue {
                 | "uid"
                 | "path"
                 | "name"
+                | "name_bytes"
                 | "ext"
                 | "kind"
                 | "executable"
@@ -304,6 +308,12 @@ impl FsEntryValue {
                     .file_name()
                     .map(|name| Arc::<str>::from(name.to_string_lossy().as_ref()))
                     .unwrap_or_else(|| "".into()),
+            )),
+            "name_bytes" => Ok(Value::Bytes(
+                self.path
+                    .file_name()
+                    .map(|name| name.as_bytes().to_vec())
+                    .unwrap_or_default(),
             )),
             "ext" => Ok(Value::Str(
                 self.path
@@ -339,6 +349,7 @@ impl FsEntryValue {
             "mode",
             "modified",
             "name",
+            "name_bytes",
             "other_executable",
             "owner_executable",
             "path",
@@ -545,6 +556,14 @@ impl RecordMap {
 
 impl<const N: usize> From<[(Arc<str>, Value); N]> for RecordMap {
     fn from(fields: [(Arc<str>, Value); N]) -> Self {
+        if N <= 8 {
+            // Intern in source order and sort stably so duplicate fields
+            // retain the same last-wins semantics as the vector path.
+            let mut fields = fields.map(|(key, value)| (Name::intern(key.as_ref()), value));
+            fields.sort_by_key(|(name, _)| *name);
+            let (names, values) = collect_sorted_fields(fields.into_iter());
+            return Self::shaped_or_spelled(names, values);
+        }
         Self::from_name_values(
             fields
                 .into_iter()
@@ -950,6 +969,7 @@ pub enum Value {
     Str(Arc<str>),
     Bytes(Vec<u8>),
     Digest(Box<DigestValue>),
+    FsTree(FsTreeValue),
     Regex(RegexValue),
     Path(PathValue),
     List(Vec<Value>),
@@ -973,6 +993,8 @@ pub enum Value {
     ProcessHandle(Box<ProcessHandleValue>),
     NetJob(Box<NetJobValue>),
     FsRoot(FsRootValue),
+    FsFile(FsFileValue),
+    SharedMap(SharedMapValue),
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
@@ -1072,6 +1094,8 @@ pub struct DigestValue {
     pub bytes: Vec<u8>,
 }
 
+pub use crate::modules::fs::FsTreeValue;
+
 #[derive(Clone, Debug)]
 pub struct RegexValue {
     pub pattern: String,
@@ -1135,6 +1159,17 @@ pub struct CommandPlan {
     /// Contradicts `detach` and `new_session`, which create a group or session.
     pub same_group: bool,
     pub rooted_executable: Option<crate::runtime::process::RootedExecutable>,
+    pub cgroup: Option<PathValue>,
+    pub credentials: Option<crate::runtime::credentials::Credentials>,
+    pub confinement: Option<ConfinementPlan>,
+}
+
+/// The Landlock domain a planned child enters, with paths as the script wrote them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfinementPlan {
+    pub read: Vec<PathValue>,
+    pub write: Vec<PathValue>,
+    pub tcp: crate::runtime::confinement::TcpAccess,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1168,6 +1203,7 @@ pub struct ProcessHandleValue {
     pub id: u64,
     pub(crate) owner: Arc<()>,
     pub pid: i64,
+    pub group_id: Option<i64>,
     pub command: Arc<str>,
     pub argv: Arc<[Arc<str>]>,
     pub detached: bool,
@@ -1196,6 +1232,37 @@ impl PartialEq for FsRootValue {
 }
 impl Eq for FsRootValue {}
 
+/// Opaque open-file capability identity. Aliases share explicit close state;
+/// the owner token prevents a capability passed between evaluators from
+/// selecting an unrelated slot.
+#[derive(Clone, Debug)]
+pub struct FsFileValue {
+    pub(crate) id: i64,
+    pub(crate) owner: Arc<()>,
+}
+
+impl PartialEq for FsFileValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.owner, &other.owner)
+    }
+}
+impl Eq for FsFileValue {}
+
+/// Opaque shared-mapping capability identity, with the same aliasing and
+/// owner-token rules as FsFile.
+#[derive(Clone, Debug)]
+pub struct SharedMapValue {
+    pub(crate) id: i64,
+    pub(crate) owner: Arc<()>,
+}
+
+impl PartialEq for SharedMapValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.owner, &other.owner)
+    }
+}
+impl Eq for SharedMapValue {}
+
 #[derive(Clone, Debug)]
 pub struct SqliteDbValue {
     pub(crate) id: i64,
@@ -1209,8 +1276,8 @@ impl PartialEq for SqliteDbValue {
 }
 impl Eq for SqliteDbValue {}
 
-/// A live socket of this evaluator. The addresses are the ones the socket had
-/// when it was opened, so they stay readable after it is closed.
+/// A live network connection of this evaluator. The fields of its endpoint were
+/// read when it was opened, so they stay readable after it is closed.
 #[derive(Clone, Debug)]
 pub struct NetSocketValue {
     pub(crate) id: i64,
@@ -1218,27 +1285,33 @@ pub struct NetSocketValue {
     pub(crate) endpoint: NetEndpoint,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum NetEndpoint {
-    TcpListener { local: std::net::SocketAddr },
+    TcpListener { local: std::net::SocketAddr, listener: std::sync::Weak<crate::modules::net_socket::SharedListener> },
     TcpConnection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
+    Http2Connection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
     UdpSocket { local: std::net::SocketAddr },
+    HttpStream { head: Arc<RecordMap> },
 }
 
 impl NetEndpoint {
-    pub(crate) fn type_name(self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Self::TcpListener { .. } => "TcpListener",
             Self::TcpConnection { .. } => "TcpConnection",
             Self::UdpSocket { .. } => "UdpSocket",
+            Self::HttpStream { .. } => "HttpStream",
+            Self::Http2Connection { .. } => "Http2Connection",
         }
     }
 
-    pub(crate) fn value_type(self) -> crate::sema::types::Type {
+    pub(crate) fn value_type(&self) -> crate::sema::types::Type {
         match self {
             Self::TcpListener { .. } => crate::sema::types::Type::TcpListener,
             Self::TcpConnection { .. } => crate::sema::types::Type::TcpConnection,
             Self::UdpSocket { .. } => crate::sema::types::Type::UdpSocket,
+            Self::HttpStream { .. } => crate::sema::types::Type::HttpStream,
+            Self::Http2Connection { .. } => crate::sema::types::Type::Http2Connection,
         }
     }
 }
@@ -1602,7 +1675,7 @@ impl StreamValue {
         let source = self.source.as_ref()?;
         source
             .scan_lines_matching(span, budget, matcher)
-            .map(|result| result.map_err(live_pull_failure))
+            .map(|result| result.map_err(pull_failure))
     }
 
     pub(crate) fn next_live(&self, span: Span) -> Result<Option<Value>, RuntimeError> {
@@ -1610,13 +1683,14 @@ impl StreamValue {
             // A host source failing mid-iteration (an unreadable directory
             // under `fs.walk`, a read error under `lines()`) is an ordinary
             // error at the pulling site, catchable like the opening call's.
-            Some(source) => source.next(span).map_err(live_pull_failure),
+            Some(source) => source.next(span).map_err(pull_failure),
             None => Ok(None),
         }
     }
 }
 
-fn live_pull_failure(mut error: RuntimeError) -> RuntimeError {
+/// The failure of an iteration source, which leaves its pulling site as `?` would.
+pub(crate) fn pull_failure(mut error: RuntimeError) -> RuntimeError {
     if error.abort.is_none() {
         error.propagated = true;
     }
@@ -2135,7 +2209,7 @@ impl RuntimeError {
             enclosing_result: false,
             root_refresh_fault: false,
             cause: None,
-            abort: Some(AbortSignal { status, force }),
+            abort: Some(AbortSignal { status, force, shutdown: false }),
             within: None,
             family_name: Name::ERROR,
             family_identity: Name::ERROR,
@@ -2143,6 +2217,12 @@ impl RuntimeError {
             _symbols: symbols,
             stream_item_attribution: None,
         })
+    }
+
+    pub(crate) fn shutdown_abort(status: u8, force: bool) -> Self {
+        let mut error = Self::abort(status, force);
+        error.abort = Some(AbortSignal { status, force, shutdown: true });
+        error
     }
 
     pub fn family_name(&self) -> Name {
@@ -2172,6 +2252,7 @@ impl RuntimeError {
 pub struct AbortSignal {
     pub status: u8,
     pub force: bool,
+    pub(crate) shutdown: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2189,6 +2270,8 @@ pub struct RunError {
     pub status: Option<Box<ProcessStatus>>,
     pub contexts: Vec<ErrorContext>,
     pub cause: Option<ErrorCause>,
+    /// The OS error number, when the kernel refused the operation.
+    pub errno: Option<i32>,
 }
 
 impl RunError {
@@ -2200,7 +2283,20 @@ impl RunError {
             status: None,
             contexts: Vec::new(),
             cause: None,
+            errno: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_errno(mut self, errno: i32) -> Self {
+        self.errno = Some(errno);
+        self
+    }
+
+    pub fn host(kind: impl Into<String>, error: &(impl HostErrorFacet + fmt::Display)) -> Self {
+        let mut failure = Self::new(kind, error.to_string());
+        failure.errno = error.os_errno().and_then(|errno| i32::try_from(errno).ok());
+        failure
     }
 
     pub fn canceled(signal: i32, status: Option<ProcessStatus>) -> Self {
@@ -2211,6 +2307,7 @@ impl RunError {
             status: status.map(Box::new),
             contexts: Vec::new(),
             cause: None,
+            errno: None,
         }
     }
 
@@ -2223,6 +2320,7 @@ impl RunError {
             status: Some(Box::new(status)),
             contexts: Vec::new(),
             cause: None,
+            errno: None,
         }
     }
 
@@ -2254,7 +2352,7 @@ impl RunError {
             "invalid-utf8" => "InvalidUtf8",
             "pipeline-failure" => "PipelineFailure",
             "exec-failure" | "exec-format" => "ExecFailure",
-            "spawn" | crate::runtime::confinement::KIND => "Spawn",
+            "spawn" | "cgroup" | crate::runtime::confinement::KIND | crate::runtime::credentials::KIND => "Spawn",
             "io" => "Io",
             "redirection" => "Redirection",
             "nul-target" | "empty-command" => "InvalidTarget",
@@ -2441,6 +2539,82 @@ mod tests {
     use std::collections::BTreeMap;
     use std::mem::size_of;
     use std::sync::Arc;
+
+    fn vector_record<const N: usize>(fields: [(Arc<str>, Value); N]) -> RecordMap {
+        RecordMap::from_name_values(fields.into_iter()
+            .map(|(key, value)| (Name::intern(key.as_ref()), value)).collect())
+    }
+
+    #[test]
+    fn record_array_keeps_sorted_last_wins_fields() {
+        SymbolOwner::new().with_current(|| {
+            let fields = [
+                (Arc::from("zebra-array-field"), Value::Int(1)),
+                (Arc::from("alpha-array-field"), Value::Int(2)),
+                (Arc::from("zebra-array-field"), Value::Int(3)),
+                (Arc::from("Bool"), Value::Int(4)),
+                (Arc::from("alpha-array-field"), Value::Int(5)),
+            ];
+            let small = RecordMap::from(fields.clone());
+            let vector = vector_record(fields);
+            assert_eq!(small, vector);
+            assert_eq!(small.get("zebra-array-field"), Some(&Value::Int(3)));
+            assert_eq!(small.get("alpha-array-field"), Some(&Value::Int(5)));
+            assert_eq!(small.get("Bool"), Some(&Value::Int(4)));
+            let keys = |record: &RecordMap| record.keys().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(keys(&small), keys(&vector));
+
+            let preloaded: [(Arc<str>, Value); 3] = [
+                (Arc::from("Bool"), Value::Bool(true)),
+                (Arc::from("Int"), Value::Int(7)),
+                (Arc::from("Bool"), Value::Bool(false)),
+            ];
+            assert!(preloaded.iter().all(|(name, _)| Name::intern(name.as_ref()).is_preloaded()));
+            let fixed = RecordMap::from(preloaded.clone());
+            assert_eq!(fixed, vector_record(preloaded));
+            assert_eq!(fixed.get("Bool"), Some(&Value::Bool(false)));
+
+            let large: [(Arc<str>, Value); 9] = std::array::from_fn(|i| {
+                (Arc::from(format!("array-field-{}", i % 4)), Value::Int(i as i64))
+            });
+            assert_eq!(RecordMap::from(large.clone()), vector_record(large));
+
+            let empty: [(Arc<str>, Value); 0] = [];
+            assert_eq!(RecordMap::from(empty.clone()), vector_record(empty));
+        });
+    }
+
+    #[test]
+    fn small_record_arrays_avoid_intermediate_allocation() {
+        SymbolOwner::new().with_current(|| {
+            // Keep the shape alive across both samples, including dynamically
+            // interned names. The only differing work is temporary field storage.
+            let fields = [
+                (Arc::from("array-traffic-z"), Value::Int(1)),
+                (Arc::from("array-traffic-a"), Value::Int(2)),
+            ];
+            let warm = vector_record(fields.clone());
+            crate::mem_track::enable_tracking();
+            // Another test that releases a name makes this thread copy its two
+            // spellings again, so the smallest of several samples is the cost.
+            let least_traffic = |build: fn([(Arc<str>, Value); 2]) -> RecordMap| {
+                (0..64).map(|_| {
+                    let sample = std::hint::black_box(fields.clone());
+                    crate::mem_track::begin_stage();
+                    let record = build(sample);
+                    let traffic = crate::mem_track::end_stage();
+                    assert_eq!(record, warm);
+                    assert!(traffic.tracking_active);
+                    traffic
+                }).min_by_key(|traffic| traffic.alloc_bytes).expect("samples were taken")
+            };
+            let vector_traffic = least_traffic(vector_record);
+            let small_traffic = least_traffic(RecordMap::from);
+            assert_eq!(small_traffic.alloc_count + 1, vector_traffic.alloc_count,
+                "small record array must save its field Vec allocation");
+            assert!(small_traffic.alloc_bytes < vector_traffic.alloc_bytes);
+        });
+    }
 
     #[test]
     fn record_storage_preserves_fields_when_extended() {

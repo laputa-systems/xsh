@@ -4,6 +4,48 @@ use gates
 use test_workflows
 use unix
 
+test test_native_prebuilt_checks_the_plan_and_all_executables { |ctx|
+  let root = test.temp_dir(ctx, name: "native-product-receipt")?
+  let workflow = fixtures.linux_context(root, "verification")?
+  let profile = test_workflows.Verification
+  let dir = test_workflows.product_path(workflow, profile, test_workflows.Xsh).parent()
+  dir.mkdir()
+  let plan = test_workflows.plan_directory(workflow)
+  plan.mkdir()
+  let repo = root.display()
+  run git -C $repo init --quiet
+  run git -C $repo -c user.name=fixture -c "user.email=fixture@example.invalid" commit --allow-empty --message=fixture --quiet
+  json.write(plan / "native-ids.json", ["example.xsh::first"])
+  for name in ["xsh", "xsht", "xsh-test-helper"] {
+    (dir / name).write(f"fixture {name}", mode: 0o755)
+  }
+  let receipt = plan / "native-products.json"
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  let saved = test_workflows.native_product_receipt(workflow, profile)?
+  json.write(receipt, saved)
+  test_workflows.check_native_products(workflow, profile)
+  assert saved.products.len() == 3
+  json.write(receipt, {...saved, target: "wrong-target"})
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  json.write(receipt, {...saved, profile: "wrong-profile"})
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  json.write(receipt, saved)
+  json.write(plan / "native-ids.json", ["example.xsh::changed"])
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+  json.write(plan / "native-ids.json", ["example.xsh::first"])
+  for name in ["xsh", "xsht", "xsh-test-helper"] {
+    let product = dir / name
+    product.write("different bytes")
+    assert test_workflows.check_native_products(workflow, profile) is Err(_), name
+    product.remove()
+    assert test_workflows.check_native_products(workflow, profile) is Err(_), name
+    product.write(f"fixture {name}", mode: 0o755)
+  }
+  test_workflows.check_native_products(workflow, profile)
+  run git -C $repo -c user.name=fixture -c "user.email=fixture@example.invalid" commit --allow-empty --message=next --quiet
+  assert test_workflows.check_native_products(workflow, profile) is Err(_)
+}
+
 test test_linux_root_native_tests_use_the_host_identity_and_home { |ctx|
   if system.uname()?.sysname != "Linux" or unix.id()?.euid != 0 {
     test.skip("requires a root Linux test process")
@@ -214,6 +256,35 @@ p"{log}".write(f"{{unix.id()?.euid}}|{{env.get("HOME")?}}|{{env.get("TMPDIR")?}}
   assert log.read_text()? == f"{identity.euid}|{home}|{temp}|test|--exact|native-workflow-contract"
 }
 
+test test_dist_native_tests_receive_the_verification_xsh { |ctx|
+  guard system.uname()?.sysname == "Linux" and unix.id()?.euid != 0 else {
+    test.skip("requires a non-root Linux native test runner")
+    return
+  }
+  let fixture_root = test.temp_dir(ctx, name: "native-dist-xsh")?
+  let target_dir = fp"{fixture_root}/target"
+  let workflow = {...fixtures.linux_context(fixture_root, "dist")?, target_dir: target_dir}
+  let product_dir = fp"{target_dir}/x86_64-unknown-linux-musl/dist"
+  product_dir.mkdir()
+  let log = fp"{fixture_root}/observed"
+  fp"{product_dir}/xsht".write(
+    f"""#!{ctx.xsh_bin}
+p"{log}".write(env.get_or("XSH_TEST_XSH_BIN", "")? + "|" + args.join("|"))?
+""",
+    mode: 0o755,
+  )
+  let test_xsh = test_workflows.dist_test_xsh(workflow)
+  test_xsh.parent().mkdir()
+  test_xsh.write("#!/bin/sh\n", mode: 0o755)
+  test_workflows.native(workflow, test_workflows.Dist, ["--exact", "child"])
+  assert log.read_text()? == f"{test_xsh}|test|--exact|child", log.read_text()?
+  test_xsh.remove()
+  match test_workflows.native(workflow, test_workflows.Dist, []) {
+    Ok(_) => test.fail("dist native tests accepted a missing verification xsh")
+    Err(_) => {}
+  }
+}
+
 test test_linux_root_caller_uses_a_private_unprivileged_test_home { |ctx|
   if system.uname()?.sysname != "Linux" or unix.id()?.euid != 0 {
     test.skip("requires a root Linux test process")
@@ -280,6 +351,7 @@ test test_ci_test_part_names_select_one_half_and_reject_unknown_names {
   assert test_workflows.test_part("build") is Err(_)
   assert test_workflows.test_part("rust") == Ok(test_workflows.Rust)
   assert test_workflows.test_part("native") == Ok(test_workflows.Native)
+  assert test_workflows.test_part("native-prebuilt") == Ok(test_workflows.NativePrebuilt)
   assert test_workflows.test_part("Native") is Err(_)
   assert test_workflows.test_part("") is Err(_)
 }
@@ -292,7 +364,7 @@ test test_ci_build_parts_compile_each_test_build_once {
       @test_workflows.xsh_lib_prebuilds(ctx, verification)?,
       @test_workflows.test_executable_prebuilds(ctx, verification, privileged:)?,
     ]
-    assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-executables", "test-build-ssh"]
+    assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-executables", "test-build-ssh", @[f"test-build-{library.package}" for library in test_workflows.library_crates]]
     assert parts == test_workflows.rust_prebuilds(ctx, verification, privileged:)?
   }
 }
@@ -315,12 +387,65 @@ test test_ci_test_executables_build_in_one_cargo_command {
   let builds = test_workflows.test_executable_prebuilds(ctx, test_workflows.Verification, privileged: true)?
   let executables = builds[0].argv
   assert executables[..3] == ["cargo", "test", "--no-run"]
-  assert flag_values(executables, "-p") == ["xsh", "xsh-allocator", "xsh-fuzz", "xsht"]
+  assert flag_values(executables, "-p") == ["xsh", "xsh-allocator", "xsh-fuzz", "xsht", "xshi"]
   assert ! ("--lib" in executables)
   let targets = flag_values(executables, "--test")
-  for target in ["integration", "linux_priv", "soundness", "allocator", "fork", "global"] {
+  for target in ["integration", "linux_priv", "soundness", "allocator", "fork", "global", "xshi_cli", "xshi_parity", "stdlib_preparation"] {
     assert target in targets, target
   }
+}
+
+test test_library_crates_name_every_harness {
+  for library in test_workflows.library_crates {
+    let harnesses = [entry.name for entry in fs.children(fp"crates/{library.package}/tests")? if entry.name.ends_with(".rs")] |> sort()
+    assert harnesses == [f"{name}.rs" for name in library.tests], library.package
+  }
+}
+
+test test_dist_prebuilt_native_runs_only_on_the_built_products {
+  let ctx = fixtures.linux_context(p"/repo", "dist")?
+  let plan = test_workflows.split_build_plan(ctx)?
+  assert plan.len() == 1
+  let spec = plan[0]
+  assert spec.stage == "test-split-build"
+  assert spec.argv == [
+    "cargo", "test", "--no-run", "--locked", "--profile", "verification", "--target", "x86_64-unknown-linux-musl",
+    "-p", "xsh", "--test", "core_compat_extra",
+  ]
+  let flags = test_workflows.cargo_environment(ctx)?
+  assert spec.environment.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS")?.require(Str)? == flags.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS")?.require(Str)?
+  assert "CARGO_TARGET_DIR" not in spec.environment.keys()
+  match test_workflows.full(ctx, test_workflows.Dist, part: test_workflows.All) {
+    Ok(_) => test.fail("full accepted a dist build")
+    Err(_) => {}
+  }
+}
+
+test test_dist_write_native_plan_binds_the_shipped_files_to_their_inventory { |ctx|
+  let root = test.temp_dir(ctx, name: "dist-native-plan")?
+  let workflow = {...fixtures.linux_context(root, "dist")?, target_dir: fp"{root}/target"}
+  let directory = test_workflows.product_path(workflow, test_workflows.Dist, test_workflows.Xsh).parent()
+  directory.mkdir()
+  let repo = root.display()
+  run git -C $repo init --quiet
+  run git -C $repo -c user.name=fixture -c "user.email=fixture@example.invalid" commit --allow-empty --message=fixture --quiet
+  fp"{directory}/xsht".write(
+    "#!/bin/sh\necho '[\"tests/example.xsh::one\"]'\n",
+    mode: 0o755,
+  )
+  for name in ["xsh", "xsh-test-helper"] {
+    fp"{directory}/{name}".write(f"fixture {name}", mode: 0o755)
+  }
+  test_workflows.write_native_plan(workflow, test_workflows.Dist)
+  let ids: List[Str] = json.read(test_workflows.plan_directory(workflow) / "native-ids.json")?.require()?
+  assert ids == ["tests/example.xsh::one"]
+  test_workflows.check_native_products(workflow, test_workflows.Dist)
+  fp"{directory}/xsh".write("changed bytes", mode: 0o755)
+  assert test_workflows.check_native_products(workflow, test_workflows.Dist) is Err(_)
+  fp"{directory}/xsh".write("fixture xsh", mode: 0o755)
+  test_workflows.check_native_products(workflow, test_workflows.Dist)
+  fp"{directory}/xsh-test-helper".remove()
+  assert test_workflows.check_native_products(workflow, test_workflows.Dist) is Err(_)
 }
 
 test test_lean_corpus_writers_run_the_ignored_rust_writers_in_the_test_profile {

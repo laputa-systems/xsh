@@ -4,6 +4,9 @@ const PLAIN = b"hello hello hello compression sniff\n"
 const ZLIB_HELLO = b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x15"
 const RAW_HELLO = b"\xcb\x48\xcd\xc9\xc9\x07\0"
 
+# Node gzipSync of Buffer.from("hello"), default level.
+const GZIP_HELLO = b"\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x48\xcd\xc9\xc9\x07\0\x86\xa6\x10\x36\x05\0\0\0"
+
 # A child script that decodes standard input to standard output with the
 # format named by its first argument, passing unrecognized input through when
 # a second argument is present.
@@ -168,4 +171,44 @@ test test_compression_deflate_rejects_wrong_framing_truncation_and_trailing_data
   # Last byte of the Adler-32 trailer changed.
   packed.write(b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x14")
   test.error_kind(compression.transform(packed, null, "zlib", decode: true, test: true), "compression-transform")
+}
+
+pure inflate(data: Bytes, max_bytes: UInt) -> Result[Bytes, ArchiveError] {
+  compression.decompress(data, .Zlib, max_bytes:)
+}
+
+test test_compression_in_memory_decodes_node_vectors_and_round_trips {
+  assert inflate(ZLIB_HELLO, 5)? == b"hello"
+  assert compression.decompress(RAW_HELLO, .Deflate, max_bytes: 5)? == b"hello"
+  assert compression.decompress(GZIP_HELLO, .Gzip, max_bytes: 5)? == b"hello"
+  assert compression.decompress(bytes.concat([GZIP_HELLO, GZIP_HELLO]), .Gzip, max_bytes: 10)? == b"hellohello"
+  let plain = bytes.from_text("0123456789abcdef".repeat(8192)?)
+  for level in [0, 1, 6, 9] {
+    let packed = compression.compress(plain, .Deflate, level:)?
+    assert compression.decompress(packed, .Deflate, max_bytes: plain.len())? == plain
+  }
+  let packed = compression.compress(b"", .Gzip)?
+  assert compression.decompress(packed, .Gzip, max_bytes: 0)? == b""
+}
+
+test test_compression_in_memory_matches_the_file_transform { |ctx|
+  let root = test.temp_dir(ctx, name: "compression-memory")?
+  let plain = fp"{root}/plain"
+  let packed = fp"{root}/packed"
+  plain.write(PLAIN)
+  compression.transform(plain, packed, "zlib")
+  assert compression.compress(PLAIN, .Zlib)? == packed.read_bytes()?
+  compression.transform(plain, packed, "gzip", metadata: false, overwrite: true)
+  assert compression.compress(PLAIN, .Gzip)? == packed.read_bytes()?
+}
+
+test test_compression_in_memory_failures_are_typed {
+  let bomb = compression.compress(b"\0".repeat(4MiB)?, .Gzip)?
+  assert bomb.len() < 8KiB
+  assert compression.decompress(bomb, .Gzip, max_bytes: 4MiB - 1) is Err(.Limit {..})
+  assert inflate(ZLIB_HELLO, 4) is Err(.Limit {..})
+  assert inflate(ZLIB_HELLO[..8], 5) is Err(.Truncated {..})
+  assert inflate(bytes.concat([ZLIB_HELLO, b"x"]), 5) is Err(.Corrupt {..})
+  assert inflate(RAW_HELLO, 5) is Err(.Corrupt {..})
+  assert compression.compress(b"x", .Zlib, level: 10) is Err(.Options {..})
 }

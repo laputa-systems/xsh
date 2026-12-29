@@ -38,7 +38,7 @@ resources and cleanup, result classification, and reporting.
 A complete program has a documented CLI, typed multi-module boundaries without
 unnecessary `Any`, deterministic fixtures, and native tests for policy, partial
 work, and failure. Add trace assertions for important process relationships.
-Avoid embedded shell strings and keep `xsht fmt --check` and `xsht lint` clean.
+Avoid embedded shell strings and keep `xsht check` and `xsht lint` clean.
 Test cleanup and cancellation when children can outlive the caller. Utility
 compatibility ports, embedded interpreters, application servers, TUIs, plugin
 or package frameworks, and syntax for packaging, release, or services are out

@@ -18,7 +18,7 @@ type Scene = {
 
 # Runs the applet with fixture name databases, so a port or address never
 # turns into a name the host's own files happen to define.
-proc run_ss(ctx: TestContext, args: List[Str], hosts_text: Str, services_text: Str) [fs, process, error] -> Result[Ran, Error] {
+proc run_ss(ctx: TestContext, args: List[Str], hosts_text: Str, services_text: Str) [fs, process, env, error] -> Result[Ran, Error] {
   let root = test.temp_dir(ctx, name: "ss")?
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
@@ -27,14 +27,15 @@ proc run_ss(ctx: TestContext, args: List[Str], hosts_text: Str, services_text: S
   hosts.write(hosts_text)
   services.write(services_text)
   let script = fp"{ctx.core_dir}/ss.xsh"
-  let argv = [ctx.xsh_bin.display(), script.display()].extend(args)
+  let xsh = if hosts_text == "" and services_text == "" { ctx.xsh_bin } else { fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}" }
+  let argv = [xsh.display(), script.display()].extend(args)
   let variables = {LC_ALL: "C", XSH_EXECUTION_PHRASE: "", XSH_HOSTS_FILE: hosts.display(), XSH_SERVICES_FILE: services.display(), XSH_PROTOCOLS_FILE: services.display()}
-  let plan = process.command_argv(ctx.xsh_bin, argv, root, variables, b"", out, err, timeout: 30s)
+  let plan = process.command_argv(xsh, argv, root, variables, b"", out, err, timeout: 30s)
   let status = process.run(plan)?
   Ok({status: status.shell_code()?, stdout: out.read_text()?, stderr: err.read_text()?})
 }
 
-proc ss(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran, Error] {
+proc ss(ctx: TestContext, args: List[Str]) [fs, process, env, error] -> Result[Ran, Error] {
   run_ss(ctx, args, "", "")
 }
 
@@ -78,7 +79,7 @@ pure has(text: Str, part: Str) -> Bool {
   text.find(part) != null
 }
 
-proc filter_lines(ctx: TestContext, words: List[Str]) [fs, process, error] -> Result[List[Str], Error] {
+proc filter_lines(ctx: TestContext, words: List[Str]) [fs, process, env, error] -> Result[List[Str], Error] {
   let ran = ss(ctx, ["-tanH"].extend(words))?
   assert ran.status == 0, ran.stderr
   Ok(ran.stdout.lines())
@@ -86,7 +87,7 @@ proc filter_lines(ctx: TestContext, words: List[Str]) [fs, process, error] -> Re
 
 # Count only this scene's TCP endpoints. IPv4 and IPv6 listeners can share
 # a numeric port, and the test runner shares its network namespace.
-proc rows(ctx: TestContext, scene: Scene, words: List[Str]) [fs, process, error] -> Result[Int, Error] {
+proc rows(ctx: TestContext, scene: Scene, words: List[Str]) [fs, process, env, error] -> Result[Int, Error] {
   let lines = filter_lines(ctx, words)?
   let a = f"127.0.0.1:{scene.a}"
   let ca = f"127.0.0.1:{scene.ca}"
@@ -131,7 +132,8 @@ test test_ss_shows_established_connections_with_their_queues { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let ran = ss(ctx, ["-tn", only(scene.a)])?
+  # IPv4 and IPv6 can independently allocate the same numeric port.
+  let ran = ss(ctx, ["-4tn", only(scene.a)])?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == "State Recv-Q Send-Q Local Address:Port  Peer Address:Port"
@@ -146,7 +148,7 @@ test test_ss_header_suppression_and_ipv6_alignment { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let ran = ss(ctx, ["-tanH", only(scene.b)])?
+  let ran = ss(ctx, ["-6tanH", only(scene.b)])?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == f"LISTEN 0      4      [::1]:{scene.b}  [::]:*"
@@ -161,7 +163,7 @@ test test_ss_udp_unconnected_and_connected { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let ran = ss(ctx, ["-uan", only(scene.c)])?
+  let ran = ss(ctx, ["-4uan", only(scene.c)])?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == "State  Recv-Q Send-Q Local Address:Port  Peer Address:Port"
@@ -265,7 +267,7 @@ test test_ss_no_queues_and_oneline_layouts { |ctx|
   let scene = build_scene()?
   defer close_scene(scene)
   if !five_digit(scene) { test.skip("the ephemeral port range holds ports below 10000"); return }
-  let quiet = ss(ctx, ["-tnQ", only(scene.a)])?
+  let quiet = ss(ctx, ["-4tnQ", only(scene.a)])?
   assert quiet.status == 0, quiet.stderr
   assert quiet.stdout.lines()[0] == "State Local Address:Port  Peer Address:Port"
   assert sorted_lines(quiet.stdout.lines() |> drop(1)) == sorted_lines([
@@ -296,8 +298,13 @@ test test_ss_extended_and_timer_text { |ctx|
   let ran = ss(ctx, ["-tneH", f"sport = :{scene.a} and dport = :{scene.ca}"])?
   assert ran.status == 0, ran.stderr
   assert rx"^ESTAB 100    0      127\.0\.0\.1:[0-9]{5} 127\.0\.0\.1:[0-9]{5} uid:[0-9]+ ino:[0-9]+ sk:[0-9a-f]+ cgroup:\S+ <->\n$".matches(ran.stdout) or rx"^ESTAB 100    0      127\.0\.0\.1:[0-9]{5} 127\.0\.0\.1:[0-9]{5} ino:[0-9]+ sk:[0-9a-f]+ cgroup:\S+ <->\n$".matches(ran.stdout), ran.stdout
-  let six = ss(ctx, ["-tlneH", f"sport = :{scene.b}"])?
-  assert six.stdout.lines().len() == 1
+  let six = ss(ctx, ["-6tlneH", f"src [::1]:{scene.b}"])?
+  assert six.status == 0, six.stderr
+  let six_lines = six.stdout.lines()
+  assert six_lines.len() == 1, six.stdout
+  let fields = six_lines[0].fields()
+  assert fields.len() >= 5, six.stdout
+  assert fields[0] == "LISTEN" and fields[3] == f"[::1]:{scene.b}" and fields[4] == "[::]:*", six.stdout
   assert has(six.stdout, " v6only:1 <->"), six.stdout
 
   # A half-closed connection shows its shutdown directions and, with -o, the

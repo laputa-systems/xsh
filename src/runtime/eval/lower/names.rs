@@ -159,7 +159,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &SlotScope,
     ) -> Option<BuildExprId> {
         let span = self.program.arena.stmt_span(statement);
-        self.lower_bare_function_value_at(span, name, slots)
+        let value = self.lower_bare_function_value_at(span, name, slots)?;
+        let Some(crate::sema::value_materialization::InstantiationEvidence::Value(plan)) = self.bodies.tail_module_materializations.get(&statement)
+        else { return Some(value); };
+        let check = super::LoweredValueCheck::Materialization(Arc::from(plan.clone()));
+        Some(push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check, span }))
     }
 
     // Command splices and word references consume the same checked source
@@ -410,7 +414,7 @@ mod tests {
             sources: Some(sources),
             current_namespace: None,
             functions: None,
-            top_level_known: super::super::FxHashMap::default(),
+            top_level_known: Default::default(),
             output: super::super::CompactLowerConstructProbeOutput::default(),
             last_blocker_detail: None,
             stdlib_linkage: super::super::StdlibLowerLinkage::Local,

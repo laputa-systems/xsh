@@ -2,7 +2,8 @@ use super::{
     ArgsDomain, CacheTrace, CheckBundleView, CheckOptions, CheckOutput, Checker, EffectSummary,
     FunctionEffectFact, RecordConstructors, ResourceTransferFacts, UserModuleSig,
 };
-use crate::source::{SourceId, SourceMap};
+use crate::diagnostic::{Diagnostic, DiagnosticCode};
+use crate::source::{SourceFile, SourceId, SourceMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, ArenaUserModule, TypeDefId, TypeExprId};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,59 @@ impl From<EffectScopeFailure> for FileInferenceFailure {
     fn from(failure: EffectScopeFailure) -> Self { Self::Effects(failure) }
 }
 
+/// Adds the `use` a file may be missing to its first diagnostic about each
+/// unknown name written as a namespace, `name.member`. A name whose own `use`
+/// found no module is left to that diagnostic.
+fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
+    let mut noted: FxHashSet<(SourceId, &str)> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckUnknownModule))
+        .filter_map(|diagnostic| {
+            let span = diagnostic.labels.first()?.span;
+            let name = sources.span_text(span)?.trim_end().rsplit([' ', '.']).next()?;
+            Some((span.source_id, name))
+        })
+        .collect();
+    for diagnostic in diagnostics {
+        if !diagnostic.notes.is_empty() || !diagnostic.fix_hints.is_empty() {
+            continue;
+        }
+        let Some(UndeclaredNamespace { file, namespace, .. }) = UndeclaredNamespace::of(diagnostic, sources) else {
+            continue;
+        };
+        if noted.insert((file.id(), namespace)) {
+            diagnostic.notes.push(format!(
+                "nothing in this file is named `{namespace}`; if it is a module, add `use {namespace}`"
+            ));
+        }
+    }
+}
+
+/// A name written as `namespace.member` whose namespace nothing declares.
+pub(crate) struct UndeclaredNamespace<'source> {
+    pub(crate) file: &'source SourceFile,
+    pub(crate) namespace: &'source str,
+    pub(crate) member: &'source str,
+}
+
+impl<'source> UndeclaredNamespace<'source> {
+    pub(crate) fn of(diagnostic: &Diagnostic, sources: &'source SourceMap) -> Option<Self> {
+        let span = diagnostic.labels.first()?.span;
+        let file = sources.get(span.source_id)?;
+        let (namespace, rest) = file.text().get(span.start()..)?.split_once('.')?;
+        let reported = match diagnostic.code? {
+            DiagnosticCode::CheckUnresolvedName => sources.span_text(span) == Some(namespace),
+            DiagnosticCode::CheckUnknownNamespace => {
+                namespace.chars().all(|part| part.is_ascii_alphanumeric() || part == '_')
+            }
+            _ => false,
+        };
+        let member = rest.split(|part: char| !part.is_ascii_alphanumeric() && part != '_').next()?;
+        (reported && member.starts_with(|first: char| first.is_ascii_alphabetic()))
+            .then_some(Self { file, namespace, member })
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static ENTRY_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -31,7 +85,7 @@ pub struct CheckSession {
     program: Arc<ArenaProgram>,
     type_program: Arc<ArenaProgram>,
     sources: Arc<SourceMap>,
-    records: Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>,
+    pub(super) records: Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>,
     cache_trace: Option<CacheTrace>,
     view_context: Arc<()>,
     fact_slots: Arc<std::sync::OnceLock<Arc<super::fact_slots::FactSlots>>>,
@@ -69,6 +123,14 @@ impl CheckSession {
     ) -> CheckOutput {
         let view = self.view_for_root(root_statements, entry_source_id);
         self.check_view(&view, options)
+    }
+
+    /// Drop the checked record of one entry root once its diagnostics are published.
+    pub fn release_root_record(&self, entry_source_id: SourceId) {
+        self.records
+            .lock()
+            .expect("module record cache poisoned")
+            .retain(|key, _| !key.is_entry_of(entry_source_id));
     }
 
     /// Borrow the exact resolved entry scope used by checking and compact preparation.
@@ -245,9 +307,7 @@ impl Checker {
                 }
             });
             let mut output = checked_entry.output.clone();
-            let has_constant_declarations = active_records
-                .root()
-                .prepared_facts()
+            let has_constant_declarations = output
                 .resolved_bindings
                 .declarations
                 .values()
@@ -330,6 +390,9 @@ impl Checker {
             output.diagnostics.extend_from_slice(&root_diagnostics[..split]);
             output.diagnostics.extend(module_diagnostics);
             output.diagnostics.extend_from_slice(&root_diagnostics[split..]);
+            if let Some(sources) = sources {
+                note_missing_imports(&mut output.diagnostics, sources);
+            }
             output
         })
     }
@@ -439,6 +502,7 @@ impl Checker {
                 .text()
         });
         let byte_script_arguments = record.args_domain() == ArgsDomain::Bytes;
+        let visible_bindings = record.prepared_facts().visible_bindings();
         let effect_probe = Self::solve_file_effect_probes(
             |provisional, origin_probe| {
                 let mut probe = Self::session_effect_checker(
@@ -454,7 +518,7 @@ impl Checker {
                 let slots = module_view.fact_slots();
                 probe.expr_types.attach(Arc::clone(&slots));
                 probe.propagating_error_spans.attach(slots);
-                record.prepared_facts().install(&mut probe, program);
+                record.prepared_facts().install_with_bindings(&mut probe, program, Arc::clone(&visible_bindings));
                 probe.record_constructors.replace_instance_facts(
                     &bundle_record.prepared_facts().record_constructors,
                 );
@@ -477,6 +541,7 @@ impl Checker {
         };
 
         checker.resolve_checked_types();
+        checker.report_untyped_lists(program, record.statements());
         let instances = checker
             .record_constructor_instances
             .iter()
@@ -500,7 +565,24 @@ impl Checker {
         checker.finalize_user_module_values(program, module, &mut signature);
         checker.publish_command_binding_sites();
         checker.record_constructors = record.prepared_facts().record_constructors.clone();
-        let output = checker.into_output();
+        let mut output = checker.into_output();
+        let owner_bindings = Arc::clone(&record.prepared_facts().resolved_bindings);
+        let command_sites = output
+            .prepared_bindings
+            .take()
+            .expect("module checkers install prepared bindings")
+            .command_sites;
+        output.resolved_bindings = if command_sites.is_empty() {
+            Arc::clone(&owner_bindings)
+        } else {
+            let mut bindings = (*owner_bindings).clone();
+            bindings.merge_command_sites(&command_sites);
+            Arc::new(bindings)
+        };
+        output.prepared_bindings = Some(super::PreparedBindings {
+            base: Arc::downgrade(&owner_bindings),
+            command_sites,
+        });
         signature.scheme_callables = Some(Arc::clone(&output.scheme_callables));
         CheckedModuleFacts {
             signature: Some(signature),
@@ -976,8 +1058,7 @@ mod tests {
     }
 
     fn typing_workspace(root_sources: &[&str]) -> TypingWorkspace {
-        assert!(!root_sources.is_empty());
-        let module_text = concat!(
+        typing_workspace_with_module(root_sources, concat!(
             "##! Shared generic functions.\n",
             "## Returns its supplied value.\n",
             "export pure identity(value) { value }\n",
@@ -987,7 +1068,11 @@ mod tests {
             "export pure false_value() { false }\n",
             "## Return an explicit dynamic value.\n",
             "export pure explicit_any(value: Any) -> Any { value }\n",
-        );
+        ))
+    }
+
+    fn typing_workspace_with_module(root_sources: &[&str], module_text: &str) -> TypingWorkspace {
+        assert!(!root_sources.is_empty());
         let mut sources = SourceMap::new();
         let mut builder = ArenaProgramBuilder::with_token_capacity(256);
         let mut roots = Vec::with_capacity(root_sources.len());
@@ -1021,6 +1106,45 @@ mod tests {
             roots,
             module_source,
         }
+    }
+
+    #[test]
+    fn static_contract_call_keeps_widened_result_on_the_module_route() {
+        let text = r#"use shared
+type Exact = module { export pure check(payload: Str) -> Result[Int, shared.Failure] }
+type Wide = module { export pure check(payload: Str) -> Result[Int, Error] }
+let exact: Exact = shared
+let wide: Wide = shared
+let _ = exact.check("exact")
+let _ = wide.check("widened")
+"#;
+        let module = r#"##! A generic export with a nominal error return.
+## Failure reported by this export.
+export error Failure = Bad(message: Str)
+## Return the module's own error independently of the generic argument.
+export pure check(payload) -> Result[Int, Failure] {
+    let _ = payload
+    Err(Failure.Bad(message: "from module"))
+}
+"#;
+        let workspace = typing_workspace_with_module(&[text], module);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let session = CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
+        let (root, source) = workspace.roots[0];
+        let output = session.check(root, source, CheckOptions::for_execution());
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let span = |call: &str| {
+            let start = text.find(call).unwrap();
+            Span::new(source, start, start + call.len())
+        };
+        let exact = span(r#"exact.check("exact")"#);
+        let widened = span(r#"wide.check("widened")"#);
+        let site = crate::sema::schemes::InstantiationSite::call;
+        assert!(output.selected_function_calls.contains_key(&exact));
+        assert!(output.call_instantiations.contains_key(&site(exact)));
+        assert!(!output.selected_function_calls.contains_key(&widened));
+        assert!(!output.call_instantiations.contains_key(&site(widened)));
+        assert_eq!(output.expr_types.get(&widened), Some(&Type::Result(Box::new(Type::Int), Box::new(Type::Error))));
     }
 
     fn checked_module_facts(
@@ -3357,6 +3481,12 @@ mod tests {
     );
 
     fn converge_with_and_without_transfer_closure(source: &str) -> [usize; 2] {
+        let (passes, diagnostics) = converge_and_compare_transfer_closure(source);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        passes
+    }
+
+    fn converge_and_compare_transfer_closure(source: &str) -> ([usize; 2], Vec<crate::diagnostic::Diagnostic>) {
         let parsed = Parser::parse_source_arena_only(crate::source::SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed.arena.symbol_owner().with_current(|| {
@@ -3383,14 +3513,29 @@ mod tests {
             };
             let (replayed_passes, replayed) = converge(false);
             let (closed_passes, closed) = converge(true);
-            assert!(replayed.diagnostics.is_empty(), "{source}: {:?}", replayed.diagnostics);
             assert_eq!(closed.diagnostics, replayed.diagnostics);
             assert_eq!(closed.effect_summaries, replayed.effect_summaries);
             assert_eq!(closed.stream_origin_outputs, replayed.stream_origin_outputs);
             assert_eq!(closed.stream_expr_origins, replayed.stream_expr_origins);
             assert_eq!(closed.stream_stmt_origins, replayed.stream_stmt_origins);
-            [replayed_passes, closed_passes]
+            ([replayed_passes, closed_passes], replayed.diagnostics)
         })
+    }
+
+    #[test]
+    fn a_call_checked_before_its_callee_settles_leaves_no_opaque_origin_in_an_unknown_return() {
+        let source = concat!(
+            "pure text(entry, key) {\n",
+            "  return Err(error.failure(\"x\")) when key == \"\"\n",
+            "  entry.get(key)?.require(Str)?\n",
+            "}\n",
+            "pure optional_text(entry, key) {\n",
+            "  return Ok(text(entry, key)?) when key == \"\"\n",
+            "  Ok(\"\")\n",
+            "}\n",
+        );
+        let (_, diagnostics) = converge_and_compare_transfer_closure(source);
+        assert!(diagnostics.iter().all(|diagnostic| diagnostic.code.is_some()) && !diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]

@@ -72,11 +72,23 @@ macro_rules! code_fixable {
     (fixable) => {
         true
     };
+    (exact) => {
+        true
+    };
+}
+
+macro_rules! code_exact {
+    (exact) => {
+        true
+    };
+    ($($fixable:ident)?) => {
+        false
+    };
 }
 
 /// Declares `DiagnosticCode` and its property tables from one list. Each
-/// entry is `Variant = "name", severity [, fixable], "summary";`, grouped
-/// under its family.
+/// entry is `Variant = "name", severity [, fixable | exact], "summary";`,
+/// grouped under its family. `exact` implies `fixable`.
 macro_rules! diagnostic_codes {
     ($($family:ident {
         $($variant:ident = $name:literal, $severity:ident $(, $fixable:ident)?, $summary:literal;)*
@@ -137,6 +149,15 @@ macro_rules! diagnostic_codes {
                     $($(Self::$variant => code_fixable!($($fixable)?),)*)*
                 }
             }
+
+            /// Whether the code belongs to the original exact-repair family.
+            /// Its findings remain visible in that profile even when no edit
+            /// is available. Edit admission uses the individual fix hint.
+            pub const fn exact(self) -> bool {
+                match self {
+                    $($(Self::$variant => code_exact!($($fixable)?),)*)*
+                }
+            }
         }
     };
 }
@@ -192,7 +213,7 @@ diagnostic_codes! {
         ParseCliEntryScope = "parse.cli-entry-scope", error, "Reject `cli main` declared anywhere but the entry module's top level";
         ParseCommandCallExpr = "parse.command-call-expr", error, "Reject a call expression used as a command argument";
         ParseCompatibilityVocabulary = "parse.compatibility-vocabulary", error, "Reject a removed compatibility spelling such as `run.builtin`";
-        ParseDetachedElse = "parse.detached-else", error, "Reject `else` or `else if` on a new line after the closing `}` of an `if` block";
+        ParseDetachedElse = "parse.detached-else", error, exact, "Reject `else` or `else if` on a new line after the closing `}` of an `if` block";
         ParseEmptyEnum = "parse.empty-enum", error, "Reject an `enum` declaration with no variants";
         ParseEnumBacking = "parse.enum-backing", error, "Reject a wire enum backed by any type other than `Str`";
         ParseEnumMigration = "parse.enum-migration", error, "Reject a tagged-union `type` declaration in favor of `enum Name { A, B }`";
@@ -212,6 +233,7 @@ diagnostic_codes! {
         ParseExpectedStreamStage = "parse.expected-stream-stage", error, "Reject a missing stream stage name";
         ParseExpectedTerminator = "parse.expected-terminator", error, "Reject a statement that is not followed by a terminator";
         ParseExpectedToken = "parse.expected-token", error, "Reject a missing required token such as an assignment operator or the `{` after `cd (PATH)`";
+        ParseDollarName = "parse.dollar-name", error, exact, "Reject `$name` in expression context; write `name`";
         ParseExpectedWord = "parse.expected-word", error, "Reject a command word that is not a literal word";
         ParseEnvStringName = "parse.env-string-name", error, "Reject an `e\"...\"` literal whose contents are not one identifier-shaped environment variable name";
         ParseExportTarget = "parse.export-target", error, "Reject `export` applied to anything but a definition";
@@ -237,6 +259,7 @@ diagnostic_codes! {
         ParseListPatternRest = "parse.list-pattern-rest", error, "Reject a list pattern whose rest element is repeated or not last";
         ParseMapComprehensionEntries = "parse.map-comprehension-entries", error, "Reject entries written before a map comprehension in the same braces";
         ParseMatchElseArm = "parse.match-else-arm", error, "Reject an `else` match arm that has a guard or is not the last arm";
+        ParseMatchGuard = "parse.match-guard", error, exact, "Reject `when` before a match guard; write `if`";
         ParseMatchWildcardArm = "parse.match-wildcard-arm", error, "Reject an unguarded `_` match arm; write the catch-all `else =>`";
         ParseMixedComparison = "parse.mixed-comparison", error, "Reject ordering mixed with equality, membership, or pattern tests without parentheses";
         ParseModuleCycle = "parse.module-cycle", error, "Reject a module import that forms a cycle";
@@ -247,7 +270,7 @@ diagnostic_codes! {
         ParsePatternTestAlternation = "parse.pattern-test-alternation", error, "Reject an ungrouped alternation in a pattern test; write `(P | Q)`";
         ParsePipelineHole = "parse.pipeline-hole", error, "Reject a value pipeline call without exactly one `_` argument placeholder";
         ParsePipelineRun = "parse.pipeline-run", error, "Reject a byte pipeline segment that does not start with `run`";
-        ParseQuotedFieldLabel = "parse.quoted-field-label", error, "Reject a quoted record field label that is an identifier; write the label bare";
+        ParseQuotedFieldLabel = "parse.quoted-field-label", error, exact, "Reject a quoted record field label that is an identifier; write the label bare";
         ParseRepeatStatement = "parse.repeat-statement", error, "Reject the removed `repeat N times` statement; write `for _ in range(N)`";
         ParseRequiredSignature = "parse.required-signature", error, "Reject a function or `stream` producer declared without a parameter list";
         ParseRequiredValue = "parse.required-value", error, "Reject `yield` without a value";
@@ -260,22 +283,23 @@ diagnostic_codes! {
         ParseStreamOptionMigration = "parse.stream-option-migration", error, "Reject stream stage flags in favor of ordinary named arguments";
         ParseTestNested = "parse.test-nested", error, "Reject a `test` declaration that is not at the top level";
         ParseTestParams = "parse.test-params", error, "Reject a `test` with more than one parameter or one that is not an immutable `TestContext`";
+        ParseTryExpression = "parse.try-expression", error, exact, "Reject `try` before an expression; a failing call already returns its `Result`";
         ParseUnknownEffect = "parse.unknown-effect", error, "Reject an unknown effect name in an effect list";
         ParseUnknownRunForm = "parse.unknown-run-form", error, "Reject an unknown `run.NAME` form";
         ParseUnknownStreamStage = "parse.unknown-stream-stage", error, "Reject an unknown stream stage name";
-        ParseUnsupportedBooleanOperator = "parse.unsupported-boolean-operator", error, "Reject `&&` and `||` in favor of the `and` and `or` word forms";
+        ParseUnsupportedBooleanOperator = "parse.unsupported-boolean-operator", error, exact, "Reject `&&` and `||` in favor of the `and` and `or` word forms";
         ParseUnsupportedIntegerDivision = "parse.unsupported-integer-division", error, "Reject a `//` or `div` integer-division operator; use `/` on Int operands";
         ParseUnsupportedThen = "parse.unsupported-then", error, "Reject the `then` keyword after an `if`, `while`, or `for` head";
         ParseUnterminatedInterpolation = "parse.unterminated-interpolation", error, "Reject a string interpolation or f-string `{` with no closing delimiter";
         ParseWithHandler = "parse.with-handler", error, "Reject the removed `with ... { } else { |error| ... }` handler; capture the initializers with `try` and `match` the failure";
         ParseForIndex = "parse.for-index", error, "Reject a destructured index in `for INDEX, ITEM in SOURCE`";
         ParseNestingDepth = "parse.nesting-depth", error, "Reject a construct nested more deeply than the limit every later pass is sized for";
-        ParseNotPrefix = "parse.not-prefix", error, "Reject `not` as a prefix operator; negate with `!`";
+        ParseNotPrefix = "parse.not-prefix", error, exact, "Reject `not` as a prefix operator; negate with `!`";
         ParseTextPatternHole = "parse.text-pattern-hole", error, "Reject a hole of an f-string pattern that is not a name, `_`, or a name with a spec";
     }
     Check {
         CheckAcceptPolicy = "check.accept-policy", error, "Reject an invalid `accept` exit-code list: empty, outside 0..255, or with duplicates";
-        CheckAmbiguousGrouping = "check.ambiguous-grouping", error, fixable, "Group an `if` or `match` operand, or a pipeline that an operator applies to";
+        CheckAmbiguousGrouping = "check.ambiguous-grouping", error, exact, "Group an `if` or `match` operand, or a pipeline that an operator applies to";
         CheckAmbiguousOverload = "check.ambiguous-overload", error, "Reject a standard API call that matches more than one overload";
         CheckArgvConversion = "check.argv-conversion", error, "Reject a value that cannot convert to a command argument or argv item";
         CheckArity = "check.arity", error, "Reject a call, stream stage, or standard API call with the wrong number of arguments";
@@ -364,10 +388,11 @@ diagnostic_codes! {
         CheckMatchValueExhaustive = "check.match-value-exhaustive", error, "Reject a value-producing `match` that does not cover every case";
         CheckMembershipType = "check.membership-type", error, "Reject an `in` test whose container or element type does not support membership";
         CheckMigrationError = "check.migration-error", warning, "Warn that `ProcessError(...)` is produced by process APIs, not a source constructor";
+        CheckMissingImport = "check.missing-import", error, exact, "Import the module a qualified name belongs to";
         CheckMissingModuleDoc = "check.missing-module-doc", error, "Reject an exported module that has no preceding `##!` module doc comment";
         CheckMissingPublicDoc = "check.missing-public-doc", error, "Reject an exported declaration that has no preceding `##` doc comment";
         CheckMissingReturn = "check.missing-return", error, "Reject a function that can fall through without returning its declared type";
-        CheckMixedLogical = "check.mixed-logical", error, fixable, "Group `and` mixed with `or`, or `??` mixed with either, around the tighter operand";
+        CheckMixedLogical = "check.mixed-logical", error, exact, "Group `and` mixed with `or`, or `??` mixed with either, around the tighter operand";
         CheckModuleCommandSyntax = "check.module-command-syntax", error, "Reject a standard API called in command style; write the expression call";
         CheckModuleContract = "check.module-contract", error, "Reject a `module contract` declaration that lists no exports";
         CheckModuleMember = "check.module-member", error, "Reject use of a standard module as a value or access to a missing or uncalled module function";
@@ -415,10 +440,9 @@ diagnostic_codes! {
         CheckRecordUpdateShape = "check.record-update-shape", error, "Reject a nested record update on a record without a statically known shape";
         CheckRecordUpdateValue = "check.record-update-value", error, "Reject a record update replacement whose field type is not checked";
         CheckRecursiveType = "check.recursive-type", error, "Reject a recursive type alias or recursive generic schema application";
-        CheckRedundantParens = "check.redundant-parens", error, fixable, "Remove parentheses that do not change the parse";
         CheckRegexLiteral = "check.regex-literal", error, "Reject a regex literal that does not compile";
-        CheckRemovedAbort = "check.removed-abort", error, fixable, "Rewrite a call of the removed `abort(STATUS)` as the statement `exit STATUS`";
-        CheckRemovedFsFunction = "check.removed-fs-function", error, fixable, "Rewrite a call of a removed `fs` function as the `Path` method of the same name";
+        CheckRemovedAbort = "check.removed-abort", error, exact, "Rewrite a call of the removed `abort(STATUS)` as the statement `exit STATUS`";
+        CheckRemovedFsFunction = "check.removed-fs-function", error, exact, "Rewrite a call of a removed `fs` function as the `Path` method of the same name";
         CheckRemovedMembership = "check.removed-membership", error, "Reject the removed standard membership API; use `in` or `not in`";
         CheckRemovedRecordRequire = "check.removed-record-require", error, "Reject the removed `record.require`; declare a schema and use `.require(Schema)`";
         CheckRequireTarget = "check.require-target", error, "Reject `.require` when no schema or typed boundary supplies the target type";
@@ -455,6 +479,7 @@ diagnostic_codes! {
         CheckStreamJobs = "check.stream-jobs", error, "Reject a non-positive `jobs` stream option";
         CheckStreamReduceMode = "check.stream-reduce-mode", error, "Reject `reduce-by` without exactly one enabled reduction mode";
         CheckStreamReturn = "check.stream-return", error, "Reject a stream producer whose return type is not `Stream[T]` or that returns a value";
+        CheckStreamSettle = "check.stream-settle", error, "Reject a `par-map` `settle` option that is not a literal `true` or `false`";
         CheckStreamSort = "check.stream-sort", error, "Reject `sort` or `sort-by` over items or keys that are not sortable";
         CheckStreamStageBlock = "check.stream-stage-block", error, "Reject a missing or unexpected block on a stream stage";
         CheckStreamTerminalStage = "check.stream-terminal-stage", error, "Reject a stream stage that follows a terminal stage";
@@ -478,7 +503,8 @@ diagnostic_codes! {
         CheckUnknownMethod = "check.unknown-method", error, "Reject a method call the receiver type does not have";
         CheckUnknownModule = "check.unknown-module", error, "Reject `use` of an unknown module or a module path that is not a standard module";
         CheckUnknownModuleApi = "check.unknown-module-api", error, "Reject a call to a function the standard module does not provide";
-        CheckUnknownType = "check.unknown-type", error, "Reject a type name, type namespace, or exported type that does not exist";
+        CheckUnknownNamespace = "check.unknown-namespace", error, "Reject a type or error variant qualified by a name that is not an imported module";
+        CheckUnknownType = "check.unknown-type", error, "Reject a type name or exported type that does not exist";
         CheckUnreachableMatchArm = "check.unreachable-match-arm", warning, "Warn about a `match` arm already covered by earlier unguarded patterns";
         CheckUnresolvedCall = "check.unresolved-call", error, "Reject a call to a pure function that does not resolve";
         CheckUnresolvedName = "check.unresolved-name", error, "Reject a reference to a name that does not resolve";
@@ -502,7 +528,7 @@ diagnostic_codes! {
         CheckTextPattern = "check.text-pattern", error, "Reject an f-string pattern with an unsupported spec, two adjacent holes, a repeated name, or a subject that is not text";
         CheckSetElementType = "check.set-element-type", error, "Reject a `Set` element type that is not an ordered scalar a map key can be, such as `Str`, `Int`, or `Path`";
         CheckSetOperator = "check.set-operator", error, "Reject `|` or `&` on operands that are not two sets of one element type; the boolean operators are `or` and `and`";
-        CheckRemovedSetFunction = "check.removed-set-function", error, fixable, "Rewrite a call of the removed `set.add(set, item)` or `set.remove(set, item)` as the `Set[T]` method `set.add(item)` or `set.remove(item)`";
+        CheckRemovedSetFunction = "check.removed-set-function", error, exact, "Rewrite a call of the removed `set.add(set, item)` or `set.remove(set, item)` as the `Set[T]` method `set.add(item)` or `set.remove(item)`";
     }
     Compact {
         CompactCliArgs = "compact.cli-args", error, "Reject script arguments that are not a `List[Str]` when preparing a compact `cli main`";
@@ -631,6 +657,7 @@ diagnostic_codes! {
         LintRedundantOkReturn = "lint.redundant-ok-return", warning, "Remove `return Ok()` in a `Result[Unit]` function, using bare `return` or none";
         LintRedundantOkTail = "lint.redundant-ok-tail", warning, "Remove `return Ok(...)` at a function tail since plain values are wrapped";
         LintRedundantOptionalFallback = "lint.redundant-optional-fallback", warning, "Drop a `??` fallback on an Optional receiver proved present";
+        LintRedundantParens = "lint.redundant-parens", warning, "Remove parentheses that do not change the parse";
         LintRedundantPathDisplay = "lint.redundant-path-display", warning, "Drop `.display()` from an interpolated Path; interpolation already renders it";
         LintRedundantPathInterpolation = "lint.redundant-path-interpolation", warning, "Remove a single-value path interpolation that wraps one value";
         LintRedundantPathParse = "lint.redundant-path-parse", warning, "Remove a Path display then parse round trip on a value already a Path";
@@ -651,6 +678,7 @@ diagnostic_codes! {
         LintStringlyTypedMatch = "lint.stringly-typed-match", warning, "Suggest a tag union type for a match with three or more string-literal arms";
         LintUnsortedImports = "lint.unsorted-imports", warning, "Sort a contiguous import block by module path and alias";
         LintTryResultAssertion = "lint.try-result-assertion", note, "Explain nested Result data when an assertion tests the outer try result";
+        LintTryResultMatch = "lint.try-result-match", note, "Explain when a match or pattern test on try discards the final call's Result";
         LintUnusedCallable = "lint.unused-callable", warning, "Flag an unexported callable not reachable from a bundle entry point";
         LintUnusedConst = "lint.unused-const", warning, "Flag a private constant that is never read";
         LintUnusedExport = "lint.unused-export", mixed, "Flag an exported declaration no module references; note one only tests or its own module use";
@@ -662,6 +690,7 @@ diagnostic_codes! {
         LintPreferEnvPathList = "lint.prefer-env-path-list", note, "Write a search-path environment value as a `List[Path]` instead of formatting a `:`-separated string";
         LintPreferWriteMode = "lint.prefer-write-mode", warning, "Merge a write directly followed by a `chmod` of the same path into `write(..., mode: M)`";
         LintPreferForIndex = "lint.prefer-for-index", warning, "Use `for index, item in list` (or `for item in list`) instead of a counter loop that only walks a list";
+        LintEnumTestChain = "lint.enum-test-chain", warning, "Test an enum value with one `match` instead of a chain of `if let`, `is`, or `==` tests on the same value";
         LintPreferPathKind = "lint.prefer-path-kind", warning, "Test a path's kind with `is_dir()`, `is_file()`, or `is_symlink()` instead of comparing `metadata()?.kind`";
         LintPreferTypedCallable = "lint.prefer-typed-callable", note, "Name the callable type of a private function's `Proc` or `Pure` parameter when every call passes a function with one signature";
         LintPreferTestExpect = "lint.prefer-test-expect", warning, "State the status and output fragments of a script run with `test.expect` instead of asserting on each field of `test.run_script`";

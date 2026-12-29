@@ -458,7 +458,6 @@ struct DirCache {
 
 impl DirCache {
     // Field widths differ across platforms, so the casts are not always no-ops.
-    #[allow(clippy::unnecessary_cast)]
     fn find(&self, st: &libc::stat) -> Option<&DirSnapshot> {
         self.snapshots.iter().find(|snap| {
             snap.dev == st.st_dev as u64
@@ -1198,14 +1197,14 @@ mod tests {
 
     #[test]
     fn partial_path_complete_finds_entries() {
-        let (comp, groups) = complete_partial_path("./sr/m", false);
+        let (comp, groups) = complete_partial_path("./sr/l", false);
         let names: Vec<&str> = groups
             .iter()
             .flat_map(|(_, start, count)| (*start..*start + *count).map(|i| comp.name(i)))
             .collect();
         assert!(
-            names.iter().any(|n| n.starts_with("main")),
-            "expected main.rs in {names:?}"
+            names.contains(&"lib.rs"),
+            "expected lib.rs in {names:?}"
         );
     }
 

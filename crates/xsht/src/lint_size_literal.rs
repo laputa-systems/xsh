@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label};
 use xsh::frontend::source::Span;
 use xsh::frontend::syntax::arena::{ArenaCallArgKind, ArenaExprKind, AstArena, ExprId};
-use xsh::frontend::syntax::node::BinaryOp;
+use xsh::frontend::syntax::node::{BinaryOp, UnaryOp};
 
 /// The binary unit for a product with this many factors of 1024.
 const BINARY_UNITS: [(&str, i64); 3] = [("KiB", 1 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)];
@@ -22,7 +22,7 @@ pub(super) struct SizeProducts {
     operator_above: FxHashMap<ExprId, BinaryOp>,
     /// Products that initialize a binding with a written type.
     typed_initializers: FxHashSet<ExprId>,
-    /// Products passed directly as bounds to the builtin integer `range` producer.
+    /// Arithmetic operands of bounds to the builtin integer `range` producer.
     range_bounds: FxHashSet<ExprId>,
 }
 
@@ -45,25 +45,39 @@ impl SizeProducts {
         builtin_range: bool,
     ) -> Option<Diagnostic> {
         let expr = arena.expr(id);
+        let range_bound = self.range_bounds.remove(&id);
         if let ArenaExprKind::Call { args, .. } = expr.kind {
             // Only the builtin producer gives its bounds integer-count semantics.
             if builtin_range {
                 self.range_bounds.extend(arena.call_args(args).iter().filter_map(|arg| {
-                    let value = match arg.kind {
+                    match arg.kind {
                         ArenaCallArgKind::Positional(value)
-                        | ArenaCallArgKind::Named { value, .. } => value,
-                        ArenaCallArgKind::NamedSpread { .. } | ArenaCallArgKind::Splice { .. } => {
-                            return None;
-                        }
-                    };
-                    is_product(arena, value).then_some(value)
+                        | ArenaCallArgKind::Named { value, .. } => Some(value),
+                        ArenaCallArgKind::NamedSpread { .. } | ArenaCallArgKind::Splice { .. } => None,
+                    }
                 }));
             }
+            return None;
+        }
+        // The count context follows only arithmetic. Do not carry it into
+        // unrelated calls, branches, or other operand roles.
+        if range_bound
+            && let ArenaExprKind::Unary { op: UnaryOp::Neg, expr: operand } = expr.kind
+        {
+            self.range_bounds.insert(operand);
             return None;
         }
         let ArenaExprKind::Binary { op, left, right } = expr.kind else {
             return None;
         };
+        if range_bound
+            && matches!(
+                op,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+            )
+        {
+            self.range_bounds.extend([left, right]);
+        }
         for operand in [left, right] {
             if is_product(arena, operand) {
                 self.operator_above.insert(operand, op);
@@ -74,7 +88,7 @@ impl SizeProducts {
         }
         let above = self.operator_above.remove(&id);
         let typed_initializer = self.typed_initializers.remove(&id);
-        if self.range_bounds.remove(&id) {
+        if range_bound {
             return None;
         }
         // Only a whole product: `mb * 1024 * 1024` has a factor that is not

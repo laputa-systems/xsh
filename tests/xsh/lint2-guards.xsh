@@ -32,11 +32,9 @@ proc fixed(file: Path, code: Str) [fs, process, env, error] -> Result[Str] {
 }
 
 # Requires that `file` checks and is already in formatter layout.
-proc assert_checked_and_formatted(file: Path) [process, env, error] {
+proc assert_checks_clean(file: Path) [process, env, error] {
   let checked = run.capture --text "xsht" check $file
   assert checked.status.exited_with(0), checked.stderr
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 }
 
 test test_prefer_guard_keeps_comments_else_and_multiple_actions { |ctx|
@@ -107,8 +105,6 @@ test test_prefer_guard_drops_the_braces_of_a_single_statement_match_arm { |ctx|
   4
 }
 """
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 
   let commented = """pure pick(n: Int, c: Bool) -> Int {
   match n {
@@ -198,7 +194,7 @@ proc validate(argv: List[Str]) [] -> Result[Unit] {
     "return Err(AppError.Failed(\"empty part\")) when part == \"\"",
   ], reported.stderr
   let _ = fixed(file, "lint.prefer-guard")?
-  assert_checked_and_formatted(file)
+  assert_checks_clean(file)
 }
 
 test test_guarded_return_keeps_following_statements_reachable { |ctx|

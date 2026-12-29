@@ -1,0 +1,48 @@
+{
+  "id": "pre5-sbom-diff",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "json-processing",
+    "version-comparison",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Compare the package inventories in `/work/before.json` and `/work/after.json`. The program takes no arguments. If any argument is supplied, print nothing to standard output, print a nonempty diagnostic to standard error, and exit with status 2. This usage error takes precedence over any inventory error.\n\nBoth files are readable UTF-8 text without a byte order mark. The before file is a baseline export guaranteed to contain syntactically valid JSON with no repeated package names; its version strings are not guaranteed to be valid. Whenever a file contains syntactically valid JSON, it is an array of two-element arrays `[NAME, VERSION]`. Both elements are strings, and every name is nonempty and contains only Unicode scalar values. Match names by exact string equality, without case folding or Unicode normalization. A version must consist of one or more nonempty components separated by single dots, with only ASCII digits `0` through `9` in each component. Leading zeros are allowed.\n\nReject the entire comparison if the after file is not syntactically valid JSON, if any version in either file is invalid, or if the after file repeats a name. Print nothing to standard output, even if some rows were valid, print a nonempty diagnostic to standard error, and exit with status 4. The wording of diagnostics is not prescribed.\n\nCompare versions component by component from left to right, using the exact nonnegative integer value of each component, not its spelling. Every component of a valid version is guaranteed to have a value less than 2^53. Treat missing trailing components as zero. The first unequal component determines the order. For example, `1.10` is greater than `1.9`, and `01.2` equals `1.02.0`.\n\nOn success, print one JSON object to standard output with exactly four fields:\n- `added`: one `{\"name\": NAME, \"version\": VERSION}` for each name present only in the after inventory, using its after version.\n- `removed`: one `{\"name\": NAME, \"version\": VERSION}` for each name present only in the before inventory, using its before version.\n- `upgraded`: one `{\"name\": NAME, \"from\": OLD, \"to\": NEW}` for each name in both inventories whose after version is greater.\n- `downgraded`: one `{\"name\": NAME, \"from\": OLD, \"to\": NEW}` for each name in both inventories whose after version is smaller.\n\nOmit names whose versions compare equal. Preserve the original version strings in all output fields. Sort each array by name in ascending UTF-8 byte order, regardless of the input order. Include all four arrays even if some or all are empty. JSON whitespace and object key order do not matter. On success, print nothing to standard error and exit with status 0. In every case, print nothing else and leave the file tree under `/work` unchanged.",
+  "variants": [
+    "public",
+    "bad-version",
+    "non-ascii-digit",
+    "version-newline",
+    "bad-json",
+    "duplicate",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.encode",
+    "api:json.read",
+    "method:List.len",
+    "method:Map.get",
+    "method:Str.byte_at",
+    "method:Str.byte_len",
+    "method:Str.split",
+    "language:core.exit",
+    "language:core.postfix-question",
+    "language:core.print",
+    "language:core.schema-validation",
+    "language:core.try",
+    "language:stream.range",
+    "language:stream.sort-by"
+  ],
+  "ts_modules": [
+    "node:buffer",
+    "node:fs"
+  ]
+}

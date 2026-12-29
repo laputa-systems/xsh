@@ -42,6 +42,9 @@ fn run_on_interactive_evaluator_stack<R: Send>(work: impl FnOnce() -> R + Send) 
 }
 
 pub fn main() -> ExitCode {
+    if let Some(status) = interactive::run_worker() {
+        return ExitCode::from(status as u8);
+    }
     let login_shell = login_shell_argv0();
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
@@ -161,7 +164,6 @@ impl ConfigChoice {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn parse_interactive(args: Vec<String>) -> Result<Command, String> {
     // Strip `-- ARG0` prefix: docker passes `-- xshi [...]` when the image CMD
     // is `xshi [...]`; ARG0 is the script name / $0 and is not an xshi option.

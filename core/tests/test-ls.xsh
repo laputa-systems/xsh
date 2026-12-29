@@ -811,6 +811,25 @@ test test_ls_hyperlink_names_the_canonical_location { |ctx|
   assert "/testdir/inner\u{1b}\\inner\u{1b}]8;;\u{1b}\\" in text, text
 }
 
+test test_ls_hyperlink_preserves_raw_canonical_target { |ctx|
+  let work = sandbox(ctx)?
+  let dir = bytes.concat([work.bytes(), b"/inside\xff"]) as Path
+  if let Err(failure) = dir.mkdir() {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  let target = bytes.concat([work.bytes(), b"/inside\xff/child\xfe"]) as Path
+  target.write("")
+  fp"{work}/alias".symlink(to: b"inside\xff/child\xfe" as Path)
+  for args in [["--hyperlink=always", "alias"], ["-L", "--hyperlink=always", "alias"]] {
+    let result = ls_in(ctx, work, args)?
+    assert result.status == 0, result.err
+    assert "/inside%ff/child%fe\u{1b}\\alias\u{1b}]8;;\u{1b}\\\n" in result.text, result.text
+    assert result.err == ""
+  }
+}
+
 test test_ls_c_maybe_quotes_commas_without_escaping { |ctx|
   let work = sandbox(ctx)?
   fp"{work}/com,ma".write("")

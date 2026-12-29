@@ -4,8 +4,15 @@ use crate::diagnostic::DiagnosticCode;
 use crate::sema::constraints::TypeVariableId;
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaExprKind, ArenaExprOrRun, ArenaProgram,
-    ArenaStmtKind, BindingTargetId, ExprId, ArenaListElementRange, ArenaRecordFieldKind,
+    ArenaStmtKind, BindingTargetId, ExprId, StmtId, ArenaListElementRange, ArenaRecordFieldKind,
 };
+
+fn untyped_empty_list(span: Span) -> Diagnostic {
+    Diagnostic::error("the item type of this empty list is not known")
+        .with_code(DiagnosticCode::CheckLocalInference)
+        .with_label(Label::primary(span, "nothing gives it an item type"))
+        .with_note("bind it with its type first, such as `let items: List[Int] = []`")
+}
 
 #[derive(Clone, Default)]
 pub(super) struct LocalInference {
@@ -13,6 +20,9 @@ pub(super) struct LocalInference {
     pub(super) host_obligations: super::method::HostObligations,
     seeds: BTreeSet<Span>,
     bindings: BTreeMap<Span, LocalBindingInference>,
+    probed_script_lists: BTreeSet<Span>,
+    script_list_types: BTreeMap<Span, Type>,
+    untyped_lists_queried: bool,
     nullable_seed_cells: BTreeSet<TypeVariableId>,
     aggregate_scopes: Vec<AggregateSeedScope>,
     fixed_storage_checks: Vec<FixedStorageCheck>,
@@ -44,6 +54,7 @@ struct FixedStorageCheck {
 enum FixedStorageInput {
     NullableSeed { seed: TypeVariableId, actual: Type },
     NullPayload(TypeVariableId),
+    UnanchoredItem { expected: Type, actual: Type },
 }
 
 #[derive(Clone)]
@@ -88,6 +99,12 @@ struct AggregateSeedScope {
     open_spread_override: bool,
 }
 
+fn holds_null(ty: &Type) -> bool {
+    let mut found = *ty == Type::Null;
+    ty.for_each_child(|child| found |= holds_null(child));
+    found
+}
+
 fn prepare_record_payloads(
     constraints: &mut crate::sema::constraints::TypeConstraints,
     program: &ArenaProgram,
@@ -125,6 +142,9 @@ impl LocalInference {
         assert!(
             !other.collecting
                 && other.bindings.is_empty()
+                && other.probed_script_lists.is_empty()
+                && other.script_list_types.is_empty()
+                && !other.untyped_lists_queried
                 && other.nullable_seed_cells.is_empty()
                 && other.aggregate_scopes.is_empty()
                 && other.fixed_storage_checks.is_empty()
@@ -168,6 +188,28 @@ impl LocalInference {
 }
 
 impl Checker {
+    pub(super) fn begin_script_probe(&mut self, declarations: &[Span]) -> LocalBodyConstraints {
+        self.local_inference.probed_script_lists.extend(declarations.iter().copied());
+        self.begin_local_body_constraints()
+    }
+
+    pub(super) fn inferred_binding_type(&self, declaration: Span) -> Option<Type> {
+        let inference = self.local_inference.bindings.get(&declaration)?;
+        self.type_constraints.resolve(&inference.ty).ok().filter(|ty| !ty.contains_inference() && !ty.contains_recovery())
+    }
+
+    pub(super) fn keep_script_list_type(&mut self, declaration: Span, ty: Type) {
+        self.local_inference.script_list_types.insert(declaration, ty);
+    }
+
+    pub(super) fn query_untyped_lists(&mut self) {
+        self.local_inference.untyped_lists_queried = true;
+    }
+
+    pub(super) fn untyped_lists_queried(&self) -> bool {
+        self.local_inference.untyped_lists_queried
+    }
+
     pub(super) fn seeded_local_inference_type(&self, initializer: Span) -> Option<Type> {
         self.local_inference.bindings.values()
             .find(|inference| inference.initializer == initializer)
@@ -195,6 +237,65 @@ impl Checker {
                         && span.end() <= label.span.end()
                 })
         })
+    }
+
+    /// Makes an operation on an untyped item an error at `source` when that is
+    /// an empty list literal. Returns the enclosing state, for the caller to
+    /// restore where the items leave scope.
+    pub(super) fn enter_untyped_items(&mut self, program: &ArenaProgram, source: ExprId, ty: &Type) -> Option<Span> {
+        let enclosing = self.untyped_items;
+        if ty.contains_recovery()
+            && matches!(program.arena.expr_kind(source), ArenaExprKind::List(elements) if elements.is_empty())
+        { self.untyped_items = Some(program.arena.expr_span(source)); }
+        enclosing
+    }
+
+    pub(super) fn check_item_read(&mut self, ty: Type) -> Type {
+        if let Some(list) = self.untyped_items && ty.is_recovery() { self.report_untyped_empty_list(list); }
+        ty
+    }
+
+    pub(super) fn report_untyped_empty_list(&mut self, span: Span) {
+        if self.covered_by_specific_error(span) { return; }
+        self.diagnostics.push(untyped_empty_list(span));
+    }
+
+    /// Why a checked program that preparation refused holds an item it can
+    /// give no type: the first empty list literal that a `for` loop draws an
+    /// item from and reads. Such a loop is no error where preparation accepts
+    /// it, since its body never runs.
+    pub(crate) fn untyped_loop_source(program: &ArenaProgram, bodies: &super::CompactBodyFacts) -> Option<Diagnostic> {
+        let arena = &program.arena;
+        let within = |inner: Span, outer: Span| inner.source_id == outer.source_id && outer.start() <= inner.start() && inner.end() <= outer.end();
+        let expressions = || (0..arena.expr_tags.len()).map(ExprId::from_index);
+        (0..arena.stmt_tags.len()).map(StmtId::from_index).filter_map(|statement| {
+            let ArenaStmtKind::For { target, iter, block } = arena.stmt_kind(statement) else { return None };
+            if !bodies.expr_types.get(&iter)?.contains_recovery() { return None; }
+            let mut names = Vec::new();
+            super::decl::append_binding_target_names_arena(program, target, &mut names);
+            let (source, body) = (arena.expr_span(iter), arena.span(arena.block(block).span));
+            expressions().find(|&read| {
+                matches!(arena.expr_kind(read), ArenaExprKind::Ident(name) if names.contains(&name)) && within(arena.expr_span(read), body)
+            })?;
+            expressions()
+                .filter(|&list| matches!(arena.expr_kind(list), ArenaExprKind::List(items) if items.is_empty()))
+                .map(|list| arena.expr_span(list))
+                .filter(|&list| within(list, source))
+                .min_by_key(|list| list.start())
+        }).min_by_key(|list| (list.source_id, list.start())).map(untyped_empty_list)
+    }
+
+    pub(super) fn report_untyped_empty_map(&mut self, span: Span) {
+        self.report_untyped_constructor(span, "the key and value types of this empty map are not known", "nothing gives it a key and a value type",
+            "bind it with its type first, such as `let ages: Map[Str, Int] = map.empty()`");
+    }
+
+    fn report_untyped_constructor(&mut self, span: Span, message: &str, label: &str, note: &str) {
+        if self.covered_by_specific_error(span) { return; }
+        self.diagnostics.push(Diagnostic::error(message)
+            .with_code(DiagnosticCode::CheckLocalInference)
+            .with_label(Label::primary(span, label))
+            .with_note(note));
     }
 
     fn drop_follow_on_material_types(&mut self, first_new: usize) {
@@ -459,6 +560,14 @@ impl Checker {
         for check in checks {
             assert_eq!(check.owner, self.stream_origin_owner);
             let checked = match check.input {
+                FixedStorageInput::UnanchoredItem { expected, actual } => {
+                    match self.type_constraints.resolve(&expected) {
+                        Ok(resolved) if resolved.contains_inference() => {}
+                        Ok(resolved) => self.expect_type(&resolved, &actual, check.contribution),
+                        Err(error) => { self.reject_host_inference_resolution(error, check.contribution); }
+                    }
+                    continue;
+                }
                 FixedStorageInput::NullableSeed { seed, actual } => self.type_constraints.check_nullable_seed(seed, &actual, check.contribution),
                 FixedStorageInput::NullPayload(seed) => {
                     let field = Type::Inference(seed);
@@ -521,6 +630,24 @@ impl Checker {
         });
     }
 
+    /// A null establishes no item type, so an item of a local list is compared
+    /// with the type that the rest of the body establishes.
+    pub(super) fn record_unanchored_list_input_check(&mut self, expected: &Type, actual: &Type, contribution: Span) {
+        if !self.local_inference.collecting || !holds_null(actual) || actual.contains_inference() || actual.contains_recovery() { return; }
+        let Some(owner) = self.local_inference_owner() else { return };
+        let Ok(resolved) = self.type_constraints.resolve(expected) else { return };
+        let item = match (&resolved, actual) {
+            (Type::List(item), Type::List(_)) => item.as_ref(),
+            _ => &resolved,
+        };
+        if !matches!(item, Type::Inference(_)) || !self.is_local_list_item(owner, item).is_ok_and(|local| local) { return; }
+        self.local_inference.fixed_storage_checks.push(FixedStorageCheck {
+            owner: self.stream_origin_owner,
+            input: FixedStorageInput::UnanchoredItem { expected: expected.clone(), actual: actual.clone() },
+            contribution,
+        });
+    }
+
     pub(super) fn collecting_local_constraints(&self) -> bool {
         self.local_inference.collecting
     }
@@ -543,9 +670,13 @@ impl Checker {
             || !actual.contains_any() || actual.contains_inference() || actual.contains_recovery()
             || actual.contains_builtin_parameter()
         { return Ok(false); }
+        self.is_local_list_item(owner, expected)
+    }
+
+    fn is_local_list_item(&self, owner: super::EffectDeclarationId, item: &Type) -> Result<bool, crate::sema::constraints::ConstraintResolutionError> {
         for inference in self.local_inference.bindings.values().filter(|inference| inference.owner == Some(owner)) {
-            let Type::List(item) = &inference.ty else { continue; };
-            if self.type_constraints.resolve(item)? == *expected { return Ok(true); }
+            let Type::List(local) = &inference.ty else { continue; };
+            if self.type_constraints.resolve(local)? == *item { return Ok(true); }
         }
         Ok(false)
     }
@@ -623,6 +754,7 @@ impl Checker {
         let projections = std::mem::take(&mut self.projections);
         let record_constructor_instances = std::mem::take(&mut self.record_constructor_instances);
         let checked_schema_origins = std::mem::take(&mut self.checked_schema_origins);
+        let export_schema_alternatives = std::mem::take(&mut self.export_schema_alternatives);
         let requirement_targets = std::mem::take(&mut self.requirement_targets);
         let requirement_expected_targets = std::mem::take(&mut self.requirement_expected_targets);
         let condition_proofs = std::mem::take(&mut self.condition_proofs);
@@ -670,6 +802,7 @@ impl Checker {
         self.projections = projections;
         self.record_constructor_instances = record_constructor_instances;
         self.checked_schema_origins = checked_schema_origins;
+        self.export_schema_alternatives = export_schema_alternatives;
         self.requirement_targets = requirement_targets;
         self.requirement_expected_targets = requirement_expected_targets;
         self.condition_proofs = condition_proofs;
@@ -711,7 +844,8 @@ impl Checker {
         mutable: bool,
         span: Span,
     ) -> Option<Type> {
-        let aggregate = self.boundary.current_return.is_some()
+        if let Some(ty) = self.local_inference.script_list_types.get(&span) { return Some(ty.clone()); }
+        let aggregate = (self.boundary.current_return.is_some() || self.local_inference.probed_script_lists.contains(&span))
             && (matches!(initializer, ArenaExprOrRun::Expr(expression) if matches!(program.arena.expr_kind(expression), ArenaExprKind::Record(_)))
                 || matches!(local_seed_kind(program, target, initializer, mutable), Some(LocalSeed::Aggregate)));
         if aggregate {
@@ -1144,7 +1278,11 @@ impl Checker {
         span: Span,
         ordinary: Type,
     ) -> Type {
-        if self.boundary.current_return.is_none() {
+        if let Some(ty) = self.local_inference.script_list_types.get(&span).cloned() {
+            self.record_expr_type(super::expr::expr_or_run_span_arena(program, initializer), ty.clone());
+            return ty;
+        }
+        if self.boundary.current_return.is_none() && !self.local_inference.probed_script_lists.contains(&span) {
             return ordinary;
         }
         let aggregate_scope = if self.local_inference.aggregate_scopes.last().is_some_and(|scope| scope.initializer == super::expr::expr_or_run_span_arena(program, initializer)) {
@@ -1341,6 +1479,10 @@ fn local_seed_kind(
         }
         _ => None,
     }
+}
+
+pub(crate) fn seeds_empty_list(program: &ArenaProgram, target: BindingTargetId, initializer: ArenaExprOrRun) -> bool {
+    matches!(local_seed_kind(program, target, initializer, false), Some(LocalSeed::List | LocalSeed::Aggregate))
 }
 
 fn collect_empty_constructors(program: &ArenaProgram, expression: ExprId, output: &mut BTreeMap<ExprId, crate::sema::schemes::NonmaterialConstructor>) {

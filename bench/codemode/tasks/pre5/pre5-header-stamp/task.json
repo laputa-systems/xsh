@@ -1,0 +1,47 @@
+{
+  "id": "pre5-header-stamp",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "file-update",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Add or refresh an SPDX licence header in the source files named in `/work/files.txt`. The program takes no arguments. If given any argument, including `--help` or an empty argument, print nothing to standard output, print a diagnostic to standard error, leave `/work` unchanged (do not rewrite any file), and exit with status 2.\n\nThe list file is supplied and valid. It contains one distinct source basename per line, in any order, with no blank lines. It may be empty, and its last line need not end with LF. The names are ASCII, have no directory components, and end in `.sh`, `.js`, or `.lua`. Spaces are part of the basename, even at the start of a line. Each name refers to an immediate child of `/work`. A named source is either missing or a readable, writable regular file, not a symbolic link. Source contents are UTF-8 without a BOM and use LF line endings; the final line may have no LF. An empty source is allowed. In both the list and source files, the text of a line excludes its terminating LF. No concurrent changes or other I/O failures need to be handled.\n\nProcess the listed names in ascending order of their UTF-8 bytes, regardless of list order. For `.sh`, `.js`, and `.lua`, respectively, the comment prefix is `#`, `//`, or `--`. The header marker is the comment prefix followed by one space and `SPDX-License-Identifier:`. The canonical header is the marker followed by ` MIT` and LF.\n\nFor each name, first check whether the file is missing. If it is, record status `missing`. Otherwise, if the first line starts with `#!`, keep that entire line first, and inspect the line immediately after it. If there is no shebang, inspect the first line instead. Only the inspected line can be an old header. If that line starts with the exact marker, it must have exactly one space after the marker followed by a non-empty identifier made only of ASCII letters, digits, dots, or hyphens. If it does not, record status `malformed`. A missing or empty inspected line is not a header.\n\nIf there is no old header, insert the canonical header at the inspected position and record `inserted`. If the shebang was the entire file without an LF, add one LF after it before inserting. If there is a valid old header, replace that line including its LF, if any, with the canonical header. Record `unchanged` if the resulting bytes equal the original bytes; otherwise record `refreshed`. Preserve every source byte outside the insertion or replacement, including any later header-looking lines and any missing final LF in the remaining source. Preserve the file's permission bits. Do not rewrite a file whose status is `unchanged`.\n\nStop at the first `missing` or `malformed` status, leaving that file and every later file alone; keep all earlier successful edits. For any invocation without arguments, print a single JSON array to standard output, in processing order, with one object `{\"file\": NAME, \"status\": STATUS}` per processed name, including the failing name if there is one. With no listed names, print an empty array. Exit with status 4 and print a diagnostic to standard error if processing stopped on a failure. Otherwise exit with status 0 and print nothing to standard error. The wording of diagnostics does not matter, but they must be nonempty. Print nothing else and make no other changes in `/work`: leave the list and unprocessed files untouched, and leave no extra files behind.",
+  "variants": [
+    "public",
+    "malformed",
+    "extra-header-space",
+    "invalid-identifier",
+    "missing",
+    "empty",
+    "help-arg",
+    "empty-arg"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:bytes.from_text",
+    "api:json.encode",
+    "method:Bytes.utf8",
+    "method:Path.exists",
+    "method:Path.read_lines",
+    "method:Path.read_text",
+    "method:Path.write",
+    "method:Str.byte_at",
+    "method:Str.byte_len",
+    "method:Str.ends_with",
+    "method:Str.split",
+    "method:Str.starts_with",
+    "method:Str.trim",
+    "language:stream.sort"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

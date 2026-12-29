@@ -12,6 +12,9 @@ const COMMAND_HEAD = rx"\brun(?:\.[a-z]+)?(?:\s+--[a-z_]+(?:=\[[^\]]*\]|=\S+)?)*
 const TS_SPAWN = rx"\b(?:execFile|execFileSync|spawn|spawnSync)\(\s*[\x22\x27\x60]([^\x22\x27\x60]+)[\x22\x27\x60]"
 const XSH_DIAGNOSTIC = rx"(?m)^(?:err|warn)\[([a-z0-9_.-]+)\]"
 const TS_DIAGNOSTIC = rx"error (TS\d+)"
+const CASE_DISTINCT_TASKS = ["pre-rename-batch", "pre-symlink-audit"]
+# The splits whose reviewed fixtures run on the host, as their recorded runs did.
+const HOST_FIXTURE_SPLITS = ["dev", "held", "session", "pre", "pre2", "pre3", "pre4"]
 const TIME_LIMIT = "the program did not finish before the time limit"
 const TSCONFIG_HEAD = r"""
 {
@@ -233,18 +236,31 @@ export pure snapshot_json(found: Snapshot) -> Result[Str, Error] {
   Ok("{" + members.join(", ") + "}")
 }
 
-proc fixture_host(judge: Judge, command: Str, task: Task, variant: Str, work: Path, extra: Path) [fs, process, error] -> Result[Any, Error] {
+## Whether a split's fixtures run on the host. Any split that is not listed runs contained.
+export pure host_fixtures(split: Str) -> Bool {
+  split in HOST_FIXTURE_SPLITS
+}
+
+proc fixture_host(judge: Judge, command: Str, task: Task, variant: Str, work: Path, extra: Path) [fs, process, time, error] -> Result[Any, Error] {
   let host = judge.host
   let directory = task.directory
-  let ran = run.capture --text python3 -I -B $host $command $directory $variant $work $extra
-  guard ran.status.ok else {
-    fail f"fixture {command} for {task.id} {variant} failed:\n{ran.stderr}"
+  if host_fixtures(directory.parent().name()) {
+    let ran = run.capture --text python3 -I -B $host $command $directory $variant $work $extra
+    guard ran.status.ok else {
+      fail f"fixture {command} for {task.id} {variant} failed:\n{ran.stderr}"
+    }
+    return json.decode(ran.stdout)
+  }
+  let ran = boundary.run_fixture(command, directory, variant, work, extra, judge.harness, host)?
+  guard ran.exit == 0 else {
+    let ending = if ran.timed_out { "timed out" } else { "failed" }
+    return Err(boundary.BoundaryError.FixtureFailed(f"fixture {command} for {task.id} {variant} {ending}:\n{ran.stderr}"))
   }
   json.decode(ran.stdout)
 }
 
 ## fixture.setup of a variant in `work`; a stdin it returns is written to `extra`.
-export proc host_setup(judge: Judge, task: Task, variant: Str, work: Path, extra: Path) [fs, process, error] -> Result[HostSetup, Error] {
+export proc host_setup(judge: Judge, task: Task, variant: Str, work: Path, extra: Path) [fs, process, time, error] -> Result[HostSetup, Error] {
   fixture_host(judge, "setup", task, variant, work, extra)?.require()
 }
 
@@ -322,9 +338,13 @@ proc run_variant(judge: Judge, arm: Str, task: Task, program: Path, variant: Str
   ))
 }
 
+## Rewrites a rejected XSH program in place with its exact repairs.
+export type Repair = proc(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error]
+
 ## Operations that cross the container boundary. Grading, feedback and retries stay in this module.
 export type Engine = {
   check: proc(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error],
+  repair: Repair?,
   variant: proc(judge: Judge, arm: Str, task: Task, program: Path, variant: Str, directory: Path, public: Bool) [fs, process, time, error] -> Result[VariantRun, Error],
 }
 
@@ -334,7 +354,34 @@ proc check_program(arm: Str, program: Path, tools: boundary.Toolchain) [fs, proc
 
 ## The real checker and fixture-backed variant runner.
 export pure containers() -> Engine {
-  Engine(check: check_program, variant: run_variant)
+  Engine(check: check_program, repair: null, variant: run_variant)
+}
+
+proc repair_program(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  boundary.repair_xsh(program, toolchain)
+}
+
+## The same boundary, but a rejected XSH program gets its exact repairs and one more check first.
+export pure repairing() -> Engine {
+  Engine(check: check_program, repair: repair_program, variant: run_variant)
+}
+
+proc check_submission(engine: Engine, arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  let first = engine.check(arm, program, tools)?
+  guard let repair = engine.repair else {
+    return Ok(first)
+  }
+  return Ok(first) unless arm == "xsh" and first.exit == 2
+  let main = fp"{program}/main.xsh"
+  let submitted = main.read_text()?
+  let repaired = repair(program, tools)?
+  guard repaired.exit == 0 or repaired.exit == 2 else {
+    let ending = if let code = repaired.exit { f"exited {code}" } else { "timed out" }
+    return Err(boundary.BoundaryError.RepairFailed(f"xsht lint --fix {ending}: {repaired.stderr.trim()}"))
+  }
+  return Ok(first) when main.read_text()? == submitted
+  fp"{program.parent()}/submitted-check.json".write(json.encode(first, pretty: true)?)
+  engine.check(arm, program, tools)
 }
 
 proc run_variant_once_more(engine: Engine, judge: Judge, arm: Str, task: Task, program: Path, variant: Str, directory: Path, public: Bool) [fs, process, time, error] -> Result[VariantRun, Error] {
@@ -363,11 +410,27 @@ export proc evaluate(judge: Judge, arm: Str, task: Task, code: Str, directory: P
   evaluate_with(containers(), judge, arm, task, code, directory)
 }
 
+## Whether `directory` finds a file under a name of another case.
+export proc folds_case(directory: Path) [fs, error] -> Result[Bool, Error] {
+  let probe = fp"{directory}/.case-probe"
+  probe.write("")
+  let folded = fp"{directory}/.CASE-PROBE".exists()?
+  probe.remove()
+  Ok(folded)
+}
+
 ## Judge one program through a supplied boundary, using the ordinary retry and verdict rules.
 export proc evaluate_with(engine: Engine, judge: Judge, arm: Str, task: Task, code: Str, directory: Path) [fs, process, time, error] -> Result[Evaluation, Error] {
-  let program = prepare_program(arm, task, code, fp"{directory}/program")?
   let commands = external_commands(arm, code)
-  let checking = engine.check(arm, program, judge.toolchain)
+  if task.id in CASE_DISTINCT_TASKS {
+    directory.mkdir()
+    if folds_case(directory) {
+      let detail = f"{task.id} needs names that differ only by case, and {directory} is on a case-insensitive filesystem; point CODEMODE_RUNS at a case-sensitive one"
+      return Ok(evaluation("infra-error", detail, null, null, [], [], commands))
+    }
+  }
+  let program = prepare_program(arm, task, code, fp"{directory}/program")?
+  let checking = check_submission(engine, arm, program, judge.toolchain)
   let checked = match checking {
     Ok(found) => found
     Err(failure is boundary.BoundaryError) => {

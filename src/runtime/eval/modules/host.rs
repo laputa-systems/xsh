@@ -23,7 +23,6 @@ impl HostError {
         }
     }
 
-    #[allow(clippy::single_call_fn)]
     fn from_error_value(value: Value) -> Self {
         match value {
             Value::Error(error) => (*error).into(),
@@ -186,7 +185,12 @@ pub fn spawn_with_tty(command: &CommandSpec, tty: &str) -> HostResult<SpawnedChi
 
 pub fn exec(command: &CommandSpec) -> HostResult<()> {
     let invocation = command_invocation(command)?;
-    let value = unwrap_result_value(unix::exec(&invocation, command.cwd.as_deref(), host_span())?)?;
+    let value = unwrap_result_value(unix::exec(
+        &invocation,
+        command.cwd.as_deref(),
+        &mut crate::runtime::process::DefaultCancellationPolicy,
+        host_span(),
+    )?)?;
     unit_value(value)
 }
 
@@ -241,6 +245,8 @@ fn command_invocation(command: &CommandSpec) -> HostResult<ProcessInvocation> {
         timeout: command.timeout,
         cpu_max: None,
         child_umask: None,
+        address_space: None,
+        cgroup: None, credentials: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,
@@ -269,7 +275,6 @@ fn unwrap_result_value(value: Value) -> HostResult<Value> {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn user_value(value: Value) -> HostResult<UserRecord> {
     let record = record_value(value)?;
     Ok(UserRecord {
@@ -281,7 +286,6 @@ fn user_value(value: Value) -> HostResult<UserRecord> {
     })
 }
 
-#[allow(clippy::single_call_fn)]
 fn group_value(value: Value) -> HostResult<GroupRecord> {
     let record = record_value(value)?;
     Ok(GroupRecord {
@@ -291,7 +295,6 @@ fn group_value(value: Value) -> HostResult<GroupRecord> {
     })
 }
 
-#[allow(clippy::single_call_fn)]
 fn tty_attrs_value(value: Value) -> HostResult<TtyAttrs> {
     let record = record_value(value)?;
     Ok(TtyAttrs {
@@ -308,7 +311,6 @@ fn tty_attrs_value(value: Value) -> HostResult<TtyAttrs> {
     })
 }
 
-#[allow(clippy::single_call_fn)]
 fn tty_attrs_record(attrs: &TtyAttrs) -> RecordMap {
     use std::sync::Arc;
     RecordMap::from([
@@ -334,7 +336,6 @@ fn tty_attrs_record(attrs: &TtyAttrs) -> RecordMap {
     ])
 }
 
-#[allow(clippy::single_call_fn)]
 fn spawned_child_value(value: Value) -> HostResult<SpawnedChild> {
     let record = record_value(value)?;
     Ok(SpawnedChild {
@@ -391,7 +392,6 @@ fn str_list_field(record: &RecordMap, name: &str) -> HostResult<Vec<String>> {
         .collect()
 }
 
-#[allow(clippy::single_call_fn)]
 fn path_field(record: &RecordMap, name: &str) -> HostResult<PathBuf> {
     match record.get(name) {
         Some(Value::Path(PathValue { bytes })) => {
@@ -428,7 +428,6 @@ fn bool_field(record: &RecordMap, name: &str) -> HostResult<bool> {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn u8_list_field(record: &RecordMap, name: &str) -> HostResult<Vec<u8>> {
     let Some(Value::List(values)) = record.get(name) else {
         return match record.get(name) {

@@ -91,7 +91,7 @@ fn write_symbols(symbols: &[String], root: &Path) {
         "pub(crate) static PRELOADED_SYMBOL_STR: &str = match std::str::from_utf8(&PRELOADED_SYMBOL_TEXT.0) {\n    Ok(text) => text,\n    Err(_) => panic!(\"preloaded symbol text is not UTF-8\"),\n};\n\n",
     );
     output.push_str(&format!(
-        "pub(crate) const PRELOADED_SYMBOL_RANGES: [(u32, u16); {}] = [\n",
+        "pub(crate) static PRELOADED_SYMBOL_RANGES: [(u32, u16); {}] = [\n",
         ranges.len()
     ));
     for (symbol, (start, len)) in symbols.iter().zip(ranges) {
@@ -187,29 +187,28 @@ fn build_native_boundaries(root: &Path) {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin=xsh=-Wl,-stack_size,0x1000000");
     }
-    // sed and awk use musl's POSIX regex engine with C-locale classes on every
-    // host, so a pattern matches the same bytes everywhere. A musl target calls
-    // its own libc regex; every other target, glibc Linux and macOS included,
-    // links the musl 1.2.5 sources from third_party/musl-regex.
-    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("musl") {
-        let dir = root.join("third_party/musl-regex");
-        let mut objects = Vec::new();
-        for name in ["regcomp", "regexec", "regerror", "tre-mem", "locale"] {
-            let source = dir.join(format!("{name}.c"));
-            let object = out.join(format!("musl-{name}.o"));
-            let mut args = c_build_words(&setting("CFLAGS").unwrap_or_default());
-            args.extend(["-std=c11".into(), "-O2".into(), "-fPIC".into(), "-I".into(), dir.display().to_string(),
-                "-include".into(), dir.join("shim.h").display().to_string(), "-c".into(), source.display().to_string(),
-                "-o".into(), object.display().to_string()]);
-            run(compiler.clone(), args);
-            objects.push(object.display().to_string());
-        }
-        let mut args = vec!["crs".into(), out.join("libxsh_musl_regex.a").display().to_string()];
-        args.extend(objects);
-        run(archiver.clone(), args);
-        println!("cargo:rerun-if-changed=third_party/musl-regex");
-        println!("cargo:rustc-link-lib=static=xsh_musl_regex");
+    // grep, sed and awk use one POSIX regex engine with C-locale classes on every
+    // host, so a pattern matches the same bytes everywhere. It is musl 1.2.5's
+    // with the fix that third_party/musl-regex/README.md names, which a musl
+    // target's own libc does not have.
+    let dir = root.join("third_party/musl-regex");
+    let mut objects = Vec::new();
+    for name in ["regcomp", "regexec", "regerror", "tre-mem", "locale"] {
+        let source = dir.join(format!("{name}.c"));
+        let object = out.join(format!("musl-{name}.o"));
+        let mut args = c_build_words(&setting("CFLAGS").unwrap_or_default());
+        // The matcher's loops over a few tags are slower unrolled or as calls of memset.
+        args.extend(["-std=c11".into(), "-Os".into(), "-fno-builtin".into(), "-fPIC".into(), "-I".into(), dir.display().to_string(),
+            "-include".into(), dir.join("shim.h").display().to_string(), "-c".into(), source.display().to_string(),
+            "-o".into(), object.display().to_string()]);
+        run(compiler.clone(), args);
+        objects.push(object.display().to_string());
     }
+    let mut args = vec!["crs".into(), out.join("libxsh_musl_regex.a").display().to_string()];
+    args.extend(objects);
+    run(archiver.clone(), args);
+    println!("cargo:rerun-if-changed=third_party/musl-regex");
+    println!("cargo:rustc-link-lib=static=xsh_musl_regex");
     run(archiver, vec!["crs".into(), out.join("libxsh_numeric.a").display().to_string(), out.join("long_double.o").display().to_string(), out.join("startup_stdio.o").display().to_string()]);
     println!("cargo:rerun-if-changed=src/modules/numeric/long_double.c");
     println!("cargo:rustc-link-search=native={}", out.display());

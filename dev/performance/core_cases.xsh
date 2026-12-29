@@ -1,6 +1,6 @@
 ##! The core workload cases: generated inputs, exact output oracles and work
-##! counts for seven families (wc, sort, awk, traversal, pipeline, spawn,
-##! json) in three shapes (small, medium, large). `prepare_case` writes a
+##! counts for eight families (wc, sort, awk, traversal, pipeline, spawn,
+##! json, scan) in three shapes (small, medium, large). `prepare_case` writes a
 ##! case's fixture tree below an existing, resolved fixtures directory and
 ##! returns its descriptor; `validate_case` checks that the tree and the
 ##! descriptor are still exactly what was generated.
@@ -12,7 +12,7 @@
 
 use leases
 
-const FAMILIES = ["wc", "sort", "awk", "traversal", "pipeline", "spawn", "json"]
+const FAMILIES = ["wc", "sort", "awk", "traversal", "pipeline", "spawn", "json", "scan"]
 
 const SCRIPTS = "dev/performance/fixtures/core-cases"
 
@@ -21,6 +21,11 @@ const USAGE = "usage: core-cases.xsh [-h] --fixtures FIXTURES --case CASE\n"
 const HELP = "\noptions:\n  -h, --help           show this help message and exit\n  --fixtures FIXTURES\n  --case CASE\n"
 
 const AWK_PROGRAM = "{ total += $2; groups[$3]++ } END { print NR, total, groups[0], groups[12] }"
+
+# The repository that a scan names, whatever number of its files it selects.
+const LISTED = 12288
+const SCAN_AREAS = ["core", "crates/engine/tests", "docs/guide", "tools/build"]
+const SCAN_SUFFIXES = ["rs", "rs", "rs", "rs", "xsh", "xsh", "md", "md", "md", "sh", "png", "txt", "txt", "json", "yml", "toml"]
 
 ## A prepared workload: the script and arguments to run, the exact stdout it
 ## must print and the number of subprocesses it starts. The fields are those
@@ -38,7 +43,7 @@ export type Workload = {
 ## What `snapshot` observes of a validated fixture root.
 export type Snapshot = {case: Str, work: Map[Int]}
 
-type Shape = {byte_count: Int, records: Int, files: Int, pipelines: Int}
+type Shape = {byte_count: Int, records: Int, files: Int, pipelines: Int, selected: Int}
 
 type Parts = {family: Str, shape: Str, size: Shape}
 
@@ -47,11 +52,13 @@ type Inputs = {contents: Map[Bytes], links: Map[Str]}
 
 type SortRow = {key: Int, row: Str}
 
+type ScanFile = {name: Str, area: Str, data: Bytes, problem: Str}
+
 pure shape_of(shape: Str) -> Shape? {
   match shape {
-    "small" => Shape(byte_count: 64KiB, records: 256, files: 32, pipelines: 2)
-    "medium" => Shape(byte_count: 1MiB, records: 2048, files: 256, pipelines: 8)
-    "large" => Shape(byte_count: 16MiB, records: 16384, files: 2048, pipelines: 32)
+    "small" => Shape(byte_count: 64KiB, records: 256, files: 32, pipelines: 2, selected: 5)
+    "medium" => Shape(byte_count: 1MiB, records: 2048, files: 256, pipelines: 8, selected: 256)
+    "large" => Shape(byte_count: 16MiB, records: 16384, files: 2048, pipelines: 32, selected: LISTED)
     else => null
   }
 }
@@ -60,7 +67,7 @@ proc parts(name: Str) [error] -> Result[Parts, Error] {
   let pieces = name.split("-")
   let size = if pieces.len() == 3 { shape_of(pieces[2]) } else { null }
   fail "unknown core workload" when size == null or pieces[0] != "core" or pieces[1] not in FAMILIES
-  Parts(family: pieces[1], shape: pieces[2], size: size ?? Shape(byte_count: 0, records: 0, files: 0, pipelines: 0))
+  Parts(family: pieces[1], shape: pieces[2], size: size ?? Shape(byte_count: 0, records: 0, files: 0, pipelines: 0, selected: 0))
 }
 
 # The spelling Python's `pathlib` gives a path: repeated slashes and `.`
@@ -118,6 +125,44 @@ pure json_input(records: Int) -> Bytes {
   bytes.from_text("[" + rows.join(",") + "]")
 }
 
+# The text of a scanned file by its suffix, one to three KiB.
+pure scan_text(suffix: Str) -> Str {
+  let rows = [index for index in range(48)]
+  match suffix {
+    "json" => "{" + [f"\"entry-{index}\": {{\"name\": \"row {index}\", \"values\": [{index}, true, null]}}" for index in rows].join(",\n") + "}\n"
+    "toml" => [f"[entry-{index}]\nname = \"row {index}\"\nvalues = [{index}, {index + 1}]\n" for index in rows].join("\n")
+    "yml" => [f"entry-{index}:\n  name: row {index}\n  values: [{index}, true]\n" for index in rows].join("")
+    else => [f"let row_{index} = describe(\"row {index}\", BEGIN_AT + {index}); // Begin again.\n" for index in rows].join("")
+  }
+}
+
+# The first `count` files of the listed repository in a scattered order: one
+# text file in 64 holds a key header, and one JSON file in 64 is cut short.
+pure scan_files(count: Int) -> List[ScanFile] {
+  let texts = {[suffix]: bytes.from_text(scan_text(suffix)) for suffix in SCAN_SUFFIXES}
+  let key = bytes.from_text("-----BEGIN PRIVATE KEY-----\n")
+  collect {
+    for step in range(count) {
+      let index = step * 7919 % LISTED
+      let suffix = SCAN_SUFFIXES[index % 16]
+      let area = SCAN_AREAS[index / 64 % 4]
+      let data = texts.get(suffix) ?? b""
+      let name = f"{area}/part-{index / 64:03}/item-{index:05}.{suffix}"
+      yield if index % 1024 == 12 {
+        ScanFile(name:, area:, data: bytes.concat([data, key]), problem: "private key")
+      } else if index % 1024 == 13 {
+        ScanFile(name:, area:, data: data.slice(0, length: data.len() / 2), problem: "malformed")
+      } else {
+        ScanFile(name:, area:, data:, problem: "")
+      }
+    }
+  }
+}
+
+pure nul_listing(names: List[Str]) -> Bytes {
+  bytes.from_text([f"{name}\0" for name in names |> sort()].join(""))
+}
+
 proc inputs(name: Str) [error] -> Result[Inputs, Error] {
   let family = parts(name)?.family
   let shape = parts(name)?.size
@@ -140,6 +185,13 @@ proc inputs(name: Str) [error] -> Result[Inputs, Error] {
     links["tree/link-file"] = "group-0000/file 000000.txt"
     links["tree/link-parent"] = "."
     links["tree/link-dangling"] = "missing"
+  } else if family == "scan" {
+    let files = scan_files(shape.selected)
+    contents["names"] = nul_listing(scan_files(LISTED) |> map .name)
+    contents["selected"] = nul_listing(files |> map .name)
+    for file in files {
+      contents[f"tree/{file.name}"] = file.data
+    }
   }
   Inputs(contents:, links:)
 }
@@ -205,6 +257,14 @@ export proc describe_case(name: Str, fixtures: Path, source_root: Path) [fs, err
     let listing = [f"{key}\t{value}\n" for {key, value} in rows]
     return Ok(Workload(name:, family: "filesystem-process", shape: selected.shape, script: fp"{script_root}/traversal.xsh",
       arguments: [fp"{root}/tree".display()], expected_stdout: bytes.from_text(listing.join("")), expected_subprocesses: 0))
+  }
+  if family == "scan" {
+    let checked = scan_files(selected.size.selected) |> where { |file| file.area != "crates/engine/tests" } |> sort-by .name
+    let problems = [f"{file.name}: {file.problem}\n" for file in checked if file.problem != ""]
+    let read = checked |> where { |file| !file.name.ends_with(".png") } |> map { |file| file.data.len() } |> sum()
+    let total = f"{checked.len()} files, {read} bytes, {problems.len()} problems\n"
+    return Ok(Workload(name:, family: "filesystem-process", shape: selected.shape, script: fp"{script_root}/scan.xsh",
+      arguments: [root.display()], expected_stdout: bytes.from_text(problems.join("") + total), expected_subprocesses: 0))
   }
   if family == "spawn" {
     return Ok(Workload(name:, family: "filesystem-process", shape: selected.shape, script: fp"{script_root}/spawn.xsh",
@@ -274,6 +334,7 @@ export proc work_counts(case: Workload) [error] -> Result[Map[Int], Error] {
     let sizes = generated.contents.values() |> map { |data| data.len() } |> sum()
     return Ok({completed_entries: entries, regular_files: size.files + 1, regular_file_bytes: sizes})
   }
+  return Ok({selected_files: size.selected}) when family == "scan"
   return Ok({completed_children: size.pipelines, subprocess_starts: size.pipelines}) when family == "spawn"
   {completed_pipelines: size.pipelines, subprocess_starts: size.pipelines * 2, completed_records: size.pipelines}
 }

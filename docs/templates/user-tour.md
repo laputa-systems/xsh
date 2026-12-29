@@ -76,9 +76,9 @@ see that pattern everywhere: anything that can fail says so in its type.
 `"8080" as Int` is the same parse with the failure propagated, for the usual
 case where bad input should stop the function.
 
-Parentheses that do not change parsing are a check error
-(`check.redundant-parens`). Write `total += size + 1`. The checker rejects
-`total += (size + 1)` and accepts grouping that changes precedence, such as
+Parentheses that do not change parsing are accepted, and `xsht lint --fix`
+removes them (`lint.redundant-parens`): `total += (size + 1)` becomes
+`total += size + 1`. It keeps grouping that changes precedence, such as
 `total += (size + 1) * 2`.
 
 ## Commands and argv
@@ -119,12 +119,12 @@ The `run` family chooses what you get back:
 | Form | Result |
 |---|---|
 | `run cmd ...` | statement: fails the script on nonzero exit; value: `Status` |
-| `run.status cmd ...` | `Status`, never fails on exit code |
+| `run.status cmd ...` | `Status`, never fails on exit code; `.kind` is `"exec"` if the program cannot start |
 | `run.text cmd ...` | `Str`: captured stdout; fails on nonzero exit |
 | `run.bytes cmd ...` | `Bytes`; fails on nonzero exit |
 | `run.capture --text cmd ...` | `{status, stdout, stderr}`; fails only if the command cannot run |
 | `run.stream --text cmd ...` | `Stream[Str]`: lines as they arrive |
-| `try run.text cmd ...` | `Result[Str]`: the failure as a value, for any form above |
+| `try run.text cmd ...` | `Result[Str]`: the failure as a value, for any form above that can fail |
 
 Byte pipelines and redirections look the way you expect:
 `run tar -cf - $dir | run zstd -q > $archive`. Environment and working
@@ -783,7 +783,9 @@ publishes only after the archive and its compression read to their ends. A TAR
 or CPIO source may be a path, `Bytes`, or a `Stream[Bytes]` such as process
 output; a ZIP source must be a path or `Bytes`, because ZIP needs random access.
 `archive.compress`, `archive.decompress`, and `archive.decompress_bytes` handle
-single files (`.Gzip`, `.Bzip2`, `.Xz`, `.Lzma`, `.Zstd`).
+single files (`.Gzip`, `.Bzip2`, `.Xz`, `.Lzma`, `.Zstd`). For data already in
+memory, `compression.compress` and `compression.decompress` convert `Bytes` with
+the `.Gzip`, `.Zlib`, or `.Deflate` framing; decompressing requires `max_bytes:`.
 
 ## Rendering Config from a Template
 
@@ -970,18 +972,19 @@ settings. Run `xsht help config` for the full configuration rules.
 ## Formatting and Linting
 
 ```bash
-xsht fmt                       # format every discovered file in place
-xsht fmt --check               # exit 1 if anything would change (CI)
 xsht lint                      # report warnings and errors
 xsht lint --fix                # apply the safe autofixes
 xsht lint --only lint.prefer-named-argument-pun --fix bin/
+xsht lint --fix --only exact   # apply only the repairs with one meaning
 ```
 
-`xsht fmt` uses one style; the nearest `[format] line-width` sets its target
-(default 120). `--check` reports files that would change without writing them.
-`xsht lint --fix` applies safe edits only when the rewritten file still parses
-and checks without adding check diagnostics. See `xsht help fmt`, `xsht help lint`
-and the [formatter policy](XSHT-FMT.md) for the details.
+`xsht lint --fix` changes only the text it fixes, and only when the rewritten
+file still parses and checks without adding check diagnostics. See
+`xsht help lint`.
+
+`xsht fmt` lays out your own files when you want that. Nothing depends on
+layout: checks, fixes, builds and agents do not run it. See `xsht help fmt` and
+the [formatter policy](XSHT-FMT.md).
 
 ## Where to Go Next
 
@@ -1001,6 +1004,8 @@ and the [formatter policy](XSHT-FMT.md) for the details.
 
 - In the spec, §5 covers inference, `Any`, and narrowing; §12 covers signals,
   cancellation, and process groups; §13 covers pipelines; and §14 covers JSON.
+- `xsht module-graph --root DIR --entry main.xsh` prints every file a program
+  loads, and what each import resolves to, as JSON;
 - `xsht highlight script.xsh` emits lexer classifications as JSON Lines;
   `xsht grammar` prints the language grammar as EBNF or JSON.
 - `xsht trace script.xsh` shows process argv and proc durations. Add

@@ -29,7 +29,8 @@ use xsh::frontend::syntax::node::{AssignOp, BinaryOp, UnaryOp};
 /// at all: the statement would fail where that loop goes on.
 ///
 /// Only the statements of the loop body itself are read: the sleep and the
-/// count must both be among them.
+/// count must both be among them. Report only when a counter test occurs in
+/// the loop header or a conditional exit, rather than a statistics counter.
 pub(super) fn lint_polling_loops(linter: &mut super::Linter<'_>, stmts: &[StmtId]) {
     let arena = linter.arena;
     let source = linter.source;
@@ -48,6 +49,9 @@ pub(super) fn lint_polling_loops(linter: &mut super::Linter<'_>, stmts: &[StmtId
             arena.expr(condition).span.end(),
         );
         let rewrite = rewrite(arena, source, stmts, index, condition, &body, &poll);
+        if rewrite.is_none() && !tests_count_limit(arena, condition, &body, poll.counter) {
+            continue;
+        }
         let fails_after = stmts
             .get(index + 1)
             .is_some_and(|next| statement_fails(arena, *next));
@@ -180,6 +184,55 @@ fn int_value(arena: &AstArena, expr: ExprId) -> Option<i64> {
 
 fn is_name(arena: &AstArena, expr: ExprId, name: xsh::frontend::symbols::Name) -> bool {
     matches!(arena.expr(expr).kind, ArenaExprKind::Ident(found) if found == name)
+}
+
+/// The count must participate in the loop head or a conditional exit.
+/// A counter used only for logging or statistics is not evidence of a limit.
+fn tests_count_limit(arena: &AstArena, condition: ExprId, body: &[StmtId], counter: xsh::frontend::symbols::Name) -> bool {
+    let tests = |condition| compares_count(arena, condition, counter);
+    tests(condition) || body.iter().any(|&statement| match arena.stmt(statement).kind {
+        ArenaStmtKind::If { branches, .. } => arena.if_branches(branches).iter().any(|branch|
+            tests(branch.condition) && block_leaves(arena, branch.block)),
+        ArenaStmtKind::Sugar { form, operands, .. } => match arena.sugar(form, operands) {
+            ArenaSugar::Guard { condition, else_block } =>
+                tests(condition) && block_leaves(arena, else_block),
+            ArenaSugar::Guarded { stmt, condition, .. } =>
+                tests(condition) && statement_leaves(arena, stmt),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// A syntactic test of the count, including a comparison in a compound
+/// condition. This is evidence for the note, not a proof of termination.
+fn compares_count(arena: &AstArena, condition: ExprId, counter: xsh::frontend::symbols::Name) -> bool {
+    let mut remaining = vec![condition];
+    while let Some(expression) = remaining.pop() {
+        match arena.expr(expression).kind {
+            ArenaExprKind::Binary {
+                op: BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
+                left, right,
+            } if is_name(arena, left, counter) != is_name(arena, right, counter) => return true,
+            ArenaExprKind::Binary { op: BinaryOp::And | BinaryOp::Or, left, right } => {
+                remaining.extend([left, right]);
+            }
+            ArenaExprKind::Unary { op: UnaryOp::Not, expr } => remaining.push(expr),
+            _ => {}
+        }
+    }
+    false
+}
+
+fn statement_leaves(arena: &AstArena, statement: StmtId) -> bool {
+    matches!(arena.stmt(statement).kind,
+        ArenaStmtKind::Return(_) | ArenaStmtKind::Break { .. } | ArenaStmtKind::Exit(_))
+        || statement_fails(arena, statement)
+}
+
+fn block_leaves(arena: &AstArena, block: BlockId) -> bool {
+    arena.stmt_ids(arena.block(block).statements).last()
+        .is_some_and(|statement| statement_leaves(arena, statement))
 }
 
 /// Whether the statement states a failure: `fail ...`, `return Err(...)`, or

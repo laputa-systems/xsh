@@ -682,3 +682,69 @@ test test_uu_head_header_quotes_name_with_control_char { |ctx|
   uu.no_stderr(r)
 }
 
+
+
+# A separately opened input file would hide over-reading. The private
+# launcher clones the same open file description, installs it on stdin, runs
+# head to completion, then reads the retained clone all the way to EOF.
+# No descriptor in the native test runner is changed.
+proc check_shared_stdin(ctx: TestContext, args: List[Str], input: Bytes, expected: Bytes, remainder: Bytes) {
+  let s = uu.scene(ctx)?
+  uu.write_bytes(s, "input", input)
+  let source = r"""proc main(...words: List[Bytes]) {
+  let root = words[0] as Path
+  let input = words[1] as Path
+  let remainder = words[2] as Path
+  let command = [word as Path for word in words[3..]]
+  let fd = unix.open_fd(input, nonblock: false)?
+  let shadow = unix.duplicate_fd(fd)?
+  unix.dup_fd(fd, 0)
+  unix.close_fd(fd)
+  let status = process.run(process.command_argv(command[0], command, cwd: root, timeout: 10s))?
+  assert status.exited_with(0)
+  var chunks: List[Bytes] = []
+  while true {
+    let chunk = unix.read_fd(shadow, 32768)?
+    break when chunk.is_empty()
+    chunks = chunks.push(chunk)
+  }
+  unix.close_fd(shadow)
+  remainder.write(bytes.concat(chunks))
+}
+"""
+  uu.write(s, "head-shared-stdin.xsh", source)
+  let words = uu.argv(s, "head", [fp"{arg}" for arg in args])?
+  let command = [ctx.xsh_bin, uu.at(s, "head-shared-stdin.xsh"), s.root, uu.at(s, "input"), uu.at(s, "remaining")].extend(words)
+  let argv = command.require(NonEmpty[Path])?
+  let result = run.capture --bytes @argv
+  assert result.status.exited_with(0), result.stderr.utf8() ?? ""
+  assert result.stdout == expected, f"{args.join(" ")}: wrong output bytes"
+  assert result.stderr == b""
+  let actual = uu.read(s, "remaining")?
+  assert actual.len() == remainder.len(), f"{args.join(" ")}: wrong remaining byte count"
+  assert actual == remainder, f"{args.join(" ")}: wrong remaining bytes"
+}
+
+pure sequence_bytes(first: Int, last: Int) -> Bytes {
+  bytes.from_text([f"{number}\n" for number in range(first, last + 1)].join(""))
+}
+
+# origin: uutils test_head::test_validate_stdin_offset_lines
+test test_validate_stdin_offset_lines { |ctx|
+  requires.linux_kernel("the original shared seekable stdin offset contract is Linux-only")
+  test.timeout(ctx, 10s)
+  check_shared_stdin(ctx, ["-n", "1"], b"a\nb\nc\n", b"a\n", b"b\nc\n")
+  check_shared_stdin(ctx, ["-n", "-1"], b"a\nb\nc\n", b"a\nb\n", b"c\n")
+  check_shared_stdin(ctx, ["-n", "-19000"], sequence_bytes(1, 20000), sequence_bytes(1, 1000), sequence_bytes(1001, 20000))
+}
+
+# origin: uutils test_head::test_validate_stdin_offset_bytes
+test test_validate_stdin_offset_bytes { |ctx|
+  requires.linux_kernel("the original shared seekable stdin offset contract is Linux-only")
+  test.timeout(ctx, 10s)
+  check_shared_stdin(ctx, ["-c", "2"], b"abc\ndef\n", b"ab", b"c\ndef\n")
+  check_shared_stdin(ctx, ["-c", "-3"], b"abc\ndef\n", b"abc\nd", b"ef\n")
+  check_shared_stdin(ctx, ["-c", "-0"], b"abc\ndef\n", b"abc\ndef\n", b"")
+  let remainder = sequence_bytes(19001, 20000)
+  check_shared_stdin(ctx, ["-c", f"-{remainder.len()}"], sequence_bytes(1, 20000), sequence_bytes(1, 19000), remainder)
+}

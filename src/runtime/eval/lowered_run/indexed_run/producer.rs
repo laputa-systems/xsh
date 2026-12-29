@@ -280,7 +280,7 @@ impl Evaluator {
         let item = program.stream_origin_item_type(crate::runtime::eval::PreparedStreamOrigin::Function(view.index()), &invocation)
             .map_err(|error| super::indexed_error(error, call_span))?;
         let item_check = item.has_unsigned_constraint().then(|| super::LoweredTypeCheck {
-            name: Arc::from(item.to_string()), ty: item, schema: None,
+            name: Arc::from(item.to_string()), ty: Arc::new(item), schema: None,
         });
         let frame = ProducerFrameState::begin_body(cursor, slots, invocation);
         let binding_namespace_lease =
@@ -290,7 +290,7 @@ impl Evaluator {
             binding_namespace_lease: Some(binding_namespace_lease),
             function,
             kind,
-            header,
+            header: Arc::clone(header),
             call_span,
             definition_span,
             item_check,
@@ -387,7 +387,7 @@ impl Evaluator {
                     )
                     .with_span(span)
                 })?;
-                call.resume_context(&mut evaluator);
+                call.resume_context(&mut evaluator, &producer.header);
                 // The body is on the call path only while it runs: a suspended
                 // producer must not appear in tracebacks of its consumer.
                 evaluator.push_producer_traceback_frame(producer);
@@ -502,7 +502,7 @@ impl Evaluator {
                     )
                     .with_span(span)
                 })?;
-                call.resume_context(&mut evaluator);
+                call.resume_context(&mut evaluator, &producer.header);
                 evaluator.push_producer_traceback_frame(producer);
                 let mut frames = ExplicitFrames::new(&mut evaluator, program.as_ref());
                 frames.run_cancelled_producer(call, span)
@@ -797,7 +797,7 @@ impl Evaluator {
         } else {
             None
         };
-        let process = match crate::runtime::process::ProcessStream::start(invocation) {
+        let process = match crate::runtime::process::ProcessStream::start(invocation, self) {
             Ok(process) => process,
             Err(error) => {
                 self.profile_opaque("external-stream", span, profile_start, true);
@@ -812,6 +812,7 @@ impl Evaluator {
                         error: Some(error.clone()),
                     },
                 );
+                self.launch_abort(&error, span)?;
                 return Ok(super::lowered_process_run_error(error.with_span(span)));
             }
         };

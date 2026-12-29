@@ -9,7 +9,7 @@ pure image_ext(ext: Str) -> Bool {
   ext == "jpg" or ext == "jpeg" or ext == "png"
 }
 
-proc main(...argv: List[Str]) [fs, process, error] {
+proc main(...argv: List[Str]) [fs, process, env, error] {
   let opts: WebpOptions = cli.parse(
     argv,
     {

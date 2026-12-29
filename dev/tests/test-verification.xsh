@@ -256,3 +256,56 @@ main()?
     test.expect(ctx, script, status: 0, stdout: [case.expected], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
   }
 }
+
+test test_release_packages_each_program_once { |ctx|
+  let root = test.temp_dir(ctx, name: "package-link")?
+  let directory = fp"{root}/target/x86_64-unknown-linux-musl/dist"
+  directory.mkdir()
+  let padding = (["x"]
+    |> repeat(1020)
+    |> collect()).join("")
+  for program in ["xsh", "xsht"] {
+    fp"{directory}/{program}".write("\u{7f}ELF" + padding + program, mode: 0o755)
+  }
+  fp"{directory}/xshi".symlink(to: p"xsh")
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  write_fake_tool(
+    fp"{tools}/readelf",
+    ctx.xsh_bin,
+    """if "-h" in args {
+  print "Machine: Advanced Micro Devices X86-64"
+} else if "-n" in args {
+  print "NT_GNU_BUILD_ID"
+} else {
+  print ""
+}""",
+  )
+  let repository = fs.cwd()?
+  let module_path = fp"{repository}/dev".display()
+  let script = f"""
+use context
+use release as releases
+use targets as target_policy
+
+proc main() [fs, process, env, error, io] -> Result[Unit] {{
+  let ctx: context.Context = {verification_context_source(root)}
+  match releases.package_binaries(ctx, "tag") {{
+    Ok(_) => print "packaged"
+    Err(error) => print ${{error.message}}
+  }}
+}}
+
+main()?
+"""
+  test.expect(ctx, script, status: 0, stdout: ["packaged"], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
+  assert ([entry.name for entry in fs.files(fp"{root}/dist")?] |> sort |> collect()) == [
+    "xsh-tag-x86_64-linux-musl",
+    "xsh-tag-x86_64-linux-musl.sha256",
+    "xsht-tag-x86_64-linux-musl",
+    "xsht-tag-x86_64-linux-musl.sha256",
+  ]
+  assert fp"{root}/dist/xsh-tag-x86_64-linux-musl".read_bytes()? == fp"{directory}/xsh".read_bytes()?
+  fp"{directory}/xsh".remove()
+  test.expect(ctx, script, status: 0, stdout: ["StageError.Failed"], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
+}

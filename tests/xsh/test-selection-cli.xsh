@@ -9,14 +9,14 @@ proc project(ctx: TestContext, files: Map[Str, Str]) -> Result[Path] {
   Ok(root)
 }
 
-proc invoke(ctx: TestContext, root: Path, args: List[Str], timeout: Duration? = null) -> Result[Captured] {
+proc invoke(ctx: TestContext, root: Path, args: List[Str], timeout: Duration? = null, environment: Record = {}) -> Result[Captured] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
   let command = if let budget = timeout {
-    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err, timeout: budget)
+    process.command_argv(tool, [tool, "test", @args], cwd: root, env: environment, stdout: out, stderr: err, timeout: budget)
   } else {
-    process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+    process.command_argv(tool, [tool, "test", @args], cwd: root, env: environment, stdout: out, stderr: err)
   }
   let status = process.run(command)?
   Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
@@ -43,6 +43,24 @@ test test_selection_rejects_unmatched_exact_filters { |ctx|
     assert output.stdout.is_empty()
     assert output.stderr == "xsht: no native tests matched exact filter: tests/present.xsh::missing\n"
   }
+}
+
+test test_selection_refuses_to_run_with_an_unmatched_filter { |ctx|
+  let root = project(ctx, {"present.xsh": "test present { |_| }\n"})?
+  let output = invoke(ctx, root, ["present", "tests/unlisted.xsh"])?
+  assert output.status.exited_with(2)
+  assert output.stdout.is_empty()
+  assert output.stderr == "xsht: no native tests matched filter: tests/unlisted.xsh\n"
+  let listed = invoke(ctx, root, ["--list", "tests/unlisted.xsh"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert listed.stdout.is_empty()
+}
+
+test test_selection_reports_the_compiler_error_of_a_filtered_invalid_file { |ctx|
+  let root = project(ctx, {"bad.xsh": "test broken { |ctx| let value: Int = \"wrong\" }\n"})?
+  let output = invoke(ctx, root, ["broken"])?
+  assert output.status.exited_with(1), output.stderr
+  assert "no native tests matched" not in output.stderr, output.stderr
 }
 
 test test_selection_unions_matching_filters { |ctx|
@@ -137,6 +155,81 @@ test test_selection_round_trips_newline_ids_via_json { |ctx|
     let output = invoke(ctx, root, ["--list-json", @extra])?
     assert output.status.exited_with(2)
     assert "cannot combine" in output.stderr, output.stderr
+  }
+}
+
+test test_exact_inventory_keeps_colon_and_newline_paths_opaque { |ctx|
+  let root = project(ctx, {
+    "gate.xsh": "test excluded { |_| assert false }\n",
+    "gate.xsh0.xsh": "test earlier { |_| }\n",
+    "gate.xsh::with\nnewline.xsh": "test chosen { |_| }\ntest excluded { |_| assert false }\n",
+    "unrelated.xsh": "pure",
+  })?
+  let earlier = "tests/gate.xsh0.xsh::earlier"
+  let chosen = "tests/gate.xsh::with\nnewline.xsh::chosen"
+  fp"{root}/ids.json".write(json.encode([chosen, earlier])?)
+  let args = ["--progress", "--exact-ids-file", "ids.json"]
+
+  let listed = invoke(ctx, root, [@args, "--list-json"])?
+  assert listed.status.exited_with(0), listed.stderr
+  assert json.decode(listed.stdout)?.require(List[Str])? == [earlier, chosen]
+  # The shorter file is a conservative prefix match, not a selected test.
+  # The invalid unrelated file must not reach the loader.
+  assert "xsht: native test files to load: 3\n" in listed.stderr, listed.stderr
+  assert "xsht: native test files to check: 3\n" in listed.stderr, listed.stderr
+
+  let executed = invoke(ctx, root, [@args, "--events-jsonl", "opaque-events.jsonl"])?
+  assert executed.status.exited_with(0), executed.stderr
+  let _ = reconcile_events(fp"{root}/opaque-events.jsonl".read_text()?, [
+    {id: earlier, outcome: "passed"},
+    {id: chosen, outcome: "passed"},
+  ], 0)?
+}
+
+test test_selection_refuses_duplicate_discovered_ids_before_listing_or_execution { |ctx|
+  let root = project(ctx, {"good.xsh": "test good { |_| }\n"})?
+  let first = b"tests/a\x80.xsh" as Path
+  let second = b"tests/a\x81.xsh" as Path
+  if let Err(failure) = fp"{root}/{first}".write("test chosen { |_| }\n") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  let id = f"{first}::chosen"
+  assert first != second and first.display() == second.display()
+  let single = invoke(ctx, root, ["--list-json", "--exact-id", id])?
+  assert single.status.exited_with(0), single.stderr
+  assert json.decode(single.stdout)?.require(List[Str])? == [id]
+  assert invoke(ctx, root, ["--exact-id", id])?.status.exited_with(0)
+
+  fp"{root}/{second}".write("test chosen { |_| }\n")
+  fp"{root}/ids.json".write(json.encode([id])?)
+  let expected = f"xsht: duplicate discovered test ID: {id}\n"
+  for mode in [[], ["--list"], ["--list-json"]] {
+    for selector in [[], ["chosen"], ["--exact", id], ["--exact-id", id], ["--exact-ids-file", "ids.json"]] {
+      let output = invoke(ctx, root, [@mode, @selector])?
+      assert output.status.exited_with(2), output.stdout
+      assert output.stdout.is_empty(), output.stdout
+      assert output.stderr == expected, output.stderr
+    }
+    let missing = invoke(ctx, root, [@mode, "--exact-id", id, "--exact-id", "tests/good.xsh::missing"])?
+    assert missing.status.exited_with(2), missing.stdout
+    assert missing.stderr == "xsht: missing exact test ID: tests/good.xsh::missing\n", missing.stderr
+    let legacy = invoke(ctx, root, [@mode, "--exact", id, "tests/good.xsh::missing"])?
+    assert legacy.status.exited_with(2), legacy.stdout
+    assert legacy.stderr == "xsht: no native tests matched exact filter: tests/good.xsh::missing\n", legacy.stderr
+  }
+  let fuzzy = invoke(ctx, root, ["chosen", "absent-selector"])?
+  assert fuzzy.status.exited_with(2), fuzzy.stdout
+  assert fuzzy.stderr == "xsht: no native tests matched filter: absent-selector\n", fuzzy.stderr
+
+  fp"{root}/tests/bad.xsh".write("test bad { |_| let value: Int = \"wrong\" }\n")
+  for mode in [[], ["--list"], ["--list-json"]] {
+    let invalid = invoke(ctx, root, [@mode, "--exact-id", id, "--exact-id", "tests/bad.xsh::bad"])?
+    assert invalid.status.exited_with(2), invalid.stdout
+    assert invalid.stdout.is_empty(), invalid.stdout
+    assert invalid.stderr.starts_with("xsht: invalid selected native test module tests/bad.xsh:\n"), invalid.stderr
+    assert "wrong" in invalid.stderr, invalid.stderr
   }
 }
 
@@ -257,6 +350,81 @@ test unstarted { |_| assert false }
 
 type FailureReason = {kind: Str}
 type CoverageFailure = {reason: FailureReason}
+
+test test_exact_set_events_reconcile_timeout_and_pass { |ctx|
+  let root = project(ctx, {
+    "cases.xsh": "test pass { |_| }\ntest timeout { |_| var n = 0; while true { n += 1 } }\n",
+  })?
+  let passed = "tests/cases.xsh::pass"
+  let timed = "tests/cases.xsh::timeout"
+  let output = invoke(ctx, root, ["--jobs", "2", "--events-jsonl", "timeout.jsonl", "--timeout", "100ms", "--exact-id", passed, "--exact-id", timed], timeout: 10s)?
+  assert output.status.exited_with(1), output.stdout + output.stderr
+  let _ = reconcile_events(fp"{root}/timeout.jsonl".read_text()?, [
+    {id: passed, outcome: "passed"},
+    {id: timed, outcome: "timed_out"},
+  ], 1)?
+}
+
+type FailureDetail = {kind: Str, detail: Str}
+type CleanupCoverageFailure = {reason: FailureDetail}
+
+test test_event_summary_does_not_pass_when_native_directory_cleanup_fails { |ctx|
+  # Only the nested runner's scratch directory is altered. Its fixture replaces
+  # the current case's temporary directory with an empty regular file.
+  let root = project(ctx, {"cleanup.xsh": r"""test interferes { |ctx| run sh -c "rmdir \"$1\"; : > \"$1\"" -- ${ctx.temp_root.display()} }
+test unstarted { |_| }
+"""})?
+  let temp = fp"{root}/runner-temp"
+  temp.mkdir()
+  let environment = {TMPDIR: temp.display()}
+  let id = "tests/cleanup.xsh::interferes"
+  let unstarted = "tests/cleanup.xsh::unstarted"
+  let cleanup = invoke(ctx, root, ["--jobs", "1", "--events-jsonl", "cleanup.jsonl", "--exact-id", id, "--exact-id", unstarted], timeout: 10s, environment:)?
+  assert cleanup.status.exited_with(2), cleanup.stdout + cleanup.stderr
+  let cleanup_end = reconcile_events(fp"{root}/cleanup.jsonl".read_text()?, [
+    {id, outcome: "passed"},
+    {id: unstarted, outcome: "not_executed"},
+  ], 2)?
+  assert cleanup_end.require(CoverageFailure)?.reason.kind == "cleanup_failure"
+
+  let source = fp"{root}/tests/cleanup.xsh"
+  source.write(r"""test interferes { |ctx| run sh -c "rmdir \"$1\"; : > \"$1\"" -- ${ctx.temp_root.display()}; assert false }
+""")
+  let failed = invoke(ctx, root, ["--jobs", "1", "--events-jsonl", "failed-cleanup.jsonl", "--exact-id", id], timeout: 10s, environment:)?
+  assert failed.status.exited_with(1), failed.stdout + failed.stderr
+  let failed_end = reconcile_events(fp"{root}/failed-cleanup.jsonl".read_text()?, [{id, outcome: "failed"}], 1)?
+  assert failed_end.require(CoverageFailure)?.reason.kind == "cleanup_failure"
+
+  source.write(r"""test interferes { |ctx| run sh -c "rmdir \"$1\"; : > \"$1\"" -- ${ctx.temp_root.display()} }
+""")
+  fp"{root}/coverage-directory".mkdir()
+  let coverage = invoke(ctx, root, ["--jobs", "1", "--events-jsonl", "coverage-cleanup.jsonl", "--exact-id", id, "--cov-json", "coverage-directory"], timeout: 10s, environment:)?
+  assert coverage.status.exited_with(1), coverage.stdout + coverage.stderr
+  let coverage_end = reconcile_events(fp"{root}/coverage-cleanup.jsonl".read_text()?, [{id, outcome: "passed"}], 1)?
+  let reason = coverage_end.require(CleanupCoverageFailure)?.reason
+  assert reason.kind == "coverage_failure"
+  assert "cleanup" in reason.detail, reason.detail
+}
+
+test test_event_write_failure_preserves_failed_case_status { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the event write limit fixture is qualified on Linux")
+    return
+  }
+  let message = "x".repeat(4096)?
+  let root = project(ctx, {"failed.xsh": f"test fails {{ assert false, \"{message}\" }}\n"})?
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let limit = r"""ulimit -f 1; trap '' XFSZ; exec "$@" """.trim()
+  # Keep stdout and stderr as pipes; the child's limit applies to regular
+  # files, so redirecting either stream to a file would change the witness.
+  let output = cd (root) {
+    run.capture --text --timeout=10s /bin/sh -c $limit limited $xsht test --exact-id "tests/failed.xsh::fails" --events-jsonl "limited-events.jsonl"
+  }?
+  assert output.status.exited_with(1), output.stdout + output.stderr
+  assert "FAILED" in output.stdout, output.stdout
+  assert "cannot write test events" in output.stderr, output.stderr
+  assert "run_finished" not in fp"{root}/limited-events.jsonl".read_text()?
+}
 
 test test_coverage_output_refusal_preserves_the_passing_case { |ctx|
   let root = project(ctx, {"pass.xsh": "test pass { |_| }\n"})?
@@ -403,7 +571,7 @@ test test_runner_admits_another_file_while_one_file_is_at_its_active_limit { |ct
   assert ninth is Err(_), "the hot file must not exceed its active limit"
 }
 """
-  let root = project(ctx, {"hot.xsh": hot, "cold.xsh": cold})?
+  let root = project(ctx, {"same::a-hot.xsh": hot, "same::z-cold.xsh": cold})?
   fp"{root}/markers".mkdir()
   let output = invoke(ctx, root, ["--jobs", "16", "--timeout", "10s"], timeout: 15s)?
   assert output.status.exited_with(0), output.stdout + output.stderr

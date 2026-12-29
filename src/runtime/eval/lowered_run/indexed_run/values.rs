@@ -1,7 +1,7 @@
 use crate::runtime::eval::CoverageOutcome;
 use super::{
     Arc, AssertionFailure, BTreeMap, BinaryOp, ControlFlow, Evaluator,
-    FullExecution, FullTag, LoweredValue, Name, RuntimeError, Span, StmtFlow,
+    FullExecution, FullTag, LoweredValue, MethodArgs, Name, RuntimeError, Span, StmtFlow,
     TraceKind, TracePayload, Value, bytes_contains, checked_int_binary, indexed_error,
     indexed_value,
     lowered_contains_value,
@@ -12,6 +12,7 @@ use super::{
     lowered_trim_str_predicate_value, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::indexed::full::in_place::{ImmediateNode, NO_NODE};
+use crate::runtime::eval::lowered_ops::published_map;
 use crate::runtime::eval::indexed::full::schema::{BoolView, IntView};
 use smallvec::SmallVec;
 
@@ -250,7 +251,7 @@ pub(super) fn lowered_comp_iterable(value: LoweredValue, span: Span) -> Result<L
     match value {
         LoweredValue::ResultOk(value) => lowered_comp_iterable(*value, span),
         LoweredValue::ResultErr(error) => Err(super::super::runtime_error_from_value(*error, span)),
-        value => Ok(value.materialize_list()),
+        value => Ok(published_map(value.materialize_list())),
     }
 }
 
@@ -289,7 +290,7 @@ impl Evaluator {
         &mut self,
         plan: &crate::sema::schemes::RegisteredCallPlan,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         if super::work_list::is_queue_method(&receiver, &plan.name, values.len()) {
@@ -299,6 +300,7 @@ impl Evaluator {
             LoweredValue::Stream(stream) if plan.receiver == Some(crate::modules::MethodReceiver::Stream) && &*plan.name == "collect" && values.is_empty() => {
                 self.eval_indexed_stream_collect(*stream, span)
             }
+            LoweredValue::Regex(regex) => self.eval_regex_method(&regex, &plan.name, &values, span),
             receiver => super::super::super::lowered_ops::lowered_registered_method_value(plan, receiver, values, span),
         }
     }
@@ -316,9 +318,12 @@ impl Evaluator {
         &mut self,
         plan: &crate::sema::schemes::RegisteredCallPlan,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        if plan.receiver == Some(crate::modules::MethodReceiver::ProcessHandle) {
+            return self.eval_indexed_method_dispatch(receiver, &plan.name, values, span);
+        }
         if self.profile.is_some() && !self.trace_enabled {
             let kind = crate::runtime::eval::SiteKind::named_method(&plan.name);
             self.profile_enter(kind, None, Some(span));
@@ -352,7 +357,7 @@ impl Evaluator {
         &mut self,
         method: xsh_registry::signature::RegisteredMethodId,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let (domain, name, signature) = crate::modules::api_spec().registered_method(method)
@@ -361,8 +366,8 @@ impl Evaluator {
             return self.eval_lowered_queue_method(receiver, name, values, span).map(ControlFlow::Continue);
         }
         if !signature.sig.pure
-            && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb
-                | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket)
+            && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::FsFile | crate::modules::MethodReceiver::SharedMap | crate::modules::MethodReceiver::SqliteDb
+                | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream| crate::modules::MethodReceiver::Http2Connection)
         {
             if values.len() > signature.sig.params.len()
                 || signature.sig.params[values.len()..].iter().any(|parameter| !parameter.defaulted)
@@ -379,13 +384,14 @@ impl Evaluator {
                 None,
             );
         }
-        let evaluate = |evaluator: &mut Self, receiver, values: Vec<LoweredValue>| match receiver {
+        let evaluate = |evaluator: &mut Self, receiver, values: MethodArgs| match receiver {
             LoweredValue::Stream(stream)
                 if domain == crate::modules::MethodReceiver::Stream
                     && name == "collect" && values.is_empty() =>
             {
                 evaluator.eval_indexed_stream_collect(*stream, span)
             }
+            LoweredValue::Regex(regex) => evaluator.eval_regex_method(&regex, name, &values, span),
             receiver => super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span),
         };
         if self.profile.is_some() && !self.trace_enabled {
@@ -410,12 +416,28 @@ impl Evaluator {
         Ok(result)
     }
 
+    /// Observe the real captures call made by the fast pattern path without
+    /// materializing the intermediate list just to dispatch it again.
+    pub(super) fn observe_fast_regex_captures<T>(&mut self, span: Span, captures: impl FnOnce() -> T) -> T {
+        if self.trace_enabled {
+            self.trace_enter(TraceKind::MethodCall, Some(span), Some("Regex.captures"), TracePayload::None);
+            let result = captures();
+            self.trace_exit(TraceKind::MethodResult, Some(span), Some("Regex.captures"), TracePayload::None);
+            result
+        } else {
+            self.profile_enter(crate::runtime::eval::SiteKind::named_method("captures"), None, Some(span));
+            let result = captures();
+            self.profile_exit();
+            result
+        }
+    }
+
     /// Dispatches a method call, tracing it when a tool asked for events.
     pub(super) fn eval_indexed_method_dispatch(
         &mut self,
         receiver: LoweredValue,
         name: &str,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if self.profile.is_some() && !self.trace_enabled {
@@ -511,6 +533,7 @@ impl Evaluator {
             LoweredValue::Error(value) => {
                 let errno = match value.as_ref() {
                     Value::Error(error) => error.errno(),
+                    Value::RunError(error) => error.errno.map(i64::from),
                     _ => None,
                 };
                 let (kind, message) = value
@@ -556,6 +579,7 @@ impl Evaluator {
             },
             LoweredValue::ProcessHandle(handle) => match name {
                 "pid" => Ok(LoweredValue::Int(handle.pid)),
+                "group_id" => Ok(handle.group_id.map_or(LoweredValue::Null, LoweredValue::Int)),
                 "command" => Ok(LoweredValue::Str(handle.command.clone())),
                 "argv" => Ok(LoweredValue::List(
                     handle.argv.iter().cloned().map(LoweredValue::Str).collect(),
@@ -563,7 +587,7 @@ impl Evaluator {
                 "detached" => Ok(LoweredValue::Bool(handle.detached)),
                 _ => Err(RuntimeError::new("missing-field", name).with_span(span)),
             },
-            LoweredValue::Path(path) => lowered_path_method_value(path, name, Vec::new(), span),
+            LoweredValue::Path(path) => lowered_path_method_value(path, name, MethodArgs::new(), span),
             _ => Err(RuntimeError::new("missing-field", name).with_span(span)),
         }
     }
@@ -780,6 +804,16 @@ pub(super) fn eval_immediate_node(execution: &FullExecution<'_>, node: u32, slot
             let right = eval_immediate_node(execution, right, slots, span)?;
             super::lowered_binary_value(op, left, right, span)?
         }
+        ImmediateNode::Tag { type_name, name, wire, fields } => {
+            if fields.is_empty() {
+                return Ok(super::indexed_unit_tag_value(*type_name, wire.as_ref(), name));
+            }
+            let mut values = Vec::with_capacity(fields.len());
+            for field in fields.iter() {
+                values.push(eval_immediate_node(execution, *field, slots, call_span)?);
+            }
+            super::indexed_tag_value(*type_name, wire.clone(), name.clone(), values)
+        }
     })
 }
 
@@ -810,6 +844,29 @@ fn eval_immediate_int(execution: &FullExecution<'_>, nodes: &[ImmediateNode], no
     }
 }
 
+fn rem_pow2_zero_compare(nodes: &[ImmediateNode], left: u32, right: u32) -> Option<(u32, i64)> {
+    let rem_pow2 = |id: u32| -> Option<(u32, i64)> {
+        let &ImmediateNode::IntBinary { op: BinaryOp::Rem, left: inner, right: div, .. } = &nodes[id as usize] else {
+            return None;
+        };
+        let &ImmediateNode::Int(divisor) = &nodes[div as usize] else {
+            return None;
+        };
+        Some((inner, crate::runtime::eval::lowered_ops::pow2_rem_zero_mask(divisor)?))
+    };
+    if matches!(nodes[right as usize], ImmediateNode::Int(0))
+        && let Some(matched) = rem_pow2(left)
+    {
+        return Some(matched);
+    }
+    if matches!(nodes[left as usize], ImmediateNode::Int(0))
+        && let Some(matched) = rem_pow2(right)
+    {
+        return Some(matched);
+    }
+    None
+}
+
 fn eval_immediate_bool(execution: &FullExecution<'_>, nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<bool, RuntimeError> {
     match &nodes[node as usize] {
         &ImmediateNode::Bool(value) => Ok(value),
@@ -820,6 +877,12 @@ fn eval_immediate_bool(execution: &FullExecution<'_>, nodes: &[ImmediateNode], n
         },
         &ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(execution, nodes, value, slots, call_span)?),
         &ImmediateNode::IntCompare { op, left, right } => {
+            if let Some(negate) = crate::runtime::eval::lowered_ops::rem_pow2_zero_negate(op)
+                && let Some((expr, mask)) = rem_pow2_zero_compare(nodes, left, right)
+            {
+                let value = eval_immediate_int(execution, nodes, expr, slots, call_span)?;
+                return Ok(crate::runtime::eval::lowered_ops::eval_rem_pow2_zero(value, mask, negate));
+            }
             let left = eval_immediate_int(execution, nodes, left, slots, call_span)?;
             let right = eval_immediate_int(execution, nodes, right, slots, call_span)?;
             Ok(match op {
@@ -882,6 +945,13 @@ fn typed_int_found(found: Option<&LoweredValue>, field: Name, span: Span) -> Res
 }
 
 fn typed_int_list_index(slots: &[LoweredValue], slot: usize, index: i64, span: Span) -> Result<i64, RuntimeError> {
+    if let LoweredValue::DenseList(items) = &slots[slot] {
+        return match items.get(index as usize) {
+            Some(LoweredValue::Int(value)) => Ok(value),
+            Some(_) => Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(span)),
+            None => Err(RuntimeError::new("index-out-of-range", "list index").with_span(span)),
+        };
+    }
     let items = match &slots[slot] {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),

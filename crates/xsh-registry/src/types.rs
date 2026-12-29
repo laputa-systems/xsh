@@ -57,6 +57,7 @@ builtin_type_names!(
     (NetJob, "NetJob"),
     (FsRoot, "FsRoot"),
     (FsLock, "FsLock"),
+    (FsFile, "FsFile"),
     (SshSession, "SshSession"),
     (RelPath, "RelPath"),
     (Result, "Result"),
@@ -64,6 +65,10 @@ builtin_type_names!(
     (TcpListener, "TcpListener"),
     (TcpConnection, "TcpConnection"),
     (UdpSocket, "UdpSocket"),
+    (FsTree, "FsTree"),
+    (HttpStream, "HttpStream"),
+    (Http2Connection, "Http2Connection"),
+    (SharedMap, "SharedMap"),
 );
 
 /// Fixed relationships used only by builtin signature templates.
@@ -103,6 +108,7 @@ pub enum Type {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Path,
     List(Box<Type>),
@@ -125,11 +131,15 @@ pub enum Type {
     NetJob,
     FsRoot,
     FsLock,
+    FsFile,
     SshSession,
     SqliteDb,
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
+    Http2Connection,
+    SharedMap,
     Unit,
     Optional(Box<Type>),
     /// A closed union of member types, in the order a dynamic value is
@@ -157,11 +167,11 @@ impl Type {
             Self::Union(members) => members.iter().any(Self::contains_callable),
             Self::BuiltinParameter(_) | Self::Any | Self::Unknown | Self::Invalid | Self::Null
             | Self::Bool | Self::Int | Self::UInt | Self::Float | Self::Duration | Self::Str
-            | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::Status
+            | Self::Bytes | Self::Digest | Self::FsTree | Self::Regex | Self::Path | Self::Status
             | Self::EnvPathList | Self::Error | Self::ProcessError | Self::ErrorFamily(_)
-            | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock
-            | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket
-            | Self::Unit | Self::RelPath => false,
+            | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::FsFile
+            | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection
+            | Self::SharedMap | Self::Unit | Self::RelPath => false,
         }
     }
 }

@@ -7,7 +7,6 @@
 //! `and`/`or`/`??` and for Bool operands of comparisons).
 
 use std::fmt::Write as _;
-use xsh::diagnostic::DiagnosticCode;
 use xsh::frontend::syntax::grammar;
 use xsh::frontend::syntax::node::BinaryOp;
 
@@ -459,61 +458,32 @@ impl Program {
             program: self,
             out: String::new(),
             indent: 0,
+            direct_print: false,
         };
         printer.program_text();
-        strip_redundant_parens(printer.out)
+        printer.out
     }
-}
 
-/// The printer groups conservatively, and the checker rejects grouping that
-/// does not change the parse (`check.redundant-parens`), so remove exactly the
-/// parentheses it reports.
-fn strip_redundant_parens(mut source: String) -> String {
-    for _ in 0..16 {
-        let parsed = xsh::frontend::syntax::parser::Parser::parse_source_arena_only(
-            xsh::frontend::source::SourceId::new(0),
-            &source,
-        );
-        if !parsed.diagnostics.is_empty() {
-            return source;
-        }
-        let checked = xsh::frontend::check::Checker::check_arena(&parsed.arena, &source);
-        let mut edits: Vec<(usize, usize, String)> = checked
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckRedundantParens))
-            .flat_map(|diagnostic| &diagnostic.fix_hints)
-            .filter_map(|hint| {
-                Some((
-                    hint.span?.start(),
-                    hint.span?.end(),
-                    hint.replacement.clone()?,
-                ))
-            })
-            .collect();
-        if edits.is_empty() {
-            return source;
-        }
-        edits.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
-        let mut kept_end = 0;
-        edits.retain(|(start, end, _)| {
-            let keep = *start >= kept_end;
-            if keep {
-                kept_end = *end;
-            }
-            keep
-        });
-        for (start, end, replacement) in edits.into_iter().rev() {
-            source.replace_range(start..end, &replacement);
-        }
+    /// Prints the program with `Stmt::Out` emitting `print` directly so
+    /// pre-error and `defer` output flushes even when a runtime domain error
+    /// aborts `__entry`.
+    pub fn print_direct(&self) -> String {
+        let mut printer = Printer {
+            program: self,
+            out: String::new(),
+            indent: 0,
+            direct_print: true,
+        };
+        printer.program_text();
+        printer.out
     }
-    source
 }
 
 struct Printer<'a> {
     program: &'a Program,
     out: String,
     indent: usize,
+    direct_print: bool,
 }
 
 // Binding strengths come from the XSH grammar's operator table, so a printed
@@ -680,18 +650,33 @@ impl Printer<'_> {
         for function in &program.functions {
             self.function(function);
         }
-        self.line(&format!("proc {ENTRY}() [] -> Result[List[Str]] {{"));
-        self.indent += 1;
-        self.line("try {");
-        self.indent += 1;
-        self.line("var out: List[Str] = []");
-        self.block_stmts(&program.body);
-        self.line("out");
-        self.indent -= 1;
-        self.line("}");
-        self.indent -= 1;
-        self.line("}");
-        self.line(&format!("for line in {ENTRY}()? {{ print ${{line}} }}"));
+        if self.direct_print {
+            self.line(&format!("proc {ENTRY}() [] -> Result[Null] {{"));
+            self.indent += 1;
+            self.line("try {");
+            self.indent += 1;
+            self.line("var __out: Str = \"\"");
+            self.block_stmts(&program.body);
+            self.line("null");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.line(&format!("let _ = {ENTRY}()?"));
+        } else {
+            self.line(&format!("proc {ENTRY}() [] -> Result[List[Str]] {{"));
+            self.indent += 1;
+            self.line("try {");
+            self.indent += 1;
+            self.line("var out: List[Str] = []");
+            self.block_stmts(&program.body);
+            self.line("out");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.line(&format!("for line in {ENTRY}()? {{ print ${{line}} }}"));
+        }
     }
 
     fn function(&mut self, function: &FnDecl) {
@@ -848,7 +833,12 @@ impl Printer<'_> {
             }
             Stmt::Out(expr) => {
                 let text = self.expr_text(expr, 0);
-                self.line(&format!("out += [{text}]"));
+                if self.direct_print {
+                    self.line(&format!("__out = {text}"));
+                    self.line("print ${__out}");
+                } else {
+                    self.line(&format!("out += [{text}]"));
+                }
             }
             Stmt::ContinueWhen(cond) => {
                 let text = self.header_text(cond);
@@ -912,6 +902,7 @@ impl Printer<'_> {
             program: self.program,
             out: String::new(),
             indent: self.indent + 1,
+            direct_print: self.direct_print,
         };
         printer.block_stmts(block);
         if let Some(tail) = &block.tail {

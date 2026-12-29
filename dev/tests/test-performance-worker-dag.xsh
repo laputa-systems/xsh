@@ -233,6 +233,14 @@ test test_manifests_are_not_counted_as_images {
   assert dag.cache_evidence("primed", with_manifests, with_manifests, {})?.images_before == 2
 }
 
+test test_proofs_are_not_counted_as_images {
+  var with_proofs = primed()
+  with_proofs["dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.proof-whole.xshprep"] = entry(20, 4, 9)
+  with_proofs["wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww.proof-whole.xshprep"] = entry(20, 5, 9)
+  assert dag.cache_evidence("empty", {}, with_proofs, {})?.images_added.len() == 2
+  assert dag.cache_evidence("primed", with_proofs, with_proofs, {})?.images_before == 2
+}
+
 test test_rejects_a_label_the_directory_contradicts {
   var replaced = primed()
   replaced[WORKER] = entry(300, 9, 8)
@@ -304,6 +312,7 @@ test test_publishes_counts_completed_renames_per_image { |ctx|
       """12 renameat2(3, ".a.whole.xshprep.12.6.tmp", 3, "a.whole.xshprep", 0) = 0""",
       """13 renameat(3, ".a.whole.xshprep.13.7.tmp", 3, "a.whole.xshprep") = -1 EXDEV (x)""",
       """14 renameat(3, ".e.xshexe.14.8.tmp", 3, "e.xshexe") = 0""",
+      """15 renameat(3, ".a.proof-whole.xshprep.15.9.tmp", 3, "a.proof-whole.xshprep") = 0""",
     ],
   )
   let expected: Map[List[Int]] = {"a.whole.xshprep": [11, 12]}

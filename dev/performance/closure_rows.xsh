@@ -5,7 +5,7 @@
 ##! the cache directory before and after the run and from the runtime's own
 ##! receipt (`XSH_PREPARED_CACHE_RECEIPT`); an executable that writes no
 ##! receipt is recorded as proven by the directory alone. The hit row reads an
-##! entry after its first hit, which may promote the entry in place, so it
+##! entry after its first hit, which may store the entry's proof, so it
 ##! measures the entry every later run finds. Raw samples keep
 ##! wall time, CPU, the pair, executable digest, revision, profile, target and
 ##! host load. Peak RSS and user instructions of the child are not observable

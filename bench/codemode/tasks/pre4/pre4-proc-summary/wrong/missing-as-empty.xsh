@@ -1,0 +1,89 @@
+const digits = rx"^[0-9]+$"
+const rss_form = rx"^[0-9]+ kB$"
+
+type ProcRow = {pid: Str, name: Str, user: Str, size_kb: Int}
+type UserTotal = {count: Int, size_kb: Int}
+type UserRow = {user: Str, count: Int, size_kb: Int}
+type Largest = {pid: Str, name: Str, size_kb: Int}
+
+pure parse_proc(pid: Str, text: Str) -> ProcRow? {
+  var name: Str? = null
+  var user: Str? = null
+  var rss: Str? = null
+  var bad = false
+  for line in text.split("\n") {
+    let parts = line.split(":", 1)
+    if line == "" or parts.len() != 2 { continue }
+    let key = parts[0]
+    let value = parts[1].trim()
+    if key == "Name" {
+      if name != null { bad = true } else { name = value }
+    } else if key == "User" {
+      if user != null { bad = true } else { user = value }
+    } else if key == "VmRSS" {
+      if rss != null { bad = true } else { rss = value }
+    }
+  }
+  let name_text = name ?? ""
+  let user_text = user ?? ""
+  let rss_text = rss ?? ""
+  if bad or name_text == "" or user_text == "" or ! rss_form.matches(rss_text) { return null }
+  let size = rss_text.split(" ")[0].parse_int() ?? -1
+  if size < 0 { return null }
+  ProcRow(pid: pid, name: name_text, user: user_text, size_kb: size)
+}
+if args.len() != 1 {
+  eprint "usage: proc-summary DIR"
+  exit 2
+}
+let dir = fp"{args[0]}"
+if ! (dir.exists() ?? false) {
+  print "{\"skipped\":[],\"users\":[],\"largest\":[]}"
+  exit 0
+}
+if ! (dir.is_dir() ?? false) {
+  eprint f"{dir} is not a readable directory"
+  exit 2
+}
+let children = match fs.children(dir) {
+  Ok(found_entries) => found_entries |> sort-by .name |> collect()
+  Err(_) => {
+    eprint f"{dir} is not a readable directory"
+    exit 2
+  }
+}
+var skipped: List[Str] = []
+var procs: List[ProcRow] = []
+for entry in children {
+  if ! digits.matches(entry.name) { continue }
+  if entry.kind != "file" {
+    skipped += [entry.name]
+    continue
+  }
+  var text: Str? = null
+  match entry.path.read_text() {
+    Ok(found) => text = found
+    Err(_) => {}
+  }
+  if text == null {
+    skipped += [entry.name]
+  } else if let item = parse_proc(entry.name, text ?? "") {
+    procs += [item]
+  } else {
+    skipped += [entry.name]
+  }
+}
+var totals: Map[UserTotal] = {}
+for item in procs {
+  let old = totals.get(item.user) ?? UserTotal(count: 0, size_kb: 0)
+  totals = totals.set(item.user, UserTotal(count: old.count + 1, size_kb: old.size_kb + item.size_kb))
+}
+var users: List[UserRow] = []
+for user in totals.keys() |> sort() {
+  let total = totals.get(user) ?? UserTotal(count: 0, size_kb: 0)
+  users += [UserRow(user: user, count: total.count, size_kb: total.size_kb)]
+}
+let largest = procs |> sort-by .pid |> sort-by(desc: true) .size_kb |> take(3) |> map { |item|
+  Largest(pid: item.pid, name: item.name, size_kb: item.size_kb)
+}
+print (json.encode({skipped: skipped |> sort(), users: users, largest: largest})?)

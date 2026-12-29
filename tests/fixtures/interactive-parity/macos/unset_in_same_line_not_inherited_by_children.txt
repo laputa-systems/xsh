@@ -8,4 +8,8 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 unset
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 env
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 grep
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

@@ -38,12 +38,12 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   let prepared = prepare_arguments(argv)
   let opts: Options = cli.applet(prepared.text, {
     gnu: {status: 1},
-    canonical: {form: "-f --canonicalize", default: false},
-    existing: {form: "-e --canonicalize-existing", default: false},
-    missing: {form: "-m --canonicalize-missing", default: false},
+    canonical: {form: "-f --canonicalize", default: false, conflicts: ["existing", "missing"]},
+    existing: {form: "-e --canonicalize-existing", default: false, conflicts: ["canonical", "missing"]},
+    missing: {form: "-m --canonicalize-missing", default: false, conflicts: ["canonical", "existing"]},
     no_newline: {form: "-n --no-newline", default: false},
-    quiet: {form: "-q -s --quiet --silent", default: false},
-    verbose: {form: "-v --verbose", default: false},
+    quiet: {form: "-q -s --quiet --silent", default: false, conflicts: ["verbose"]},
+    verbose: {form: "-v --verbose", default: false, conflicts: ["quiet"]},
     zero: {form: "-z --zero", default: false},
     help: {form: "--help", default: false, stop: true},
     version: {form: "--version", default: false, stop: true},
@@ -54,23 +54,13 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   if opts.paths.is_empty() { gnu.missing_operand() }
   if opts.no_newline and opts.paths.len() > 1 { gnu.error("ignoring --no-newline with multiple arguments") }
   let ending = if opts.no_newline and opts.paths.len() == 1 { "" } else if opts.zero { "\0" } else { "\n" }
-  var verbose = opts.verbose or env.get("POSIXLY_CORRECT") is Ok(_)
-  if opts.quiet { verbose = false }
-  for arg in prepared.text {
-    break when arg == "--"
-    if arg == "--verbose" { verbose = true } else if arg == "--quiet" or arg == "--silent" { verbose = false } else if arg.starts_with("-") and ! arg.starts_with("--") { for flag in arg { if flag == "v" { verbose = true } else if flag == "q" or flag == "s" { verbose = false } } }
-  }
-  let mode = fs_misc.canonical_mode(prepared.text, if opts.existing { "existing" } else if opts.missing { "missing" } else { "normal" })
-  if env.get("POSIXLY_CORRECT") is Ok(_) { verbose = true }
+  let verbose = opts.verbose or env.get("POSIXLY_CORRECT") is Ok(_)
+  let mode = if opts.existing { "existing" } else if opts.missing { "missing" } else { "normal" }
   var failed = false
   for operand in opts.paths {
     let name = argument_bytes(operand, prepared.raw)
-    let value = if let Ok(text) = name.utf8() {
-      if opts.canonical or opts.existing or opts.missing {
-        match fs_misc.canonical(text, mode) { Ok(value) => Ok(bytes.from_text(value)), Err(failure) => Err(failure) }
-      } else { link_value(name) }
-    } else if opts.canonical or opts.existing or opts.missing {
-      match Path.parse_bytes(name)?.resolve() { Ok(resolved_path) => Ok(resolved_path.bytes()), Err(failure) => Err(failure) }
+    let value = if opts.canonical or opts.existing or opts.missing {
+      fs_misc.canonical_bytes(name, mode)
     } else { link_value(name) }
     if let Ok(output_bytes) = value { gnu.write_bytes(bytes.concat([output_bytes, bytes.from_text(ending)])) } else if let Err(failure) = value { failed = true; if verbose { gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}") } }
   }

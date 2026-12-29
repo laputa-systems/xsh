@@ -55,6 +55,31 @@ test test_unix_exec_and_spawn_give_the_child_the_plan_argv0 { |ctx|
   assert log.read_text()? == "argv0-probe"
 }
 
+test test_unix_spawn_process_group_log_separates_the_streams { |ctx|
+  let root = test.temp_dir(ctx, name: "unix-spawn-log-streams")?
+  let plan = process.command_argv("sh", ["sh", "-c", "printf out; printf err >&2; touch \"$1\"", "sh", fp"{root}/done"])
+  let output = fp"{root}/logs/out"
+  let errors = fp"{root}/logs/err"
+  output.parent.mkdir()
+  output.write("kept ")
+  let _ = unix.spawn_process_group_log(plan, output, stderr: errors)?
+  wait until fp"{root}/done".exists() within 30s every 10ms
+  assert output.read_text()? == "kept out"
+  assert errors.read_text()? == "err"
+  assert errors.metadata()?.mode % 0o1000 == 0o600
+
+  fp"{root}/done".remove()
+  let shared = fp"{root}/shared"
+  let _ = unix.spawn_process_group_log(plan, shared, stderr: null)?
+  wait until fp"{root}/done".exists() within 30s every 10ms
+  assert shared.read_text()? == "outerr"
+
+  let marker = fp"{root}/started"
+  let unopened = process.command_argv("touch", ["touch", marker])
+  test.error_kind(unix.spawn_process_group_log(unopened, output, stderr: root), "unix-spawn-log")
+  assert ! marker.exists()?
+}
+
 test test_unix_exec_preserves_command_redirections_and_cwd { |ctx|
   let root = test.temp_dir(ctx, name: "unix-exec-redirections")?
   let input = fp"{root}/input"
@@ -386,6 +411,66 @@ unix.close_fd(100)?
     status: 0,
     args: [file],
   )?
+}
+
+test test_unix_write_all_fd_writes_everything_and_reports_errors { |ctx|
+  let file = test.temp_file(ctx, contents: b"")?
+  test.expect(
+    ctx,
+    r"""
+let fd = unix.open_fd(Path(args[0]), write: true)?
+unix.write_all_fd(fd, b"whole")?
+unix.write_all_fd(fd, b"")?
+unix.close_fd(fd)?
+assert Path(args[0]).read_text()? == "whole"
+test.error_kind(unix.write_all_fd(-1, b"x"), "unix-write-all-fd")
+assert unix.write_all_fd(2147483647, b"x") is Err(is HostIo)
+""",
+    status: 0,
+    args: [file],
+  )?
+}
+
+# A record larger than a pipe holds, through a nonblocking descriptor: each
+# write stops short, and other workers' records wait their turn.
+test test_unix_write_all_fd_keeps_the_records_of_workers_whole { |ctx|
+  let pipe = test.temp_dir(ctx, name: "write-all")? / "pipe"
+  fs.mkfifo(pipe, 0o600)
+  let reader = unix.open_fd(pipe, nonblock: true)?
+  let writer = unix.open_fd(pipe, write: true, nonblock: true)?
+  let size = 300000
+  let seen = [0, 1, 2, 3] |> par-map(jobs: 4) { |n|
+    if n > 0 {
+      unix.write_all_fd(writer, bytes.from_text(f"{n}".repeat(size)?))
+      ""
+    } else {
+      read_records(reader, 3 * size)?
+    }
+  }
+  unix.close_fd(reader)
+  unix.close_fd(writer)
+  let text = seen[0]
+  let found: List[Str] = collect {
+    for at in [0, size, 2 * size] {
+      let record = text[at..at + size]
+      assert record == record[0..1].repeat(size)?, "records interleaved"
+      yield record[0..1]
+    }
+  }
+  assert (found |> sort) == ["1", "2", "3"]
+}
+
+proc read_records(fd: Int, length: Int) -> Result[Str] {
+  var have = 0
+  let parts = collect {
+    while have < length {
+      let _ = unix.poll_fd(fd, ["readable"], 1000)?
+      let chunk = unix.read_fd(fd, 65536)?
+      yield chunk
+      have += chunk.len()
+    }
+  }
+  bytes.concat(parts).utf8()
 }
 
 test test_unix_write_fd_writes_one_chunk_and_reports_errors { |ctx|

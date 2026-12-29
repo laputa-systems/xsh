@@ -1,0 +1,98 @@
+{
+  "id": "pre5-vm-provision",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "ordered-effects",
+    "rollback"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Provision a network, a disk and a virtual machine for each requested host.\n\nEach command-line argument is one host label. Zero arguments requests no hosts. Labels are opaque strings: use them exactly as supplied, without trimming or changing case. An empty argument or two identical labels is a usage error. Validate all arguments before making any service call. On a usage error, write a nonempty string to standard error; its text is not specified. Write nothing to standard output, make no service calls, and exit with status 2.\n\nProcess hosts in ascending UTF-8 byte order of their labels. Make one service call at a time, and finish each host, including any cleanup, before starting the next. For each host, perform these steps in order:\n\n1. Call `networks_create` (`svc.networksCreate` in TypeScript) with `{host}`. The result is `{id}`; save that id as the network id.\n2. Call `disks_create` (`svc.disksCreate`) with `{host}`. The result is `{id}`; save that id as the disk id.\n3. Call `machines_create` (`svc.machinesCreate`) with `{host, network, disk}`, where `network` and `disk` are the returned ids. Its result is `{id}`; use that id as the machine id in the report. All resource ids are service-assigned opaque strings.\n\nAt the first create failure for a host, skip its remaining create steps. A failed create does not create a resource. Remove only the resources successfully created for that host, in reverse creation order, with `resources_remove` (`svc.resourcesRemove`). Pass `{kind, id}`, where `kind` is `disk` or `network` and `id` is the corresponding returned id. Thus a machine failure removes the disk and then the network, a disk failure removes only the network, and a network failure needs no cleanup. Removal calls always succeed. Do not remove resources for successful hosts, do not retry any call, and continue with the next host after each failure.\n\nFor valid input, print exactly one JSON document to standard output: `{\"results\":[...]}`. Its array contains one entry per host, in processing order. For a successful host the entry is `{\"host\": HOST, \"machine\": MACHINE_ID}`. For a failed host it is `{\"host\": HOST, \"stage\": STAGE, \"kind\": KIND}`, where `stage` is `network`, `disk` or `machine`, and `kind` is the kind name returned by that create error, not its message. Any create stage can fail with different kinds. Print nothing else and leave standard error empty. Exit with status 0 if no host failed (including zero arguments, which produces `{\"results\":[]}` without any calls), or 5 if any host failed.\n\nMake no service calls other than those specified. On every exit, the file tree under /work must match its initial snapshot: the same paths and entry types, file and directory modes, regular-file contents, modification times and identities, and symbolic-link targets. Only the final snapshot is compared.",
+  "variants": [
+    "public",
+    "network-and-disk-failures",
+    "machine-failures",
+    "empty",
+    "leading-empty-label",
+    "interior-empty-label",
+    "trailing-empty-label",
+    "duplicate-label"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Resource": {
+      "type": "{id: Str}",
+      "doc": "The id of the resource created or removed by the call."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "networks.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "host": "Str"
+      },
+      "output": "Resource",
+      "description": "Creates a network for the host."
+    },
+    {
+      "id": "disks.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "host": "Str"
+      },
+      "output": "Resource",
+      "description": "Creates a disk for the host."
+    },
+    {
+      "id": "machines.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "host": "Str",
+        "network": "Str",
+        "disk": "Str"
+      },
+      "output": "Resource",
+      "description": "Creates a machine using the given network and disk ids."
+    },
+    {
+      "id": "resources.remove",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "kind": "Str",
+        "id": "Str"
+      },
+      "output": "Resource",
+      "description": "Removes a disk or network and returns its id."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:Map.get",
+    "method:List.join",
+    "language:stream.sort",
+    "language:core.value-pipelines",
+    "language:core.pure-functions",
+    "language:core.results",
+    "language:core.postfix-question",
+    "language:core.fallback",
+    "language:core.map-literals",
+    "language:core.list-concatenation",
+    "language:core.print",
+    "language:core.exit",
+    "language:core.guarded-control"
+  ],
+  "ts_modules": [
+    "node:buffer"
+  ]
+}

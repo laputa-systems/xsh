@@ -1,0 +1,2 @@
+# A scenario listed here must still differ from its ish golden. Each entry
+# names the code that owns the remaining difference.

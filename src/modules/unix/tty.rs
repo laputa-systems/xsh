@@ -242,7 +242,7 @@ fn close_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     {
         crate::inherited_descriptors::forget_and_close(fd, || {
             // SAFETY: the caller names a descriptor it owns, and it was just found open.
-            unsafe { rustix::io::close(fd) };
+            unsafe { crate::script_descriptors::close(fd) };
             Ok(())
         })
         .map_err(|error| host_error("unix-close-fd", error, span))?;
@@ -250,7 +250,7 @@ fn close_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     #[cfg(not(target_os = "macos"))]
     {
         // SAFETY: the caller names a descriptor it owns, and it was just found open.
-        unsafe { rustix::io::close(fd) };
+        unsafe { crate::script_descriptors::close(fd) };
     }
     ok(Value::Unit)
 }
@@ -386,7 +386,6 @@ const fn group(
 // x86_64 musl declares some delay values (`CR1`, `TAB1`, `BS1`, ...) as `c_int`
 // where other targets use `tcflag_t`, so those are cast; the cast is a no-op
 // elsewhere.
-#[allow(clippy::unnecessary_cast)]
 const FLAGS: &[Flag] = &[
     bit("ignbrk", "iflag", libc::IGNBRK, false),
     bit("brkint", "iflag", libc::BRKINT, true),

@@ -33,10 +33,29 @@ export const ssh_offline_harnesses = [
   "descriptors", "review_probes", "wipe", "private_key_wipe",
 ]
 
+## A library crate and its test harnesses.
+export type LibraryCrate = {package: Str, tests: List[Str]}
+
+## The library crates whose tests need no XSH product, with the harnesses under
+## each crate's `tests/`.
+export const library_crates: List[LibraryCrate] = [
+  {package: "xsh-archive", tests: ["create", "extract", "files", "interop", "interrupted", "publication", "reading", "rooted", "staging"]},
+  {package: "xsh-codec", tests: ["borrowed_decoder", "gzip_profile", "memory"]},
+  {package: "xsh-fs", tests: ["discover", "indexed_scan", "newest", "planned", "remove", "stale"]},
+  {package: "xsh-net", tests: ["explicit_dns"]},
+  {package: "xsh-registry", tests: ["api_reference", "standard_module_contracts"]},
+  {package: "xsh-root", tests: ["journal", "mutation", "security", "thread_limit"]},
+]
+
+## A step's stage and the Cargo arguments that select its one test executable.
+export type LibraryTest = {stage: Str, selection: List[Str]}
+
 const products_stage = "test-products"
 
-## The only profiles accepted by process and native tests.
-export enum TestProfile { Verification, Release }
+## The profiles whose binaries process and native tests accept. `dist` names
+## the shipped products that `cargo dev dist` built, which tests run without
+## rebuilding.
+export enum TestProfile { Verification, Release, Dist }
 
 ## The executable products available to test plans.
 export enum Product { Xsh, Xsht, Xshi }
@@ -47,12 +66,12 @@ export enum Product { Xsh, Xsht, Xshi }
 ## compiles, and `BuildXsh` everything else, so the `xsh` library builds once
 ## for the products and every other test executable. `Rust` and `Native` run
 ## their tests from those builds.
-export enum TestPart { All, BuildLib, BuildXsh, Rust, Native }
+export enum TestPart { All, BuildLib, BuildXsh, Rust, Native, NativePrebuilt }
 
 ## An unknown `XSH_CI_TEST_PART` value.
 export error TestPartError = Unsupported(part: Str)
 
-## Parses a test part name: `all`, `build-lib`, `build-xsh`, `rust` or `native`.
+## Parses a test part name. Only CI consumers with a product receipt use `native-prebuilt`.
 export pure test_part(name: Str) -> Result[TestPart, Error] {
   match name {
     "all" => Ok(All)
@@ -60,6 +79,7 @@ export pure test_part(name: Str) -> Result[TestPart, Error] {
     "build-xsh" => Ok(BuildXsh)
     "rust" => Ok(Rust)
     "native" => Ok(Native)
+    "native-prebuilt" => Ok(NativePrebuilt)
     else => Err(TestPartError.Unsupported(part: name))
   }
 }
@@ -72,6 +92,7 @@ export pure profile_name(profile: TestProfile) -> Str {
   match profile {
     Verification => "verification"
     Release => "release"
+    Dist => "dist"
   }
 }
 
@@ -83,18 +104,21 @@ pure product_name(product: Product) -> Str {
   }
 }
 
-## Returns every executable that a full process-test plan may run.
+## Returns every executable that a full process-test plan may run. `Xshi` is a
+## link to `Xsh`, which only a case that names it needs.
 export pure all_products() -> List[Product] {
-  [Xsh, Xsht, Xshi]
+  [Xsh, Xsht]
 }
 
 ## Packaging and tests have independent defaults; an explicit override must
-## name a profile whose binaries process tests accept.
+## name a profile whose binaries process tests accept. `dist` tests the
+## products `cargo dev dist` already built.
 export proc execution_profile() [env, error] -> Result[TestProfile, Error] {
   let requested = env.get_or("DIST_PROFILE", "verification")?
   match requested {
     "verification" => Verification
     "release" => Release
+    "dist" => Dist
     else => Err(TestProfileError.Unsupported(profile: requested))
   }
 }
@@ -102,6 +126,11 @@ export proc execution_profile() [env, error] -> Result[TestProfile, Error] {
 ## Resolves a product built with an explicit target and accepted test profile.
 export pure product_path(ctx: context.Context, profile: TestProfile, product: Product) -> Path {
   fp"{ctx.target_dir}/{ctx.target.triple}/{profile_name(profile)}/{product_name(product)}"
+}
+
+## The verification `xsh` the Linux split build leaves for native-test children that need the test module, TestContext, fakes or fixture overrides.
+export pure dist_test_xsh(ctx: context.Context) -> Path {
+  fp"{ctx.target_dir}/linux-test/{ctx.target.triple}/verification/xsh"
 }
 
 ## Every Linux command uses the container's pinned static musl link contract.
@@ -177,17 +206,24 @@ pure product_build_arguments(product: Product) -> List[Str] {
   match product {
     Xsh => ["-p", name, "--bins"]
     Xsht => ["-p", name, "--bin", name]
-    Xshi => ["-p", name, "--bin", name]
+    Xshi => []
   }
 }
 
-## Builds the selected products; an empty selection schedules no Cargo command.
+## Builds the selected products, and links `xshi` to `xsh` when it is selected; an
+## empty selection schedules no Cargo command.
+## The `dist` products come from `cargo dev dist` and are never rebuilt here:
+## the dist profile with immediate-abort would overwrite them with a test-safe
+## binary, and its feature and target flags differ from a test build.
 export pure product_builds(
   ctx: context.Context,
   profile: TestProfile,
   products: List[Product],
 ) -> Result[List[contract.CommandSpec], Error] {
   return [] when products.is_empty()
+  if profile == Dist {
+    return Err(error.failure("dist products are built by cargo dev dist and are not rebuilt for tests"))
+  }
 
   let product_arguments = collect {
     for product in products {
@@ -198,7 +234,11 @@ export pure product_builds(
     products_stage, ctx.target.triple, "cargo",
     ["cargo", "build", "--locked", "--profile", profile_name(profile), "--target", ctx.target.triple, @product_arguments],
     ctx.root, cargo_environment(ctx)?,
-  )]
+  ), @if Xshi in products {
+    [stages.shell_link(ctx.target.triple, product_path(ctx, profile, Xshi).parent(), ctx.root)]
+  } else {
+    []
+  }]
 }
 
 pure xsh_test_targets(ctx: context.Context) -> List[Str] {
@@ -236,10 +276,9 @@ export pure xsh_lib_prebuilds(
     [@test_build_arguments(ctx, profile), "-p", "xsh", "--lib"], ctx.root, cargo_environment(ctx)?)]
 }
 
-## Compiles the test executables of `rust_plan` that need no `--lib`, and the
-## `oxish-client` library and harness tests. One Cargo command builds the `xsh`
-## tests and the other packages' tests, so the `xsh` library and `xsht` build
-## once for the products and all of them.
+## Compiles the test executables of `rust_plan` other than the `xsh` library
+## tests. The second command compiles the `xsht`, `xshi` and `oxish-client` library
+## tests with the SSH harness tests, reusing the ordinary library builds.
 export pure test_executable_prebuilds(
   ctx: context.Context,
   profile: TestProfile,
@@ -249,12 +288,14 @@ export pure test_executable_prebuilds(
   let build = test_build_arguments(ctx, profile)
   var targets = xsh_test_targets(ctx)
   targets += ["linux_priv"] when privileged
-  targets += ["soundness", "allocator", "fork", "global"]
+  targets += ["soundness", "allocator", "fork", "global", "xshi_cli", "xshi_parity", "stdlib_preparation"]
   [
     stages.command("test-build-executables", ctx.target.triple, "cargo",
-      [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", @test_selection(targets)], ctx.root, environment),
+      [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", "-p", "xshi", @test_selection(targets)], ctx.root, environment),
     stages.command("test-build-ssh", ctx.target.triple, "cargo",
-      [@build, "-p", "oxish-client", "--lib", @ssh_harness_selection()], ctx.root, environment),
+      [@build, "-p", "oxish-client", "-p", "xsht", "-p", "xshi", "--lib", @ssh_harness_selection()], ctx.root, environment),
+    @[stages.command(f"test-build-{library.package}", ctx.target.triple, "cargo",
+      [@build, "-p", library.package, "--tests"], ctx.root, environment) for library in library_crates],
   ]
 }
 
@@ -269,6 +310,19 @@ export pure rust_prebuilds(
     @xsh_lib_prebuilds(ctx, profile)?,
     @test_executable_prebuilds(ctx, profile, privileged)?,
   ]
+}
+
+## One step for each library crate's unit tests and for each of its harnesses,
+## because a Linux test step runs exactly one test executable.
+export pure library_tests() -> List[LibraryTest] {
+  collect {
+    for library in library_crates {
+      yield {stage: f"test-{library.package}-unit", selection: ["-p", library.package, "--lib"]}
+      for name in library.tests {
+        yield {stage: f"test-{library.package}-{name}", selection: ["-p", library.package, "--test", name]}
+      }
+    }
+  }
 }
 
 # `--test NAME` for each offline `oxish-client` harness.
@@ -298,6 +352,8 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xsh-fuzz", "--test", "soundness"], ctx.root, environment),
     stages.command("test-lib", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh", "--lib"], ctx.root, environment),
+    stages.command("test-xsht-unit", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsht", "--lib"], ctx.root, environment),
     stages.command("test-allocator-unit", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--lib"], ctx.root, environment),
     stages.command("test-allocator-raw", ctx.target.triple, "cargo",
@@ -322,6 +378,18 @@ export pure rust_plan(
     plan += [stages.command(f"test-ssh-{harness}", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "oxish-client", "--test", harness], ctx.root, environment)]
   }
+  plan += [
+    stages.command("test-xshi-unit", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xshi", "--lib"], ctx.root, environment),
+    stages.command("test-xshi-cli", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh", "--test", "xshi_cli"], ctx.root, environment),
+    stages.command("test-xshi-parity", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsh", "--test", "xshi_parity", "--", "--test-threads=4"], ctx.root, environment),
+    stages.command("test-xshi-preparation", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xshi", "--test", "stdlib_preparation"], ctx.root, environment),
+    @[stages.command(library.stage, ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, @library.selection], ctx.root, environment) for library in library_tests()],
+  ]
   if privileged {
     plan += [
       stages.command("test-linux-priv-core_compat_extra", ctx.target.triple, "cargo",
@@ -368,6 +436,7 @@ pure lean_writer_arguments(ctx: context.Context, profile: TestProfile) -> List[S
 ## Runs one unit of the Rust plan. A slice of the split lint test also learns
 ## which slice it is and where to record the corpus files it covered.
 export proc run_unit(ctx: context.Context, spec: contract.CommandSpec) [fs, process, env, error, io] -> Result[Unit, Error] {
+  let spec = with_ci_skips(spec)?
   guard let index = ci_shards.lint_slice_index(spec.stage) else {
     return run_commands([spec])
   }
@@ -375,6 +444,21 @@ export proc run_unit(ctx: context.Context, spec: contract.CommandSpec) [fs, proc
   env ({XSH_LINT_SLICE: ci_shards.lint_slice_selection(index), XSH_LINT_SLICE_RECORD: record.display()}) {
     run_commands([spec])
   }
+}
+
+## Adds a `--skip` to each `cargo test` unit of the `xsh` package for every
+## space-separated libtest filter in `XSH_CI_SKIP`. A CI runner whose machine
+## lacks something an `xsh` test observes names that test there; GitHub sets none.
+export proc with_ci_skips(spec: contract.CommandSpec) [env, error] -> Result[contract.CommandSpec, Error] {
+  let filters = [filter for filter in env.get_or("XSH_CI_SKIP", "")?.split(" ") if filter != ""]
+  let tests_xsh = spec.executable == "cargo" and spec.argv[1] == "test" and "--no-run" not in spec.argv
+    and (range(0, spec.argv.len() - 1) |> any { |index| spec.argv[index] == "-p" and spec.argv[index + 1] == "xsh" })
+  return spec when filters.is_empty() or ! tests_xsh
+  var argv = if "--" in spec.argv { spec.argv } else { [@spec.argv, "--"] }
+  for filter in filters {
+    argv += ["--skip", filter]
+  }
+  {...spec, argv: argv}
 }
 
 ## Executes compiler steps with the existing allocator policy. Test execution
@@ -391,6 +475,58 @@ export proc run_commands(plan: List[contract.CommandSpec]) [fs, process, env, er
       stages.execute(spec)
     }
   }
+}
+
+## Builds the verification product and test executable the resource-limited
+## split container needs and the test-capable xsh the dist native suite gives to
+## children with native-test seams. This container's quota starts only for test
+## execution, so its build runs in a separate container on the target root the
+## split container mounts.
+export pure split_build_plan(ctx: context.Context) -> Result[List[contract.CommandSpec], Error] {
+  [stages.command(
+    "test-split-build",
+    ctx.target.triple,
+    "cargo",
+    [@test_build_arguments(ctx, Verification), "-p", "xsh", "--test", "core_compat_extra"],
+    ctx.root,
+    cargo_environment(ctx)?,
+  )]
+}
+
+## Prepares the split test executable in the target directory its container mounts.
+export proc prepare_split_build(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+  run_commands(split_build_plan(ctx)?)
+}
+
+proc native_environment(
+  ctx: context.Context,
+  profile: TestProfile,
+  home: Path?,
+  temp: Path?,
+) [fs, env, error] -> Result[Record, Error] {
+  let base = codegen.test_environment()
+  let test_xsh = if profile == Dist {
+    let path = dist_test_xsh(ctx)
+    guard path.exists() else {
+      return Err(stages.StageError.Failed(
+        stage: "test-xsh",
+        target: ctx.target.triple,
+        detail: f"dist native tests require the verification xsh {path} built by the split build",
+      ))
+    }
+    path.display()
+  } else {
+    ""
+  }
+  if let home_dir = home {
+    let temp_dir = temp ?? home_dir.parent()
+    if profile == Dist {
+      return {...base, HOME: home_dir.display(), TMPDIR: temp_dir.display(), XDG_CACHE_HOME: fp"{home_dir}/.cache", XSH_TEST_XSH_BIN: test_xsh}
+    }
+    return {...base, HOME: home_dir.display(), TMPDIR: temp_dir.display(), XDG_CACHE_HOME: fp"{home_dir}/.cache"}
+  }
+  return {...base, XSH_TEST_XSH_BIN: test_xsh} when profile == Dist
+  base
 }
 
 ## Runs focused native tests, or the whole corpus when the caller requests it.
@@ -437,12 +573,13 @@ export proc native(
       [@as_host, "/bin/chmod", "u=rwx,go=,g-s", home.display(), temp.display()], ctx.root, {}))
     stages.execute(stages.command("test-xsh-config-root", ctx.target.triple, "setpriv",
       [@as_host, "/bin/touch", fp"{scratch}/xsht-config.ini".display()], ctx.root, {}))
+    let environment = native_environment(ctx, profile, home, temp)?
     stages.execute(stages.command("test-xsh", ctx.target.triple, "setpriv",
-      [@as_host, xsht.display(), "test", @filters], ctx.root,
-      {...codegen.test_environment(), HOME: home.display(), TMPDIR: temp.display(), XDG_CACHE_HOME: fp"{home}/.cache".display()}))
+      [@as_host, xsht.display(), "test", @filters], ctx.root, environment))
   } else {
+    let environment = native_environment(ctx, profile, null, null)?
     stages.execute(stages.command("test-xsh", ctx.target.triple, xsht.display(),
-      [xsht.display(), "test", @filters], ctx.root, codegen.test_environment()))
+      [xsht.display(), "test", @filters], ctx.root, environment))
   }
 }
 
@@ -464,6 +601,50 @@ proc list_native(ctx: context.Context, profile: TestProfile) [fs, process, env, 
   json.decode(listing)?.require()?
 }
 
+## The same-run build's identity, native inventory and fixed executable digests.
+export type NativeProductReceipt = {commit: Str, tree: Str, target: Str, profile: Str, inventory: Str, products: Map[Str]}
+
+## Describes exactly the native products in the shared target. Xsh also builds
+## its test helper, either through `--bins` or a separate dist build step.
+export proc native_product_receipt(ctx: context.Context, profile: TestProfile) [fs, process, error] -> Result[NativeProductReceipt, Error] {
+  let root = ctx.root.display()
+  let commit = run.text git -C $root rev-parse HEAD
+  let tree = run.text git -C $root rev-parse "HEAD^{tree}"
+  let inventory = hash.sha256(plan_directory(ctx) / "native-ids.json")?.hex()
+  let directory = product_path(ctx, profile, Xsh).parent()
+  var products: Map[Str] = {}
+  for name in [@[product_name(product) for product in all_products()], "xsh-test-helper"] {
+    let file = directory / name
+    guard fs.stat(file, follow_symlinks: false)?.kind == "file" and file.executable() else {
+      return Err(stages.StageError.Failed(stage: "test-products", target: ctx.target.triple, detail: f"missing executable {name}"))
+    }
+    products[name] = hash.sha256(file)?.hex()
+  }
+  NativeProductReceipt(commit: commit.trim(), tree: tree.trim(), target: ctx.target.triple, profile: profile_name(profile), inventory:, products:)
+}
+
+## A CI consumer must not rebuild, or silently accept a partial or stale handoff.
+export proc check_native_products(ctx: context.Context, profile: TestProfile) [fs, process, error] {
+  let saved = json.read(plan_directory(ctx) / "native-products.json")?.require_exact(NativeProductReceipt)?
+  let actual = native_product_receipt(ctx, profile)?
+  guard saved == actual else {
+    return Err(stages.StageError.Failed(stage: "test-products", target: ctx.target.triple, detail: "shared native products do not match the build plan"))
+  }
+}
+
+## Writes the native inventory and product receipt that a prebuilt native run
+## checks. A dist build calls this so its shipped products are tied to the tree
+## that built them.
+export proc write_native_plan(
+  ctx: context.Context,
+  profile: TestProfile,
+) [fs, process, env, error, io] {
+  let directory = plan_directory(ctx)
+  directory.mkdir()
+  json.write(directory / "native-ids.json", list_native(ctx, profile)?)
+  json.write(directory / "native-products.json", native_product_receipt(ctx, profile)?)
+}
+
 # Writes the units that the test parts divide, so that the jobs check their
 # slices against the same list.
 proc write_plan(
@@ -475,7 +656,7 @@ proc write_plan(
   directory.mkdir()
   let units = [spec.stage for spec in rust_plan(ctx, profile, privileged)? if spec.stage != products_stage]
   json.write(directory / "rust-units.json", units)
-  json.write(directory / "native-ids.json", list_native(ctx, profile)?)
+  write_native_plan(ctx, profile)
 }
 
 # Runs this job's Rust units, each with its own libtest records, and records
@@ -531,6 +712,9 @@ export proc full(
   part = All,
   shard = ci_shards.Shard(index: 1, count: 1),
 ) [fs, process, env, time, error, io] -> Result[Unit, Error] {
+  if profile == Dist and part != NativePrebuilt {
+    return Err(error.failure("the dist profile runs only the prebuilt native suite; use native-prebuilt"))
+  }
   let records = test_records(ctx)
   records.remove()
   let cargo_records = fp"{records}/cargo"
@@ -560,6 +744,7 @@ export proc full(
         run_rust_shard(ctx, profile, privileged, shard, records)
       }
       Native => run_commands(product_builds(ctx, profile, all_products())?)
+      NativePrebuilt => check_native_products(ctx, profile)
       All => {
         run_commands(rust_prebuilds(ctx, profile, privileged)?)
         for spec in rust_plan(ctx, profile, privileged)? {
@@ -568,9 +753,9 @@ export proc full(
       }
     }
   }
-  return when part != All and part != Native
+  return when part != All and part != Native and part != NativePrebuilt
   let selection = native_selection(ctx, profile, shard)?
-  if part == Native {
+  if part == Native or part == NativePrebuilt {
     json.write(fp"{records}/shard.json", {suite: "native", index: shard.index, count: shard.count})
   }
   native(ctx, profile, [@selection, "--events-jsonl", fp"{records}/native-events.jsonl".display()])
@@ -582,9 +767,15 @@ export proc rust(ctx: context.Context) [fs, process, env, time, error, io] -> Re
   full(ctx, execution_profile()?)
 }
 
-## Builds optimized products, then runs the native corpus once.
+## Builds optimized products, then runs the native corpus once. On the dist
+## profile it runs the corpus on the products already built by `cargo dev dist`,
+## after checking their receipt.
 export proc xsh(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   let profile = execution_profile()?
+  if profile == Dist {
+    check_native_products(ctx, profile)
+    return native(ctx, profile, [])
+  }
   run_commands(product_builds(ctx, profile, all_products())?)
   native(ctx, profile, [])
 }
@@ -605,11 +796,25 @@ export proc linux_test(ctx: context.Context, ci: Bool) [fs, process, env, error,
     target: linux_test_target(ctx)?,
     profile: profile_name(profile),
   }
+  let split = if profile == Dist {
+    let verification = {...selected, profile: profile_name(Verification)}
+    docker.run_internal(
+      verification,
+      if ci { "test-linux-ci-split-build" } else { "test-linux-split-build" },
+      false,
+      [],
+    )
+    verification
+  } else {
+    selected
+  }
   docker.run_internal(selected, if ci { "test-linux-ci" } else { "test-linux" }, true, [])
-  docker.run_internal(selected, if ci { "test-linux-ci-split" } else { "test-linux-split" }, true, [])
+  docker.run_internal(split, if ci { "test-linux-ci-split" } else { "test-linux-split" }, true, [])
 }
 
-## Runs the same filtered process and native gates on the selected Darwin target.
+## Runs the same filtered process and native gates on the selected Darwin target when a buildable profile was requested; the dist profile runs the prebuilt native suite.
 export proc macos_ci(ctx: context.Context) [fs, process, env, time, error, io] -> Result[Unit, Error] {
-  full(ctx, execution_profile()?)
+  let profile = execution_profile()?
+  return full(ctx, profile, part: NativePrebuilt) when profile == .Dist
+  full(ctx, profile)
 }

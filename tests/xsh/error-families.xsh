@@ -732,3 +732,12 @@ match result {
     stderr: ["[check.error-removed]", "[check.error-constructor]"],
   )?
 }
+
+pure mode_of(record: Str) -> Result[Str, OptionalError] {
+  let mode = record[..3].split(" ")[0]
+  Ok(mode)
+}
+
+test test_an_indexed_method_call_on_a_slice_keeps_a_declared_error_family {
+  assert mode_of("a b c") == Ok("a")
+}

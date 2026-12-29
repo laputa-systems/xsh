@@ -45,6 +45,20 @@ impl<'a> DecodeContext<'a> {
         }
     }
 
+    /// The context of `payload`'s own store and proof, so that reading it
+    /// under another program's execution cannot index an unrelated store.
+    #[inline(always)]
+    pub(super) fn for_payload(execution: &'a FullExecution<'_>, payload: &super::FullPayload<'a>) -> Self {
+        Self {
+            store: payload.store,
+            owner: execution.owner,
+            start: execution.instruction_range.start,
+            end: execution.instruction_range.end,
+            slots: execution.slot_count,
+            verified: payload.cursor.verified,
+        }
+    }
+
     pub(super) fn from_decoder(decoder: &FullDecoder<'a>) -> Self {
         Self {
             store: decoder.store,
@@ -69,14 +83,14 @@ impl<'a> DecodeContext<'a> {
             block_states: None,
             slot_count: self.slots,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
             decoded_views: super::DecodedViews::default(),
             function_signature_index: None,
             return_analysis: RefCell::default(),
-            producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+            reads_outer_slots: false,
         prepared_constant_work: Cell::new(0),
             verified: self.verified,
         }
@@ -495,6 +509,63 @@ impl TypeRef<'_> {
     }
 }
 impl<'a> TypeRef<'a> {
+    pub(in crate::runtime::eval) fn retained(self) -> Result<&'a Type, IrVerifyError> {
+        self.store.checked_types.get(self.store.semantic.type_count(), self.id.index(), || self.materialize().map(Arc::new)).map(Arc::as_ref)
+    }
+
+    /// Whether a runtime value fits this semantic type, answered from the
+    /// semantic pool without materializing a `Type`; `None` when the walk
+    /// leaves the type to `retained()` and the `Type` rules.
+    pub(in crate::runtime::eval) fn value_fits(
+        self,
+        value: crate::runtime::eval::type_view::ValueView<'_>,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        super::super::semantic_match::value_fits_semantic_type(value, &self.store.semantic, self.id)
+    }
+
+    /// Whether `unvalidated()` of this type is a list: the tags a validated,
+    /// nominal or bounded wrapper strips before the base type.
+    pub(in crate::runtime::eval) fn unvalidated_is_list(self) -> Result<bool, IrVerifyError> {
+        use super::super::semantic::TypeTag;
+        let mut id = self.id;
+        loop {
+            match self.store.semantic.type_tag(id)? {
+                TypeTag::List => return Ok(true),
+                TypeTag::Validated | TypeTag::Nominal | TypeTag::Bounded => {
+                    let base = self.store.semantic.type_payload(id)?.lhs;
+                    id = TypeId::from_raw(base)
+                        .ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+                }
+                _ => return Ok(false),
+            }
+        }
+    }
+
+    /// Whether materializing this type yields `Type::Int` or `Type::Bool`.
+    /// Only the raw `Int` and `Bool` tags materialize to those scalars;
+    /// wrapped, bounded and nominal types materialize to `Type::Validated`.
+    pub(in crate::runtime::eval) fn is_int_or_bool(self) -> bool {
+        use super::super::semantic::TypeTag;
+        matches!(self.store.semantic.type_tag(self.id), Ok(TypeTag::Int | TypeTag::Bool))
+    }
+
+    /// The field names of a record type whose every field type is `Int`,
+    /// read from the semantic pool without materializing the record tree.
+    pub(in crate::runtime::eval) fn integer_record_names(self) -> Result<smallvec::SmallVec<[Name; 8]>, IrVerifyError> {
+        use super::super::semantic::TypeTag;
+        if self.store.semantic.type_tag(self.id)? != TypeTag::Record {
+            return Err(IrVerifyError::new("record literal type is not a record"));
+        }
+        let (names, types) = self.store.semantic.record_fields(self.id)?;
+        for raw in types {
+            let id = TypeId::from_raw(*raw).ok_or_else(|| IrVerifyError::new("record field type id is invalid"))?;
+            if self.store.semantic.type_tag(id)? != TypeTag::Int {
+                return Err(IrVerifyError::new("record field is not an integer field"));
+            }
+        }
+        Ok(names.iter().copied().collect())
+    }
+
     pub(in crate::runtime::eval) fn integer_record_fields(self) -> Result<Option<&'a [Name]>, IrVerifyError> {
         use super::super::semantic::TypeTag;
         if self.store.semantic.type_tag(self.id)? != TypeTag::Record {
@@ -527,6 +598,14 @@ macro_rules! type_field {
     )*};
 }
 type_field!(Type);
+
+impl BorrowCodec for Arc<Type> {
+    type View<'a> = TypeRef<'a>;
+
+    fn borrow<'a>(context: DecodeContext<'a>, input: &mut FullCursor<'a>) -> Result<Self::View<'a>, IrVerifyError> {
+        <Type as BorrowCodec>::borrow(context, input)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::eval) enum LoweredTypeRef<'a> { Semantic(TypeRef<'a>), SchemeCallable }
@@ -1324,7 +1403,7 @@ struct_schema!(LoweredSpawnRun => SpawnRunView {
     operands: LoweredRunOperands, span: Span,
 }, field_cursor);
 struct_schema!(LoweredTypeCheck => TypeCheckView {
-    ty: Type, name: Arc<str>, schema: Option<Arc<super::super::super::require::PreparedSchema>>,
+    ty: Arc<Type>, name: Arc<str>, schema: Option<Arc<super::super::super::require::PreparedSchema>>,
 } validate |decoder, check| {
     if !decoder.verified && check.schema.as_ref().is_some_and(|schema| !schema.matches_type(&check.ty)) {
         return Err(IrVerifyError::new("prepared schema does not match its checked type"));

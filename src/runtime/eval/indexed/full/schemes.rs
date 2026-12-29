@@ -283,7 +283,6 @@ pub(super) enum FullIterationPolicy {
     IterablePropagates,
     PipelineInfallible,
     PipelinePropagates,
-    PipelineTransport,
 }
 
 impl FullIterationPolicy {
@@ -293,7 +292,6 @@ impl FullIterationPolicy {
             1 => Ok(Self::IterablePropagates),
             2 => Ok(Self::PipelineInfallible),
             3 => Ok(Self::PipelinePropagates),
-            4 => Ok(Self::PipelineTransport),
             _ => Err(super::IrVerifyError::new("scheme iteration policy is invalid")),
         }
     }
@@ -305,7 +303,6 @@ impl FullIterationPolicy {
             IterationPolicy::IterablePropagates(_) => Self::IterablePropagates,
             IterationPolicy::PipelineInfallible => Self::PipelineInfallible,
             IterationPolicy::PipelinePropagates(_) => Self::PipelinePropagates,
-            IterationPolicy::PipelineTransport => Self::PipelineTransport,
         }
     }
 }
@@ -342,7 +339,6 @@ impl FullSchemeTypeParameter {
                 match kind {
                     FullIterationPolicy::IterableInfallible => IterationPolicy::IterableInfallible,
                     FullIterationPolicy::PipelineInfallible => IterationPolicy::PipelineInfallible,
-                    FullIterationPolicy::PipelineTransport => IterationPolicy::PipelineTransport,
                     _ => unreachable!(),
                 }
             }
@@ -1761,7 +1757,7 @@ impl FullBuilder {
                 scheme_parameter: IR_NONE,
                 requirement_owner: IR_NONE,
                 constructor_template: IR_NONE,
-                constructor_defaults: Arc::from([]),
+                constructor_defaults: Arc::default(),
             });
         let mut instances = Vec::with_capacity(expectation.instances.len());
         for instance in &expectation.instances {
@@ -1823,7 +1819,7 @@ impl FullBuilder {
                 scheme_parameter: IR_NONE,
                 requirement_owner: IR_NONE,
                 constructor_template: IR_NONE,
-                constructor_defaults: Arc::from([]),
+                constructor_defaults: Arc::default(),
             children: super::table_range(
                 children_start,
                 self.store.scheme_schema_children.len(),

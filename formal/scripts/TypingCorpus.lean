@@ -52,6 +52,8 @@ private def primitive : String → Option Ty
   | "NetJob" => some (.primitive .networkJob)
   | "FsRoot" => some (.primitive .filesystemRoot)
   | "FsLock" => some (.primitive .filesystemLock)
+  | "FsFile" => some (.primitive .filesystemFile)
+  | "SharedMap" => some (.primitive .filesystemSharedMap)
   | "SshSession" => some (.primitive .sshSession)
   | "Unit" => some (.primitive .unit)
   | "RelPath" => some .relativePath

@@ -1,5 +1,5 @@
 use super::{
-    Evaluator, LoweredValue, NativeArgumentValues, RuntimeError, Span, archive_module,
+    Evaluator, LoweredValue, NativeArgumentValues, RuntimeError, Span, archive_module, lowered_bytes_arg, lowered_int_arg_or,
     lowered_fs_root_dir, lowered_path_arg, pathbuf_from_path_value, lowered_path_list_arg, lowered_runtime_result, lowered_runtime_stream_result,
     lowered_unit_result,
 };
@@ -12,7 +12,7 @@ use std::io::Read;
 use xsh_archive as engine;
 use xsh_registry::enums::{
     ARCHIVE_COLLISION, ARCHIVE_COMPRESSION, ARCHIVE_FORMAT, ARCHIVE_LINKS, ARCHIVE_MODES,
-    ARCHIVE_OWNERSHIP, ARCHIVE_SPECIAL,
+    ARCHIVE_OWNERSHIP, ARCHIVE_SPECIAL, COMPRESSION_FORMAT,
 };
 
 fn variant_arg<T>(
@@ -52,6 +52,15 @@ fn parse_format(name: &str) -> Option<engine::Format> {
         "Tar" => engine::Format::Tar,
         "Zip" => engine::Format::Zip,
         "Cpio" => engine::Format::Cpio,
+        _ => return None,
+    })
+}
+
+fn parse_framing(name: &str) -> Option<engine::Framing> {
+    Some(match name {
+        "Gzip" => engine::Framing::Gzip,
+        "Zlib" => engine::Framing::Zlib,
+        "Deflate" => engine::Framing::Raw,
         _ => return None,
     })
 }
@@ -441,6 +450,38 @@ impl Evaluator {
         let max_bytes = optional_unsigned(values.get(2), OP, span)?;
         lowered_runtime_result(
             archive_module::decompress_bytes(source, compression, max_bytes, span).map(Value::Bytes),
+            span,
+        )
+    }
+
+    pub(super) fn eval_lowered_compression_compress(
+        &mut self,
+        values: NativeArgumentValues,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        const OP: &str = "compression.compress";
+        let data = lowered_bytes_arg(&values[0], OP, span)?;
+        let framing = variant_arg(values.get(1), COMPRESSION_FORMAT, None, parse_framing, OP, span)?;
+        let level = lowered_int_arg_or(values.get(2).cloned(), engine::DEFAULT_LEVEL, OP, span)?;
+        lowered_runtime_result(
+            framing.compress(data, level).map(Value::Bytes)
+                .map_err(|error| archive_module::archive_error(&error, None, span)),
+            span,
+        )
+    }
+
+    pub(super) fn eval_lowered_compression_decompress(
+        &mut self,
+        values: NativeArgumentValues,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        const OP: &str = "compression.decompress";
+        let data = lowered_bytes_arg(&values[0], OP, span)?;
+        let framing = variant_arg(values.get(1), COMPRESSION_FORMAT, None, parse_framing, OP, span)?;
+        let max_bytes = optional_unsigned(values.get(2), OP, span)?.unwrap_or(0);
+        lowered_runtime_result(
+            framing.decompress(data, usize::try_from(max_bytes).unwrap_or(usize::MAX)).map(Value::Bytes)
+                .map_err(|error| archive_module::archive_error(&error, None, span)),
             span,
         )
     }

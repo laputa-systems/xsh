@@ -1,3 +1,4 @@
+use lib.gnu
 use support.requires
 
 type Ran = {status: Int, stdout: Str, stderr: Str, elapsed_ms: Int}
@@ -26,7 +27,10 @@ proc open_udp(family: Str, address: Str, port: Int) [process, net, error] -> Res
   let c = linux.net_constants()
   let fd = linux.socket(if family == "inet6" { c.AF_INET6 } else { c.AF_INET }, c.SOCK_DGRAM)?
 
-  linux.bind(fd, {family: family, address: address, port: port})
+  if let Err(failure) = linux.bind(fd, {family: family, address: address, port: port}) {
+    unix.close_fd(fd)
+    return Err(failure)
+  }
 
   Ok(fd)
 }
@@ -87,14 +91,19 @@ test test_traceroute_prints_names_unless_numeric { |ctx|
 }
 
 test test_traceroute_icmp_echo_reaches_loopback { |ctx|
+  requires.linux_kernel("traceroute ICMP needs Linux socket primitives")
+  let c = linux.net_constants()
+  let available = icmp_socket_available(c.AF_INET, c.SOCK_DGRAM, c.IPPROTO_ICMP)? or icmp_socket_available(c.AF_INET, c.SOCK_RAW, c.IPPROTO_ICMP)?
   let ran = traceroute(ctx, ["-I", "-n", "127.0.0.1"])?
 
-  if ran.status != 0 {
+  if ! available {
+    assert ran.status == 1, ran.stderr
     assert ran.stderr.find("socket:") != null, ran.stderr
     test.skip("no ICMP socket is permitted here")
     return
   }
 
+  assert ran.status == 0, ran.stderr
   let lines = ran.stdout.lines()
   assert lines[0] == "traceroute to 127.0.0.1 (127.0.0.1), 30 hops max, 60 byte packets"
   assert lines.len() == 2, ran.stdout
@@ -106,17 +115,24 @@ test test_traceroute_icmp_echo_reaches_loopback { |ctx|
 }
 
 test test_traceroute_icmp_socket_choice_is_honored { |ctx|
+  requires.linux_kernel("traceroute ICMP needs Linux socket primitives")
+  let c = linux.net_constants()
+  let dgram_available = icmp_socket_available(c.AF_INET, c.SOCK_DGRAM, c.IPPROTO_ICMP)?
+  let raw_available = icmp_socket_available(c.AF_INET, c.SOCK_RAW, c.IPPROTO_ICMP)?
   let datagram = traceroute(ctx, ["-I", "-O", "dgram", "-n", "-q1", "127.0.0.1"])?
 
-  if datagram.status == 0 {
+  if dgram_available {
+    assert datagram.status == 0, datagram.stderr
     assert_hop(datagram.stdout.lines()[1], 1, "127\\.0\\.0\\.1", 1)
   } else {
+    assert datagram.status == 1, datagram.stderr
     assert datagram.stderr.find("socket:") != null, datagram.stderr
   }
 
   let raw = traceroute(ctx, ["-I", "-O", "raw", "-n", "-q1", "127.0.0.1"])?
 
-  if raw.status == 0 {
+  if raw_available {
+    assert raw.status == 0, raw.stderr
     assert_hop(raw.stdout.lines()[1], 1, "127\\.0\\.0\\.1", 1)
   } else {
     assert raw.status == 1, raw.stderr
@@ -125,19 +141,92 @@ test test_traceroute_icmp_socket_choice_is_honored { |ctx|
   }
 
   let both = traceroute(ctx, ["-I", "-O", "raw,dgram", "-n", "127.0.0.1"])?
-  assert both.status == 0 or both.status == 1
+  if dgram_available {
+    assert both.status == 0, both.stderr
+    assert_hop(both.stdout.lines()[1], 1, "127\\.0\\.0\\.1", 3)
+  } else {
+    assert both.status == 1, both.stderr
+    assert both.stderr.find("socket:") != null, both.stderr
+  }
+}
+
+# Linux EPROTONOSUPPORT and EAFNOSUPPORT indicate unavailable IPv6 UDP.
+pure ipv6_udp_socket_unavailable(errno: Int?) -> Bool {
+  errno == 93 or errno == 97
+}
+
+# An absent ::1 is distinct from other bind failures.
+pure ipv6_loopback_address_unavailable(errno: Int?) -> Bool {
+  errno == 99
+}
+
+proc require_ipv6_udp_loopback() [env, process, net, error] {
+  requires.linux_kernel("IPv6 loopback is unavailable")
+  let c = linux.net_constants()
+  let probe = linux.socket(c.AF_INET6, c.SOCK_DGRAM) ?? { |failure|
+    assert ipv6_udp_socket_unavailable(failure.errno), failure.message
+    test.skip("IPv6 loopback is unavailable")
+    return
+  }
+  defer unix.close_fd(probe)
+  if let Err(failure) = linux.bind(probe, {family: "inet6", address: "::1", port: 0}) {
+    assert ipv6_loopback_address_unavailable(failure.errno), failure.message
+    test.skip("IPv6 loopback is unavailable")
+  }
+  Ok()
+}
+
+test test_traceroute_only_skips_unavailable_ipv6_udp_or_loopback {
+  for errno in [93, 97] {
+    assert ipv6_udp_socket_unavailable(errno)
+    assert ! ipv6_loopback_address_unavailable(errno)
+  }
+  assert ipv6_loopback_address_unavailable(99)
+  assert ! ipv6_udp_socket_unavailable(99)
+  assert ! ipv6_udp_socket_unavailable(null)
+  assert ! ipv6_loopback_address_unavailable(null)
+  for errno in [1, 9, 13, 22, 24, 98] {
+    assert ! ipv6_udp_socket_unavailable(errno)
+    assert ! ipv6_loopback_address_unavailable(errno)
+  }
+}
+
+# A fixture may accept a missing ICMP transport, not any failed applet run.
+pure icmp_socket_unavailable(errno: Int?) -> Bool {
+  errno == 1 or errno == 13 or errno == 93 or errno == 97
+}
+
+proc icmp_socket_available(family: Int, kind: Int, protocol: Int) -> Result[Bool] {
+  match linux.socket(family, kind, protocol) {
+    Ok(fd) => {
+      unix.close_fd(fd)
+      Ok(true)
+    }
+    Err(failure) => {
+      assert icmp_socket_unavailable(failure.errno), failure.message
+      Ok(false)
+    }
+  }
+}
+
+proc ipv6_icmp_available() -> Result[Bool] {
+  let c = linux.net_constants()
+  # The default ICMP method tries datagram first, then raw only on refusal.
+  Ok(icmp_socket_available(c.AF_INET6, c.SOCK_DGRAM, c.IPPROTO_ICMPV6)? or icmp_socket_available(c.AF_INET6, c.SOCK_RAW, c.IPPROTO_ICMPV6)?)
+}
+
+test test_traceroute_ipv6_icmp_accepts_only_known_socket_refusals {
+  for errno in [1, 13, 93, 97] {
+    assert icmp_socket_unavailable(errno)
+  }
+  assert ! icmp_socket_unavailable(null)
+  for errno in [9, 22, 24, 98, 99] {
+    assert ! icmp_socket_unavailable(errno)
+  }
 }
 
 test test_traceroute_ipv6_loopback { |ctx|
-  match open_udp("inet6", "::1", 0) {
-    Err(_) => {
-      test.skip("IPv6 loopback is unavailable")
-      return
-    }
-    Ok(probe) => {
-      unix.close_fd(probe)
-    }
-  }
+  require_ipv6_udp_loopback()
 
   let ran = traceroute(ctx, ["-6", "-n", "::1"])?
   let lines = ran.stdout.lines()
@@ -146,11 +235,14 @@ test test_traceroute_ipv6_loopback { |ctx|
   assert lines[0] == "traceroute to ::1 (::1), 30 hops max, 80 byte packets"
   assert_hop(lines[1], 1, "::1", 3)
 
+  let icmp_available = ipv6_icmp_available()?
   let echo = traceroute(ctx, ["-6", "-I", "-n", "-q1", "::1"])?
 
-  if echo.status == 0 {
+  if icmp_available {
+    assert echo.status == 0, echo.stderr
     assert_hop(echo.stdout.lines()[1], 1, "::1", 1)
   } else {
+    assert echo.status == 1, echo.stderr
     assert echo.stderr.find("socket:") != null, echo.stderr
   }
 
@@ -224,14 +316,43 @@ test test_traceroute_packet_length_sets_the_payload { |ctx|
   assert drain(listener)?[0].is_empty()
 }
 
+# Linux EADDRINUSE means the adjacent local port is already occupied.
+pure udp_port_is_occupied(errno: Int?) -> Bool {
+  errno == 98
+}
+
+test test_traceroute_udp_collision_reports_address_in_use {
+  requires.linux_kernel("Linux socket families are unavailable on this host")
+  let listener = open_udp("inet", "127.0.0.1", 0)?
+  defer unix.close_fd(listener)
+  let port = local_port(listener)?
+
+  match open_udp("inet", "127.0.0.1", port) {
+    Ok(fd) => {
+      unix.close_fd(fd)
+      assert false, "an occupied local UDP port accepted a second listener"
+    }
+    Err(failure) => { assert udp_port_is_occupied(failure.errno), failure.message }
+  }
+  for errno in [1, 9, 13, 22, 24, 97, 99] {
+    assert ! udp_port_is_occupied(errno)
+  }
+  assert ! udp_port_is_occupied(null)
+}
+
 test test_traceroute_udp_port_advances_per_probe_unless_fixed { |ctx|
   requires.linux_kernel("Linux socket families are unavailable on this host")
   let first = open_udp("inet", "127.0.0.1", 0)?
   defer unix.close_fd(first)
   let port = local_port(first)?
 
+  guard port < 65535 else {
+    test.skip("the kernel assigned the last UDP port")
+    return
+  }
   match open_udp("inet", "127.0.0.1", port + 1) {
-    Err(_) => {
+    Err(failure) => {
+      guard udp_port_is_occupied(failure.errno) else { return Err(failure) }
       test.skip("the next port is not free")
       return
     }
@@ -287,15 +408,52 @@ test test_traceroute_applies_source_tos_ttl_and_port { |ctx|
   assert tos[0].data.byte_at(0) == 16
 }
 
+# Linux EPERM and EACCES are permission refusals; malformed options or
+# an invalid descriptor must fail rather than turn the applet test into a skip.
+pure source_route_permission_refused(errno: Int?) -> Bool {
+  errno == 1 or errno == 13
+}
+
+proc source_route_refusal() -> Result[Str?] {
+  let c = linux.net_constants()
+  let fd = linux.socket(c.AF_INET, c.SOCK_DGRAM, 0)?
+  defer unix.close_fd(fd)
+  # The same one-gateway IP_OPTIONS as -g 127.0.0.1 on a UDP socket.
+  # This only sets the socket option; it does not send a packet.
+  let option = b"\x01\x83\x07\x04\x7f\x00\x00\x01"
+  match linux.setsockopt_bytes(fd, c.SOL_IP, c.IP_OPTIONS, option) {
+    Ok(_) => Ok(null)
+    Err(failure) => {
+      assert source_route_permission_refused(failure.errno), failure.message
+      Ok(gnu.strerror(failure))
+    }
+  }
+}
+
+test test_traceroute_source_route_only_skips_permission_refusals {
+  for errno in [1, 13] {
+    assert source_route_permission_refused(errno)
+  }
+  for errno in [9, 22, 24, 92, 93, 97, 99] {
+    assert !source_route_permission_refused(errno)
+  }
+  assert !source_route_permission_refused(null)
+}
+
 test test_traceroute_gateway_adds_a_source_route { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("traceroute needs Linux socket primitives")
     return
   }
+  let refusal = source_route_refusal()?
   let ran = traceroute(ctx, ["-n", "-q1", "-m1", "-w", "0.2", "-g", "127.0.0.1", "127.0.0.1"])?
 
-  if ran.status != 0 {
-    assert ran.stderr == "\nsetsockopt IP_OPTIONS: Operation not permitted\n", ran.stderr
+  if let detail = refusal {
+    assert ran.status == 1, ran.stderr
+    assert ran.stdout == "traceroute to 127.0.0.1 (127.0.0.1), 1 hops max, 72 byte packets", ran.stdout
+    # The typed probe chose the skip. The child must report that same
+    # refusal, not a different error from this option.
+    assert ran.stderr == f"\nsetsockopt IP_OPTIONS: {detail}\n", ran.stderr
     test.skip("IPv4 source-route IP_OPTIONS requires CAP_NET_RAW")
     return
   }
@@ -304,6 +462,7 @@ test test_traceroute_gateway_adds_a_source_route { |ctx|
   assert ran.stdout.lines()[0] == "traceroute to 127.0.0.1 (127.0.0.1), 1 hops max, 72 byte packets"
 
   let two = traceroute(ctx, ["-n", "-q1", "-m1", "-w", "0.2", "--gateway=127.0.0.1,127.0.0.1", "-g", "127.0.0.1", "127.0.0.1"])?
+  assert two.status == 0, two.stderr
   assert two.stdout.lines()[0] == "traceroute to 127.0.0.1 (127.0.0.1), 1 hops max, 80 byte packets"
 }
 
@@ -342,6 +501,18 @@ test test_traceroute_wait_and_sendwait_pace_the_probes { |ctx|
 test test_traceroute_tcp_syn_reaches_open_and_closed_ports { |ctx|
   requires.linux_kernel("Linux socket families are unavailable on this host")
   let c = linux.net_constants()
+  # Ask the kernel for the same socket that TCP traceroute requires before
+  # interpreting the applet's output. Only a permission refusal is a skip.
+  let raw_allowed = match linux.socket(c.AF_INET, c.SOCK_RAW, c.IPPROTO_ICMP) {
+    Ok(fd) => {
+      unix.close_fd(fd)
+      true
+    }
+    Err(failure) => {
+      assert (failure.errno ?? 0) in [1, 13], failure.message
+      false
+    }
+  }
   let server = linux.socket(c.AF_INET, c.SOCK_STREAM)?
   defer unix.close_fd(server)
   linux.bind(server, {family: "inet", address: "127.0.0.1", port: 0})
@@ -350,14 +521,15 @@ test test_traceroute_tcp_syn_reaches_open_and_closed_ports { |ctx|
 
   let ran = traceroute(ctx, ["-T", "-n", "-q2", "-p", f"{open_port}", "127.0.0.1"])?
 
-  if ran.status != 0 {
+  if !raw_allowed {
     assert ran.status == 1
-    assert ran.stderr == "You do not have enough privileges to use this traceroute method.\nsocket: Operation not permitted\n", ran.stderr
+    assert rx"^You do not have enough privileges to use this traceroute method\.\nsocket: (Operation not permitted|Permission denied)\n$".matches(ran.stderr), ran.stderr
     assert ran.stdout == ""
     test.skip("TCP probes need a raw ICMP socket")
     return
   }
 
+  assert ran.status == 0, ran.stderr
   assert ran.stdout.lines()[0] == "traceroute to 127.0.0.1 (127.0.0.1), 30 hops max, 60 byte packets"
   assert_hop(ran.stdout.lines()[1], 1, "127\\.0\\.0\\.1", 2)
 

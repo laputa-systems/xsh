@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "inputs": [
+    {
+      "name": "aarch64-unknown-linux-gnu",
+      "version": "4.37.1",
+      "target": "aarch64-unknown-linux-gnu",
+      "url": "https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux_aarch64.tar.zst",
+      "size": 663376354,
+      "sha256": "58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f"
+    },
+    {
+      "name": "x86_64-unknown-linux-gnu",
+      "version": "4.37.1",
+      "target": "x86_64-unknown-linux-gnu",
+      "url": "https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst",
+      "size": 661235214,
+      "sha256": "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1"
+    }
+  ]
+}

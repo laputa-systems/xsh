@@ -7,6 +7,7 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sh
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'exit 7'
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -24,10 +25,12 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sh
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'exit 7'
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sh
+@5 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'kill -TERM $$'
 @7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -50,10 +53,12 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sh
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'exit 7'
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sh
+@5 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'kill -TERM $$'
 @7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -85,10 +90,12 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sh
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'exit 7'
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 sh
+@5 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'kill -TERM $$'
 @7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

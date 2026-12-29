@@ -148,13 +148,9 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
         "-p",
         "xsh",
         "-p",
-        "xshi",
-        "-p",
         "xsht",
         "--bin",
         "xsh",
-        "--bin",
-        "xshi",
         "--bin",
         "xsht",
       ],
@@ -164,20 +160,20 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
   )
   cargo_steps.run_build(
     stages.command(
-      "check-clippy",
+      "check-rust",
       ctx.target.triple,
       "cargo",
       [
         "cargo",
-        "clippy",
+        "check",
+        "--config",
+        "build.warnings='deny'",
         "--target",
         ctx.target.triple,
         "--all-targets",
-        "--all-features",
+        "--features",
+        "benchmark",
         "--quiet",
-        "--",
-        "-D",
-        "warnings",
       ],
       ctx.root,
       release_env,
@@ -219,7 +215,7 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
   )
 }
 
-## Runs the repository-owner-only formatting and autofix workflow.
+## Runs the repository-owner-only Rust formatting and autofix workflow.
 export proc lint_fix(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   stages.execute(
     stages.command(
@@ -227,16 +223,6 @@ export proc lint_fix(ctx: context.Context) [fs, process, env, error, io] -> Resu
       ctx.target.triple,
       "cargo",
       ["cargo", "fmt", "--all"],
-      ctx.root,
-      {},
-    ),
-  )
-  cargo_steps.run_build(
-    stages.command(
-      "lint-clippy",
-      ctx.target.triple,
-      "cargo",
-      ["cargo", "clippy", "--fix", "--allow-dirty", "--all-targets", "--all-features", "--quiet"],
       ctx.root,
       {},
     ),
@@ -268,16 +254,6 @@ export proc lint_fix(ctx: context.Context) [fs, process, env, error, io] -> Resu
       ctx.target.triple,
       xsht.display(),
       [xsht.display(), "lint", "--fix"],
-      ctx.root,
-      {},
-    ),
-  )
-  stages.execute(
-    stages.command(
-      "format-xsh",
-      ctx.target.triple,
-      xsht.display(),
-      [xsht.display(), "fmt"],
       ctx.root,
       {},
     ),

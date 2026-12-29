@@ -15,7 +15,7 @@ pub(super) fn span_may_contain_comment(source: &str, span: Span) -> bool {
 }
 
 /// Fixes build replacements with conservative grouping; removes each pair
-/// that `check.redundant-parens` would reject where the fix lands, so applied
+/// that `lint.redundant-parens` would report where the fix lands, so applied
 /// fixes keep exactly the parentheses the parser needs.
 pub(super) fn minimize_fix_grouping(
     source_id: Option<SourceId>,

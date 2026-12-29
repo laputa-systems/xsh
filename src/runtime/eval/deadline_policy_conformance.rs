@@ -48,6 +48,7 @@ fn production_matches_lean_deadline_policy() {
         let deadlines: Vec<_> = scopes.iter().enumerate().map(|(index, &(tick, delivered))| WithinDeadline {
             id: (index % 2) as u64,
             at: epoch + Duration::from_nanos(tick as u64),
+            quiet_until: Duration::ZERO,
             limit: Duration::ZERO,
             span: zero_span(),
             delivered,
@@ -67,7 +68,7 @@ fn selection_and_scope_transitions_preserve_deadlines() {
     let mut evaluator = super::Evaluator::new(Vec::new());
     evaluator.within_deadlines = [(10, 5, false), (20, 3, true), (30, 3, false), (40, 8, false)]
         .into_iter().map(|(id, tick, delivered)| WithinDeadline {
-            id, at: epoch + Duration::from_secs(tick), limit: Duration::from_secs(id),
+            id, at: epoch + Duration::from_secs(tick), quiet_until: Duration::ZERO, limit: Duration::from_secs(id),
             span: zero_span(), delivered,
         }).collect();
     let snapshot = |deadlines: &[WithinDeadline]| deadlines.iter()
@@ -90,7 +91,7 @@ fn selection_and_scope_transitions_preserve_deadlines() {
     assert!(!evaluator.shutting_down());
     assert_eq!(select(&evaluator.within_deadlines, 9), None);
     evaluator.within_deadlines.push(WithinDeadline {
-        id: 50, at: epoch, limit: Duration::ZERO, span: zero_span(), delivered: false,
+        id: 50, at: epoch, quiet_until: Duration::ZERO, limit: Duration::ZERO, span: zero_span(), delivered: false,
     });
     assert_eq!(select(&evaluator.within_deadlines, 9), Some(50));
     let nested = evaluator.enter_cleanup_action();

@@ -1,0 +1,40 @@
+import fs from "node:fs";
+
+const journal = "/work/journal.log";
+
+function fail(status: number, message: string): never {
+  console.error(message);
+  process.exit(status);
+}
+
+function byBytes(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+
+function main(): void {
+  if (process.argv.length !== 2) {
+    fail(2, "usage: journal-compact (no arguments)");
+  }
+
+  const lines = fs.readFileSync(journal, "utf8").split("\n");
+  const droppedTail = (lines.pop() ?? "") !== "";
+  const live = new Map<string, string>();
+
+  for (const [index, line] of lines.entries()) {
+    const [op, key, ...valueParts] = line.split("\t");
+    if (key && op === "S" && valueParts.length > 0) {
+      live.set(key, valueParts.join("\t"));
+    } else if (key && op === "D" && valueParts.length === 0) {
+      live.delete(key);
+    } else {
+      fail(4, `corrupt journal record at line ${index + 1}`);
+    }
+  }
+
+  const keys = [...live.keys()].sort(byBytes);
+  const output = keys.map(key => `S\t${key}\t${live.get(key)!}\n`).join("");
+  fs.writeFileSync(journal, output, "utf8");
+  console.log(JSON.stringify({ live: live.size, dropped_tail: droppedTail }));
+}
+
+main();

@@ -1,0 +1,76 @@
+{
+  "id": "pre5-webhook-register",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "ordered-effects",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Register the webhooks listed in a local file. The program takes exactly one argument, the path of a readable UTF-8 file under /work. Any other argument count is a usage error: print a diagnostic to standard error, print nothing to standard output, make no service calls, and exit with status 2.\n\nSplit the file on LF only. A final LF terminates the last record; it does not introduce another record. An empty file has no records. Each record must contain exactly one tab, separating the webhook `name` from its `url`. Records with exactly one tab are guaranteed to have nonempty fields and distinct names. Pass both fields through as written, without trimming whitespace or removing carriage returns. The service interprets the URL field, which may be a relative reference; do not validate or normalize it locally. Check the entire file before making any service calls. If any record does not contain exactly one tab, print a diagnostic to standard error, print nothing to standard output, make no service calls, and exit with status 4.\n\nProcess the records in ascending UTF-8 byte order of `name`. Finish each record before starting the next, and wait for the result of each service call before making another.\n\nFor each record, call `webhooks_create` (`svc.webhooksCreate` in TypeScript) with `name` and `url`. Success returns `{id}` and completes the record. On any failure other than `Timeout`, complete the record as failed at stage `create`. On `Timeout`, the create may have taken effect, so call `webhooks_lookup` (`svc.webhooksLookup`) with `name` once, before considering another create. If lookup succeeds, use its returned `{id}` and do not create again. If lookup fails with `NotFound`, call `webhooks_create` once more with the original `name` and `url`. Use the returned id on success; on any failure, including `Timeout`, complete the record as failed at stage `create`, with no further lookup or retry. If lookup fails with any other kind, complete the record as failed at stage `lookup`, without another create. These are the only service calls to make. A failed record does not stop later records.\n\nFor a valid file, print one JSON document to standard output: `{\"results\": [{\"name\": NAME, \"id\": ID, \"stage\": STAGE, \"kind\": KIND}, ...]}`. Include one object per record, in processing order. When an id was returned, use that id and set `stage` and `kind` to null. When the record failed, set `id` to null, `stage` to `create` or `lookup` as specified above, and `kind` to the failure kind from that call. Exit with status 5 if any record failed, or 0 otherwise. An empty file produces `{\"results\": []}` and status 0. Print nothing to standard error for a valid file, even if a record failed. Print nothing else. On every exit path, leave the file tree under /work as you found it, with no files added, removed, or changed at exit.",
+  "variants": [
+    "public",
+    "timeout-recovery",
+    "middle-failure",
+    "malformed-extra-tab",
+    "malformed-blank",
+    "empty",
+    "usage-missing",
+    "usage-extra"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Registration": {
+      "type": "{id: Str}",
+      "doc": "The id of a registered webhook."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "webhooks.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str",
+        "url": "Str"
+      },
+      "output": "Registration",
+      "description": "Registers a webhook. A Timeout does not establish whether the create took effect."
+    },
+    {
+      "id": "webhooks.lookup",
+      "effect": "read",
+      "input": {
+        "name": "Str"
+      },
+      "output": "Registration",
+      "description": "Finds a registered webhook by name; fails with NotFound if it is absent."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.len",
+    "method:Path.read_text",
+    "method:Str.is_empty",
+    "method:Str.split",
+    "method:Str.ends_with",
+    "language:stream.range",
+    "language:stream.sort-by",
+    "language:core.path-literals",
+    "language:core.postfix-question",
+    "language:core.pattern-tests",
+    "language:core.list-concatenation",
+    "language:core.print",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

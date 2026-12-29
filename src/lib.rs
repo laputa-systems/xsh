@@ -17,6 +17,11 @@ pub mod api {
 
     pub use super::modules::signature::{ApiDocs, CodecSchemaIntrinsic, ImplBinding, ModuleSig, ParamSig};
     pub use super::modules::{ApiArgCheck, MethodReceiver, MethodSig, ModuleFnSig, api_spec};
+
+    /// The record a built-in enum variant carries, if it carries one.
+    pub fn enum_payload_type(variant: &xsh_registry::enums::BuiltinVariant) -> Option<super::sema::types::Type> {
+        variant.payload.map(|payload| super::modules::signature::convert_type(&payload()))
+    }
 }
 /// Supported structured and rendered diagnostics.
 pub mod diagnostic;
@@ -48,6 +53,12 @@ pub mod host {
     }
 }
 pub mod ir;
+#[cfg(feature = "native-lex")]
+#[doc(hidden)]
+pub use runtime::eval::native_lex;
+#[cfg(feature = "native-lex")]
+#[doc(hidden)]
+pub use runner::native_program;
 pub mod frontend;
 #[cfg(test)]
 mod lean_corpus;
@@ -62,6 +73,7 @@ pub(crate) mod runner;
 pub(crate) mod runtime;
 #[cfg(target_os = "macos")]
 mod inherited_descriptors;
+mod script_descriptors;
 mod startup_stdio;
 /// Tooling-only runtime allocation accounting used by `xsht runtime-stats`.
 pub mod runtime_stats;

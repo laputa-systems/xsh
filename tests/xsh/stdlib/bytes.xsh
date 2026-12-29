@@ -1,3 +1,177 @@
+test test_signed_fields {
+  for endian in ["little", "big"] {
+    for width in [1, 2, 4, 8] {
+      let raw = bytes.pack_signed(-1, width, endian)?
+      assert raw.len() == width
+      assert bytes.unpack_signed(raw, 0, width, endian)? == -1
+      test.error_kind(bytes.unpack_signed(raw, 1, width, endian), "bytes-unpack")
+    }
+  }
+  assert bytes.pack_signed(-128, 1, "big")? == b"\x80"
+  assert bytes.pack_signed(-32768, 2, "little")? == b"\0\x80"
+  assert bytes.pack_signed(2147483647, 4, "big")? == b"\x7f\xff\xff\xff"
+  assert bytes.pack_signed(-9223372036854775807 - 1, 8, "big")? == b"\x80\0\0\0\0\0\0\0"
+  assert bytes.unpack_signed(b"x\x80\0y", 1, 2, "big")? == -32768
+  assert bytes.unpack_signed(b"\0\0\0\x80", 0, 4, "little")? == -2147483648
+  assert bytes.unpack_le(b"\xff", 1)? == 255
+  test.error_kind(bytes.pack_le(-1, 1), "bytes-pack")
+  test.error_kind(bytes.pack_signed(-129, 1, "little"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(32768, 2, "big"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(2147483648, 4, "little"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(1, 3, "little"), "bytes-pack")
+  test.error_kind(bytes.pack_signed(1, 2, "native"), "bytes-pack")
+  test.error_kind(bytes.unpack_signed(b"x", -1, 1, "little"), "bytes-unpack")
+  test.error_kind(bytes.unpack_signed(b"x", 0, 0, "big"), "bytes-unpack")
+  test.error_kind(bytes.unpack_signed(b"x", 0, 1, "native"), "bytes-unpack")
+}
+
+test test_unpack_signed_respects_endian_view_bounds {
+  let data = b"z\x80\0z"[1..3]
+  let big = "  big ".trim()
+  let little = " little  ".trim()
+  assert bytes.unpack_signed(data, 0, 2, big)? == -32768
+  assert bytes.unpack_signed(data, 0, 2, little)? == 128
+  let invalid = bytes.unpack_signed(data, -1, 0, " native ".trim())
+  test.error_kind(invalid, "bytes-unpack")
+  if let Err(error) = invalid {
+    assert error.message == "endian must be little or big"
+  } else {
+    assert false
+  }
+}
+
+test test_module_arguments_resume_in_order_and_stop_at_control_flow { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""proc marked_data(label: Str) -> Bytes {
+  print $label
+  b"z\x80\0z"
+}
+proc marked_int(label: Str, value: Int) -> Int {
+  print $label
+  value
+}
+proc marked_text(label: Str, value: Str) -> Str {
+  print $label
+  value
+}
+proc fail_offset() -> Result[Int] {
+  defer { print "offset cleanup" }
+  print "failing offset"
+  fail "offset unavailable"
+}
+proc rejected() -> Result[Int] {
+  bytes.unpack_signed(marked_data("first"), fail_offset()?, marked_int("unexpected width", 2), marked_text("unexpected endian", "big"))
+}
+print (bytes.unpack_signed(marked_data("data")[1..3], marked_int("offset", 0), marked_int("width", 2), marked_text("endian", " big ").trim())?)
+print (bytes.unpack_le(b"\xff", 1)?)
+match try { rejected()? } {
+  Ok(value) => { print $value }
+  Err(_) => { print "caught" }
+}
+assert process.current_pid()? > 0
+for i in [0] {
+  let unused = bytes.unpack_signed(
+    marked_data("before break"),
+    if i == 0 { print "breaking"; break; 0 } else { 1 },
+    marked_int("unexpected after break", 1),
+    "big",
+  )?
+  print $unused
+}
+print "after break"
+""",
+    status: 0,
+  )?
+  assert output.stdout == """data
+offset
+width
+endian
+-32768
+255
+first
+failing offset
+offset cleanup
+caught
+before break
+breaking
+after break
+"""
+  assert output.stderr == ""
+}
+
+test test_pack_float {
+  assert bytes.pack_float(1.5, "binary16", "big")? == b"\x3e\0"
+  assert bytes.pack_float(1.5, "bfloat16", "little")? == b"\xc0\x3f"
+  assert bytes.pack_float(-0.0, "binary32", "little")? == b"\0\0\0\x80"
+  assert bytes.pack_float(1.5, "binary64", "big")? == b"\x3f\xf8\0\0\0\0\0\0"
+  assert bytes.pack_float(65520.0, "binary16", "big")? == b"\x7c\0"
+  assert bytes.pack_float(1.0004882812500002, "binary16", "big")? == b"\x3c\x01"
+  assert bytes.pack_float(1.0039062500000002, "bfloat16", "big")? == b"\x3f\x81"
+  let nan = bytes.unpack_float(b"\xff\xff", 0, "binary16", "big")?
+  assert bytes.pack_float(nan, "binary32", "big")? == b"\x7f\xc0\0\0"
+  assert bytes.pack_float(nan, "binary64", "big")? == b"\x7f\xf8\0\0\0\0\0\0"
+  assert bytes.pack_float(-1.0 / 0.0, "binary32", "big")? == b"\xff\x80\0\0"
+  test.error_kind(bytes.pack_float(1.0, "float", "big"), "bytes-pack-float")
+  test.error_kind(bytes.pack_float(1.0, "binary16", "native"), "bytes-pack-float")
+}
+
+test test_bytes_from_text_preserves_utf8_and_trimmed_view_bounds {
+  assert bytes.from_text("") == b""
+  assert bytes.from_text("é\0🙂") == b"\xc3\xa9\0\xf0\x9f\x99\x82"
+  let padded = "  é\0🙂  "
+  assert bytes.from_text(padded.trim()) == b"\xc3\xa9\0\xf0\x9f\x99\x82"
+  assert bytes.from_text("   ".trim()) == b""
+}
+
+test test_concat_preserves_shared_chunks_and_slice_boundaries {
+  assert bytes.concat([]) == b""
+  let input = b"a\0\xffz"
+  let view = input[1..3]
+  assert bytes.concat([b"", view, input, view, b""]) == b"\0\xffa\0\xffz\0\xff"
+  let parts = collect {
+    var i = 0
+    while i < 64 {
+      yield view
+      i += 1
+    }
+  }
+  let joined = bytes.concat(parts)
+  assert joined == b"\0\xff".repeat(64)?
+  assert bytes.concat(parts) == joined
+  assert input == b"a\0\xffz"
+}
+
+test test_bytes_from_ints_preserves_order_ranges_and_input_aliases {
+  var input: List[Int] = [0, 127, 128, 255]
+  let alias = input
+  let packed = bytes.from_ints(input)?
+  input[0] = 42
+  assert packed == b"\0\x7f\x80\xff"
+  assert bytes.from_ints(alias)? == packed
+  assert bytes.from_ints(input)? == b"*\x7f\x80\xff"
+  let empty = []
+  assert bytes.from_ints(empty)? == b""
+  assert bytes.from_ints([65])? == b"A"
+  for width in [0, 1, 16, 17, 128, 4096] {
+    let values = [index % 256 for index in range(width)]
+    let retained = values
+    let output = bytes.from_ints(values)?
+    assert output.len() == width
+    for index in range(width) { assert output.byte_at(index) == index % 256 }
+    assert bytes.from_ints(retained)? == output
+  }
+
+  for invalid in [[-1], [256], [0, 256], [0, 255, -1]] {
+    test.error_kind(bytes.from_ints(invalid), "bytes-from-ints")
+    if let Err(error) = bytes.from_ints(invalid) {
+      assert error.message == "byte values must be between 0 and 255"
+    } else {
+      assert false
+    }
+  }
+}
+
 test test_bytes_construction_encoding_and_copy { |ctx|
   let data = bytes.concat([bytes.from_text("A"), bytes.from_ints([66, 67])?, bytes.zero(2)?])
   assert data == b"ABC\0\0"
@@ -199,4 +373,52 @@ test test_text_trim_end_ord_and_fixed_decimals {
   assert "e\u{301}".ord() == null
   let x = 1.25
   assert f"v={x.format(precision: 4)}" == "v=1.2500"
+}
+
+test test_base_decoders_keep_normalization_and_error_positions {
+  for text in ["YQ", "YQ==", " Y\tQ=\r=\n"] {
+    assert text.base64_decode()? == b"a"
+  }
+  for text in ["MY", "MY======", "mY", " m\tY=\r=====\n"] {
+    assert text.base32_decode()? == b"f"
+  }
+  for text in ["", " \t\r\n\u{000c}"] {
+    assert text.base64_decode()? == b""
+    assert text.base32_decode()? == b""
+  }
+  assert "+/8=".base64_decode()? == b"\xfb\xff"
+  assert "Y\u{000c}WJj".base64_decode()? == b"abc"
+  assert "M\u{000c}Y".base32_decode()? == b"f"
+
+  for text in ["YW%j", "Y W%\n j"] {
+    test.error_kind(text.base64_decode(), "invalid-base64", message: "invalid base64: invalid symbol at 2")
+  }
+  for text in ["YQ=", "YQ=\n"] {
+    test.error_kind(text.base64_decode(), "invalid-base64", message: "invalid base64: invalid length at 0")
+  }
+  for text in ["M!", "m \t!"] {
+    test.error_kind(text.base32_decode(), "invalid-base32", message: "invalid base32: invalid symbol at 1")
+  }
+  for text in ["MY=====", " mY===\n=="] {
+    test.error_kind(text.base32_decode(), "invalid-base32", message: "invalid base32: invalid length at 0")
+  }
+  # Vertical tab and nonbreaking space are not ASCII whitespace here.
+  test.error_kind("Y\u{000b}WJj".base64_decode(), "invalid-base64", message: "invalid base64: invalid length at 4")
+  test.error_kind("YW\u{00a0}Jj".base64_decode(), "invalid-base64", message: "invalid base64: invalid symbol at 2")
+  test.error_kind("M\u{000b}Y".base32_decode(), "invalid-base32", message: "invalid base32: invalid length at 2")
+  test.error_kind("M\u{00a0}Y".base32_decode(), "invalid-base32", message: "invalid base32: invalid symbol at 1")
+}
+
+test test_base_decoders_decode_retained_large_text {
+  let clean64 = "QUJD".repeat(32768)?
+  let dirty64 = "QUJD\n".repeat(32768)?
+  let wanted64 = b"ABC".repeat(32768)?
+  assert clean64.base64_decode()? == wanted64
+  assert dirty64.base64_decode()? == wanted64
+
+  let clean32 = "MZXW6YTB".repeat(16384)?
+  let dirty32 = "mzxw6ytb ".repeat(16384)?
+  let wanted32 = b"fooba".repeat(16384)?
+  assert clean32.base32_decode()? == wanted32
+  assert dirty32.base32_decode()? == wanted32
 }

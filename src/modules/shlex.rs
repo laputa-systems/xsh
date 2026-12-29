@@ -1,38 +1,53 @@
 /// Quote a shell word using the stable ASCII safe set below. Every non-ASCII
-/// byte requires quotes; character iteration preserves the original UTF-8
-/// while escaping apostrophes inside those quotes.
+/// byte requires quotes; copying slices preserves the original UTF-8.
 pub(crate) fn quote(value: &str) -> String {
-    quote_word(value, false)
-}
-
-fn quote_word(value: &str, command_position_safe: bool) -> String {
-    if value.is_empty() {
-        return "''".to_string();
+    if is_safe_shell_word(value, false) {
+        return value.to_owned();
     }
-    if value
-        .bytes()
-        .all(|byte| is_safe_shell_word_byte(byte) && !(command_position_safe && byte == b'='))
-    {
-        return value.to_string();
-    }
-
-    let mut output = String::from("'");
-    for ch in value.chars() {
-        if ch == '\'' {
-            output.push_str("'\\''");
-        } else {
-            output.push(ch);
-        }
-    }
-    output.push('\'');
+    let mut output = String::with_capacity(value.len() + 2);
+    push_quoted_word(&mut output, value);
     output
 }
 
-pub(crate) fn join(argv: &[String]) -> String {
-    argv.iter()
-        .map(|word| quote_word(word, true))
-        .collect::<Vec<_>>()
-        .join(" ")
+fn is_safe_shell_word(value: &str, quote_equals: bool) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| is_safe_shell_word_byte(byte) && !(quote_equals && byte == b'='))
+}
+
+fn push_quoted_word(output: &mut String, value: &str) {
+    output.push('\'');
+    for (index, part) in value.split('\'').enumerate() {
+        if index != 0 {
+            output.push_str("'\\''");
+        }
+        output.push_str(part);
+    }
+    output.push('\'');
+}
+
+pub(crate) fn join<'a, T, E>(
+    argv: &'a [T],
+    text: impl Fn(&'a T) -> Result<&'a str, E>,
+) -> Result<String, E> {
+    let mut capacity = argv.len().saturating_sub(1);
+    for word in argv {
+        capacity += text(word)?.len();
+    }
+    let mut output = String::with_capacity(capacity);
+    for (index, word) in argv.iter().enumerate() {
+        let word = text(word)?;
+        if index != 0 {
+            output.push(' ');
+        }
+        if is_safe_shell_word(word, true) {
+            output.push_str(word);
+        } else {
+            push_quoted_word(&mut output, word);
+        }
+    }
+    Ok(output)
 }
 
 /// Split text like Python's default POSIX-mode shlex.split: quotes and escapes,

@@ -1,4 +1,4 @@
-use super::{signal_info, spawn_command_from_invocation};
+use super::{launch_error, signal_info, spawn_command_from_invocation};
 use crate::runtime::process::{ProcessInvocation, ProcessStatus};
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
@@ -15,7 +15,8 @@ static PENDING: AtomicU64 = AtomicU64::new(0);
 
 extern "C" fn capture(signal: libc::c_int) {
     if (1..64).contains(&signal) {
-        PENDING.fetch_or(1u64 << signal, Ordering::Relaxed);
+        PENDING.fetch_or(1u64 << signal, Ordering::Release);
+        crate::runtime::process::ring_signal_wake();
     }
 }
 
@@ -79,6 +80,7 @@ impl SignalCapture {
             if error != 0 {
                 return Err(io::Error::from_raw_os_error(error));
             }
+            crate::runtime::worker_pool::retire_idle_threads();
             self.previous_mask = None;
         }
         Ok(())
@@ -124,6 +126,11 @@ fn host(error: io::Error, span: Span) -> RuntimeError {
     RuntimeError::host("unix-daemon", &error).with_span(span)
 }
 
+/// Whether a captured signal is waiting for `take`.
+pub(crate) fn captured_signal_pending() -> bool {
+    ACTIVE.load(Ordering::Acquire) && PENDING.load(Ordering::Acquire) != 0
+}
+
 pub(crate) fn signal_setup(names: &[String], span: Span) -> Result<SignalCapture, RuntimeError> {
     let mut guard = SignalCapture::install(names, span)?;
     let mask = signal_mask(&guard.signals);
@@ -134,6 +141,7 @@ pub(crate) fn signal_setup(names: &[String], span: Span) -> Result<SignalCapture
     if error != 0 {
         return Err(host(io::Error::from_raw_os_error(error), span));
     }
+    crate::runtime::worker_pool::retire_idle_threads();
     guard.previous_mask = Some(previous);
     Ok(guard)
 }
@@ -183,6 +191,7 @@ pub(crate) fn daemon_start(
     if error != 0 {
         return Err(host(io::Error::from_raw_os_error(error), span));
     }
+    crate::runtime::worker_pool::retire_idle_threads();
     capture.previous_mask = Some(previous);
     let mut blocked = Vec::new();
     for signal in 1..=MAX_SIGNAL {
@@ -204,7 +213,7 @@ pub(crate) fn daemon_start(
         if let Err(mask_error) = &mask_restored {
             eprintln!("unix-daemon: cannot restore startup signal mask: {}", mask_error.message);
         }
-        host(error, span)
+        launch_error("unix-daemon", error, span)
     })?;
     let pid = rp::Pid::from_raw(child.id() as i32).expect("spawn returns a positive pid");
     let result = mask_restored.and_then(|()| wait_ready(&reader, pid, &capture, span));
@@ -322,6 +331,8 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

@@ -18,7 +18,6 @@ pub fn trace_script(options: TraceOptions) -> CliOutput {
     trace_script_without_syscalls(options)
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn trace_script_without_syscalls(options: TraceOptions) -> CliOutput {
     let bytes = match fs::read(&options.script) {
         Ok(bytes) => bytes,

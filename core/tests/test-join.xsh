@@ -208,3 +208,214 @@ test test_join_separated_fields_and_records_keep_undecodable_bytes { |ctx|
   assert join_run(ctx, root, ["-t,", "one", "two"])?.stdout == b"a,\xff1,\xfex,\xfe\nb,,2,\xff\nc\xff,y\n"
   assert join_run(ctx, root, ["-t,", "-a1", "-a2", "-o", "auto", "-e", "E", "one", "two"])?.stdout == b"a,\xff1,\xfex,\xfe\nb,E,2,\xff\nc\xff,E,E,y\n"
 }
+
+test test_join_repeated_empty_filler_compares_values_before_operands { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-filler")?
+  fp"{root}/one".write(b"a\n")
+  fp"{root}/two".write(b"a sample\n")
+  let opts = ["-o", "0,1.2,2.2"]
+
+  for pair in [["-e", "PAD", "-ePAD"], ["-ePAD", "-e", "PAD"]] {
+    let same = join_run(ctx, root, [@pair, @opts, "one", "two"])?
+    assert same.status == 0 and same.stdout == b"a PAD sample\n" and same.stderr == "", same.stderr
+  }
+
+  let empty = join_run(ctx, root, ["-e", "", "-e", "", @opts, "one", "two"])?
+  assert empty.status == 0 and empty.stdout == b"a  sample\n" and empty.stderr == "", empty.stderr
+
+  for argv in [
+    ["-ePAD", "-eOTHER", "one", "two"],
+    ["-e", "", "-ePAD", "one", "two"],
+    ["-ePAD", "-e", "", "one", "two"],
+    ["-ePAD", "-eOTHER"],
+    ["-ePAD", "-eOTHER", "--help"],
+    ["-ePAD", "-eOTHER", "--version"],
+    ["-ePAD", "-eOTHER", "missing", "two"],
+  ] {
+    let conflict = join_run(ctx, root, argv)?
+    assert conflict.status == 1 and conflict.stdout == b""
+    assert conflict.stderr == "join: conflicting empty-field replacement strings\n", conflict.stderr
+  }
+
+  let help = join_run(ctx, root, ["--help", "-ePAD", "-eOTHER"])?
+  assert help.status == 0 and help.stdout.starts_with(b"Usage: join ") and help.stderr == "", help.stderr
+}
+
+test test_join_repeated_empty_filler_preserves_original_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-raw-filler")?
+  fp"{root}/one".write(b"a\n")
+  fp"{root}/two".write(b"a sample\n")
+
+  let same: List[Union[Str, Path]] = ["-e", b"\xff" as Path, b"-e\xff" as Path, "-o0,1.2,2.2", "one", "two"]
+  let filled = join_run_mixed(ctx, root, same)?
+  assert filled.status == 0 and filled.stdout == b"a \xff sample\n" and filled.stderr == "", filled.stderr
+
+  let different: List[Union[Str, Path]] = [b"-e\xff" as Path, "-e", b"\xfe" as Path, "one", "two"]
+  let conflict = join_run_mixed(ctx, root, different)?
+  assert conflict.status == 1 and conflict.stdout == b""
+  assert conflict.stderr == "join: conflicting empty-field replacement strings\n", conflict.stderr
+}
+
+test test_join_repeated_separators_validate_each_occurrence { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-separator")?
+  fp"{root}/one".write(b"a:x\n")
+  fp"{root}/two".write(b"a:y\n")
+
+  for pair in [["-t:", "-t", ":"], ["-t", ":", "-t:"]] {
+    let same = join_run(ctx, root, [@pair, "one", "two"])?
+    assert same.status == 0 and same.stdout == b"a:x:y\n" and same.stderr == "", same.stderr
+  }
+
+  for argv in [
+    ["-t:", "-t,", "one", "two"],
+    ["-t", "", "-t:", "one", "two"],
+    ["-t", "\\0", "-t:", "one", "two"],
+    ["-t:", "-t,", "--help"],
+    ["-t:", "-t,", "missing", "two"],
+  ] {
+    let conflict = join_run(ctx, root, argv)?
+    assert conflict.status == 1 and conflict.stdout == b""
+    assert conflict.stderr == "join: incompatible tabs\n", conflict.stderr
+  }
+
+  for pair in [["-tzz", "-t:"], ["-t:", "-tzz"]] {
+    let invalid = join_run(ctx, root, [@pair, "one", "two"])?
+    assert invalid.status == 1 and invalid.stdout == b""
+    assert invalid.stderr == "join: multi-character tab 'zz'\n", invalid.stderr
+  }
+
+  let help = join_run(ctx, root, ["--help", "-t:", "-t,"])?
+  assert help.status == 0 and help.stdout.starts_with(b"Usage: join ") and help.stderr == "", help.stderr
+}
+
+test test_join_repeated_whole_record_separators_preserve_line_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-whole-row")?
+  fp"{root}/one".write(b"a\0a\nb\0")
+  fp"{root}/two".write(b"a\0a\nb\0")
+
+  for args in [["-t", "\n"], ["-t", "", "-t", "\n"], ["-t", "\n", "-t", ""]] {
+    let formatted = join_run(ctx, root, ["-z", @args, "-o0,0", "one", "two"])?
+    assert formatted.status == 0 and formatted.stderr == "", formatted.stderr
+    assert formatted.stdout == b"a\na\0a\nb\na\nb\0", formatted.stdout.base64()
+  }
+
+  let empty = join_run(ctx, root, ["-z", "-t", "", "-t", "", "-o0,0", "one", "two"])?
+  assert empty.status == 0 and empty.stderr == "", empty.stderr
+  assert empty.stdout == b"a a\0a\nb a\nb\0", empty.stdout.base64()
+
+  let nul = join_run(ctx, root, ["-z", "-t\\0", "-t", "\\0", "-o0,0", "one", "two"])?
+  assert nul.status == 0 and nul.stderr == "", nul.stderr
+  assert nul.stdout == b"a\0a\0a\nb\0a\nb\0", nul.stdout.base64()
+}
+
+test test_join_repeated_field_separators_compare_original_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-repeat-raw-separator")?
+  fp"{root}/one".write(b"a\xffx\n")
+  fp"{root}/two".write(b"a\xffy\n")
+  let same: List[Union[Str, Path]] = ["-t", b"\xff" as Path, b"-t\xff" as Path, "one", "two"]
+  let joined = join_run_mixed(ctx, root, same)?
+  assert joined.status == 0 and joined.stdout == b"a\xffx\xffy\n" and joined.stderr == "", joined.stderr
+
+  let different: List[Union[Str, Path]] = [b"-t\xff" as Path, "-t", b"\xfe" as Path, "one", "two"]
+  let conflict = join_run_mixed(ctx, root, different)?
+  assert conflict.status == 1 and conflict.stdout == b""
+  assert conflict.stderr == "join: incompatible tabs\n", conflict.stderr
+
+  fp"{root}/one".write("a§x\n")
+  fp"{root}/two".write("a§y\n")
+  let wide = join_run(ctx, root, ["-t§", "-t", "§", "one", "two"], locale: "C.utf8")?
+  assert wide.status == 0 and wide.stdout == bytes.from_text("a§x§y\n") and wide.stderr == "", wide.stderr
+}
+
+test test_join_ignore_case_folds_only_ascii_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "join-ascii-case")?
+  fp"{root}/left".write("A first\nß sharp\n")
+  fp"{root}/right".write("a second\nSS capitals\nß exact\n")
+
+  for locale in ["C", "C.utf8", "en_US.UTF-8"] {
+    let joined = join_run(ctx, root, ["-i", "--check-order", "left", "right"], locale:)?
+    assert joined.status == 0 and joined.stderr == "", joined.stderr
+    assert joined.stdout == bytes.from_text("A first second\nß sharp exact\n")
+
+    let all = join_run(ctx, root, ["-i", "-a2", "left", "right"], locale:)?
+    assert all.status == 0 and all.stderr == "", all.stderr
+    assert all.stdout == bytes.from_text("A first second\nSS capitals\nß sharp exact\n")
+  }
+}
+
+test test_join_ignore_case_orders_raw_keys_like_sort_fold { |ctx|
+  let root = test.temp_dir(ctx, name: "join-raw-case-order")?
+  fp"{root}/left".write(b"z\xff left\n[\xff bracket-left\n")
+  fp"{root}/right".write(b"Z\xff right\n[\xff bracket-right\n")
+
+  for locale in ["C", "C.utf8", "en_US.UTF-8"] {
+    let joined = join_run(ctx, root, ["--ignore-case", "--check-order", "left", "right"], locale:)?
+    assert joined.status == 0 and joined.stderr == "", joined.stderr
+    assert joined.stdout == b"z\xff left right\n[\xff bracket-left bracket-right\n"
+  }
+}
+
+test test_join_ignore_case_ignores_locale_collation_for_order { |ctx|
+  let root = test.temp_dir(ctx, name: "join-ascii-order")?
+  fp"{root}/left".write("z letter-left\n[ bracket-left\n")
+  fp"{root}/right".write("Z letter-right\n[ bracket-right\n")
+
+  let joined = join_run(ctx, root, ["-i", "--check-order", "left", "right"], locale: "en_US.UTF-8")?
+  assert joined.status == 0 and joined.stderr == "", joined.stderr
+  assert joined.stdout == b"z letter-left letter-right\n[ bracket-left bracket-right\n"
+}
+
+test test_join_ignore_case_keeps_bytes_at_raw_chunk_boundaries { |ctx|
+  let root = test.temp_dir(ctx, name: "join-case-chunks")?
+  var lower = b"a"
+  var upper = b"A"
+  for _ in range(13) {
+    lower = bytes.concat([lower, lower])
+    upper = bytes.concat([upper, upper])
+  }
+
+  # At offset 8191 a valid two-byte character straddles the chunk boundary.
+  # The next whole chunk is valid UTF-8; the final chunk has a malformed byte.
+  let left_key = bytes.concat([lower[..8191], b"\xc3\xa4", lower, lower, b"\xff"])
+  let right_key = bytes.concat([upper[..8191], b"\xc3\xa4", upper, upper, b"\xff"])
+  fp"{root}/left".write(bytes.concat([left_key, b":one\n"]))
+  fp"{root}/right".write(bytes.concat([right_key, b":two\n"]))
+  let joined = join_run(ctx, root, ["-i", "-t:", "--check-order", "left", "right"])?
+  assert joined.status == 0 and joined.stderr == "", joined.stderr
+  assert joined.stdout == bytes.concat([left_key, b":one:two\n"])
+}
+
+test test_join_default_fields_follow_character_locale { |ctx|
+  let root = test.temp_dir(ctx, name: "join-blank-locale")?
+  let left = fp"{root}/left"
+  let right = fp"{root}/right"
+  for separator in ["\u{1680}", "\u{2003}", "\u{200a}", "\u{205f}", "\u{3000}"] {
+    left.write(f"{separator}id{separator}left{separator}\n")
+    right.write(f"id{separator}right\n")
+    let utf8 = join_run(ctx, root, ["left", "right"], locale: "C.UTF-8")?
+    assert utf8.status == 0 and utf8.stderr == "" and utf8.stdout == b"id left right\n"
+    let byte_locale = join_run(ctx, root, ["left", "right"])?
+    assert byte_locale.status == 0 and byte_locale.stderr == "" and byte_locale.stdout == b""
+  }
+  # These look like whitespace but are not GNU blank separators.
+  for separator in ["\u{a0}", "\u{2007}", "\u{202f}", "\u{b}", "\u{c}"] {
+    left.write(f"id{separator}left\n")
+    right.write(f"id{separator}right\n")
+    let nonblank = join_run(ctx, root, ["left", "right"], locale: "C.UTF-8")?
+    assert nonblank.status == 0 and nonblank.stderr == "" and nonblank.stdout == b""
+  }
+
+  # One malformed byte must not disable valid multibyte blank recognition.
+  left.write(b"id\xff\xe2\x80\x83left\0")
+  right.write(b"id\xff\xe3\x80\x80right\0")
+  let raw = join_run(ctx, root, ["-z", "left", "right"], locale: "C.UTF-8")?
+  assert raw.status == 0 and raw.stderr == "" and raw.stdout == b"id\xff left right\0"
+
+  # Explicit separators and whole-record mode retain their existing meaning.
+  left.write("id:left\u{2003}word\n")
+  right.write("id:right\n")
+  let explicit = join_run(ctx, root, ["-t:", "left", "right"], locale: "C.UTF-8")?
+  assert explicit.status == 0 and explicit.stderr == "" and explicit.stdout == bytes.from_text("id:left\u{2003}word:right\n")
+  let whole = join_run(ctx, root, ["-t", "", "left", "right"], locale: "C.UTF-8")?
+  assert whole.status == 0 and whole.stderr == "" and whole.stdout == b""
+}

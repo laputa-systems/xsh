@@ -5,7 +5,7 @@ use crate::sema::types::Type;
 use crate::sema::wire_enums::PreparedWireEnums;
 use crate::sema::schemes::{CallableMonotype, SchemeRowParameterId,
     SchemeRowTail, SchemeType, SchemeTypeParameterId, SchemeEffectParameterId, TypeScheme};
-use crate::symbol::SymbolOwner;
+use crate::symbol::{Name, SymbolOwner};
 use crate::syntax::arena::{ArenaProgram, ArenaTypeDefBody, TypeDefId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::cell::RefCell;
@@ -121,6 +121,14 @@ pub(crate) struct CallableInstanceEvidence {
     instance: crate::sema::constraints::InstantiatedScheme,
     scheme: Arc<TypeScheme>,
     origin: crate::source::Span,
+}
+
+struct StaticContractInstance {
+    target: super::CheckedFunctionTarget,
+    instantiation: crate::sema::schemes::CallInstantiation,
+    params: Vec<Type>,
+    /// The contract or the export names a schema that the value must keep.
+    keeps_schemas: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -333,6 +341,124 @@ impl Checker {
         Some((contract, context, identities, requirements))
     }
 
+    /// Materialize an exact pure export of a known static import. Leave
+    /// widened signatures and retained schema boundaries on their normal
+    /// module path; selecting a direct target must not bypass either.
+    pub(super) fn exact_static_contract_call(
+        &self, program: &ArenaProgram, definition: TypeDefId, key: Name, name: Name,
+        expected: &crate::sema::types::TypedCallable,
+    ) -> Option<(super::CheckedFunctionTarget, crate::sema::schemes::CallInstantiation)> {
+        let instance = self.static_contract_instance(program, definition, key, name, expected, InstanceComparison::Exact)?;
+        (!instance.keeps_schemas).then_some((instance.target, instance.instantiation))
+    }
+
+    /// The instance of a static import's pure export that a contract names.
+    fn static_contract_instance(
+        &self, program: &ArenaProgram, definition: TypeDefId, key: Name, name: Name,
+        expected: &crate::sema::types::TypedCallable, comparison: InstanceComparison,
+    ) -> Option<StaticContractInstance> {
+        let module = self.user_modules.get(key.as_str().as_str())?;
+        let Some((Type::Module(exports), _)) = module.module_type.get() else { return None; };
+        if !exports.exact || !matches!(exports.get(&name), Some(crate::sema::types::ModuleExportType::GenericCallable {
+            kind: crate::sema::types::CallableKind::Pure, optional: false,
+        })) { return None; }
+        let signature = module.pures.get(&name)?;
+        if !signature.scheme().callable().is_quantified() { return None; }
+        let (_, context, identities, mut requirements) = self.module_contract_requirements(program, definition)?;
+        let path = [SchemaComponent::Field(name)];
+        let requirement = requirements.remove(path.as_slice()).or_else(|| {
+            let field = context.children.get(&path[0]).cloned().unwrap_or_default();
+            CheckedCallableContract::module_requirement(expected, &field, identities, program.symbol_owner().clone())
+        })?;
+        let declaration = self.scheme_value_contract(program, signature);
+        let instance = requirement.instance_evidence_with(&declaration, comparison).ok()??;
+        // Instance comparison allows a narrower Result error, but a direct
+        // call must keep the same checked result as the module contract.
+        let result = instance.constraints.resolve(&instance.instance.return_type).ok()?;
+        if &result != expected.sig.return_ty.as_ref() { return None; }
+        Some(StaticContractInstance {
+            target: signature.definition_target()?,
+            instantiation: instance.constraints.resolve_call_instantiation(instance.scheme.callable(), &instance.instance).ok()?,
+            params: instance.instance.params.iter().map(|ty| instance.constraints.resolve(ty)).collect::<Result<_, _>>().ok()?,
+            keeps_schemas: requirement.keeps_schemas_of(Some(&declaration)),
+        })
+    }
+
+    /// Prepare the import named at `span` where its declared receiver requires
+    /// a module contract, directly or as the payload of an optional. The
+    /// result is the import's type with the instances the contract names.
+    pub(super) fn materialize_static_contract_value(
+        &mut self, program: &ArenaProgram, span: crate::source::Span, expected: &Type, actual: &Type,
+    ) -> Option<Type> {
+        use crate::sema::types::ModuleOrigin;
+        let Type::Module(module) = actual else { return None };
+        let ModuleOrigin::Static(key) = module.origin else { return None };
+        let expected = match expected.unvalidated() {
+            Type::Optional(payload) => payload.unvalidated(),
+            expected => expected,
+        };
+        let Type::Module(contract) = expected else { return None };
+        self.materialize_static_contract_binding(program, span, contract, module, key)
+    }
+
+    /// Prepare the generalized fields of a static module that flows to a module
+    /// contract. Preserve its other exports and specialize only fully checked
+    /// pure instances, each with the parameter types it declares itself.
+    fn materialize_static_contract_binding(
+        &mut self, program: &ArenaProgram, span: crate::source::Span,
+        expected: &crate::sema::types::ModuleType, actual: &crate::sema::types::ModuleType, key: Name,
+    ) -> Option<Type> {
+        use crate::sema::types::{CallableKind, Composite, ModuleExportType, ModuleOrigin, TypedCallable};
+        use crate::sema::value_materialization::{InstantiationEvidence, Materialization, ValueMaterialization};
+        let ModuleOrigin::Contract(definition) = expected.origin else { return None; };
+        if actual.origin != ModuleOrigin::Static(key) || !actual.exact || !expected.unmet_by(actual).is_empty() {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for (&name, entry) in expected.iter() {
+            let Some(ModuleExportType::GenericCallable { kind, optional: false }) = actual.get(&name) else { continue; };
+            let ModuleExportType::Callable { kind: CallableKind::Pure, sig, optional: false } = entry else { return None; };
+            if *kind != CallableKind::Pure || sig.params.iter().any(|param| param.defaulted || param.rest) {
+                return None;
+            }
+            let callable = TypedCallable { kind: CallableKind::Pure, sig: sig.clone() };
+            let StaticContractInstance { target, instantiation, params, .. } = self.static_contract_instance(program, definition, key, name, &callable, InstanceComparison::ModuleCallback)?;
+            let signature = self.user_modules.get(key.as_str().as_str())?.pures.get(&name)?;
+            if signature.scheme().params().iter().any(|param| param.defaulted || param.rest) { return None; }
+            let declaration = self.scheme_value_contract(program, signature);
+            let mut sig = sig.clone();
+            for (parameter, ty) in sig.params.iter_mut().zip(params) { parameter.ty = ty; }
+            candidates.push((name, target, instantiation, declaration, sig));
+        }
+        if candidates.is_empty() { return None; }
+        let mut destination = actual.clone();
+        let mut fields = BTreeMap::new();
+        for (name, target, instance, declaration, sig) in candidates {
+            let relationship = {
+                let table = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
+                crate::sema::scheme_callable::SchemeCallableRelationship::new(vec![(target, declaration)], &table).ok()?
+            };
+            let relationship = self.intern_scheme_callable_relationship(relationship).ok()?;
+            let kind = CallableKind::Pure;
+            let callable = TypedCallable { kind, sig: sig.clone() };
+            fields.insert(name, ValueMaterialization {
+                source: SchemeType::Ground(Type::SchemeCallable(relationship)),
+                destination: SchemeType::Ground(Type::Callable(Composite::new(callable))),
+                shape: Materialization::Callable { relationship, instance: Box::new(instance) },
+            });
+            destination.exports.insert(name, ModuleExportType::Callable { kind, sig, optional: false });
+        }
+        let destination = Type::Module(Composite::new(destination));
+        let plan = ValueMaterialization {
+            source: SchemeType::Ground(Type::Module(Composite::new(actual.clone()))),
+            destination: SchemeType::Ground(destination.clone()),
+            shape: Materialization::Module(fields),
+        };
+        let site = crate::sema::schemes::InstantiationSite::value(span);
+        self.call_instantiations.insert(site, InstantiationEvidence::Value(Box::new(plan)));
+        Some(destination)
+    }
+
     fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>)> {
         let Some((contract, context, identities, mut requirements)) = self.module_contract_requirements(program, definition) else { return None };
         let (actual, declarations) = match met {
@@ -341,7 +467,7 @@ impl Checker {
                 let Some((actual, _)) = module.module_type.get() else { return None };
                 let mut declarations = module.value_contracts.clone();
                 for (name, signature) in module.pures.iter().chain(&module.procs).chain(&module.streams) {
-                    declarations.insert(vec![SchemaComponent::Field(*name)], self.scheme_value_contract(program, signature));
+                    declarations.insert(vec![SchemaComponent::Field(*name)], vec![self.scheme_value_contract(program, signature)]);
                 }
                 if let (Type::Module(contract), Type::Module(module)) = (&contract, actual) {
                     for (name, entry) in contract.iter() {
@@ -360,34 +486,39 @@ impl Checker {
             }
             ContractMet::Contract(other) => {
                 let Some((actual, _, _, declarations)) = self.module_contract_requirements(program, other) else { return None };
-                (actual, declarations)
+                (actual, declarations.into_iter().map(|(path, contract)| (path, vec![contract])).collect())
             }
         };
         let mut reasons = Vec::new();
         for (path, requirement) in requirements {
             let Some(actual_path) = met_path(&contract, &actual, &path) else { continue };
             let written;
-            let declaration = match (declarations.get(&actual_path), met) {
-                (Some(declaration), _) => Some(declaration),
+            let candidates = match (declarations.get(&actual_path), met) {
+                (Some(declarations), _) => declarations.as_slice(),
                 (None, ContractMet::Static(_)) => continue,
                 (None, ContractMet::Contract(_)) => {
                     let Some(callable) = callable_at(&actual, &actual_path) else { continue };
                     written = CheckedCallableContract::module_requirement(&callable, &SchemaExpectation::default(),
                         Arc::clone(&identities), program.symbol_owner().clone());
-                    written.as_ref()
+                    written.as_slice()
                 }
             };
-            let generalized = declaration.is_some_and(CheckedCallableContract::is_generic);
-            if (generalized || requirement.keeps_schemas_of(declaration))
-                && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
-            {
-                if !matches!(path.first(), Some(SchemaComponent::Field(_))) { continue; }
-                let mut detail = "the export does not satisfy the contract's schema declarations".to_string();
-                if let Some(specific) = declaration.and_then(|declaration| self.module_contract_schema_difference(&requirement, declaration)) {
-                    detail.push_str("; ");
-                    detail.push_str(&specific);
+            // A value may be selected from multiple checked declarations.
+            // Every one must meet the requirement, just as every item of a
+            // loaded list must meet it.
+            for declaration in candidates.iter().map(Some).chain(candidates.is_empty().then_some(None)) {
+                let generalized = declaration.is_some_and(CheckedCallableContract::is_generic);
+                if (generalized || requirement.keeps_schemas_of(declaration))
+                    && !declaration.is_some_and(|declaration| requirement.module_generalized_by(declaration).unwrap_or(false))
+                {
+                    if !matches!(path.first(), Some(SchemaComponent::Field(_))) { continue; }
+                    let mut detail = "the export does not satisfy the contract's schema declarations".to_string();
+                    if let Some(specific) = declaration.and_then(|declaration| self.module_contract_schema_difference(&requirement, declaration)) {
+                        detail.push_str("; ");
+                        detail.push_str(&specific);
+                    }
+                    reasons.push((path.clone(), detail));
                 }
-                reasons.push((path, detail));
             }
         }
         reasons.dedup();
@@ -1120,11 +1251,13 @@ impl CheckedCallableContract {
     /// Check the owner's instantiated schema against the independently decoded
     /// signature before using declaration identities for a module callback.
     pub(crate) fn requires_retained_schema(&self) -> bool {
-        self.scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| {
-            !schema.is_vacuous() && parameter.ty.closed_ground_type().is_none_or(|ty| !structural_schema_is_redundant(schema, &ty, &self.schema_identities))
-        })) || self.scheme.return_schema().is_some_and(|schema| {
-            !schema.is_vacuous() && self.scheme.return_type().closed_ground_type().is_none_or(|ty| !structural_schema_is_redundant(schema, &ty, &self.schema_identities))
-        })
+        self.scheme.params().iter().any(|parameter| self.retains_schema(parameter.schema_expectation.as_ref(), &parameter.ty))
+            || self.retains_schema(self.scheme.return_schema(), self.scheme.return_type())
+    }
+
+    fn retains_schema(&self, schema: Option<&SchemaExpectation<SchemeType>>, ty: &SchemeType) -> bool {
+        schema.is_some_and(|schema| !schema.is_vacuous()
+            && ty.closed_ground_type().is_none_or(|ty| !structural_schema_is_redundant(schema, &ty, &self.schema_identities)))
     }
 
     /// Whether a module contract entry holds an export with this declaration
@@ -1136,11 +1269,8 @@ impl CheckedCallableContract {
     }
 
     pub(crate) fn names_schema_instance_arguments(&self) -> bool {
-        fn visit(schema: &SchemaExpectation<SchemeType>) -> bool {
-            schema.instances.iter().any(|instance| !instance.arguments.is_empty()) || schema.children.values().any(visit)
-        }
-        self.scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(visit))
-            || self.scheme.return_schema().is_some_and(visit)
+        self.scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(schema_names_instance_arguments))
+            || self.scheme.return_schema().is_some_and(schema_names_instance_arguments)
     }
 
     pub(crate) fn schema_identities_match(&self, owned: &BTreeMap<TypeDefId, SchemaIdentity>) -> bool {
@@ -1224,14 +1354,13 @@ impl CheckedCallableContract {
         // rule: each parameter admits the contract's arguments and the return
         // is no wider than the contract's.
         let ground_rule = module_callback && !generalized.is_generic();
+        if module_callback && !instance_takes_contract_parameters(&mut constraints, &generalized.scheme, &instance, ground.iter(), origin) {
+            return if ground_rule { Ok(None) } else { Err(ContractComparisonError::CannotEstablishConstraints) };
+        }
         if ground_rule {
-            let owned = generalized.scheme.params().iter().map(|parameter| parameter.ty.closed_ground_type())
-                .collect::<Option<Vec<_>>>().ok_or(ContractComparisonError::UnsupportedContract)?;
             let owned_return = generalized.scheme.return_type().closed_ground_type().ok_or(ContractComparisonError::UnsupportedContract)?;
-            if !owned.iter().zip(&ground).all(|(found, expected)| crate::sema::types::contract_parameter_fits(found, expected))
-                || !crate::sema::types::contract_return_fits(&owned_return, original_return)
-            { return Ok(None); }
-        } else {
+            if !crate::sema::types::contract_return_fits(&owned_return, original_return) { return Ok(None); }
+        } else if !module_callback {
             for (expected, actual) in instance.params.iter().zip(&ground) {
                 constraints.constrain_annotation(expected, actual, origin)
                     .map_err(|_| ContractComparisonError::CannotEstablishConstraints)?;
@@ -1270,9 +1399,9 @@ impl CheckedCallableContract {
         if module_callback {
             if crate::sema::effects::EffectPredicate::Covered(resolved_effects, actual_effects).satisfaction() != Some(true) { return Ok(None); }
         } else if resolved_effects != actual_effects { return Ok(None); }
-        for (expected, actual) in instance.params.iter().zip(&ground) {
+        for ((declared, expected), actual) in generalized.scheme.params().iter().zip(&instance.params).zip(&ground) {
             let resolved = constraints.resolve(expected).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
-            if &resolved != actual && !ground_rule { return Ok(None); }
+            if &resolved != actual && !(module_callback && declared.ty.closed_ground_type().is_some()) { return Ok(None); }
         }
         let resolved_return = constraints.resolve(&instance.return_type).map_err(|_| ContractComparisonError::UnresolvedInstance)?;
         if resolved_return.contains_recovery() || resolved_return.contains_inference() {
@@ -1307,6 +1436,13 @@ impl CheckedCallableContract {
         if !schema_matches(return_schema, generalized.scheme.return_schema(), &return_type, generalized.scheme.return_type())?
         { return Ok(None); }
         for (old, new) in self.scheme.params().iter().zip(generalized.scheme.params()) {
+            let (required, owned) = (old.schema_expectation.as_ref(), new.schema_expectation.as_ref());
+            // The callable export rule already took these ground types, and
+            // they imply every schema when neither side retains one.
+            if module_callback && new.ty.closed_ground_type().is_some()
+                && !self.retains_schema(required, &old.ty) && !generalized.retains_schema(owned, &new.ty)
+                && ![required, owned].into_iter().flatten().any(schema_names_instance_arguments)
+            { continue; }
             let (schema, ty) = if module_callback {
                 matched_member(new.schema_expectation.as_ref(), &new.ty, &old.ty)
             } else { (new.schema_expectation.as_ref(), std::borrow::Cow::Borrowed(&new.ty)) };
@@ -1442,6 +1578,20 @@ impl CheckOutput {
     }
 }
 
+/// Holds an export's instance to the parameters of a module contract, for a
+/// static import and for `.require`. A parameter that the export declares with
+/// a closed type keeps it and takes the rule of a callable export; the
+/// contract supplies any other.
+pub(crate) fn instance_takes_contract_parameters<'t>(
+    constraints: &mut crate::sema::constraints::TypeConstraints, scheme: &TypeScheme,
+    instance: &crate::sema::constraints::InstantiatedScheme, contract: impl Iterator<Item = &'t Type>, origin: crate::source::Span,
+) -> bool {
+    scheme.params().iter().zip(&instance.params).zip(contract).all(|((declared, actual), expected)| match declared.ty.closed_ground_type() {
+        Some(owned) => crate::sema::types::contract_parameter_fits(&owned, expected),
+        None => constraints.constrain_annotation(actual, expected, origin).is_ok(),
+    })
+}
+
 /// The schema and type of the member of `wide`'s union, or the value side of
 /// its optional, that `narrow` is. An export that returns one member of the
 /// contract's union keeps that member's schema, and an export parameter that
@@ -1508,6 +1658,10 @@ fn parameter_occurrences(schema: Option<&SchemaExpectation<SchemeType>>, ty: &Sc
         (SchemaComponent::UnionMember(index), SchemeType::Union(members)) => (*index as usize) < members.len(),
         _ => false,
     }))
+}
+
+fn schema_names_instance_arguments(schema: &SchemaExpectation<SchemeType>) -> bool {
+    schema.instances.iter().any(|instance| !instance.arguments.is_empty()) || schema.children.values().any(schema_names_instance_arguments)
 }
 
 pub(super) fn schema_has_obligations<T>(schema: &SchemaExpectation<T>) -> bool {
@@ -1656,8 +1810,7 @@ impl BoundEquivalence<'_> {
                 let Some(other) = right.iteration_parameters.get(mapped) else { return false };
                 iteration.source_kind == other.source_kind && self.ty(&iteration.item, &other.item) && match (&iteration.policy, &other.policy) {
                     (crate::sema::schemes::IterationPolicy::IterableInfallible, crate::sema::schemes::IterationPolicy::IterableInfallible)
-                    | (crate::sema::schemes::IterationPolicy::PipelineInfallible, crate::sema::schemes::IterationPolicy::PipelineInfallible)
-                    | (crate::sema::schemes::IterationPolicy::PipelineTransport, crate::sema::schemes::IterationPolicy::PipelineTransport) => true,
+                    | (crate::sema::schemes::IterationPolicy::PipelineInfallible, crate::sema::schemes::IterationPolicy::PipelineInfallible) => true,
                     (crate::sema::schemes::IterationPolicy::IterablePropagates(left), crate::sema::schemes::IterationPolicy::IterablePropagates(right))
                     | (crate::sema::schemes::IterationPolicy::PipelinePropagates(left), crate::sema::schemes::IterationPolicy::PipelinePropagates(right)) => self.ty(left, right),
                     _ => false,
@@ -2658,7 +2811,7 @@ mod tests {
         assert_eq!(pipeline.to_string(), shifted.to_string());
         assert!(!pipeline.equivalent_to(&iterable));
         assert_ne!(pipeline.to_string(), iterable.to_string());
-        assert!(pipeline.to_string().contains("pipeline-transport"));
+        assert!(pipeline.to_string().contains("domain=pipeline"));
         assert!(pipeline.source_annotation().is_none());
     }
 

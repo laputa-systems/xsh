@@ -45,6 +45,23 @@ test test_list_append_does_not_change_a_list_passed_to_a_procedure {
   assert result == [1, 2, 9, 9, 9, 9]
 }
 
+enum Batch { Rows(Int, List[Int]) }
+
+test test_list_append_preserves_inline_enum_payloads {
+  for size in [0, 1, 15, 16, 64] {
+    let batch: Batch = .Rows(size, [i for i in range(size)])
+    let copy = batch
+    match batch {
+      Rows(count, items) => {
+        let result = extended(items, count)
+        assert result.len() == size + 4
+        assert result[size] == size
+      }
+    }
+    assert copy == Rows(size, [i for i in range(size)])
+  }
+}
+
 test test_list_append_does_not_change_lists_stored_in_records_and_maps {
   var items: List[Int] = [1]
   let record = {items: items}

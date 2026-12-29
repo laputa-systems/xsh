@@ -14,7 +14,7 @@ XshImpl.Duration.checked_duration_binary_refines both fail against the
 mutants, and Lean proves that each extracted mutant violates its refinement
 property, at i64::MAX + 1 and at 0ms - 1ms. Production source is not modified.
 Run dev/verify/aeneas/extract.sh and dev/verify/aeneas/check.sh first, with
-Lean 4.35.0 on PATH. mutate.xsh runs with the xsh on PATH, or the one named by
+the Lean that lean/lean-toolchain names on PATH. mutate.xsh runs with the xsh on PATH, or the one named by
 XSH.
 EOF
 }

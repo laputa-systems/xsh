@@ -44,7 +44,15 @@ test test_record_optional_key_validation_distinguishes_absent_null_and_wrong_typ
     test.error_kind(checked.get("version")?.require(Str), "schema")
   }
 
-  test.error_kind({name: "demo"}.require(NullableVersion), "schema")
+  let missing: Record = {name: "demo"}
+  let completed = missing.require(NullableVersion)?
+  let exact = missing.require_exact(NullableVersion)?
+  assert "version" in completed and completed.version == null, "missing nullable field is completed"
+  assert "version" in exact and exact.version == null, "exact validation completes the missing field"
+  test.error_kind(missing.require_stripped(NullableVersion), "schema")
+  test.error_kind({version: null}.require(NullableVersion), "schema")
+  test.error_kind({name: "demo", version: 1}.require_exact(NullableVersion), "schema")
+  test.error_kind({name: "demo", extra: true}.require_exact(NullableVersion), "schema")
   let nullable: Record = {name: "demo", version: null}
   let present = nullable.require(NullableVersion)?
   assert "version" in present, "nullable field is present"

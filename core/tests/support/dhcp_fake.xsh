@@ -39,6 +39,7 @@ type KernelJson = {
   mac: Str,
   up: Bool,
   carrier: Bool,
+  mtu: Int,
   addresses: List[network.Address],
   routes: List[network.Route],
   fail_at: Int,
@@ -65,6 +66,7 @@ export type World = {
 
 const SERVER_MAC = b"\x02\x00\x00\x00\x00\x02"
 const SERVER_ADDRESS = 3232248321
+const LINK_MTU = 1500
 
 pure unhex(text: Str) -> Bytes {
   let values = [("0123456789abcdef".find(text.byte_slice(index * 2, length: 1)) ?? 0) * 16 + ("0123456789abcdef".find(text.byte_slice(index * 2 + 1, length: 1)) ?? 0) for index in range(text.byte_len() / 2)]
@@ -105,7 +107,7 @@ export pure world_of(link: client.Link, start: Int, rules: List[types.Rule], inb
     counts: responder.Counts(discover: 0, request: 0, decline: 0, release: 0, inform: 0),
     inbox:,
     sent: [],
-    kernel: KernelJson(ifindex: link.ifindex, name: link.name, mac: hex(link.mac), up: true, carrier: true, addresses: [], routes: [], fail_at: -1, calls: 0, missing: false, send_fails: false),
+    kernel: KernelJson(ifindex: link.ifindex, name: link.name, mac: hex(link.mac), up: true, carrier: true, mtu: LINK_MTU, addresses: [], routes: [], fail_at: -1, calls: 0, missing: false, send_fails: false),
     conflicting: null,
     waits: 0,
     persisted: 0,
@@ -119,7 +121,7 @@ export pure after_work(world: World) -> World {
 }
 
 pure observation_of(kernel: KernelJson) -> network.Observation {
-  {ifindex: kernel.ifindex, name: kernel.name, mac: unhex(kernel.mac), up: kernel.up, carrier: kernel.carrier, addresses: kernel.addresses, routes: kernel.routes}
+  {ifindex: kernel.ifindex, name: kernel.name, mac: unhex(kernel.mac), up: kernel.up, carrier: kernel.carrier, mtu: kernel.mtu, addresses: kernel.addresses, routes: kernel.routes}
 }
 
 ## The observation the world's interface currently has.
@@ -222,11 +224,11 @@ proc fake_receive(ctx: client.Context) [fs, process, net, error] -> Result[List[
         delivered += [client.LinkChanged]
       }
       "recreate" => {
-        world = with_kernel(world, {...world.kernel, ifindex: world.kernel.ifindex + 10, addresses: [], routes: [], missing: false})
+        world = with_kernel(world, {...world.kernel, ifindex: world.kernel.ifindex + 10, mtu: LINK_MTU, addresses: [], routes: [], missing: false})
         delivered += [client.LinkChanged]
       }
       "recreate_down" => {
-        world = with_kernel(world, {...world.kernel, ifindex: world.kernel.ifindex + 10, addresses: [], routes: [], missing: false, up: false, carrier: false})
+        world = with_kernel(world, {...world.kernel, ifindex: world.kernel.ifindex + 10, mtu: LINK_MTU, addresses: [], routes: [], missing: false, up: false, carrier: false})
         delivered += [client.LinkChanged]
       }
       "send_off" => world = with_kernel(world, {...world.kernel, send_fails: true})
@@ -312,11 +314,6 @@ proc fake_observe(ctx: client.Context) [fs, process, net, error] -> Result[netwo
   Ok(observed_in(world))
 }
 
-pure injected_failure_spent(fail_at: Int, outcome: network.Outcome?) -> Int {
-  guard let finished = outcome else { return fail_at }
-  if let .Partial(_) = finished.settled { -1 } else { fail_at }
-}
-
 proc fake_apply(ctx: client.Context, change: client.Change) [fs, process, net, time, error] -> Result[client.Applied, Error] {
   var world = load(ctx.settings)?
   match change {
@@ -330,6 +327,7 @@ proc fake_apply(ctx: client.Context, change: client.Change) [fs, process, net, t
         mac: world.kernel.mac,
         up: state.up,
         carrier: state.carrier,
+        mtu: state.mtu,
         addresses: world.kernel.addresses,
         routes: world.kernel.routes,
         fail_at: world.kernel.fail_at,
@@ -350,9 +348,10 @@ proc fake_apply(ctx: client.Context, change: client.Change) [fs, process, net, t
         mac: world.kernel.mac,
         up: state.up,
         carrier: state.carrier,
+        mtu: state.mtu,
         addresses: state.addresses,
         routes: state.routes,
-        fail_at: injected_failure_spent(world.kernel.fail_at, played.outcome),
+        fail_at: world.kernel.fail_at,
         calls: played.kernel.calls,
         missing: world.kernel.missing,
         send_fails: world.kernel.send_fails,

@@ -34,20 +34,12 @@ impl TypeConstraints {
             }
             Type::Validated(validated) => self.require_iteration_inner(validated.base(), required, origin, depth + 1, changes),
             Type::Stream(item) => {
-                match &required.policy {
-                    IterationPolicy::IterablePropagates(bound) | IterationPolicy::PipelinePropagates(bound) => self.constrain_inner(bound, &Type::Error, origin, false, depth + 1, changes)?,
-                    IterationPolicy::PipelineTransport => {},
-                    _ => return Err((required.item.clone(), source.clone(), None)),
-                }
+                self.admit_iteration_failure(&source, &Type::Error, required, origin, depth, changes)?;
                 self.constrain_inner(&required.item, item, origin, true, depth + 1, changes)
             }
             Type::Result(ok, error) => {
                 if required.source_kind == IterationSourceKind::Direct { return Err((required.item.clone(), source.clone(), None)); }
-                match &required.policy {
-                    IterationPolicy::IterablePropagates(bound) | IterationPolicy::PipelinePropagates(bound) => self.constrain_inner(bound, error, origin, false, depth + 1, changes)?,
-                    IterationPolicy::PipelineTransport => {},
-                    _ => return Err((required.item.clone(), source.clone(), None)),
-                }
+                self.admit_iteration_failure(&source, error, required, origin, depth, changes)?;
                 if matches!(ok.unvalidated(), Type::Result(_, _)) { return Err((required.item.clone(), source.clone(), None)); }
                 let mut direct = required.clone();
                 direct.source_kind = IterationSourceKind::Direct;
@@ -63,6 +55,22 @@ impl TypeConstraints {
         }
     }
 
+    fn admit_iteration_failure(&mut self, source: &Type, error: &Type, required: &IterationRequirement<Type>, origin: Span, depth: usize, changes: &mut Vec<ConstraintChange>) -> Result<(), IterationConflict> {
+        let conflict = match required.policy.error() {
+            Some(bound) => match self.constrain_inner(bound, error, origin, false, depth + 1, changes) {
+                Ok(()) => return Ok(()),
+                Err(conflict) => conflict,
+            },
+            None => (required.item.clone(), source.clone(), None),
+        };
+        if conflict.2.is_none() { self.excluded_iteration_failure = Some((conflict.0.clone(), conflict.1.clone())); }
+        Err(conflict)
+    }
+
+    pub(crate) fn excludes_iteration_failure(&self, expected: &Type, actual: &Type) -> bool {
+        self.excluded_iteration_failure.as_ref().is_some_and(|(excluded, source)| excluded == expected && source == actual)
+    }
+
     pub(crate) fn iteration_requirement(&self, id: TypeVariableId) -> Result<Option<IterationRequirement<Type>>, ConstraintResolutionError> {
         let root = self.representative_root(id)?;
         let Some(Variable::Representative(variable)) = self.variables.get(&root) else { unreachable!() };
@@ -72,7 +80,6 @@ impl TypeConstraints {
     pub(super) fn merge_iteration(&mut self, first: &IterationRequirement<Type>, second: &IterationRequirement<Type>, origin: Span, depth: usize, changes: &mut Vec<ConstraintChange>) -> Result<IterationRequirement<Type>, IterationConflict> {
         self.constrain_inner(&first.item, &second.item, origin, true, depth, changes)?;
         let policy = match (&first.policy, &second.policy) {
-            (IterationPolicy::PipelineTransport, other) | (other, IterationPolicy::PipelineTransport) => other.clone(),
             (IterationPolicy::IterablePropagates(first) | IterationPolicy::PipelinePropagates(first), IterationPolicy::IterablePropagates(second) | IterationPolicy::PipelinePropagates(second)) => {
                 let first = self.resolve_with_changes(first, depth, changes).map_err(|error| (first.clone(), second.clone(), Some(error)))?;
                 let second = self.resolve_with_changes(second, depth, changes).map_err(|error| (first.clone(), second.clone(), Some(error)))?;
@@ -127,7 +134,7 @@ mod tests {
             let item = constraints.fresh(span());
             let mut required = IterationRequirement { item: item.clone(), policy: IterationPolicy::IterablePropagates(Type::Error), source_kind: IterationSourceKind::DirectOrResult };
             constraints.require_iteration(&source, &required, span()).unwrap();
-            required.policy = IterationPolicy::PipelineTransport;
+            required.policy = IterationPolicy::PipelinePropagates(Type::Error);
             constraints.require_iteration(&source, &required, span()).unwrap();
             assert_eq!(constraints.resolve(&source).unwrap(), source);
             for rejected in [Type::Str, Type::Bytes, Type::Map(Box::new(Type::Str), Box::new(Type::Int))] {
@@ -145,13 +152,13 @@ mod tests {
     }
 
     #[test]
-    fn pipeline_transport_intersection_retains_for_error_restrictions() {
-        for initial in [IterationPolicy::IterableInfallible, IterationPolicy::IterablePropagates(Type::Str)] {
+    fn pipeline_intersection_retains_for_error_restrictions() {
+        for (initial, pipeline) in [(IterationPolicy::IterableInfallible, Type::Error), (IterationPolicy::IterablePropagates(Type::Str), Type::Str)] {
             let mut constraints = TypeConstraints::default();
             let source = constraints.fresh(span());
             let item = constraints.fresh(span());
             constraints.require_iteration(&source, &IterationRequirement { item: item.clone(), policy: initial.clone(), source_kind: IterationSourceKind::DirectOrResult }, span()).unwrap();
-            constraints.require_iteration(&source, &IterationRequirement { item: item.clone(), policy: IterationPolicy::PipelineTransport, source_kind: IterationSourceKind::DirectOrResult }, span()).unwrap();
+            constraints.require_iteration(&source, &IterationRequirement { item: item.clone(), policy: IterationPolicy::PipelinePropagates(pipeline), source_kind: IterationSourceKind::DirectOrResult }, span()).unwrap();
             assert!(constraints.constrain(&source, &Type::Stream(Box::new(Type::Int)), span()).is_err());
             assert!(constraints.constrain(&source, &Type::Result(Box::new(Type::List(Box::new(Type::Int))), Box::new(Type::Error)), span()).is_err());
             assert_eq!(constraints.resolve(&source).unwrap(), source);

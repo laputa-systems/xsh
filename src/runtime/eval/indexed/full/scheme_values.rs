@@ -4,6 +4,13 @@ use std::collections::BTreeMap;
 use crate::sema::check::SchemeBinderCorrespondence;
 use crate::sema::schemes::{CallableRequirements, CallableScheme, SchemeEffectParameterId, SchemeRowParameterId, SchemeTypeParameterId};
 
+use crate::syntax::arena::ArenaProgram;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SOURCE_SCHEME_TARGET_SPAN_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 type NamespaceBinders = (Vec<SchemeTypeParameterId>, Vec<SchemeRowParameterId>, Vec<SchemeEffectParameterId>);
 
 fn namespace_binders(scheme: &CallableScheme) -> NamespaceBinders {
@@ -178,7 +185,7 @@ impl FullBuilder {
         self.semantic.intern_type(&mut self.store.semantic, &destination)
     }
 
-    pub(super) fn finish_scheme_callable_values(&mut self) -> Result<(), IrBuildError> {
+    pub(super) fn finish_scheme_callable_values(&mut self, source_program: Option<&ArenaProgram>) -> Result<(), IrBuildError> {
         for index in self.store.scheme_callable_values.len()..self.pending_scheme_callable_values.len() {
             let relationship = self.pending_scheme_callable_values[index].clone();
             let canonical = relationship.canonical().scheme();
@@ -189,7 +196,18 @@ impl FullBuilder {
                     None => LoweredFunctionKey::Name(target.target().name),
                 };
                 let function = self.function_ids.get(&key).copied().ok_or_else(Self::scheme_callable_build_error)?;
-                if self.source_function_bodies.get(target.target().definition.index()).zip(self.lowered_function_bodies.get(function.index())).is_none_or(|(source, actual)| source != actual) { return Err(Self::scheme_callable_build_error()); }
+                // Read the exact arena definition only for each relationship target.
+                // A scoped build need not collect spans for unrelated roots.
+                #[cfg(test)]
+                SOURCE_SCHEME_TARGET_SPAN_LOOKUPS.with(|count| count.set(count.get() + 1));
+                let source_body = source_program.and_then(|program| {
+                    let definition = program.arena.function_defs.get(target.target().definition.index())?;
+                    Some(program.arena.span(program.arena.block(definition.body).span))
+                });
+                let lowered_body = self.lowered_function_bodies.get(function.index()).copied();
+                if source_body.zip(lowered_body).is_none_or(|(source, actual)| source != actual) {
+                    return Err(Self::scheme_callable_build_error());
+                }
                 let header = self.store.functions.get(function.index()).ok_or_else(Self::scheme_callable_build_error)?;
                 if !matches!(header.contract, FullCallableContract::Scheme(_)) { return Err(Self::scheme_callable_build_error()); }
                 let actual = target.contract().scheme();

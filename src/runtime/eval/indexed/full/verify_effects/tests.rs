@@ -134,7 +134,7 @@ assert order == 11
         for &index in &constrained { missing.store.scheme_type_parameters[index].map_key = false; }
         assert!(FullVerifier::verify(&missing).is_err());
         let mut malformed = program.clone();
-        malformed.store.scheme_type_parameters[constrained[0]].iteration_policy = super::super::schemes::FullIterationPolicy::PipelineTransport as u8;
+        malformed.store.scheme_type_parameters[constrained[0]].iteration_policy = super::super::schemes::FullIterationPolicy::PipelineInfallible as u8;
         assert!(FullVerifier::verify(&malformed).is_err());
         for source in [
             "pure sample(value) -> Bool { var entries = map.empty(); entries[\"item\"] = value; let _ = entries }\n",
@@ -411,15 +411,15 @@ assert match failed_str {
 }
 "#;
         let deferred_program = fixture(deferred);
-        let deferred_result = std::panic::catch_unwind(|| {
+        let deferred_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             FullVerifier::verify(&deferred_program).unwrap();
             execute_both(&deferred_program);
-        });
+        }));
         let returned_program = fixture(returned);
-        let returned_result = std::panic::catch_unwind(|| {
+        let returned_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             FullVerifier::verify(&returned_program).unwrap();
             execute_both(&returned_program);
-        });
+        }));
         let failures = [
             ("defer assertion", deferred_result.is_err()),
             ("error.fail return", returned_result.is_err()),
@@ -471,6 +471,29 @@ fn external_stdlib_fixture(source: &str) -> FullProgram {
     assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
     let graph = crate::loader::CompactModuleGraph::from_file_unit(&file, &declarations);
     FullBuilder::build_compact_external_stdlib(file.program(), &declarations, &graph, source, Arc::new(sources), source_id).unwrap()
+}
+
+#[test]
+fn generic_bodies_authenticate_the_arguments_of_embedded_calls() {
+    on_large_stack(|| {
+        let source = "proc words(tag, text: Str) [error] { let _ = tag; process.argv_words(text)?.len() }\n";
+        for (program, message) in [
+            (fixture(source), "generic body call argument disagrees with its checked parameter"),
+            (external_stdlib_fixture(source), "generic embedded call argument disagrees with its registered parameter"),
+        ] {
+            FullVerifier::verify(&program).unwrap();
+            let FullCallableContract::Scheme(scheme) = program.store.functions[function(&program, "words")].contract else { panic!("words has a scheme") };
+            let params = program.store.schemes[scheme.index()].params.bounds(program.store.scheme_params.len()).unwrap();
+            let [tag, text] = [0, 1].map(|slot| program.store.scheme_types[program.store.scheme_params[params.start + slot].ty.index()]);
+            let mut forged = program.clone();
+            forged.store.in_place.take();
+            for row in &mut forged.store.scheme_types {
+                if (row.tag, row.first) == (tag.tag, tag.first) { *row = text; }
+                else if (row.tag, row.first) == (text.tag, text.first) { *row = tag; }
+            }
+            assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, message);
+        }
+    });
 }
 
 #[test]
@@ -1580,6 +1603,7 @@ assert flag(true, "bad")
         let facts = original.store.functions[owner].slot_type_facts;
         original.store.slot_type_facts[facts.start as usize..(facts.start + facts.len) as usize].fill(IR_NONE);
     }
+    original.store.in_place.take();
     FullVerifier::verify(&original).unwrap();
     execute_both(&original);
     for name in ["count", "flag"] {
@@ -2824,6 +2848,7 @@ assert keep(Item(null))? == 0
         let mut no_hints = program.clone();
         let facts = program.store.functions[owner].slot_type_facts;
         no_hints.store.slot_type_facts[facts.start as usize..(facts.start + facts.len) as usize].fill(IR_NONE);
+        no_hints.store.in_place.take();
         FullVerifier::verify(&no_hints).unwrap();
         execute_both(&no_hints);
         let source = r#"
@@ -3066,7 +3091,7 @@ assert words(false) == ["a", "b"]
 fn producer_context_carrier_contracts_require_unique_consumers() {
     on_large_stack(|| {
         for fields in ["left: List[Str], right: List[Str]", "left: List[Str], right: List[Int]"] {
-            let source = format!("type Pair = {{{fields}}}\nlet pair = Pair(left: [], right: [])\nassert pair.left.is_empty()\nassert pair.right.is_empty()\n");
+            let source = format!("type Pair = {{{fields}, tag: Int}}\nlet pair = Pair(left: [], right: [], ...{{tag: 1}})\nassert pair.left.is_empty()\nassert pair.right.is_empty()\n");
             let mut program = fixture(&source);
             program.store.checked_expr_types.retain(|fact| fact.is_contract());
             FullVerifier::verify(&program).unwrap();
@@ -3239,7 +3264,7 @@ assert choose(false) == 3
         decoder.instruction_proof = Some(RefCell::new(in_place::InstructionProof::new(range.clone())));
         decoder.block_states = Some(OwnedBlockStates::new(decoder.owner, &owned_block_counts(&program.store)));
         let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
-        decoder.producer_demand = index.demand();
+        decoder.reads_outer_slots = true;
         let body = [program.store.functions[owner].body];
         let mut cursor = FullCursor::new(&body);
         Vec::<BuildStmtId>::verify(&decoder, &mut cursor).unwrap();
@@ -3269,7 +3294,7 @@ fn producer_context_census_bounds_mixed_instruction_patterns() {
                 decoder.instruction_proof = Some(RefCell::new(in_place::InstructionProof::new(range)));
                 decoder.block_states = Some(OwnedBlockStates::new(decoder.owner, &owned_block_counts(&program.store)));
                 let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
-                decoder.producer_demand = index.demand();
+                decoder.reads_outer_slots = true;
                 let body = [program.store.functions[keep].body];
                 let mut cursor = FullCursor::new(&body);
                 Vec::<BuildStmtId>::verify(&decoder, &mut cursor).unwrap();
@@ -3335,9 +3360,9 @@ assert keep()? == p"."
 fn producer_context_carrier_hints_do_not_replace_consumer_contracts() {
     on_large_stack(|| {
         let mut program = fixture(r#"
-type Row = {items: List[Str]}
+type Row = {items: List[Str], tag: Int}
 pure alternate() -> Bool { false }
-pure keep() -> Result[Row] { Ok(Row(items: [])) }
+pure keep() -> Result[Row] { Ok(Row(items: [], ...{tag: 1})) }
 assert keep()?.items.is_empty()
 "#);
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -3369,9 +3394,9 @@ assert keep()?.items.is_empty()
         let error = FullVerifier::verify(&coordinated).unwrap_err();
         assert_eq!(error.message, "full IR contains an instruction or block not owned by the function body");
         let mut typed_items = fixture(r#"
-type Row = {items: List[Str]}
+type Row = {items: List[Str], tag: Int}
 pure alternate() -> Bool { false }
-pure keep() -> Result[Row] { Ok(Row(items: ["word"])) }
+pure keep() -> Result[Row] { Ok(Row(items: ["word"], ...{tag: 1})) }
 assert keep()?.items[0] == "word"
 "#);
         typed_items.store.checked_expr_types.retain(|fact| fact.is_contract());

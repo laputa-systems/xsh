@@ -199,10 +199,7 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena(&parsed.arena, source);
-        assert!(!checked.diagnostics.is_empty());
-        assert!(checked.diagnostics.iter().all(|diagnostic| {
-            diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-        }), "{:?}", checked.diagnostics);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         let found = Linter::lint(&parsed.arena, source, LintOptions {
             checked_output: Some(std::sync::Arc::new(checked)),
             only: Some(vec![DiagnosticCode::LintPreferImplicitMessage]),

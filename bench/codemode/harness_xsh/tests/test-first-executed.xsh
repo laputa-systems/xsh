@@ -118,3 +118,34 @@ test only_exclusions_above_the_limit_invalidate_a_registered_comparison {
   assert rows[6] == "| Cost (secondary) | 2.50 [2.00, 3.00] | 1.25x | not established |"
   assert rows[7] == "| First (sensitivity, 1 tasks) | -100.0% [-100.0, -100.0] | -10.0% | worse |"
 }
+
+test paired_interval_keeps_signed_zero_and_excludes_undefined_draws {
+  let found = the_cells()?
+  var a1 = found[0]
+  var b1 = found[1]
+  var a2 = found[2]
+  var b2 = found[3]
+  a1.tokens.input = 0
+  a1.tokens.output = 0
+  a2.tokens.input = 0
+  a2.tokens.output = 0
+  b1.tokens.input = -11
+  b2.tokens.input = -8
+  # The 97.5th-percentile rank is the first positive zero. Omitting the
+  # partial final window would leave too few positive zeros to reach it.
+  let draws: List[Float] = collect {
+    for round in range(4000) {
+      let pick = if round < 3900 { 0.0 } else { 0.5 }
+      yield pick
+      yield pick
+    }
+  }
+  let signed = luna.paired_rows([a1, b1, a2, b2], "xsh-luna", "ts", null, true, draws)?
+  assert signed[-1].ends_with("| 0.00 [-0.00, 0.00] |")
+  b1.tokens.input = -10
+  let missing = luna.paired_rows([a1, b1, a2, b2], "xsh-luna", "ts", null, true, draws)?
+  assert missing[-1].ends_with("| 0.00 [0.00, 0.00] |")
+  a1.tokens.solve_unknown = true
+  let strict = luna.paired_rows([a1, b1, a2, b2], "xsh-luna", "ts", null, true, draws)?
+  assert strict[-1].ends_with("| undefined |")
+}

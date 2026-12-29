@@ -47,8 +47,14 @@ enum StreamOrigin {
     OriginalApplication { reference: crate::sema::constraints::CallableApplicationReference, projection: ProjectionPath },
     BinderApplication { owner: EffectDeclarationId, ordinal: u32, projection: ProjectionPath },
     DeferredApplication { owner: EffectDeclarationId, target: EffectDeclarationId, span: Span, ordinal: u32, projection: ProjectionPath },
-    Formal { owner: EffectDeclarationId, parameter: usize, projection: ProjectionPath },
+    Formal { owner: EffectDeclarationId, parameter: usize, projection: ProjectionPath, opaque_root: bool },
     OpaqueFormal { owner: EffectDeclarationId, parameter: usize, projection: ProjectionPath },
+}
+
+impl StreamOrigin {
+    fn occupied(&self) -> Self {
+        match self { Self::Pending(target) => Self::Pending(*target), _ => Self::Opaque }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -280,8 +286,8 @@ impl StreamOrigins {
         if ty.may_hold_resource() { Self::opaque() } else { Self::default() }
     }
 
-    pub(super) fn formal(owner: EffectDeclarationId, parameter: usize) -> Self {
-        Self([(ProjectionPath::default(), StreamOrigin::Formal { owner, parameter, projection: ProjectionPath::default() })].into_iter().collect(), TransferSet::default())
+    pub(super) fn formal(owner: EffectDeclarationId, parameter: usize, opaque_root: bool) -> Self {
+        Self([(ProjectionPath::default(), StreamOrigin::Formal { owner, parameter, projection: ProjectionPath::default(), opaque_root })].into_iter().collect(), TransferSet::default())
     }
 
     pub(super) fn application(reference: crate::sema::constraints::CallableApplicationReference) -> Self {
@@ -487,7 +493,9 @@ impl StreamOrigins {
                 output.0.insert((ProjectionPath::new(remaining.to_vec())?, source.clone()));
             } else if let Some(remaining) = requested.0.strip_prefix(path.0.as_slice()) {
                 let projected = match source {
-                    StreamOrigin::Formal { owner, parameter, projection } => StreamOrigin::Formal { owner: *owner, parameter: *parameter, projection: projection.append(remaining)? },
+                    StreamOrigin::Formal { owner, parameter, projection, opaque_root } => StreamOrigin::Formal {
+                        owner: *owner, parameter: *parameter, projection: projection.append(remaining)?, opaque_root: *opaque_root,
+                    },
                     StreamOrigin::OpaqueFormal { owner, parameter, projection } => StreamOrigin::OpaqueFormal { owner: *owner, parameter: *parameter, projection: projection.clone() },
                     StreamOrigin::OriginalApplication { reference, projection } => StreamOrigin::OriginalApplication { reference: *reference, projection: projection.append(remaining)? },
                     StreamOrigin::BinderApplication { owner, ordinal, projection } => StreamOrigin::BinderApplication { owner: *owner, ordinal: *ordinal, projection: projection.append(remaining)? },
@@ -525,8 +533,11 @@ impl StreamOrigins {
                     let argument = arguments.get(parameter).cloned().unwrap_or_else(Self::opaque);
                     let mut value = argument.project(&projection.0)?;
                     if matches!(source, StreamOrigin::OpaqueFormal { .. }) {
-                        if !value.0.is_empty() { value = Self::opaque(); }
-                        else if !value.1.is_empty() { value = Self::transferred(transfers.record(OriginTransfer::Occupied(value))); }
+                        let mut occupied = value.occupied();
+                        if !occupied.0.iter().any(|(_, origin)| *origin == StreamOrigin::Opaque) && !value.1.is_empty() {
+                            occupied.join(&Self::transferred(transfers.record(OriginTransfer::Occupied(value))));
+                        }
+                        value = occupied;
                     }
                     for step in path.0.iter().rev() { value = value.prefix(step.clone())?; }
                     output.join(&value);
@@ -547,6 +558,10 @@ impl StreamOrigins {
         self.0.iter().any(|(path, source)| path.0.is_empty() && matches!(source, StreamOrigin::Error | StreamOrigin::Opaque | StreamOrigin::Formal { .. } | StreamOrigin::OpaqueFormal { .. } | StreamOrigin::OriginalApplication { .. } | StreamOrigin::BinderApplication { .. } | StreamOrigin::DeferredApplication { .. }))
     }
 
+    fn occupied(&self) -> Self {
+        Self(self.0.iter().map(|(_, origin)| (ProjectionPath::default(), origin.occupied())).collect(), TransferSet::default())
+    }
+
     fn has_pending(&self) -> bool {
         self.0.iter().any(|(_, origin)| matches!(origin, StreamOrigin::Pending(_)))
     }
@@ -563,8 +578,19 @@ impl StreamOrigins {
         let mut output = Self::default();
         for (path, origin) in &self.0 {
             match domain.boundary(path)? {
-                Some(prefix) => { output.0.insert((prefix, StreamOrigin::Opaque)); }
-                None => { output.0.insert((path.clone(), origin.clone())); }
+                Some(prefix) => { output.0.insert((prefix, origin.occupied())); }
+                None => {
+                    // Store projected Any formals at their opaque source root,
+                    // rather than growing the source path on every backedge.
+                    let origin = match origin {
+                        StreamOrigin::Formal { owner, parameter, projection, opaque_root: true }
+                            if !projection.0.is_empty() && domain.opaque.contains(&ProjectionPath::default()) => StreamOrigin::OpaqueFormal {
+                                owner: *owner, parameter: *parameter, projection: ProjectionPath::default(),
+                            },
+                        _ => origin.clone(),
+                    };
+                    output.0.insert((path.clone(), origin));
+                }
             }
         }
         if !self.1.is_empty() {
@@ -580,7 +606,7 @@ impl StreamOrigins {
         let mut output = Self::default();
         for (path, source) in &self.0 {
             if let Some(prefix) = output_domain.boundary(path)? {
-                output.0.insert((prefix, StreamOrigin::Opaque));
+                output.0.insert((prefix, source.occupied()));
                 continue;
             }
             let source = match source {
@@ -593,7 +619,7 @@ impl StreamOrigins {
                     if *actual_owner != owner { return Err(StreamOriginBoundaryError::Boundary); }
                     source.clone()
                 }
-                StreamOrigin::Formal { owner: source_owner, parameter, projection }
+                StreamOrigin::Formal { owner: source_owner, parameter, projection, .. }
                 | StreamOrigin::OpaqueFormal { owner: source_owner, parameter, projection } => {
                     if *source_owner != owner { output.0.insert((path.clone(), StreamOrigin::Opaque)); continue; }
                     let domain = parameters.get(*parameter).ok_or(StreamOriginBoundaryError::Boundary)?;
@@ -915,7 +941,7 @@ impl StreamOriginTransferClosure {
                 let resolved = resolved.as_ref().map_err(|error| *error)?;
                 Ok(Self::resolve_use(source, values)?.substitute(resolved, inert)?)
             }
-            OriginTransfer::Occupied(origin) => Ok(if Self::resolve_transfers(origin, values)?.0.is_empty() { StreamOrigins::default() } else { StreamOrigins::opaque() }),
+            OriginTransfer::Occupied(origin) => Ok(Self::resolve_transfers(origin, values)?.occupied()),
             OriginTransfer::Union(uses) => {
                 let mut output = StreamOrigins::default();
                 for transfer in uses { output.join(&Self::resolve_use(transfer, values)?); }
@@ -1641,7 +1667,7 @@ impl Checker {
                     }
                 }
             }
-            ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
+            ArenaExprKind::Null | ArenaExprKind::Bool(..) | ArenaExprKind::Int(..) | ArenaExprKind::Float(..) | ArenaExprKind::Duration(..) | ArenaExprKind::Str(..) | ArenaExprKind::PathStr(..) | ArenaExprKind::GlobStr(..) | ArenaExprKind::FmtString(..) | ArenaExprKind::PathFmtString(..) | ArenaExprKind::Bytes(..) | ArenaExprKind::Regex(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::Unary { .. } | ArenaExprKind::Binary { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::EnvString(..) | ArenaExprKind::EnvPathList | ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ContextScope { .. } | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => None,
         };
         let mut origin = match origin {
             Some(_) if Self::opaque_stream_value_overflows(ty) => return Err(StreamOriginBoundaryError::TypeDepth),
@@ -1697,7 +1723,11 @@ impl Checker {
     }
 
     pub(super) fn restore_stream_mutable_state(&mut self, state: &BTreeMap<super::BindingId, StreamOrigins>) {
+        if state.is_empty() { return; }
         for scope in &mut self.scopes {
+            if !scope.values().any(|binding| binding.id.is_some_and(|identity| state.contains_key(&identity))) {
+                continue;
+            }
             for binding in scope.values_mut() {
                 if let Some(origin) = binding.id.and_then(|identity| state.get(&identity)) { binding.stream_origins = origin.clone(); }
             }
@@ -1911,9 +1941,9 @@ impl Checker {
 fn type_may_carry_stream_origin(ty: &Type) -> bool {
     match ty {
         Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes
-        | Type::Digest | Type::Regex | Type::Path | Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_)
+        | Type::Digest | Type::FsTree | Type::Regex | Type::Path | Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_)
         | Type::ErrorVariant { .. } | Type::ErrorFacet(_) | Type::ProcessError | Type::Command | Type::ProcessHandle
-        | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::Unit => false,
+        | Type::NetJob | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection | Type::Unit => false,
         Type::List(item) | Type::Set(item) | Type::Optional(item) => type_may_carry_stream_origin(item),
         Type::Map(_, item) => type_may_carry_stream_origin(item),
         Type::Result(ok, error) => type_may_carry_stream_origin(ok) || type_may_carry_stream_origin(error),
@@ -2059,7 +2089,7 @@ mod tests {
             let domain = super::ProjectionDomain::from_type(&super::Type::Stream(Box::new(super::Type::Int))).unwrap();
             let mut summaries = super::StreamOriginSummaries::new();
             for owner in owners {
-                let returned = StreamOrigins::formal(owner, 0);
+                let returned = StreamOrigins::formal(owner, 0, false);
                 assert_eq!(returned.validate(owner, &domain, std::slice::from_ref(&domain), &super::StreamOriginTransfers::default()).unwrap(), returned);
                 summaries.declarations.insert(owner, std::sync::Arc::new(super::StreamReturnSummary {
                     returned, defaults: BTreeMap::new(), output: domain.clone(), parameters: vec![domain.clone()],
@@ -2095,9 +2125,27 @@ mod tests {
 
     #[test]
     fn missing_projected_actual_remains_unknown() {
-        let dependency = StreamOrigins::formal(super::EffectDeclarationId { namespace: None, body: crate::source::Span::new(crate::source::SourceId::new(0), 0, 0) }, 0).project(&[StreamProjection::Success]).unwrap();
+        let dependency = StreamOrigins::formal(super::EffectDeclarationId { namespace: None, body: crate::source::Span::new(crate::source::SourceId::new(0), 0, 0) }, 0, false).project(&[StreamProjection::Success]).unwrap();
         assert!(dependency.substitute(&BTreeMap::new(), &super::StreamOriginTransfers::default()).unwrap().may_fail());
         assert!(StreamOrigins::opaque().project(&[StreamProjection::Success, StreamProjection::Element]).unwrap().may_fail());
+    }
+
+    #[test]
+    fn projecting_an_any_formal_stabilizes_without_losing_pull_error() {
+        let owner = super::EffectDeclarationId { namespace: None, body: crate::source::Span::new(crate::source::SourceId::new(0), 0, 0) };
+        let formal = StreamOrigins::formal(owner, 0, true);
+        let transfers = super::StreamOriginTransfers::default();
+        let domain = super::ProjectionDomain::from_type(&crate::sema::types::Type::Any).unwrap();
+        assert_eq!(formal.validate_storage(&domain, &transfers).unwrap(), formal);
+        let path = [StreamProjection::Element];
+        let projected = formal.project(&path).unwrap().validate_storage(&domain, &transfers).unwrap();
+        assert_eq!(projected.project(&path).unwrap(), projected);
+        let precise = StreamOrigins::formal(owner, 0, false).project(&path).unwrap();
+        assert_eq!(precise.validate_storage(&domain, &transfers).unwrap(), precise);
+        let clean = BTreeMap::from([(0, StreamOrigins::default())]);
+        assert!(!projected.substitute(&clean, &transfers).unwrap().may_fail());
+        let fallible = BTreeMap::from([(0, StreamOrigins::error().prefix(StreamProjection::Element).unwrap())]);
+        assert!(projected.substitute(&fallible, &transfers).unwrap().may_fail());
     }
 
     #[test]
@@ -2117,7 +2165,7 @@ mod tests {
             assert_eq!(application.project(&[projection]).unwrap().return_applications(), [None].into_iter().collect());
         }
         let mut mixed = application;
-        mixed.join(&StreamOrigins::formal(owner, 0));
+        mixed.join(&StreamOrigins::formal(owner, 0, false));
         assert_eq!(mixed.return_applications(), [None, Some(reference)].into_iter().collect());
         assert!(mixed.may_fail());
         });
@@ -2184,7 +2232,7 @@ mod tests {
             assert!(!summary.returned.0.is_empty(), "{source}\n{summary:?}");
             for (path, origin) in &summary.returned.0 {
                 assert_eq!(path.0, [StreamProjection::Success], "{source}\n{summary:?}");
-                assert!(matches!(origin, super::StreamOrigin::Formal { owner: source, parameter: 1, projection } if *source == owner && projection.0.is_empty()), "{source}\n{summary:?}");
+                assert!(matches!(origin, super::StreamOrigin::Formal { owner: source, parameter: 1, projection, .. } if *source == owner && projection.0.is_empty()), "{source}\n{summary:?}");
             }
         }
     }
@@ -2227,6 +2275,7 @@ mod tests {
                     owner,
                     parameter,
                     projection: super::ProjectionPath(vec![StreamProjection::Field(field)]),
+                    opaque_root: false,
                 },
             )].into_iter().collect::<std::collections::BTreeSet<_>>();
             assert_eq!(summary.returned.0, expected, "{relay} selects only Pair.{field}");
@@ -2243,6 +2292,7 @@ mod tests {
                 owner,
                 parameter: 0,
                 projection: super::ProjectionPath(vec![StreamProjection::Field(crate::symbol::Name::intern(field))]),
+                opaque_root: false,
             },
         )).collect::<std::collections::BTreeSet<_>>();
         assert_eq!(summary.returned.0, expected, "a finite callback union keeps both exact projections");
@@ -2270,7 +2320,7 @@ mod tests {
             super::StreamOrigin::BinderApplication { owner: application_owner, .. } if *application_owner == owner
         )), "the unknown callback remains a forwarded application: {summary:?}");
         assert!(!summary.returned.0.iter().any(|(_, origin)| matches!(origin,
-            super::StreamOrigin::Formal { owner: source, parameter: 0, projection }
+            super::StreamOrigin::Formal { owner: source, parameter: 0, projection, .. }
                 if *source == owner && projection.0 == [StreamProjection::Field(crate::symbol::Name::intern("right"))]
         )), "the known branch cannot replace the mixed callback target: {summary:?}");
     }
@@ -2307,7 +2357,7 @@ mod tests {
         assert_eq!(summaries["defaulted"].defaults.get(&1), Some(&StreamOrigins::default()));
         assert_eq!(summaries["defaulted"].returned.0, [(
             super::ProjectionPath::default(),
-            super::StreamOrigin::Formal { owner: defaulted_owner, parameter: 1, projection: super::ProjectionPath::default() },
+            super::StreamOrigin::Formal { owner: defaulted_owner, parameter: 1, projection: super::ProjectionPath::default(), opaque_root: false },
         )].into_iter().collect());
         assert_eq!(summaries["direct"].returned, *summaries["defaulted"].defaults.get(&1).unwrap());
         assert_eq!(summaries["relay"].returned, summaries["direct"].returned);
@@ -2340,6 +2390,7 @@ mod tests {
                 owner,
                 parameter: 0,
                 projection: super::ProjectionPath(vec![StreamProjection::Field(crate::symbol::Name::intern("right"))]),
+                opaque_root: false,
             },
         )].into_iter().collect::<std::collections::BTreeSet<_>>();
         assert_eq!(checked.stream_origin_summaries.declarations[&owner].returned.0, expected);
@@ -2398,6 +2449,7 @@ pure relay_splice_right(head: Pair, rows: List[Pair]) -> Stream[Int] {
                     owner,
                     parameter,
                     projection: super::ProjectionPath(projection.clone()),
+                    opaque_root: false,
                 },
             )).collect::<std::collections::BTreeSet<_>>();
             let summary = &checked.stream_origin_summaries.declarations[&owner];
@@ -2455,6 +2507,7 @@ pure relay_splice_right(head: Pair, rows: List[Pair]) -> Stream[Int] {
                 owner,
                 parameter: 0,
                 projection: super::ProjectionPath(vec![StreamProjection::Field(crate::symbol::Name::intern("right"))]),
+                opaque_root: false,
             },
         )].into_iter().collect::<std::collections::BTreeSet<_>>();
         assert_eq!(checked.stream_origin_summaries.declarations[&owner].returned.0, expected);

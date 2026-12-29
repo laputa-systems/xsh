@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 pub struct SourceId(u32);
 
 impl SourceId {
+    #[inline]
     pub const fn new(raw: usize) -> Self {
         assert!(raw <= u32::MAX as usize);
         Self(raw as u32)
@@ -24,6 +25,7 @@ pub struct Span {
 }
 
 impl Span {
+    #[inline]
     pub const fn new(source_id: SourceId, start: usize, end: usize) -> Self {
         assert!(start <= u32::MAX as usize);
         assert!(end >= start);
@@ -123,6 +125,7 @@ impl std::error::Error for SourceLoadError {}
 pub struct SourceFile {
     id: SourceId,
     contents: Arc<SourceContents>,
+    origin: Option<Arc<std::path::PathBuf>>,
 }
 
 #[derive(Debug)]
@@ -150,6 +153,7 @@ impl SourceFile {
     pub fn new(id: SourceId, name: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             id,
+            origin: None,
             contents: Arc::new(SourceContents { name: name.into(), text: text.into(), line_starts: OnceLock::new() }),
         }
     }
@@ -164,6 +168,11 @@ impl SourceFile {
 
     pub fn id(&self) -> SourceId {
         self.id
+    }
+
+    /// Physical file supplying this source, not its diagnostic display name.
+    pub fn origin(&self) -> Option<&std::path::Path> {
+        self.origin.as_deref().map(std::path::PathBuf::as_path)
     }
 
     pub fn name(&self) -> &str {
@@ -330,16 +339,11 @@ impl SourceMap {
         Ok(id)
     }
 
-    /// The files of this map named by `ids`, keeping their ids.
-    pub(crate) fn subset(&self, ids: impl IntoIterator<Item = SourceId>) -> Option<SourceMap> {
-        let mut subset = SourceMap { files: Arc::default(), allocation: self.allocation };
-        for id in ids {
-            let file = self.get(id)?.clone();
-            if subset.get(id).is_none() {
-                subset.insert(file);
-            }
-        }
-        Some(subset)
+    /// Record a native path only at a filesystem source-loading boundary.
+    pub(crate) fn record_origin(&mut self, id: SourceId, canonical: std::path::PathBuf) {
+        debug_assert!(canonical.is_absolute());
+        let index = self.files.binary_search_by_key(&id, SourceFile::id).expect("loaded source");
+        Arc::make_mut(&mut self.files)[index].origin = Some(Arc::new(canonical));
     }
 
     /// Adds the files of `other` that this map lacks, keeping their ids.

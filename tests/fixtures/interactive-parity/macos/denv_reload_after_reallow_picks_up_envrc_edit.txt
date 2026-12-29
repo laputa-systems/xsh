@@ -5,10 +5,10 @@
 |testuser@<HOST> ~/project $ denv allow
 |denv: allowed <HOME>/project/.envrc
 |denv: loading .envrc
-|denv: +DENV_TEST_VAR
+|denv: -DENV_TEST_VAR +DENV_TEST_VAR
 |testuser@<HOST> ~/project $ denv reload
 |denv: loading .envrc
-|denv: +DENV_TEST_VAR
+|denv: -DENV_TEST_VAR +DENV_TEST_VAR
 |testuser@<HOST> ~/project $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
@@ -24,10 +24,10 @@
 |testuser@<HOST> ~/project $ denv allow
 |denv: allowed <HOME>/project/.envrc
 |denv: loading .envrc
-|denv: +DENV_TEST_VAR
+|denv: -DENV_TEST_VAR +DENV_TEST_VAR
 |testuser@<HOST> ~/project $ denv reload
 |denv: loading .envrc
-|denv: +DENV_TEST_VAR
+|denv: -DENV_TEST_VAR +DENV_TEST_VAR
 |testuser@<HOST> ~/project $ echo $DENV_TEST_VAR
 |updated
 |

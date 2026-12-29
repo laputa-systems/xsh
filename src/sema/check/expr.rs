@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     BTreeMap, BinaryOp, Checker, Diagnostic, Effect, Label, Name, RunKind, Span, Type, UnaryOp,
     api_spec, collection_item_ty,
@@ -201,7 +199,7 @@ impl Checker {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Loop { .. }
@@ -253,7 +251,53 @@ impl Checker {
             | ArenaExprKind::ErrorContext { .. }
             | ArenaExprKind::ContextScope { .. }
             | ArenaExprKind::TempDirScope { .. }
+            | ArenaExprKind::JsonSchema(_)
             | ArenaExprKind::ResourceScope { .. } => None,
+        }
+    }
+
+    // The contract of an unannotated module export must hold for each
+    // observed declared schema, not only the schemas common to every arm.
+    // This is separate from checked origins used for inference.
+    pub(super) fn export_schemas_at(&self, span: Span) -> &[crate::sema::constants::SchemaExpectation] {
+        self.export_schema_alternatives.get(&span).map_or(&[], Vec::as_slice)
+    }
+
+    fn export_block_schemas(&self, arena: &ArenaProgram, block: BlockId) -> &[crate::sema::constants::SchemaExpectation] {
+        let Some(tail) = arena.arena.stmt_ids(arena.arena.block(block).statements).last() else { return &[] };
+        self.export_schemas_at(arena.arena.stmt_span(arena.arena.core_stmt_id(tail)))
+    }
+
+    fn remember_export_schemas(&mut self, span: Span, schemas: Vec<crate::sema::constants::SchemaExpectation>) {
+        let mut unique = Vec::new();
+        for schema in schemas {
+            if !unique.contains(&schema) { unique.push(schema); }
+        }
+        self.export_schema_alternatives.remove(&span);
+        if !unique.is_empty() { self.export_schema_alternatives.insert(span, unique); }
+    }
+
+    fn derive_export_schemas(&self, arena: &ArenaProgram, expression: ExprId) -> Vec<crate::sema::constants::SchemaExpectation> {
+        use crate::sema::constants::{SchemaComponent, SchemaExpectation};
+        let schemas = |value| self.export_schemas_at(arena.arena.expr_span(value));
+        match arena.arena.expr_kind(expression) {
+            ArenaExprKind::List(items) => arena.arena.list_elements(items).flat_map(|item| {
+                schemas(item.value).iter().map(move |schema| {
+                    if item.splice_span.is_some() { return schema.clone(); }
+                    let mut list = SchemaExpectation::default();
+                    list.insert_child(SchemaComponent::Item, schema.clone());
+                    list
+                })
+            }).collect(),
+            ArenaExprKind::If { branches, else_value } => arena.arena.if_expr_branches(branches).iter()
+                .map(|branch| branch.value).chain([else_value])
+                .filter(|&value| self.stream_expr_may_complete(arena, value))
+                .flat_map(|value| schemas(value).iter().cloned()).collect(),
+            ArenaExprKind::Match { arms, .. } => arena.arena.match_expr_arms(arms).iter()
+                .map(|arm| arm.value).filter(|&value| self.stream_expr_may_complete(arena, value))
+                .flat_map(|value| schemas(value).iter().cloned()).collect(),
+            ArenaExprKind::ValueBlock(block) => self.export_block_schemas(arena, block).to_vec(),
+            _ => self.schema_expectation_for_expr(arena, expression).into_iter().collect(),
         }
     }
 
@@ -361,6 +405,21 @@ impl Checker {
                     .map(|block| self.checked_block_schema(arena, block))),
             _ => None,
         };
+        if self.current_exported {
+            let schemas = match statement.kind {
+                ArenaStmtKind::Expr(value) => self.export_schemas_at(arena.arena.expr_span(value)).to_vec(),
+                ArenaStmtKind::TailBareIdent(name) => self.lookup_value_binding_at(name, statement.span)
+                    .binding().and_then(|binding| binding.schemas.expectation.clone()).into_iter().collect(),
+                ArenaStmtKind::If { branches, else_block: Some(otherwise) } => arena.arena.if_branches(branches).iter()
+                    .map(|branch| branch.block).chain([otherwise]).filter(|&block| self.stream_block_may_complete(arena, block))
+                    .flat_map(|block| self.export_block_schemas(arena, block).iter().cloned()).collect(),
+                ArenaStmtKind::Match { arms, .. } => arena.arena.match_arms(arms).iter()
+                    .map(|arm| arm.block).filter(|&block| self.stream_block_may_complete(arena, block))
+                    .flat_map(|block| self.export_block_schemas(arena, block).iter().cloned()).collect(),
+                _ => Vec::new(),
+            };
+            self.remember_export_schemas(statement.span, schemas);
+        }
         self.checked_schema_origins.remove(&statement.span);
         if let Some(schema) = schema { self.checked_schema_origins.insert(statement.span, schema); }
     }
@@ -747,10 +806,17 @@ impl Checker {
         } else { actual };
         let actual = self.name_typed_callable(arena, id, actual, expected);
         self.boundary.in_control_position = outer_control;
-        let actual = self.propagate_condition_arena(arena, id, control, actual);
+        let mut actual = self.propagate_condition_arena(arena, id, control, actual);
         self.boundary.expected_schema = previous;
         if actual == Type::Any {
             self.record_dynamic_require_receiver(arena, source, id, expected);
+        }
+        if let Some(super::types::TypeExpectation::Required(expected)) = expectation {
+            if matches!(arena.arena.expr_kind(id), ArenaExprKind::Ident(_))
+                && self.lookup_value_binding_for_expr(arena, id).binding().is_some_and(super::Binding::names_static_import)
+            {
+                actual = self.materialize_static_contract_value(arena, arena.arena.expr_span(id), expected, &actual).unwrap_or(actual);
+            }
         }
         self.record_checked_expression_origins(arena, id, &actual);
         actual
@@ -759,6 +825,10 @@ impl Checker {
     pub(super) fn record_checked_expression_origins(&mut self, arena: &ArenaProgram, expression: ExprId, actual: &Type) {
         self.record_checked_stream_origin(arena, expression, actual);
         let span = arena.arena.expr_span(expression);
+        if self.current_exported {
+            let schemas = if actual.contains_typed_callable() { self.derive_export_schemas(arena, expression) } else { Vec::new() };
+            self.remember_export_schemas(span, schemas);
+        }
         self.checked_schema_origins.remove(&span);
         if let Some(schema) = self.derive_checked_schema_origin(arena, expression) { self.checked_schema_origins.insert(span, schema); }
     }
@@ -984,7 +1054,8 @@ impl Checker {
                     } else {
                         expr.span
                     };
-                    self.lookup_expr_ident_for_expr(arena, id, name_span)
+                    let ty = self.lookup_expr_ident_for_expr(arena, id, name_span);
+                    self.check_item_read(ty)
                 }
             }
             ArenaExprKind::ValuePipelineCall { input, call, hole } => {
@@ -1002,7 +1073,10 @@ impl Checker {
                 }
                 ty
             }
-            ArenaExprKind::Item => self.check_item_arena(arena, id, expr.span),
+            ArenaExprKind::Item => {
+                let ty = self.check_item_arena(arena, id, expr.span);
+                self.check_item_read(ty)
+            }
             ArenaExprKind::List(items) => {
                 self.check_list_arena(arena, source, id, *items, expected, expr.span)
             }
@@ -1155,6 +1229,13 @@ impl Checker {
                 if let Some(path) = path {
                     let ty = self.check_expr_arena(arena, source, *path, Some(&Type::Path));
                     self.expect_type(&Type::Path, &ty, arena.arena.expr_span(*path));
+                }
+                // The scope's own steps propagate past its `Result`: the
+                // removal of the directory, and in a fresh one also the read
+                // of its path.
+                let steps = if path.is_some() { 1 } else { 2 };
+                if let Some(errors) = self.boundary.error_boundary_errors.last_mut() {
+                    errors.extend(std::iter::repeat_n((crate::sema::wrapper_operation::WrapperErrorContribution::Explicit(Type::Error), expr.span), steps));
                 }
                 self.push_scope();
                 if let Some(param) = arena
@@ -1428,6 +1509,17 @@ impl Checker {
                 for effect in signature.effects { self.require_effect(effect.clone(), expr.span, "typed codec input"); }
                 if self.boundary.in_pure && !signature.pure { self.error(expr.span, "effectful codec input is not allowed in pure functions", DiagnosticCode::CheckPureEffect); }
                 Type::Result(Box::new(ty), Box::new(Type::Error))
+            }
+            ArenaExprKind::JsonSchema(schema) => {
+                let ty = self.type_from_arena(arena, *schema);
+                if self.lookup(Name::intern("json")).is_some() {
+                    self.error(expr.span, "`json` names a local binding here, so `json.schema` does not reach the standard module; rename the binding", DiagnosticCode::CheckRequireTarget);
+                } else if !ty.contains_recovery()
+                    && let Err(missing) = crate::sema::json_schema::json_schema(&ty, &self.wire_enums)
+                {
+                    self.error(arena.arena.type_expr_span(*schema), &missing.message(), DiagnosticCode::CheckJsonCompatible);
+                }
+                crate::sema::json_schema::document_type()
             }
             ArenaExprKind::Require { value, schema, .. } => {
                 self.requirement_targets.remove(&expr.span);
@@ -1711,7 +1803,7 @@ impl Checker {
                     span,
                     "add parentheses",
                     format!("({text})"),
-                )),
+                ).exact()),
                 None => diagnostic,
             }
         } else {
@@ -1818,6 +1910,9 @@ impl Checker {
         };
         let mut inferred = expected_item.cloned().unwrap_or(Type::Unknown);
         for (index, item) in arena.arena.list_elements(range).enumerate() {
+            if index != 0 && index & 255 == 0 {
+                crate::runtime::process::preparation_checkpoint();
+            }
             let context = item_contexts
                 .as_ref()
                 .and_then(|contexts| contexts.get(index));
@@ -2219,8 +2314,8 @@ impl Checker {
         }
         if matches!(
             expected,
-            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
-                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket)
+            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb
+                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
         ) {
             for field in fields {
                 match &field.kind {
@@ -2260,6 +2355,14 @@ impl Checker {
             }
             if matches!(expected, Some(Type::FsRoot)) {
                 self.error(span, "`FsRoot` is an opaque runtime capability and cannot be constructed with a record literal; obtain it from a filesystem root factory", DiagnosticCode::CheckTypeMismatch);
+                return Type::Unknown;
+            }
+            if matches!(expected, Some(Type::FsFile)) {
+                self.error(span, "`FsFile` is an opaque runtime capability and cannot be constructed with a record literal; obtain it from `fs.open_file`", DiagnosticCode::CheckTypeMismatch);
+                return Type::Unknown;
+            }
+            if matches!(expected, Some(Type::SharedMap)) {
+                self.error(span, "`SharedMap` is an opaque runtime capability and cannot be constructed with a record literal; obtain it from `fs.map_shared`", DiagnosticCode::CheckTypeMismatch);
                 return Type::Unknown;
             }
             if matches!(expected, Some(Type::NetJob)) {
@@ -2653,10 +2756,12 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         qualifiers: ArenaRange,
+        results: &[ExprId],
         map: bool,
     ) -> usize {
         let mut scopes = 0;
-        for qualifier in arena.arena.comp_qualifiers(qualifiers) {
+        let qualifiers = arena.arena.comp_qualifiers(qualifiers);
+        for (position, qualifier) in qualifiers.iter().enumerate() {
             match *qualifier {
                 ArenaCompQualifier::For { target, iter, span } => {
                     let iter_ty = self.check_expr_arena(arena, source, iter, None);
@@ -2679,8 +2784,16 @@ impl Checker {
                             Type::Unknown
                         }
                     });
+                    if scopes == 0 {
+                        let repeated = qualifiers[position + 1..].iter().map(|qualifier| match *qualifier {
+                            ArenaCompQualifier::For { iter, .. } => iter,
+                            ArenaCompQualifier::If { condition, .. } => condition,
+                        }).chain(results.iter().copied()).map(crate::syntax::arena::ArenaChild::Expr).collect::<Vec<_>>();
+                        self.end_narrowings_the_loop_can_overwrite(arena, &repeated);
+                    }
                     self.push_scope();
                     scopes += 1;
+                    self.enter_untyped_items(arena, iter, &iter_ty);
                     let origin = self.stream_iteration_origin(arena, iter, &iter_ty);
                     self.define_binding_target_arena(arena, target, &item_ty, false, span, &origin);
                 }
@@ -2715,11 +2828,13 @@ impl Checker {
         expected: Option<&Type>,
         _span: Span,
     ) -> Type {
-        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, false);
+        let enclosing_items = self.untyped_items;
+        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, &[body], false);
         let expected_item = match expected.map(Type::unvalidated) {
             Some(Type::List(item)) => Some(item.as_ref()),
             _ => None,
         };
+        if matches!(arena.arena.expr_kind(body), ArenaExprKind::Ident(_)) { self.untyped_items = enclosing_items; }
         let elem_ty = self.check_expr_arena(arena, source, body, expected_item);
         if let Some(expected_item) = expected_item {
             self.expect_type(expected_item, &elem_ty, arena.arena.expr_span(body));
@@ -2727,6 +2842,7 @@ impl Checker {
         for _ in 0..scopes {
             self.pop_scope();
         }
+        self.untyped_items = enclosing_items;
         let list = Type::List(Box::new(expected_item.cloned().unwrap_or(elem_ty)));
         // One `for` clause and no filter yields one element per source
         // element, so the result is as non-empty as the source.
@@ -2757,7 +2873,8 @@ impl Checker {
         expected: Option<&Type>,
         _span: Span,
     ) -> Type {
-        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, true);
+        let enclosing_items = self.untyped_items;
+        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, &[key, value], true);
         let (expected_key, expected_value) = match expected {
             Some(Type::Map(key, value)) => (Some(key.as_ref()), Some(value.as_ref())),
             _ => (None, None),
@@ -2784,6 +2901,7 @@ impl Checker {
         for _ in 0..scopes {
             self.pop_scope();
         }
+        self.untyped_items = enclosing_items;
         Type::Map(
             Box::new(expected_key.cloned().unwrap_or(key_ty)),
             Box::new(expected_value.cloned().unwrap_or(value_ty)),
@@ -2837,10 +2955,11 @@ impl Checker {
     ) -> Type {
         let (expected_ok, expected_error) = match expected {
             Some(Type::Result(ok, error)) => (Some(ok.as_ref()), Some(error.as_ref())),
+            _ if self.settled_captures.contains(&span) => (None, Some(&Type::Error)),
             _ => (None, None),
         };
         self.push_scope();
-        self.begin_error_boundary();
+        self.begin_error_boundary(expected_error);
         let body = self.check_tail_block_arena(arena, source, block, expected_ok);
         let error = self.end_error_boundary(expected_error, span);
         self.pop_scope();
@@ -2909,12 +3028,12 @@ impl Checker {
             self.end_narrowings_the_loop_can_overwrite(arena, &[crate::syntax::arena::ArenaChild::Block(block)]);
         }
         self.push_scope();
-        self.begin_error_boundary();
-        self.boundary.retry_block_depth += 1;
         let (expected_ok, expected_error) = match expected {
             Some(Type::Result(ok, error)) => (Some(ok.as_ref()), Some(error.as_ref())),
             _ => (None, None),
         };
+        self.begin_error_boundary(expected_error);
+        self.boundary.retry_block_depth += 1;
         let body_ty = self.check_tail_block_arena(arena, source, block, expected_ok);
         self.boundary.retry_block_depth -= 1;
         let error_ty = self.end_error_boundary(expected_error, span);
@@ -2998,10 +3117,11 @@ impl Checker {
         let ty = self.check_run_arena(arena, source, run_id);
         let captured = arena.arena.run_form(run_id).captured;
         if captured && !ty.is_result() && !matches!(ty, Type::Unknown | Type::Invalid) {
-            self.error(
+            self.error_with_note(
                 run_span,
                 &format!("`try` captures a run form that can fail, and this one yields `{ty}`"),
                 DiagnosticCode::CheckTryResult,
+                "remove `try` and test the status: `.ok` is false after a nonzero exit, a signal, or a failed start, whose `.kind` is `\"exec\"`",
             );
         }
         ty
@@ -3436,7 +3556,6 @@ impl Checker {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn check_binary_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -3450,7 +3569,11 @@ impl Checker {
         let right_span = arena.arena.expr_span(right);
         match op {
             BinaryOp::ResultFallback => {
+                let reported = self.diagnostics.len();
                 let left_ty = self.check_expr_arena(arena, source, left, None);
+                if let Some(result) = self.reject_ungrouped_compared_fallback(arena, source, left, right, reported) {
+                    return result;
+                }
                 if matches!(left_ty, Type::Inference(_))
                     && !matches!(arena.arena.expr_kind(right), ArenaExprKind::ValueBlock(_))
                     && self.is_proven_nonnull_subject_arena(arena, left)
@@ -3473,7 +3596,11 @@ impl Checker {
                         let handler = self.fresh_wrapper_type(right_span);
                         self.check_wrapper_requirement(WrapperRequirementKind::Handler { source: left_ty.clone(), error: error.clone(), handler: handler.clone(), result: result.clone() }, span, DiagnosticCode::CheckFallbackBlockResult, result.clone());
                         self.check_result_fallback_block_arena(arena, source, right, block, &shape, ResultHandlerContext::Relational(&handler), left_span, expected);
-                        let handler = self.expr_types.get(&right_span).cloned().unwrap_or(Type::Invalid);
+                        let handler = if self.definitely_exiting_block_spans.contains(&arena.arena.span(arena.arena.block(block).span)) {
+                            result.clone()
+                        } else {
+                            self.expr_types.get(&right_span).cloned().unwrap_or(Type::Invalid)
+                        };
                         return self.check_wrapper_requirement(WrapperRequirementKind::Handler { source: left_ty, error, handler, result: result.clone() }, span, DiagnosticCode::CheckFallbackBlockResult, result);
                     }
                     let fallback = if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) { Type::Null } else { self.fresh_wrapper_type(right_span) };
@@ -3510,6 +3637,19 @@ impl Checker {
                     self.check_expr_arena(arena, source, right, None);
                     return Type::Unknown;
                 };
+                if let Some(result) = self.reject_ungrouped_fallback_comparison(arena, source, &value_ty, left_span, right) {
+                    return result;
+                }
+                if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) {
+                    if let Some(ty) = crate::sema::wrapper_operation::null_fallback_type(&left_ty, &Type::Null) {
+                        self.check_expr_arena(arena, source, right, None);
+                        return ty;
+                    }
+                    if !(left_ty.is_result() || value_ty.contains_recovery() || matches!(value_ty, Type::Optional(_) | Type::Null | Type::Any | Type::Inference(_))) {
+                        self.reject_null_fallback(source, left_span, right_span);
+                        return Type::Optional(Box::new(value_ty));
+                    }
+                }
                 // The unreachable fallback is checked, but cannot mutate its success continuation.
                 let saved_scopes = self
                     .proven_nonnull_fallback_receivers
@@ -3868,6 +4008,9 @@ impl Checker {
                             Type::Optional(_) => Some(
                                 "handle `null` with `??` or a null test before using the value",
                             ),
+                            Type::Str if op == BinaryOp::Mul => Some(
+                                "`text.repeat(count)` repeats text and returns a Result; unwrap it with `?` or `??`",
+                            ),
                             _ => None,
                         };
                         if let Some(note) = note {
@@ -3973,6 +4116,63 @@ impl Checker {
         }
     }
 
+    /// The error family that `base` names, as `Family` or `module.Family`.
+    pub(super) fn error_family_qualifier(&self, arena: &ArenaProgram, base: ExprId) -> Option<Name> {
+        let family = match arena.arena.expr_kind(base) {
+            ArenaExprKind::Ident(family)
+                if self.lookup_value_binding_for_expr(arena, base).binding().is_none() =>
+            {
+                family
+            }
+            ArenaExprKind::Field { base: module, name } => match arena.arena.expr_kind(module) {
+                ArenaExprKind::Ident(namespace)
+                    if self
+                        .lookup_value_binding_for_expr(arena, module)
+                        .binding()
+                        .is_none_or(|binding| matches!(binding.ty, Type::Module(_))) =>
+                {
+                    Name::dotted(namespace, name)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.error_families.contains_key(&family).then_some(family)
+    }
+
+    fn reject_uncalled_error_variant(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        family: Name,
+        variant: Name,
+        span: Span,
+    ) -> Type {
+        let Some(info) = self
+            .error_families
+            .get(&family)
+            .and_then(|family| family.variants.get(&variant))
+            .cloned()
+        else {
+            return self.check_error_variant_constructor_arena(arena, source, family, variant, &[], span);
+        };
+        let written = format!("{family}.{variant}");
+        let diagnostic = Diagnostic::error(format!("error variant `{written}` must be called"))
+            .with_code(DiagnosticCode::CheckErrorConstructor)
+            .with_label(Label::primary(span, "a variant is a constructor, not a value"));
+        self.diagnostics.push(if info.implicit_message {
+            diagnostic.with_fix_hint(super::FixHint::replacement(
+                span,
+                "call the variant",
+                format!("{written}()"),
+            ))
+        } else {
+            let fields = info.fields.keys().map(|field| format!("{field}: …")).collect::<Vec<_>>();
+            diagnostic.with_note(format!("write `{written}({})`", fields.join(", ")))
+        });
+        Type::ErrorVariant { family: self.canonical_error_family(family), variant }
+    }
+
     fn check_field_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -4050,6 +4250,14 @@ impl Checker {
             );
             return Type::Unknown;
         }
+        if let Some(family) = self.error_family_qualifier(arena, base) {
+            return self.reject_uncalled_error_variant(arena, source, family, name, span);
+        }
+        if let Some(qualifier) = self.enum_qualifier(arena, base)
+            && let Some(ty) = self.reject_enum_qualifier(source, qualifier, name, span)
+        {
+            return ty;
+        }
         let base_ty = self.check_expr_arena(arena, source, base, None);
         let base_ty = if matches!(base_ty, Type::Inference(_)) {
             let Ok(resolved) = self.resolve_field_type(&base_ty, span) else { return Type::Invalid };
@@ -4117,6 +4325,7 @@ impl Checker {
                 Type::Unknown
             }
             Type::Unknown => Type::Unknown,
+            Type::Invalid if self.has_errors() => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
             // A field read on a `Result` propagates its failure as `?.` does.
             receiver @ Type::Result(_, _) => {
@@ -4186,6 +4395,28 @@ impl Checker {
         Type::Unknown
     }
 
+    pub(super) fn unsupported_index_error(&mut self, receiver: &Type, span: Span) -> Type {
+        let reported = self.diagnostics.len();
+        self.error(
+            span,
+            "indexing requires List or Record",
+            DiagnosticCode::CheckIndexType,
+        );
+        let note = match receiver.unvalidated() {
+            Type::Str => Some(
+                "`text[start..end]` slices by character; `text.byte_at(offset)` reads one byte as `Int?`",
+            ),
+            Type::Bytes => Some(
+                "`data.byte_at(offset)` reads one byte as `Int?`; `data[start..end]` slices",
+            ),
+            _ => None,
+        };
+        if let (Some(note), Some(diagnostic)) = (note, self.diagnostics.get_mut(reported)) {
+            diagnostic.notes.push(note.to_owned());
+        }
+        Type::Unknown
+    }
+
     pub(super) fn optional_index_error(&mut self, inner: &Type, span: Span) -> Type {
         self.diagnostics.push(
             Diagnostic::error(format!("indexing needs a present value, found {inner}?"))
@@ -4212,14 +4443,17 @@ impl Checker {
             },
             Type::TcpListener => xsh_registry::records::tcp_listener_fields().get(name)
                 .map(crate::modules::signature::convert_type),
-            Type::TcpConnection => xsh_registry::records::tcp_connection_fields().get(name)
+            Type::TcpConnection | Type::Http2Connection => xsh_registry::records::tcp_connection_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::UdpSocket => xsh_registry::records::udp_socket_fields().get(name)
+                .map(crate::modules::signature::convert_type),
+            Type::HttpStream => xsh_registry::records::http_stream_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::FsLock => xsh_registry::records::fs_lock_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::ProcessHandle => match name {
                 "pid" => Some(Type::Int),
+                "group_id" => Some(Type::Optional(Box::new(Type::Int))),
                 "command" => Some(Type::Str),
                 "argv" => Some(Type::List(Box::new(Type::Str))),
                 "detached" => Some(Type::Bool),
@@ -4827,14 +5061,7 @@ impl Checker {
                 Type::Unknown
             }
             Type::Optional(inner) => self.optional_index_error(&inner, span),
-            _ => {
-                self.error(
-                    span,
-                    "indexing requires List or Record",
-                    DiagnosticCode::CheckIndexType,
-                );
-                Type::Unknown
-            }
+            other => self.unsupported_index_error(&other, span),
         };
         Self::lift_postfix_type(result, lift)
     }

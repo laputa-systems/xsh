@@ -567,3 +567,40 @@ print left("xyz", 2)
   assert inferred.stdout == "right abc\nleft none\nleft 1\nleft xyz\n"
   assert inferred.stdout == annotated.stdout
 }
+
+test test_full_inference_recursive_proc_tests_the_facet_of_a_caught_error { |ctx|
+  let contents = r"""proc contents(n: Int) {
+  let attempt = try { entry(n)? }
+  if let Err(problem) = attempt { fail f"level {n}" unless problem is NotFound }
+}
+"""
+  let matched = r"""proc contents(n: Int) {
+  let attempt = try { entry(n)? }
+  match attempt {
+    Err(is NotFound) => print "absent"
+    Err(_) => fail f"level {n}"
+    Ok(_) => print "done"
+  }
+}
+"""
+  let entry = r"""proc entry(n: Int) {
+  if n == 0 { let _ = p"no-such-file".read_text()? }
+  if n < 0 { fail "bottom" }
+  contents(n - 1)?
+}
+"""
+  let calls = r"""let absent = try { contents(0)? }
+let bottom = try { contents(-1)? }
+print f"{absent is Ok(_)}"
+print f"{bottom is Ok(_)}"
+"""
+  let first = test.run_xsh(ctx, contents + entry + calls)?
+  assert first.success, first.stderr
+  assert first.stdout == "true\nfalse\n"
+  let last = test.run_xsh(ctx, entry + contents + calls)?
+  assert last.success, last.stderr
+  assert last.stdout == first.stdout
+  let arms = test.run_xsh(ctx, matched + entry + calls)?
+  assert arms.success, arms.stderr
+  assert arms.stdout == "absent\ntrue\nfalse\n"
+}

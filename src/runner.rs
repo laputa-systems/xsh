@@ -1,14 +1,14 @@
 use xsh::host::json::Value as JsonValue;
 use crate::diagnostic::{DiagnosticRenderer, Severity};
-use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
+use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_COUNTED_V1_DIR, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
-    EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
+    EntrySource, parse_load_check_entry_source_with_token_table,
     EntryOperand, EntryScope, load_entry_for_run,
 };
-use crate::mem_track::{self, AllocTraffic, WorkerStageTraffic};
+use crate::mem_track::{self, AllocTraffic, WorkerTrafficTotals};
 use crate::prepared_cache::receipt::{self, Lookup, PreparationKind, Proof, Store};
 use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, StoredImage, Unread, replay_manifest};
-use crate::runtime::eval::{CliLowering, Evaluator, ImageProof, PreparedCliIndex, PreparedImage, PreparedImageSelection};
+use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
@@ -25,6 +25,10 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(feature = "native-lex")]
+#[path = "../experiments/native-lex/start.rs"]
+pub mod native_program;
 
 #[cfg(test)]
 static COMPACT_RUNNER_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
@@ -52,7 +56,7 @@ struct PreparedRun {
 pub(crate) struct RuntimeAllocationPhases {
     pub construction: AllocTraffic,
     pub controller: AllocTraffic,
-    pub worker_stages: Vec<WorkerStageTraffic>,
+    pub worker_traffic: WorkerTrafficTotals,
     pub phase_times: RuntimePhaseTimes,
 }
 
@@ -151,24 +155,35 @@ pub fn run_startup() -> ScriptOutput {
 /// Parsing, checking, and lowering recurse once per level of source nesting,
 /// which the parser limits. An optimized build prepares the deepest source
 /// the limit allows in under 2 MiB, so `work` runs where it is called: on the
-/// main thread, whose stack is 8 MiB on every supported host. An unoptimized
-/// build has frames several times larger and needs more than 9 MiB, so there
-/// `work` runs on a thread whose stack does not depend on the host's limit.
+/// main thread, whose stack is 8 MiB by default on every supported host. Linux
+/// grows that stack only up to `RLIMIT_STACK`, and an ordinary command needs
+/// about 256 KiB, so under a lower limit `work` runs on a thread of the default
+/// size. An unoptimized build has frames several times larger and needs more
+/// than 9 MiB, so there it always runs on a thread.
 pub fn on_preparation_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    const STACK_BYTES: usize = 8 * 1024 * 1024;
     const UNOPTIMIZED_STACK_BYTES: usize = 64 * 1024 * 1024;
-    if !cfg!(debug_assertions) {
-        return work();
+    if cfg!(debug_assertions) {
+        crate::runtime::eval::on_stack_of(UNOPTIMIZED_STACK_BYTES, work)
+    } else if main_stack_limit_below(STACK_BYTES) {
+        crate::runtime::eval::on_stack_of(STACK_BYTES, work)
+    } else {
+        work()
     }
-    std::thread::scope(|scope| {
-        let worker = std::thread::Builder::new()
-            .stack_size(UNOPTIMIZED_STACK_BYTES)
-            .spawn_scoped(scope, work)
-            .expect("spawn the preparation thread");
-        let routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
-        routed
-            .join(worker)
-            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-    })
+}
+
+#[cfg(target_os = "linux")]
+fn main_stack_limit_below(bytes: usize) -> bool {
+    rustix::process::getrlimit(rustix::process::Resource::Stack)
+        .current
+        .is_some_and(|limit| limit < bytes as u64)
+}
+
+/// Darwin sizes the main stack when it starts the program, from the size the
+/// `xsh` executable links.
+#[cfg(not(target_os = "linux"))]
+fn main_stack_limit_below(_bytes: usize) -> bool {
+    false
 }
 
 pub fn run_script(options: RunOptions) -> ScriptOutput {
@@ -295,7 +310,7 @@ pub(crate) fn run_script_with_allocation_stats(
     phase_times.cpu_time_ns.preparation_inclusive = preparation.cpu_ns;
     let construction = mem_track::end_stage();
 
-    mem_track::begin_worker_collection();
+    mem_track::begin_worker_aggregate();
     mem_track::begin_stage();
     let output = match prepared {
         Ok(Ok(prepared)) => {
@@ -318,7 +333,7 @@ pub(crate) fn run_script_with_allocation_stats(
         ),
     };
     let controller = mem_track::end_stage();
-    let worker_stages = mem_track::end_worker_collection();
+    let worker_traffic = mem_track::end_worker_aggregate();
     let run = run_start.elapsed(PhaseClockReading::now());
     phase_times.wall_time_ns.run_inclusive = run.wall_ns;
     phase_times.cpu_time_ns.run_inclusive = run.cpu_ns;
@@ -328,7 +343,7 @@ pub(crate) fn run_script_with_allocation_stats(
         RuntimeAllocationPhases {
             construction,
             controller,
-            worker_stages,
+            worker_traffic,
             phase_times,
         },
     )
@@ -511,14 +526,18 @@ fn observe_phase_time<T>(duration: Option<PhaseDurationSlot<'_>>, operation: imp
     observe_phase_time_with_clock(duration, PhaseClockReading::now, operation)
 }
 
-fn observe_phase_time_with_clock<T>(duration: Option<PhaseDurationSlot<'_>>, mut clock: impl FnMut() -> PhaseClockReading, operation: impl FnOnce() -> T) -> T {
-    match duration {
-        Some(duration) => {
+fn observe_phase_time_with_clock<T>(mut duration: Option<PhaseDurationSlot<'_>>, mut clock: impl FnMut() -> PhaseClockReading, operation: impl FnOnce() -> T) -> T {
+    match duration.as_mut() {
+        Some(slot) => {
             let start = clock();
+            let traffic_before = slot.traffic.as_ref().map(|_| crate::mem_track::snapshot());
             let result = operation();
             let elapsed = start.elapsed(clock());
-            *duration.wall_ns.get_or_insert(0) += elapsed.wall_ns;
-            *duration.cpu_ns.get_or_insert(0) += elapsed.cpu_ns;
+            *slot.wall_ns.get_or_insert(0) += elapsed.wall_ns;
+            *slot.cpu_ns.get_or_insert(0) += elapsed.cpu_ns;
+            if let (Some(before), Some(traffic)) = (traffic_before, slot.traffic.as_deref_mut()) {
+                traffic.record(&before, &crate::mem_track::snapshot());
+            }
             result
         }
         None => operation(),
@@ -559,7 +578,7 @@ fn try_prepare_program_observed(
             return Ok(Err(route_witness_error_attempt(message)));
         }
     };
-    let entry_source = entry_source_from_bytes(&options.script, bytes);
+    let entry_source = crate::loader::entry_source_from_path(Path::new(&options.script), bytes);
     Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
         if let Some(capture) = &route_witness {
             prepared.evaluator.install_route_witness_sink(capture.sink());
@@ -647,9 +666,12 @@ fn prepare_entry_source(
             ),
         }));
     }
-    let module_roots = observe_phase_time(
-        phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-        || crate::project::project_module_roots(Path::new(&options.script)),
+    let (module_roots, unread_config) = observe_phase_time(
+        phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+            |times| &mut times.project_parse_load_exclusive,
+            |allocation| &mut allocation.project_parse_load_exclusive,
+        )),
+        || crate::project::runnable_project_module_roots(Path::new(&options.script)),
     ).map_err(|message| RunAttempt::Output(ScriptOutput {
         status: 2,
         stdout: Vec::new(),
@@ -708,7 +730,10 @@ fn prepare_entry_source(
         receipt::entry_lookup(lookup);
         let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
         let (sources, parsed, scope) = observe_phase_time(
-            phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+            phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+                |times| &mut times.project_parse_load_exclusive,
+                |allocation| &mut allocation.project_parse_load_exclusive,
+            )),
             || load_entry_for_run(operand, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
         );
         if !parsed.diagnostics.is_empty() {
@@ -734,7 +759,16 @@ fn prepare_entry_source(
     if parsed {
         parsed_entry();
     }
-    result
+    match (result, unread_config) {
+        (Err(attempt), Some(message)) => {
+            let mut output = finish_run_attempt(options, attempt);
+            if output.status != 0 {
+                push_text(&mut output.stderr, &format!("xsh: {message}; its module roots were not searched\n"));
+            }
+            Err(RunAttempt::Output(output))
+        }
+        (result, _) => result,
+    }
 }
 
 fn prepare_parsed_entry(
@@ -757,8 +791,11 @@ fn prepare_parsed_entry(
     drop(cst);
     let arena = Arc::new(arena);
     let sources = Arc::new(sources);
-    let check = observe_phase_time(
-        phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.check_solve_fact_build_exclusive)),
+    let mut check = observe_phase_time(
+        phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+            |times| &mut times.check_solve_fact_build_exclusive,
+            |allocation| &mut allocation.check_solve_fact_build_exclusive,
+        )),
         || Checker::check_arena_with_sources_options_and_type_program(
             &arena,
             &sources,
@@ -772,6 +809,7 @@ fn prepare_parsed_entry(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        crate::loader::offer_missing_imports(&mut check.diagnostics, &sources, &module_roots);
         return Err(RunAttempt::Output(ScriptOutput {
             status: 2,
             stdout: Vec::new(),
@@ -789,19 +827,27 @@ fn prepare_parsed_entry(
     .without_harness_control_env()
     .with_module_cache(cache.clone());
     if let Some(dir) = &coverage_trace_dir {
-        evaluator = evaluator.with_tracing();
-        evaluator = evaluator.with_coverage();
+        // Only the reader of this directory can opt in. A legacy reader in a
+        // nested process may inherit the opt-in path of a different reader.
+        let counted = std::env::var_os(XSH_COVERAGE_COUNTED_V1_DIR).as_deref() == Some(dir.as_os_str());
+        evaluator = if counted { evaluator.with_coverage_tracing() } else { evaluator.with_tracing().with_coverage() };
         evaluator =
             evaluator.with_env_var(XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), path_bytes(dir));
     }
     let (plan, signature_cli) = arena.symbol_owner().with_current(|| {
         let declarations = observe_phase_time(
-            phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.declaration_publication_exclusive)),
+            phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+                |times| &mut times.declaration_publication_exclusive,
+                |allocation| &mut allocation.declaration_publication_exclusive,
+            )),
             || Checker::compact_declarations(&arena, check),
         );
         let signature_cli = !declarations.cli_entries.is_empty();
         let plan = observe_phase_time(
-            phase_times.map(|times| times.slot(|times| &mut times.lower_verify_install_exclusive)),
+            phase_times.map(|times| times.slot_with_traffic(
+                |times| &mut times.lower_verify_install_exclusive,
+                |allocation| &mut allocation.lower_verify_install_exclusive,
+            )),
             || if cli_lowering == CliLowering::SelectedEntry {
                 evaluator.prepare_checked_compact_indexed_for_run(&arena, source_id, declarations)
             } else {
@@ -859,12 +905,12 @@ fn prepared_from_cache(
         Unread::Refused => Lookup::Rejected,
     };
     let policy = cache.proof_policy();
-    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), policy);
-    let (stored, selection, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
+    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.image_digest(), stored.proof(), sources, entry.digests(), source_id, policy);
+    let (stored, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
         Ok(stored) => {
             let loaded = load(&stored).ok_or(Lookup::Rejected)?;
             let evaluator = cached_evaluator(loaded.0.byte_arguments()).ok_or(Lookup::Rejected)?;
-            (stored, PreparedImageSelection::WholeEntry, loaded, evaluator)
+            (stored, loaded, evaluator)
         }
         Err(whole) => {
             let index = entry.read_cli_index().map_err(|index| unread(if whole == Unread::Refused { whole } else { index }))?;
@@ -874,18 +920,11 @@ fn prepared_from_cache(
             let stored = entry.read_image(selection).map_err(unread)?;
             let loaded = load(&stored).ok_or(Lookup::Rejected)?;
             (loaded.0.byte_arguments() == index.byte_arguments()).then_some(()).ok_or(Lookup::Rejected)?;
-            (stored, selection, loaded, evaluator)
+            (stored, loaded, evaluator)
         }
     };
-    let plan = evaluator.install_prepared_image(image, source_id).ok_or(Lookup::Rejected)?;
-    let promote = |proof: &[u8], promoted| if entry.promote_image(selection, stored.image(), proof) { promoted } else { Proof::PromoteFailed };
-    let proof = match proof {
-        ImageProof::Absent => Proof::Absent,
-        ImageProof::Trusted => Proof::Trusted,
-        ImageProof::Derived(proof) => promote(&proof, Proof::Promoted),
-        ImageProof::Refused(Some(proof)) => promote(&proof, Proof::Refused),
-        ImageProof::Refused(None) | ImageProof::Foreign => Proof::Refused,
-    };
+    let plan = evaluator.install_prepared_image(image).ok_or(Lookup::Rejected)?;
+    let proof = entry.keep_proof(&stored, proof);
     Ok((PreparedRun {
         evaluator,
         plan,
@@ -955,7 +994,6 @@ pub fn script_command_name(script: &str) -> String {
     stem.to_string()
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn write_nested_coverage_trace(
     output: &crate::runtime::eval::EvalOutput,
     dir: Option<&PathBuf>,
@@ -1247,6 +1285,53 @@ add_one(4)
         let _ = fs::remove_file(&path);
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir(parent);
+        }
+    }
+
+    #[cfg(feature = "native-tests")]
+    #[test]
+    fn prepared_test_full_trace_stays_expanded_with_coverage_environment() {
+        use crate::runtime::{eval::TestCancellation, value::Value};
+        use crate::trace::{TraceKind, TracePayload};
+
+        let name = "prepared-coverage-trace.xsh";
+        let source = r#"test coverage_trace {
+  var index = 0
+  while index < 4 {
+    assert bytes.unpack_be(b"\x01", 1)? == 1
+    index += 1
+  }
+}
+"#;
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(
+            name, crate::loader::entry_source_from_text(name, source.to_owned()), Vec::new(),
+        );
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let id = parsed.arena.source_text_source_id().expect("script source");
+        let checked = Checker::check_compact_declarations(&parsed.arena, &sources, id);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let prepared = Evaluator::new_with_sources(Vec::new(), sources)
+            .prepare_test_program(Arc::new(parsed.arena), id, checked).expect("test program");
+        let overlay = || vec![(XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), b"unused".to_vec())];
+        for force_frames in [false, true] {
+            let full = prepared.eval_test("coverage_trace", Value::Unit, true, force_frames, overlay(), TestCancellation::default());
+            let compact = prepared.eval_test_for_coverage("coverage_trace", Value::Unit, force_frames, overlay(), TestCancellation::default());
+            for result in [&full, &compact] {
+                assert_eq!(result.output.status, 0, "{:?} {:?}", result.output.diagnostics, result.output.traceback);
+                assert!(result.output.trace_events.iter().any(|event| event.kind == TraceKind::CoverageBranch));
+            }
+            let is_unpack = |row: &&TraceEvent| {
+                row.kind == TraceKind::ModuleCall && row.api_id.as_deref() == Some("module.bytes.unpack_be")
+            };
+            let expanded = full.output.trace_events.iter().filter(is_unpack).collect::<Vec<_>>();
+            assert_eq!(expanded.len(), 4);
+            assert!(expanded.iter().all(|event| matches!(&event.payload, TracePayload::None)));
+            assert!(expanded.iter().all(|event| event.parent_event_id.is_some()));
+            assert!(expanded.windows(2).all(|rows| rows[0].event_id < rows[1].event_id));
+            let mut counted = compact.output.trace_events.iter().filter(is_unpack);
+            let event = counted.next().expect("counted call site");
+            assert!(matches!(&event.payload, TracePayload::Coverage { count: 4, outcome: None }));
+            assert!(counted.next().is_none());
         }
     }
 

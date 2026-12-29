@@ -113,6 +113,10 @@ pub(crate) enum SpawnAction {
     IgnoreHup,
     NewSession,
     ControllingTty(CString),
+    Umask(rfs::Mode),
+    /// Marks every descriptor above standard error close-on-exec.
+    #[cfg(target_os = "linux")]
+    CloseOnExec,
 }
 
 impl SpawnAction {
@@ -144,6 +148,18 @@ impl SpawnAction {
             }),
             Self::NewSession => Box::new(|| rprocess::setsid().map(drop).map_err(io::Error::from)),
             Self::ControllingTty(tty) => Box::new(move || configure_controlling_tty(&tty)),
+            Self::Umask(mode) => Box::new(move || {
+                rprocess::umask(mode);
+                Ok(())
+            }),
+            #[cfg(target_os = "linux")]
+            Self::CloseOnExec => Box::new(|| {
+                // SAFETY: a raw system call that changes only the child's descriptor flags.
+                let marked = unsafe {
+                    libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC)
+                };
+                if marked == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+            }),
         }
     }
 }
@@ -168,7 +184,10 @@ impl SpawnPlan {
             SpawnAction::Inherit(_)
             | SpawnAction::IgnoreHup
             | SpawnAction::NewSession
-            | SpawnAction::ControllingTty(_) => {}
+            | SpawnAction::ControllingTty(_)
+            | SpawnAction::Umask(_) => {}
+            #[cfg(target_os = "linux")]
+            SpawnAction::CloseOnExec => {}
         }
         self.actions.push(action);
     }
@@ -202,6 +221,14 @@ impl SpawnPlan {
     }
 
     #[cfg(target_os = "macos")]
+    fn umask(&self) -> Option<rfs::Mode> {
+        self.actions.iter().rev().find_map(|action| match action {
+            SpawnAction::Umask(mode) => Some(*mode),
+            _ => None,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
     fn referenced_fds(&self, fds: &mut BTreeSet<i32>) {
         for action in &self.actions {
             match action {
@@ -213,7 +240,8 @@ impl SpawnPlan {
                 SpawnAction::Inherit(fd) => { fds.insert(fd.raw_fd()); }
                 SpawnAction::IgnoreHup
                 | SpawnAction::NewSession
-                | SpawnAction::ControllingTty(_) => {}
+                | SpawnAction::ControllingTty(_)
+                | SpawnAction::Umask(_) => {}
             }
         }
     }
@@ -386,14 +414,40 @@ impl Command {
         self
     }
 
+    /// Starts the child with `mask` as its file creation mask; this process keeps its own.
+    pub(crate) fn child_umask(&mut self, mask: u16) -> &mut Self {
+        self.plan.push(SpawnAction::Umask(rfs::Mode::from_raw_mode(mask as rfs::RawMode)));
+        self
+    }
+
+    /// Keeps every descriptor above standard error from the program, except those passed with `inherit_fd`.
     #[cfg(target_os = "linux")]
-    pub(crate) fn child_umask(&mut self, mask: u16) {
-        let mode = rustix::fs::Mode::from_raw_mode(mask.into());
-        // SAFETY: umask is async-signal-safe and changes only this child.
+    pub(crate) fn close_undeclared_fds(&mut self) {
+        self.plan.actions.insert(0, SpawnAction::CloseOnExec);
+    }
+
+    /// Starts the child inside the cgroup at `path`.
+    pub(crate) fn cgroup(&mut self, path: &std::path::Path) -> io::Result<()> {
+        self.hooks.push(Box::new(crate::runtime::cgroup::join_hook(path)?));
+        Ok(())
+    }
+
+    /// Starts the child as `credentials`; hooks added later run with them.
+    pub(crate) fn credentials(&mut self, credentials: &crate::runtime::credentials::Credentials) -> io::Result<()> {
+        self.hooks.push(Box::new(crate::runtime::credentials::child_hook(credentials)?));
+        Ok(())
+    }
+
+    /// Lowers both `RLIMIT_AS` bounds in the child, never above its inherited hard bound.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn child_address_space(&mut self, bytes: u64) {
+        // SAFETY: getrlimit and setrlimit are async-signal-safe and change only this child.
         unsafe {
             self.pre_exec(move || {
-                rustix::process::umask(mode);
-                Ok(())
+                let inherited = rprocess::getrlimit(rprocess::Resource::As);
+                let bound = Some(inherited.maximum.map_or(bytes, |maximum| maximum.min(bytes)));
+                rprocess::setrlimit(rprocess::Resource::As, rprocess::Rlimit { current: bound, maximum: bound })
+                    .map_err(io::Error::from)
             });
         }
     }
@@ -611,7 +665,6 @@ pub(crate) struct Child {
     pub(crate) stdout: Option<ChildStdout>,
     pub(crate) stderr: Option<ChildStderr>,
     status: Option<ExitStatus>,
-    usage: Option<ChildUsage>,
 }
 
 impl Child {
@@ -623,7 +676,6 @@ impl Child {
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),
             status: None,
-            usage: None,
         }
     }
 
@@ -644,7 +696,6 @@ impl Child {
                 Ok(Some(event)) => {
                     let status = ExitStatus::from_raw(event.status);
                     self.status = Some(status);
-                    self.usage = Some(event.usage);
                     return Ok(Some(status));
                 }
                 Err(rustix::io::Errno::INTR) => {}
@@ -653,24 +704,12 @@ impl Child {
         }
     }
 
-    /// What the kernel charged to the child, once it has been reaped here.
-    pub(crate) fn usage(&self) -> Option<ChildUsage> {
-        self.usage
-    }
-
     pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
         drop(self.stdin.take());
         if let Some(status) = self.status {
             return Ok(status);
         }
         Ok(self.reap(WaitOptions::empty())?.expect("a blocking wait returns a status"))
-    }
-
-    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if let Some(status) = self.status {
-            return Ok(Some(status));
-        }
-        self.reap(WaitOptions::NOHANG)
     }
 
     pub(crate) fn kill(&mut self) -> io::Result<()> {
@@ -693,9 +732,19 @@ mod direct {
     use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::process::{ChildStderr, ChildStdin, ChildStdout};
+    use crate::inherited_descriptors::Pinned;
     use rustix::process::WaitOptions;
 
     pub(super) const SUPPORTED: bool = true;
+
+    #[cfg(test)]
+    type BeforeSpawn = Box<dyn FnOnce() -> OwnedFd>;
+
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static BEFORE_SPAWN: std::cell::Cell<Option<BeforeSpawn>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     pub(super) fn standard_descriptors_open() -> bool {
         (0..=libc::STDERR_FILENO).all(|fd| {
@@ -705,7 +754,7 @@ mod direct {
     }
 
     const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
-    const HELPER_MARKER_PREFIX: &[u8] = b"XSH-SPAWN-HELPER:2:";
+    const HELPER_MARKER_PREFIX: &[u8] = b"XSH-SPAWN-HELPER:3:";
     const HELPER_TTY_MAX: usize = 1024;
 
     unsafe extern "C" {
@@ -717,6 +766,7 @@ mod direct {
 
     struct HelperMarker {
         ignore_hup: bool,
+        umask: Option<libc::mode_t>,
         error_fd: libc::c_int,
         tty_len: usize,
     }
@@ -733,6 +783,7 @@ mod direct {
         let rest = arg0.strip_prefix(HELPER_MARKER_PREFIX)?;
         let mut parts = rest.split(|&byte| byte == b':');
         let flags = parts.next()?;
+        let umask_octal = parts.next()?;
         let fd = parts.next()?;
         let tty_hex = parts.next()?;
         if parts.next().is_some() || flags.len() != 1 || fd.is_empty() || !tty_hex.len().is_multiple_of(2) {
@@ -743,6 +794,16 @@ mod direct {
             b'1' => true,
             _ => return None,
         };
+        if umask_octal.len() > 3 {
+            return None;
+        }
+        let mut umask = None;
+        for &byte in umask_octal {
+            if !(b'0'..=b'7').contains(&byte) {
+                return None;
+            }
+            umask = Some((umask.unwrap_or(0) << 3) | libc::mode_t::from(byte - b'0'));
+        }
         let mut value: libc::c_int = 0;
         for &byte in fd {
             if !byte.is_ascii_digit() {
@@ -768,6 +829,7 @@ mod direct {
         }
         Some(HelperMarker {
             ignore_hup,
+            umask,
             error_fd: value,
             tty_len,
         })
@@ -817,7 +879,7 @@ mod direct {
         let (marker, program, target_argv) = parsed;
         unsafe {
             // SAFETY: this constructor runs in the fresh single-threaded helper
-            // image. signal is async-signal-safe; F_GETFD establishes that
+            // image. signal and umask are async-signal-safe; F_GETFD establishes that
             // marker.error_fd is open before BorrowedFd::borrow_raw, and the
             // descriptor stays open until the process execs or exits. The tty
             // bytes are NUL-terminated inside this stack buffer. The environment
@@ -827,6 +889,9 @@ mod direct {
             // a NUL-terminated environment string.
             if marker.ignore_hup {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            }
+            if let Some(umask) = marker.umask {
+                rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
             }
             let error_fd = if libc::fcntl(marker.error_fd, libc::F_GETFD) >= 0 {
                 Some(BorrowedFd::borrow_raw(marker.error_fd))
@@ -970,11 +1035,7 @@ mod direct {
         Dup2 { source: i32, target: i32 },
     }
 
-    fn helper_pipe(
-        prepared_stdio: &[PreparedStdio],
-        plan: &SpawnPlan,
-        inherited_fds: &[i32],
-    ) -> io::Result<(OwnedFd, OwnedFd)> {
+    fn referenced_fds(prepared_stdio: &[PreparedStdio], plan: &SpawnPlan) -> BTreeSet<i32> {
         let mut referenced = BTreeSet::from([0, 1, 2]);
         for entry in prepared_stdio {
             if let PreparedStdio::Dup2 { source, .. } = entry {
@@ -982,28 +1043,24 @@ mod direct {
             }
         }
         plan.referenced_fds(&mut referenced);
-        referenced.extend(inherited_fds.iter().copied());
+        referenced
+    }
+
+    fn helper_pipe(referenced: &BTreeSet<i32>, inherited: &[Pinned]) -> io::Result<(OwnedFd, OwnedFd)> {
+        let mut referenced = referenced.clone();
+        referenced.extend(inherited.iter().map(|pinned| pinned.target));
         let (read, write) = pipe()?;
         let read = ensure_high_cloexec(read, &referenced)?;
         let write = ensure_high_cloexec(write, &referenced)?;
         Ok((read, write))
     }
 
-    fn append_inherited_fds(actions: &mut FileActions, inherited_fds: &[i32]) -> io::Result<()> {
-        for &fd in inherited_fds {
-            if fd <= 2 {
-                continue;
-            }
-            // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
-            if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::EBADF) {
-                    continue;
-                }
-                return Err(error);
-            }
-            // SAFETY: the actions are initialized and fd is a descriptor number.
-            check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, fd) })?;
+    fn append_inherited_fds(actions: &mut FileActions, inherited: &[Pinned]) -> io::Result<()> {
+        for pinned in inherited {
+            // SAFETY: the actions are initialized and the pin holds its source open past the spawn.
+            check(unsafe {
+                libc::posix_spawn_file_actions_adddup2(&mut actions.0, pinned.source.as_raw_fd(), pinned.target)
+            })?;
         }
         Ok(())
     }
@@ -1065,6 +1122,14 @@ mod direct {
                     }
                 }
                 SpawnAction::NewSession => {}
+                SpawnAction::Umask(_) => {
+                    if !use_helper {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "a child umask needs the spawn helper",
+                        ));
+                    }
+                }
                 SpawnAction::ControllingTty(_) => {
                     if !use_helper {
                         return Err(io::Error::new(
@@ -1185,14 +1250,16 @@ mod direct {
         // SAFETY: the attributes were initialized.
         check(unsafe { libc::posix_spawnattr_setflags(&mut attributes.0, flags as _) })?;
 
+        let referenced = referenced_fds(&prepared_stdio, &plan);
         let pid = retry_busy_executable(|| -> io::Result<libc::pid_t> {
-            let mut inherited = crate::inherited_descriptors::snapshot()?;
-            let inherited_fds = inherited.fds();
+            let mut registered = crate::inherited_descriptors::snapshot()?;
+            let inherited = registered.pin(&referenced)?;
             let helper = if use_helper {
-                let (error_read, error_write) = helper_pipe(&prepared_stdio, &plan, &inherited_fds)?;
+                let (error_read, error_write) = helper_pipe(&referenced, &inherited)?;
                 let marker = format!(
-                    "XSH-SPAWN-HELPER:2:{}:{}:{}",
+                    "XSH-SPAWN-HELPER:3:{}:{}:{}:{}",
                     u8::from(plan.has_ignore_hup()),
+                    plan.umask().map(|mode| format!("{:o}", mode.as_raw_mode())).unwrap_or_default(),
                     error_write.as_raw_fd(),
                     tty_hex
                 );
@@ -1215,8 +1282,8 @@ mod direct {
                 .collect();
 
             let mut actions = FileActions::new()?;
-            append_inherited_fds(&mut actions, &inherited_fds)?;
-            let mut open_targets: BTreeSet<i32> = BTreeSet::new();
+            append_inherited_fds(&mut actions, &inherited)?;
+            let mut open_targets: BTreeSet<i32> = inherited.iter().map(|pinned| pinned.target).collect();
             for entry in &prepared_stdio {
                 match *entry {
                     PreparedStdio::Inherit(target) => {
@@ -1270,6 +1337,8 @@ mod direct {
                 check(unsafe { libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
             }
 
+            #[cfg(test)]
+            let _replacement = BEFORE_SPAWN.take().map(|replace| replace());
             let mut pid: libc::pid_t = 0;
             // SAFETY: every pointer refers to storage that lives until the call returns,
             // and the argument and environment arrays are null-terminated.
@@ -1285,6 +1354,7 @@ mod direct {
             };
             check(code)?;
             drop(inherited);
+            drop(registered);
 
             if let Some((error_read, error_write)) = error_pipe {
                 drop(error_write);
@@ -1325,16 +1395,14 @@ mod direct {
             stdout: stdout.map(ChildStdout::from),
             stderr: stderr.map(ChildStderr::from),
             status: None,
-            usage: None,
         })
     }
 
     pub(super) fn spawn(command: Command) -> io::Result<Child> {
-        if command.plan.has_ignore_hup() || command.plan.has_controlling_tty() {
-            spawn_modes(command, true)
-        } else {
-            spawn_modes(command, false)
-        }
+        let use_helper = command.plan.has_ignore_hup()
+            || command.plan.has_controlling_tty()
+            || command.plan.umask().is_some();
+        spawn_modes(command, use_helper)
     }
 
     pub(super) fn spawn_residual(command: Command) -> io::Result<Child> {
@@ -1570,7 +1638,6 @@ mod direct {
             stdout: stdout.map(ChildStdout::from),
             stderr: stderr.map(ChildStderr::from),
             status: None,
-            usage: None,
         })
     }
 }
@@ -1695,7 +1762,7 @@ mod tests {
         command
             .args(["-c", "if test -e /dev/fd/0; then printf open; else printf closed; fi"])
             .stdout(ChildStdio::Piped);
-        crate::runtime::process::apply_redirections(&mut command, &redirections).unwrap();
+        crate::runtime::process::apply_redirections(&mut command, &redirections, &mut crate::runtime::process::DefaultCancellationPolicy).unwrap();
         let closes = command
             .plan
             .actions()
@@ -1746,7 +1813,7 @@ mod tests {
             .args(["-c", "if test -e /dev/fd/0; then printf open; else printf closed; fi"])
             .stdout(ChildStdio::Piped);
         crate::runtime::process::inherit_standard_streams(&mut command, 0b111, &redirections);
-        crate::runtime::process::apply_redirections(&mut command, &redirections).unwrap();
+        crate::runtime::process::apply_redirections(&mut command, &redirections, &mut crate::runtime::process::DefaultCancellationPolicy).unwrap();
         let closes = command
             .plan
             .actions()
@@ -1782,6 +1849,7 @@ mod tests {
             &[crate::runtime::process::ProcessRedirection::ChildClose {
                 stream: crate::runtime::process::RedirectionStream::Stderr,
             }],
+            &mut crate::runtime::process::DefaultCancellationPolicy,
         )
         .unwrap();
         let mut child = command.spawn().unwrap();
@@ -1799,6 +1867,7 @@ mod tests {
             &[crate::runtime::process::ProcessRedirection::ChildClose {
                 stream: crate::runtime::process::RedirectionStream::Stderr,
             }],
+            &mut crate::runtime::process::DefaultCancellationPolicy,
         )
         .unwrap();
         assert!(command.spawns_directly());
@@ -1900,6 +1969,90 @@ mod tests {
         release.join().unwrap();
     }
 
+    struct Registered(i32);
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            crate::inherited_descriptors::forget(self.0);
+        }
+    }
+
+    fn register(owner: &impl AsRawFd) -> Registered {
+        let raw = owner.as_raw_fd();
+        // SAFETY: F_SETFD changes only the flags of the caller's open descriptor.
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_SETFD, 0) }, 0);
+        crate::inherited_descriptors::mark(raw);
+        Registered(raw)
+    }
+
+    #[test]
+    fn owner_drop_after_validation_cannot_redirect_inheritance() {
+        use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+        use std::io::{Seek, SeekFrom};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("same-inode");
+        let other = directory.path().join("other-inode");
+        std::fs::write(&path, b"unrelated-original").unwrap();
+        std::fs::write(&other, b"unrelated").unwrap();
+        for (helper, replacement, cloexec) in [
+            (false, &path, false),
+            (true, &path, false),
+            (false, &other, true),
+            (true, &other, true),
+        ] {
+            let mut original = std::fs::File::open(&path).unwrap();
+            original.seek(SeekFrom::Start(10)).unwrap();
+            let owner = std::fs::File::from(fcntl_dupfd_cloexec(&original, 160).unwrap());
+            let registered = register(&owner);
+            let raw = registered.0;
+            let reopened = std::fs::File::open(replacement).unwrap();
+            super::direct::BEFORE_SPAWN.set(Some(Box::new(move || {
+                std::thread::spawn(move || {
+                    drop(owner);
+                    let replaced = fcntl_dupfd_cloexec(reopened, raw).unwrap();
+                    assert_eq!(replaced.as_raw_fd(), raw);
+                    if !cloexec {
+                        fcntl_setfd(&replaced, FdFlags::empty()).unwrap();
+                    }
+                    replaced
+                })
+                .join()
+                .unwrap()
+            })));
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("cat <&{raw}")]).stdout(ChildStdio::Piped);
+            command.env("PATH", "/bin:/usr/bin");
+            if helper {
+                command.ignore_hup();
+            }
+            let mut child = command.spawn().unwrap();
+            let mut output = String::new();
+            child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+            assert!(child.wait().unwrap().success());
+            assert_eq!(output, "original", "helper={helper} cloexec={cloexec}");
+        }
+    }
+
+    #[test]
+    fn a_spawn_does_not_keep_a_registered_pipe_open_after_its_owner_drops() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let registered = register(&writer);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &format!("printf child >&{}", registered.0)]);
+        assert!(command.spawn().unwrap().wait().unwrap().success());
+        drop(writer);
+        // Another test's child can inherit the registered descriptor and hold it until it exits.
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut received = String::new();
+            reader.read_to_string(&mut received).unwrap();
+            ended.send(received).unwrap();
+        });
+        let received = end.recv_timeout(std::time::Duration::from_secs(20)).expect("the reader never saw end of file");
+        assert_eq!(received, "child");
+    }
+
     #[test]
     fn stale_marked_descriptor_does_not_leak_a_reused_cloexec_descriptor() {
         struct Cleanup {
@@ -1919,7 +2072,7 @@ mod tests {
         std::fs::write(&unrelated_path, b"").unwrap();
         let marked_source = std::fs::File::open(&marked_path).unwrap();
         let unrelated_source = std::fs::File::open(&unrelated_path).unwrap();
-        let mut min = 300;
+        let mut min = 128;
         let cleanup = loop {
             let marked = rustix::io::fcntl_dupfd_cloexec(&marked_source, min).unwrap();
             let raw = marked.as_raw_fd();

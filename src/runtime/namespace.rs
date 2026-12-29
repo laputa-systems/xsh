@@ -170,17 +170,17 @@ impl NamespaceEntry {
         status.segments.iter().find_map(|segment| {
             let kind = segment.error_kind.as_deref()?;
             let message = segment.error_message.clone().unwrap_or_default();
-            if kind == OPEN_KIND {
-                return Some(RunError::new("spawn", message));
-            }
-            kind.starts_with(STEP_KIND_PREFIX)
-                .then(|| self.describe_failure(RunError::new(kind, message)))
+            (kind == OPEN_KIND || kind.starts_with(STEP_KIND_PREFIX))
+                .then(|| self.describe_failure(RunError { errno: segment.errno, ..RunError::new(kind, message) }))
         })
     }
 
     /// The failure a child step reported, worded as the util-linux tools word
     /// it, or `error` unchanged when it is not a namespace step.
     pub fn describe_failure(&self, error: RunError) -> RunError {
+        if error.kind == OPEN_KIND {
+            return RunError { errno: error.errno, ..RunError::new("spawn", error.message) };
+        }
         let Some(code) = error
             .kind
             .strip_prefix(STEP_KIND_PREFIX)
@@ -213,7 +213,7 @@ impl NamespaceEntry {
             Step::Setgid => "setgid() failed".to_string(),
             Step::Setuid => "setuid() failed".to_string(),
         };
-        RunError::new("spawn", format!("{what}: {}", error.message))
+        RunError { errno: error.errno, ..RunError::new("spawn", format!("{what}: {}", error.message)) }
     }
 }
 
@@ -226,11 +226,13 @@ pub fn step_failure(raw: i32) -> Option<RunError> {
         return None;
     }
     let step = u8::try_from(code).ok().and_then(Step::from_code)?;
-    let error = std::io::Error::from_raw_os_error(raw & ERRNO_MASK);
+    let errno = raw & ERRNO_MASK;
+    let error = std::io::Error::from_raw_os_error(errno);
     Some(RunError::new(
         format!("{STEP_KIND_PREFIX}{}", step as u8),
         strerror(&error),
-    ))
+    )
+    .with_errno(errno))
 }
 
 /// The `strerror` text of an I/O error, without Rust's ` (os error N)`.
@@ -295,11 +297,12 @@ mod linux {
         gid: Vec<u8>,
     }
 
-    fn open_error(path: &Path, error: io::Error) -> RunError {
+    fn open_error(path: &Path, errno: Errno) -> RunError {
         RunError::new(
             super::OPEN_KIND,
-            format!("cannot open {}: {}", path.display(), strerror(&error)),
+            format!("cannot open {}: {}", path.display(), strerror(&errno.into())),
         )
+        .with_errno(errno.raw_os_error())
     }
 
     fn cstring(path: &Path) -> Result<CString, RunError> {
@@ -310,7 +313,7 @@ mod linux {
     fn open_fd(path: &Path, flags: OFlags) -> Result<OwnedFd, RunError> {
         let c_path = cstring(path)?;
         rustix::fs::open(c_path.as_c_str(), flags | OFlags::CLOEXEC, Mode::empty())
-            .map_err(|errno| open_error(path, io::Error::from(errno)))
+            .map_err(|errno| open_error(path, errno))
     }
 
     impl ChildPlan {

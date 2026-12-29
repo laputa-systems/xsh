@@ -191,7 +191,7 @@ def stageSchema : List TagSchema := [
   ⟨"Fold", 14, .stage, [.word .slot, .word .slot, .word .expr, .block true (.many (.word .stmt)), .word .expr]⟩,
   ⟨"ReduceBy", 15, .stage, [.word .slot, .block true (.many (.word .stmt)), .word .expr, .choice [0, 1, 2] [.seq [], .seq [], .seq []], .choice [0, 1] [.seq [], .word .expr]]⟩,
   ⟨"ReduceByConfigured", 16, .stage, [.word .slot, .block true (.many (.word .stmt)), .word .expr, .word .expr]⟩,
-  ⟨"ParMap", 17, .stage, [.word .slot, .choice [0, 1] [.seq [], .word .expr], .word .expr]⟩,
+  ⟨"ParMap", 17, .stage, [.word .slot, .choice [0, 1] [.seq [], .word .expr], .word .expr, .choice [0, 1] [.seq [], .seq []]]⟩,
   ⟨"ParMapBlock", 18, .stage, [.word .slot, .block true (.many (.word .stmt)), .choice [0, 1] [.seq [], .word .expr], .word .expr]⟩,
   ⟨"ParMapFlatMapReduceBy", 19, .stage, [.word .slot, .choice [0, 1] [.seq [], .block true (.many (.word .stmt))], .choice [0, 1] [.seq [], .word .expr], .word .expr, .choice [0, 1] [.seq [], .seq []], .word .slot, .block true (.many (.word .stmt)), .word .expr, .choice [0, 1, 2] [.seq [], .seq [], .seq []]]⟩,
   ⟨"Tee", 20, .stage, [.word .slot, .block true (.many (.word .stmt))]⟩,
@@ -241,7 +241,8 @@ def valueSchema : List TagSchema := [
   ⟨"Map", 16, .value, [.many (.seq [.word .value, .word .value])]⟩,
   ⟨"Tag", 17, .value, [.word .symbol, .choice [0, 1] [.seq [], .word .wireEnum], .word .stringId, .block false (.many (.word .value))]⟩,
   ⟨"ResultOk", 18, .value, [.word .value]⟩,
-  ⟨"Set", 19, .value, [.many (.word .value)]⟩]
+  ⟨"Set", 19, .value, [.many (.word .value)]⟩,
+  ⟨"DenseList", 20, .value, [.choice [0, 1] [.seq [.word .raw, .many (.seq [.word .raw, .word .raw])], .seq [.word .raw, .many (.seq [.word .raw, .word .raw]), .many (.seq [.word .raw, .word .raw])]]]⟩]
 
 def driverSchema : List TagSchema := [
   ⟨"Skip", 0, .driver, []⟩,

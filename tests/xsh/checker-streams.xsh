@@ -512,6 +512,91 @@ stream steady() [] -> Stream[Int] {
   }
 }
 
+test test_checker_holds_every_pull_to_the_effect_clause { |ctx|
+  let prelude = r"""stream numbers() [error] -> Stream[Int] {
+  yield "x".parse_int()?
+}
+
+stream steady() [] -> Stream[Int] {
+  yield 1
+}
+
+"""
+  let pulls = [
+    "numbers() |> count()",
+    "numbers().collect().len()",
+    "[1] |> zip(numbers()) |> count()",
+    "[1] |> flat-map { |v| numbers() } |> count()",
+    "[v for v in numbers()].len()",
+    "let source: Result[List[Int], Error] = Ok([1])\n  source |> count()",
+  ]
+  for pull in pulls {
+    let source = prelude + f"proc total() [] -> Int {{\n  {pull}\n}}\n"
+    expect_rejected(ctx, source, ["check.effect-violation"])
+    expect_clean(ctx, source.replace("total() []", with: "total() [error]"))
+  }
+  for pull in ["steady() |> count()", "steady().collect().len()", "[1] |> zip(steady()) |> count()"] {
+    expect_clean(ctx, prelude + f"proc total() [] -> Int {{\n  {pull}\n}}\n")
+  }
+}
+
+test test_checker_holds_an_inferred_pull_to_the_same_rule { |ctx|
+  let prelude = r"""error Narrow = Bad
+
+stream numbers() [error] -> Stream[Int] {
+  yield "x".parse_int()?
+}
+
+"""
+  for pull in [
+    "xs |> count()",
+    "[1] |> zip(xs) |> count()",
+    "xs.collect().len()",
+    "[x for x in xs].len()",
+  ] {
+    for callee in [
+      f"proc total(xs) [] -> Int {{ {pull} }}\n",
+      f"proc total(xs) -> Result[Int, Narrow] {{ Ok({pull}) }}\n",
+    ] {
+      expect_rejected(ctx, prelude + callee + "let n = total(numbers())\n", ["check.type-mismatch"])
+      expect_clean(ctx, prelude + callee + "let n = total([1])\n")
+    }
+    for callee in [
+      f"proc total(xs) [error] -> Int {{ {pull} }}\n",
+      f"proc total(xs) -> Result[Int, Error] {{ Ok({pull}) }}\n",
+      f"pure total(xs) -> Int {{ {pull} }}\n",
+      f"pure total(xs) {{ {pull} }}\n",
+    ] {
+      expect_clean(ctx, prelude + callee + "let n = total(numbers())\n")
+    }
+  }
+}
+
+test test_checker_holds_an_inferred_pull_to_an_inferred_result { |ctx|
+  let wrapped = "let source: Result[List[Int], Str] = Ok([1])\nlet n = total(source)\n"
+  for body in ["xs |> first()", "for x in xs { return Ok(x) }\n  \"x\".parse_int()"] {
+    let callee = f"pure total(xs) {{\n  {body}\n}}\n"
+    expect_rejected(ctx, callee + wrapped, ["check.type-mismatch"])
+    expect_clean(ctx, callee + wrapped.replace("Str]", with: "Error]"))
+  }
+  expect_clean(ctx, "pure total(xs) { xs |> count() }\n" + wrapped)
+}
+
+test test_excluded_pull_failure_names_the_effect_and_the_clause { |ctx|
+  let root = test.temp_dir(ctx, name: "excluded-pull")?
+  let script = fp"{root}/pull.xsh"
+  script.write(r"""stream numbers() [error] -> Stream[Int] { yield "x".parse_int()? }
+proc known() [fs] -> Int { numbers() |> count() }
+proc inferred(xs) [fs] -> Int { xs |> count() }
+let n = inferred(numbers())
+""")
+  let checked = run.capture --text "xsht" check $script
+  assert !checked.status.exited_with(0), checked.stdout
+  assert "pulling a stream that can fail requires the `error` effect" in checked.stderr, checked.stderr
+  assert "write the effect clause as `[fs, error]`" in checked.stderr, checked.stderr
+  assert "pulling from this value requires the `error` effect of the function that iterates it" in checked.stderr, checked.stderr
+}
+
 test test_stream_pull_failures_fit_the_function_that_returns_them { |ctx|
   test.expect(
     ctx,

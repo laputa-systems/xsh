@@ -19,6 +19,8 @@ const socket_calls = [
   "linux.flush_ipv4_addresses(\"eth0\")",
   "linux.add_default_ipv4_route(\"192.0.2.2\")",
   "linux.del_default_ipv4_route(\"192.0.2.2\", \"eth0\")",
+  "unix.listen_stream(p\"/missing\")",
+  "unix.accept_stream(0, 1s)",
 ]
 
 proc check_source(ctx: TestContext, source: Str, status: Int, required = "net") [fs, process, env, error] {

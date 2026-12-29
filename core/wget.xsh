@@ -633,8 +633,12 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
         var payload = reply.body
         let received = if buffered { payload.len() } else { reply.bytes }
         if target.stdout {
-          let _ = io.write_stdout_bytes(payload)
-          let _ = io.flush_stdout()
+          var written = io.write_stdout_bytes(payload)
+          if written is Ok(_) { written = io.flush_stdout() }
+          if let Err(failure) = written {
+            log(options, f"\nCannot write to '{target.label}' ({gnu.strerror(failure)}).\n")
+            return {status: EXIT_IO, bytes: 0, millis: 0, saved: false}
+          }
         } else if buffered {
           if let target_path = target.path {
             var written = Ok(0)
@@ -730,9 +734,10 @@ pure failure_plan(failure: http_transfer.TransferFailure, host: Str) -> Plan {
       line: f"connected.\nERROR: cannot verify {host}'s certificate, issued by unknown authority:\n  Unable to locally verify the issuer's authority.\nTo connect to {host} insecurely, use `--no-check-certificate'.\n",
       retry: false,
     }
-    http_transfer.TransferFailure.Handshake => {status: EXIT_TLS, line: "connected.\nUnable to establish SSL connection.\n", retry: false}
+    http_transfer.TransferFailure.Handshake {message} => {status: EXIT_TLS, line: f"connected.\n{message}\nUnable to establish SSL connection.\n", retry: false}
     http_transfer.TransferFailure.TrustStore => {status: EXIT_TLS, line: "failed: Cannot read the CA certificate file.\n", retry: false}
     http_transfer.TransferFailure.Redirects {message} => {status: EXIT_SERVER, line: f"{message}.\n", retry: false}
+    http_transfer.TransferFailure.RefusedRedirect {scheme} => {status: EXIT_SERVER, line: f"redirect to {scheme} refused.\n", retry: false}
     http_transfer.TransferFailure.Write {message} => {status: EXIT_IO, line: f"{message}\n", retry: false}
     http_transfer.TransferFailure.Scheme {message} => {status: EXIT_GENERIC, line: f"{message}\n", retry: false}
     http_transfer.TransferFailure.Status {code} => {status: EXIT_SERVER, line: f"ERROR {code}.\n", retry: false}

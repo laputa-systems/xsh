@@ -27,12 +27,29 @@ printf '%s\n' "${XSH_PREPARED_CACHE-unset}"
   Ok(program)
 }
 
-test test_setup_counts_repeated_workers {
-  let row = par_map.evaluate("setup-5", [sample("8\n", 4)], [sample("8\n", 20)])?
-  assert "confirmed" in row.verdict
-  assert row.b["workers"] == 20.0
+test test_setup_worker_counts_do_not_measure_thread_creation {
+  let row = par_map.evaluate("setup-20", [sample("8\n", 4)], [sample("8\n", 80)])?
+  assert row.verdict == "inconclusive: worker assignments increased; thread creation unmeasured"
+  assert row.a["workers"] == 4.0 and row.b["workers"] == 80.0
   assert row.output == "8"
   assert row.cpu_ratios == [1.0] and row.wall_ratios == [1.0]
+}
+
+# The actual setup fixtures dispatch 4 workers once or 4 workers in each
+# of 20 stages. Their profiles cannot say how many threads were reused.
+test test_actual_setup_profiles_count_assignments_not_thread_creation { |ctx|
+  let root = ctx.file.parent().parent().parent()
+  let fixtures = fp"{root}/dev/performance/par_map"
+  let report = fp"{ctx.temp_root}/profile.json"
+  let xsh = ctx.xsh_bin.display()
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht".display()
+  let one = par_map.measure_fixture(xsh, xsht, fp"{fixtures}/setup-one.xsh", report, root, ctx.temp_root)?
+  let many = par_map.measure_fixture(xsh, xsht, fp"{fixtures}/setup-many.xsh", report, root, ctx.temp_root)?
+  let row = par_map.evaluate("setup-20", [one], [many])?
+  assert row.output == "101000"
+  assert row.a["workers"] == 4.0 and row.b["workers"] == 80.0
+  assert row.a["items"] == 2000.0 and row.b["items"] == 2000.0
+  assert (par_map.row_lines(row)?)[0] == "setup-20: inconclusive: worker assignments increased; thread creation unmeasured; output 101000"
 }
 
 test test_rejects_mismatched_output_and_incomplete_profile {
@@ -63,7 +80,7 @@ test test_retention_and_ordered_buffering_use_retained_bytes {
 test test_capture_attribution_is_inconclusive {
   let row = par_map.evaluate("capture", [sample("a", 4)], [sample("a", 4)])?
   assert "inconclusive" in row.verdict
-  assert "refuted" in par_map.evaluate("setup-20", [sample("a", 4)], [sample("a", 4)])?.verdict
+  assert par_map.evaluate("setup-20", [sample("a", 4)], [sample("a", 4)])?.verdict == "inconclusive: worker assignments did not increase; thread creation unmeasured"
 }
 
 test test_stage_totals_sum_every_stage_worker_and_site {
@@ -85,7 +102,7 @@ test test_medians_print_as_the_python_runner_printed_them {
   let even = par_map.evaluate("setup-5", [sample("a", 4), sample("a", 5)], [sample("a", 20), sample("a", 20)])?
   assert par_map.python_totals(even.a, 2)?.starts_with("{'workers': 4.5, 'items': 8.0, ")
   let lines = par_map.row_lines(odd)?
-  assert lines[0] == "setup-5: confirmed: repeated worker creation; output a"
+  assert lines[0] == "setup-5: inconclusive: worker assignments increased; thread creation unmeasured; output a"
   assert lines[1].starts_with("  profile medians: {'workers': 4, ") and " -> {'workers': 20, " in lines[1]
   assert lines[2] == "  paired B/A ratios: CPU 1.00x (1.00x-1.00x), wall 1.00x (1.00x-1.00x)"
 }

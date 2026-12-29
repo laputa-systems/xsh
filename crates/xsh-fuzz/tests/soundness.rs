@@ -269,6 +269,88 @@ fn pipeline_stage_blocks_observe_loop_body_mutations() {
 }
 
 #[test]
+fn domain_failures_run_defers_and_report_expected_error() {
+    let sandbox = sandbox();
+    let config = GenConfig::default();
+    let mut overflow_count = 0usize;
+    let mut div0_count = 0usize;
+    for seed in 0..24u64 {
+        let dom = xsh_fuzz::generator::generate_domain_failure(seed, &config);
+        if dom.expected_kind == "integer-overflow" {
+            overflow_count += 1;
+        } else if dom.expected_kind == "division-by-zero" {
+            div0_count += 1;
+        }
+        if let Err(failure) = xsh_fuzz::harness::verify_domain_failure(
+            &dom.source,
+            &dom.expected_stdout,
+            &dom.expected_kind,
+            Some(&sandbox),
+        ) {
+            panic!(
+                "domain-failure seed {seed} ({}): {}\n{}\n--- source\n{}",
+                dom.expected_kind,
+                failure.kind(),
+                failure.detail(),
+                dom.source
+            );
+        }
+    }
+    assert!(
+        overflow_count + div0_count == 24,
+        "expected 24 verified domain-failure seeds (overflow={overflow_count}, div0={div0_count})"
+    );
+}
+
+#[test]
+fn lazy_stream_producer_stops_early_and_runs_defers() {
+    let sandbox = sandbox();
+    // Each take(k) stops before unreached yields or errors and runs the
+    // registered defers once in LIFO order.
+    for take_n in [1usize, 2, 3] {
+        let source = format!(
+            r#"
+stream gen_items() [] -> Stream[Int] {{
+  defer {{ print "close-outer" }}
+  print "before-1"
+  yield 10
+  defer {{ print "close-after-1" }}
+  print "before-2"
+  yield 20
+  print "before-3"
+  yield 30
+  let _ = 1 / 0
+}}
+for x in gen_items() |> take({take_n}) {{
+  print "got ${{x}}"
+}}
+"#
+        );
+        let mut expected = String::new();
+        expected.push_str("before-1\ngot 10\n");
+        if take_n >= 2 {
+            expected.push_str("before-2\ngot 20\n");
+        }
+        if take_n >= 3 {
+            expected.push_str("before-3\ngot 30\n");
+        }
+        if take_n >= 2 {
+            expected.push_str("close-after-1\n");
+        }
+        expected.push_str("close-outer\n");
+        if let Err(failure) =
+            xsh_fuzz::harness::verify_generated(&source, &expected, Some(&sandbox))
+        {
+            panic!(
+                "lazy stream take({take_n}) failed: {}\n{}",
+                failure.kind(),
+                failure.detail()
+            );
+        }
+    }
+}
+
+#[test]
 fn accepted_registry_probes_run_without_internal_or_type_errors() {
     let corpus = xsh_fuzz::probes::corpus();
     let summary = xsh_fuzz::probes::run_corpus(&corpus, &sandbox(), 40);

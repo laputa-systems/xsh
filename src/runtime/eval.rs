@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::diagnostic::{DiagnosticCode, DiagnosticFamily, Severity};
 use crate::map_key::MapKey;
 
@@ -9,20 +7,20 @@ use crate::modules::api_spec;
 use crate::modules::net::{NetAgent, NetAgentKey, NetPoolOptions, NetRuntimeOwner};
 use crate::runtime::process::{
     CancellationDecision, CancellationPolicy, ManagedChild, ProcessGroup, ProcessSegmentStatus,
-    ProcessSegmentStatusKind, ProcessStatus, ProcessStatusKind, SignalHandlerGuard, cancel_managed,
-    install_hook_signal_handler, path_bytes, release_to_reaper, signal_snapshot,
-    TimedChildIdentity,
+    ProcessSegmentStatusKind, ProcessStatus, ProcessStatusKind, SignalHandlerGuard, SignalSnapshot,
+    TimedChildIdentity, cancel_managed, install_hook_signal_handler, path_bytes, release_to_reaper,
+    signal_snapshot,
 };
 use crate::runtime::signal::{
     HookSignal, hook_signal_from_number, normalize_hook_signal, signal_rejection_message,
 };
 use xsh_registry::managed_resource::ResourceKind;
 use crate::runtime::value::{
-    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue, NetSocketValue,
+    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsFileValue, SharedMapValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue, NetSocketValue,
     CallableValue, EnvPathListSnapshot, FunctionName, NetJobValue, PathValue, ProcessHandleValue, RecordMap, RegexValue, ResultValue,
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
-use crate::sema::check::{BindingId, CheckBundleView, Checker, CompactDeclOutput};
+use crate::sema::check::{BindingId, CheckBundleView, CheckOutput, Checker, CompactDeclOutput};
 use crate::sema::schemes::{CallInstantiation, SchemeBodyFacts, SchemeType, TypeScheme};
 use crate::sema::types::{CallableType, Type};
 use crate::source::{SourceId, SourceMap, Span};
@@ -63,6 +61,8 @@ mod declaration_trace;
 mod statement_cases_tests;
 #[cfg(test)]
 mod result_diagnostics_tests;
+#[cfg(test)]
+mod guarded_postfix_tests;
 mod indexed;
 
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
@@ -78,6 +78,9 @@ mod lowered_ops;
 use lowered_ops::{lowered_binding_for_kind, lowered_value_from_runtime_any, stored_binding_value};
 pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
+#[cfg(feature = "net")]
+pub(crate) use lowered_run::Http2Socket;
+pub use lowered_run::SharedUnits;
 mod module_contract;
 mod prepared_image;
 pub(crate) use prepared_image::{
@@ -90,6 +93,9 @@ mod validated;
 mod type_view;
 pub(crate) mod route_witness;
 mod json;
+#[cfg(feature = "native-lex")]
+#[path = "../../experiments/native-lex/runtime.rs"]
+pub mod native_lex;
 use type_view::{ValueView, value_matches_static_type};
 
 pub(crate) fn borrowed_codec_value<'a>(
@@ -588,52 +594,20 @@ pub fn probe_compact_lower_constructed_bodies(
 pub fn probe_compact_runtime_declarations(
     declarations: &CompactDeclOutput,
 ) -> CompactRuntimeDeclProbeOutput {
-    let tag_arities = compact_runtime_tag_arities(declarations);
-    let (error_families, error_variants, error_fields, error_facets) =
-        compact_runtime_error_families(declarations);
+    let variants = || declarations.error_families_by_name.values().flat_map(|family| family.variants.values());
     CompactRuntimeDeclProbeOutput {
         type_defs: declarations.types.len(),
-        tag_arities: tag_arities.len(),
-        error_families: error_families.len(),
-        error_variants,
-        error_fields,
-        error_facets,
+        tag_arities: declarations.tag_variants_by_name.len(),
+        error_families: declarations.error_families_by_name.len(),
+        error_variants: variants().count(),
+        error_fields: variants().map(|variant| variant.fields.len()).sum(),
+        error_facets: variants().map(|variant| variant.facets.len()).sum(),
         procs: declarations.procs.len(),
         pures: declarations.pures.len(),
         streams: declarations.streams.len(),
     }
 }
 
-fn compact_runtime_tag_arities(declarations: &CompactDeclOutput) -> FxHashMap<Name, usize> {
-    declarations
-        .tag_variants_by_name
-        .iter()
-        .map(|(name, variant)| (*name, variant.field_count))
-        .collect()
-}
-
-fn compact_runtime_error_families(
-    declarations: &CompactDeclOutput,
-) -> (FxHashMap<Name, RuntimeErrorFamily>, usize, usize, usize) {
-    let mut error_variants = 0usize;
-    let mut error_fields = 0usize;
-    let mut error_facets = 0usize;
-    let error_families = declarations
-        .error_families_by_name
-        .iter()
-        .map(|(name, family)| {
-            for variant in family.variants.values() {
-                error_variants += 1;
-                error_fields += variant.fields.len();
-                error_facets += variant.facets.len();
-            }
-            (*name, RuntimeErrorFamily {})
-        })
-        .collect();
-    (error_families, error_variants, error_fields, error_facets)
-}
-
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EvalFlow {
     Value(Value),
@@ -664,7 +638,7 @@ struct ScriptArguments {
     byte_entry: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 enum ScriptArgumentWord {
     Text = 1,
@@ -681,10 +655,10 @@ impl ScriptArgumentWord {
         }
     }
 
-    fn for_capture(header: &FunctionHeader) -> Option<Self> {
-        let [capture] = header.captures.as_slice() else { return None; };
+    fn for_captures(captures: &[LoweredTopLevelSlot]) -> Option<Self> {
+        let [capture] = captures else { return None; };
         if capture.kind != LoweredType::List
-            || !capture.runtime_identity.as_ref().is_some_and(RuntimeBindingIdentity::is_script_args)
+            || !capture.runtime_identity.as_ref().is_some_and(|identity| identity.is_script_args())
         {
             return None;
         }
@@ -874,9 +848,6 @@ impl Drop for BindingNamespaceLease {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct RuntimeErrorFamily {}
-
-#[derive(Clone, Debug)]
 struct RegisteredSignalHook {
     signal: HookSignal,
     pre_cancel: DurationValue,
@@ -970,18 +941,36 @@ struct EvaluatorSignalState {
     hook_running: bool,
     primary_forwarded: bool,
     escalated_traced: bool,
+    escalation_serviced: bool,
     shutdown_status: Option<u8>,
     shutdown_force: bool,
     shutdown_complete: bool,
     pre_cancel_deadline: Option<Instant>,
     hook_span: Option<Span>,
+    /// The failure of the signal's hook, kept because the statement it failed
+    /// may take the error as a value (`wait`, `within`, `try`) and report nothing.
+    hook_failure: Option<Box<HookFailure>>,
     /// The harness's test cancellation has been delivered once.
     test_cancel_delivered: bool,
     run_outcome_call: Option<LoweredFunctionKey>,
     outcome_decided: bool,
 }
 
+/// How a failed signal hook is reported.
+#[derive(Clone, Debug)]
+struct HookFailure {
+    error: RuntimeError,
+    traceback: Traceback,
+    /// Cleanup already reported the error, so only the status is still owed.
+    reported: bool,
+}
+
 impl EvaluatorSignalState {
+    /// Whether a hook failed and nothing since then chose another status.
+    fn hook_failed(&self) -> bool {
+        self.hook_failure.is_some() && self.shutdown_status.is_none()
+    }
+
     fn finish_hook_exit(&mut self, status: u8, force: bool) {
         // Leave the script-selected status in place after a decided success.
         if !self.outcome_decided || status != 0 {
@@ -1039,6 +1028,14 @@ pub(super) struct TestCall {
     pub args: RecordMap,
 }
 
+/// One native test's mocks and calls, in host-call interception order.
+#[cfg(feature = "native-tests")]
+#[derive(Default)]
+struct TestHostEffects {
+    mocks: FxHashMap<String, Vec<TestMock>>,
+    calls: Vec<TestCall>,
+}
+
 macro_rules! build_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -1073,7 +1070,6 @@ struct SchemeGuardBuildFacts {
 
 #[derive(Clone, Debug, Default)]
 struct BuildScratch {
-    producer_demand: Option<ProducerDemand>,
     prepared_schemas: Vec<(Type, Arc<require::PreparedSchema>)>,
     prepared_constants: FxHashMap<crate::syntax::arena::ExprId, PreparedConstantValue>,
     expressions: Vec<BuildExprRow>,
@@ -1101,6 +1097,9 @@ struct BuildScratch {
     non_int_binary_expressions: FxHashSet<usize>,
     int_record_slot_field_reads: FxHashSet<usize>,
     int_list_slot_index_reads: FxHashSet<usize>,
+    /// Slot reads whose checked type differs from the type of the storage.
+    /// Integer, Boolean and container slot rows require the storage type.
+    narrowed_slot_reads: FxHashSet<usize>,
     statements: Vec<BuildStmtRow>,
     statement_spans: Vec<Option<Span>>,
     resource_transfers: Vec<bool>,
@@ -1153,169 +1152,6 @@ enum CheckedExprPurpose {
     },
     ProducerContext,
     CapturedErrorContract,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum ProducerDemand {
-    #[default]
-    Absent,
-    Needed,
-}
-
-impl ProducerDemand {
-    fn for_scheme_body(facts: &crate::sema::schemes::SchemeBodyFacts) -> Self {
-        if facts.scheme().kind() == CallableKind::Stream || !facts.registered_calls().is_empty() || !facts.noncompleting_expressions().is_empty() {
-            Self::Needed
-        } else { Self::Absent }
-    }
-
-    fn for_declarations(
-        program: &crate::syntax::arena::ArenaProgram,
-        declarations: &crate::sema::check::CompactDeclOutput,
-    ) -> Self {
-        if declarations.scheme_bodies.values().any(|facts| Self::for_scheme_body(facts) == Self::Needed)
-            || Self::checked_result_constructors(program, declarations).next().is_some()
-            || Self::native_producer_calls(program, declarations).next().is_some()
-            || Self::erased_callable_calls(program, declarations).next().is_some()
-            || Self::typed_callable_calls(program, declarations).next().is_some()
-            || Self::instantiated_calls(program, declarations).next().is_some()
-            || Self::condition_operations(program, declarations).next().is_some()
-            || Self::body_producer_operations(program, declarations).next().is_some()
-            || Self::environment_path_operations(program, declarations).next().is_some()
-            || Self::process_operations(program, declarations).next().is_some()
-        {
-            Self::Needed
-        } else {
-            Self::Absent
-        }
-    }
-
-    fn body_producer_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
-            let expression = program.arena.expr(*expression);
-            (stream_return_item(ty).is_some()
-                || matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Capture(_) | crate::syntax::arena::ArenaExprKind::Retry { .. })
-                || (matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Collect { .. }) && ty.has_unsigned_constraint())).then_some(expression.span)
-        })
-    }
-
-    fn environment_path_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(id, ty)| {
-            if ty != &Type::EnvPathList { return None; }
-            let expression = program.arena.expr(*id);
-            let path_view = match expression.kind {
-                crate::syntax::arena::ArenaExprKind::EnvPathList => true,
-                crate::syntax::arena::ArenaExprKind::Field { base, name } => name == "PATH"
-                    && matches!(program.arena.expr(base).kind, crate::syntax::arena::ArenaExprKind::Ident(name) if name == "env"),
-                _ => false,
-            };
-            path_view.then_some(expression.span)
-        })
-    }
-
-    fn process_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Spawn(_) | crate::syntax::arena::ArenaExprKind::Wait(_)).then_some(expression.span)
-        })
-    }
-
-    fn native_producer_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        use crate::syntax::arena::ArenaExprKind;
-        declarations.bodies.api_calls.iter().filter_map(move |(expression, call)| {
-            let expression = program.arena.expr(*expression);
-            if crate::modules::signature::native_call_requires_producer_proof(call.receiver, call.sig) {
-                return Some(expression.span);
-            }
-            if call.receiver.is_some()
-                && matches!(call.sig.binding, crate::modules::signature::ImplBinding::Native)
-                && let ArenaExprKind::Call { callee, .. } = expression.kind
-                && let ArenaExprKind::Field { base, .. } = program.arena.expr(callee).kind
-                && matches!(program.arena.expr(base).kind, ArenaExprKind::Collect { .. } | ArenaExprKind::Index { .. })
-            {
-                return Some(expression.span);
-            }
-            None
-        })
-    }
-
-    fn erased_callable_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = expression.kind else { return None };
-            let crate::syntax::arena::ArenaExprKind::Field { base, name } = program.arena.expr(callee).kind else { return None };
-            (name.as_str().as_str() == "call" && matches!(declarations.bodies.expr_types.get(&base), Some(Type::Function(_)))).then_some(expression.span)
-        })
-    }
-
-    fn typed_callable_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = expression.kind else { return None };
-            matches!(declarations.bodies.expr_types.get(&callee), Some(Type::Callable(_))).then_some(expression.span)
-        })
-    }
-
-    fn instantiated_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.call_instantiations.keys().filter_map(move |site| {
-            if site.role != crate::sema::schemes::InstantiationRole::Call { return None; }
-            let expression = program.arena.expr(site.source);
-            matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Call { .. }).then_some(expression.span)
-        })
-    }
-
-    fn condition_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        use crate::syntax::arena::{ArenaExprKind as E, ArenaStmtKind as S, StmtId};
-        let statements = (0..program.arena.stmt_tags.len()).filter_map(move |index| {
-            let statement = program.arena.stmt(StmtId::from_index(index));
-            matches!(statement.kind, S::If { .. } | S::While { .. } | S::Match { .. } | S::Assert { .. }).then_some(statement.span)
-        });
-        statements.chain(declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            matches!(expression.kind, E::If { .. } | E::Match { .. } | E::PatternTest { .. }
-                | E::ListComp { .. } | E::MapComp { .. }
-                | E::Pipeline { .. } | E::StructuredPipeline { .. }).then_some(expression.span)
-        }))
-    }
-
-    fn checked_result_constructors<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
-            if !matches!(ty, Type::Result(_, _)) || ty.contains_typed_callable()
-                || ty.contains_inference() || ty.contains_recovery() || ty.contains_any()
-            {
-                return None;
-            }
-            let span = program.arena.expr(*expression).span;
-            declarations.bodies.checked_control_flow.result_constructors.contains_key(&span).then_some(span)
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -1556,6 +1392,7 @@ struct FunctionHeader {
     param_rest: LoweredParamRest,
     param_defaults: LoweredParamDefaults,
     captures: LoweredTopLevelSlots,
+    script_argument_word: Option<ScriptArgumentWord>,
     return_kind: LoweredReturnKind,
     return_check: Option<LoweredTypeCheck>,
     slot_count: usize,
@@ -1908,7 +1745,7 @@ struct LoweredTopLevelSlot {
     kind: LoweredType,
     checked_type: Option<Type>,
     binding_identity: Option<LoweredBindingIdentity>,
-    runtime_identity: Option<RuntimeBindingIdentity>,
+    runtime_identity: Option<Arc<RuntimeBindingIdentity>>,
     mutable: bool,
     use_span: Option<Span>,
 }
@@ -1924,44 +1761,53 @@ struct LoweredBindingIdentity {
 }
 
 struct RootBinding {
-    identity: RuntimeBindingIdentity,
+    identity: Arc<RuntimeBindingIdentity>,
     kind: LoweredType,
     index: usize,
     keys_revision: u64,
     write_revision: u64,
+    /// Whether the value came back from a call it was handed to, and still has
+    /// to be put in stored form once the script step ends.
+    unsettled: bool,
 }
 
 impl RootBinding {
     fn track(
         bindings: &mut Vec<Option<Self>>, slot: &LoweredTopLevelSlot,
-        identity: &RuntimeBindingIdentity, store: &BindingStore, keys_revision: u64, write_revision: u64,
+        identity: &Arc<RuntimeBindingIdentity>, store: &BindingStore, keys_revision: u64,
     ) {
         if bindings.len() <= slot.slot { bindings.resize_with(slot.slot + 1, || None); }
+        let (index, _, stored) = store.get_full(identity.as_ref()).expect("hydrated mutable root binding exists");
         bindings[slot.slot] = Some(Self {
-            identity: identity.clone(),
+            identity: Arc::clone(identity),
             kind: slot.kind,
-            index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),
+            index,
             keys_revision,
-            write_revision,
+            write_revision: stored.revision,
+            unsettled: false,
         });
     }
 
     fn store_index(&mut self, store: &BindingStore, keys_revision: u64) -> Option<usize> {
         if self.keys_revision != keys_revision {
-            self.index = store.get_index_of(&self.identity)?;
+            self.index = store.get_index_of(self.identity.as_ref())?;
             self.keys_revision = keys_revision;
         }
         Some(self.index)
     }
 }
 
-// A driver owns slot copies of surrounding bindings. Script calls use scopes,
-// so their writes and direct slot writes must meet at each evaluation boundary.
+/// The script variables the running frame reads and writes through its slots.
+/// The binding store owns their values and each slot shares one: a write goes to
+/// the store with the slot, and a slot is reloaded once the store has moved on.
+/// The frame is a script step, a signal hook, or a function that captures a
+/// `var`. Calls nest, and only the table of the running frame's slots applies.
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
     bindings: Vec<Option<RootBinding>>,
     faults: Vec<(usize, RootRefreshFault)>,
+    caller: Option<Box<IndexedRootSlots>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -2005,7 +1851,7 @@ struct LoweredTopLevelBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct LoweredTypeCheck {
     schema: Option<Arc<require::PreparedSchema>>,
-    ty: Type,
+    ty: Arc<Type>,
     name: Arc<str>,
 }
 
@@ -2090,6 +1936,7 @@ enum LoweredType {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Status,
     Path,
@@ -2097,12 +1944,16 @@ enum LoweredType {
     ProcessHandle,
     NetJob,
     FsRoot,
+    FsFile,
+    SharedMap,
     FsLock,
     SshSession,
     SqliteDb,
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
+    Http2Connection,
     Stream,
     Function(CallableKind),
     SchemeCallable,
@@ -2615,6 +2466,180 @@ impl PreparedCallable {
     fn applications(&self) -> Option<&indexed::full::PreparedInvocationBindings> { match &self.state { PreparedCallableState::Instance(bindings) => Some(bindings), PreparedCallableState::SchemeValue(_) => None } }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DenseOptInts {
+    values: Vec<i64>,
+    present: Vec<u64>,
+}
+
+impl DenseOptInts {
+    fn len(&self) -> usize { self.values.len() }
+    fn is_present(&self, index: usize) -> bool {
+        self.present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+    }
+    fn set_present(&mut self, index: usize, present: bool) {
+        if self.present.len() <= index / 64 { self.present.resize(index / 64 + 1, 0); }
+        let mask = 1u64 << (index % 64);
+        if present { self.present[index / 64] |= mask; } else { self.present[index / 64] &= !mask; }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum DenseList {
+    Ints(Arc<Vec<i64>>),
+    OptInts(Arc<DenseOptInts>),
+}
+
+impl DenseList {
+    fn len(&self) -> usize {
+        match self { Self::Ints(values) => values.len(), Self::OptInts(values) => values.len() }
+    }
+
+    fn has_null(&self) -> bool {
+        match self {
+            Self::Ints(_) => false,
+            Self::OptInts(values) => (0..values.len()).any(|index| !values.is_present(index)),
+        }
+    }
+
+    /// Whether any element is an integer rather than null. A dense list of
+    /// only nulls fits any `List[T?]`, not just `List[Int?]`.
+    fn has_int(&self) -> bool {
+        match self {
+            Self::Ints(values) => !values.is_empty(),
+            Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<LoweredValue> {
+        match self {
+            Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),
+            Self::OptInts(values) => {
+                if index >= values.len() { return None; }
+                Some(if values.is_present(index) { LoweredValue::Int(values.values[index]) } else { LoweredValue::Null })
+            }
+        }
+    }
+
+    fn to_values(&self) -> Vec<LoweredValue> {
+        (0..self.len()).map(|index| self.get(index).expect("dense list index in range")).collect()
+    }
+
+    fn from_list_items(items: Vec<LoweredValue>) -> Result<Self, Vec<LoweredValue>> {
+        if items
+            .iter()
+            .any(|item| !matches!(item, LoweredValue::Int(_) | LoweredValue::Null))
+        {
+            return Err(items);
+        }
+        let mut ints = Vec::with_capacity(items.len());
+        let mut any_null = false;
+        for item in &items {
+            match item {
+                LoweredValue::Int(value) => ints.push(*value),
+                LoweredValue::Null => { any_null = true; ints.push(0); }
+                _ => return Err(items),
+            }
+        }
+        if any_null {
+            let mut present = vec![0u64; items.len().div_ceil(64)];
+            for (index, item) in items.iter().enumerate() {
+                if matches!(item, LoweredValue::Int(_)) { present[index / 64] |= 1u64 << (index % 64); }
+            }
+            Ok(Self::OptInts(Arc::new(DenseOptInts { values: ints, present })))
+        } else {
+            Ok(Self::Ints(Arc::new(ints)))
+        }
+    }
+
+    fn shares_backing(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ints(left), Self::Ints(right)) => Arc::ptr_eq(left, right),
+            (Self::OptInts(left), Self::OptInts(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+
+    fn retained_bytes(&self) -> u64 {
+        match self {
+            Self::Ints(values) => (values.len() * std::mem::size_of::<i64>()) as u64,
+            Self::OptInts(values) => (values.values.len() * std::mem::size_of::<i64>() + values.present.len() * 8) as u64,
+        }
+    }
+
+    fn slice(&self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Ints(values) => Self::Ints(Arc::new(values[start..end].to_vec())),
+            Self::OptInts(values) => {
+                let mut present = vec![0u64; (end - start).div_ceil(64)];
+                for index in start..end {
+                    if values.is_present(index) { present[(index - start) / 64] |= 1u64 << ((index - start) % 64); }
+                }
+                Self::OptInts(Arc::new(DenseOptInts { values: values.values[start..end].to_vec(), present }))
+            }
+        }
+    }
+
+    fn push_scalar(&mut self, value: LoweredValue) -> Result<(), LoweredValue> {
+        match self {
+            Self::Ints(_) => match value {
+                LoweredValue::Int(number) => {
+                    if let Self::Ints(values) = self { Arc::make_mut(values).push(number); }
+                    Ok(())
+                }
+                LoweredValue::Null => {
+                    let old = std::mem::replace(self, Self::Ints(Arc::new(Vec::new())));
+                    let Self::Ints(values) = old else { unreachable!("dense ints") };
+                    let mut raw = match Arc::try_unwrap(values) { Ok(raw) => raw, Err(values) => (*values).clone() };
+                    let mut present = vec![0u64; (raw.len() + 1).div_ceil(64)];
+                    for index in 0..raw.len() { present[index / 64] |= 1u64 << (index % 64); }
+                    raw.push(0);
+                    *self = Self::OptInts(Arc::new(DenseOptInts { values: raw, present }));
+                    Ok(())
+                }
+                other => Err(other),
+            },
+            Self::OptInts(values) => match value {
+                LoweredValue::Int(number) => {
+                    let values = Arc::make_mut(values);
+                    let index = values.values.len();
+                    values.values.push(number);
+                    values.set_present(index, true);
+                    Ok(())
+                }
+                LoweredValue::Null => {
+                    let values = Arc::make_mut(values);
+                    let index = values.values.len();
+                    values.values.push(0);
+                    values.set_present(index, false);
+                    Ok(())
+                }
+                other => Err(other),
+            },
+        }
+    }
+
+    fn assign(&mut self, index: usize, value: &LoweredValue) -> Result<(), ()> {
+        match self {
+            Self::Ints(values) => match value {
+                LoweredValue::Int(new) => { Arc::make_mut(values)[index] = *new; Ok(()) }
+                _ => Err(()),
+            },
+            Self::OptInts(values) => {
+                let new = match value {
+                    LoweredValue::Int(new) => Some(*new),
+                    LoweredValue::Null => None,
+                    _ => return Err(()),
+                };
+                let values = Arc::make_mut(values);
+                if let Some(new) = new { values.values[index] = new; }
+                values.set_present(index, new.is_some());
+                Ok(())
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum LoweredValue {
     // This private marker survives argument binding only until callee entry.
@@ -2630,6 +2655,7 @@ enum LoweredValue {
     Bytes(Arc<[u8]>),
     BytesView(LoweredBytesView),
     Digest(Box<DigestValue>),
+    FsTree(crate::runtime::value::FsTreeValue),
     Regex(Box<RegexValue>),
     Status(Box<ProcessStatus>),
     Path(PathValue),
@@ -2639,6 +2665,8 @@ enum LoweredValue {
     ProcessHandle(Box<ProcessHandleValue>),
     NetJob(Box<NetJobValue>),
     FsRoot(FsRootValue),
+    FsFile(FsFileValue),
+    SharedMap(SharedMapValue),
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
@@ -2661,13 +2689,16 @@ enum LoweredValue {
     Module(Arc<BTreeMap<Arc<str>, LoweredValue>>),
     List(Vec<LoweredValue>),
     SharedList(Arc<Vec<LoweredValue>>),
+    DenseList(DenseList),
     Map(Arc<BTreeMap<MapKey, LoweredValue>>),
     Set(Arc<BTreeSet<MapKey>>),
-    Tag(Box<LoweredTagValue>),
+    Tag(Arc<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
     UnavailableBinding,
 }
+
+type MethodArgs = SmallVec<[LoweredValue; 4]>;
 
 fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>) -> u64 {
     fn arc<T: ?Sized>(value: &Arc<T>, seen: &mut rustc_hash::FxHashSet<usize>) -> bool {
@@ -2688,11 +2719,12 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
         LoweredValue::Path(p) => p.bytes.capacity() as u64,
         LoweredValue::List(v) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::SharedList(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::DenseList(v) => v.retained_bytes(),
         LoweredValue::Record(v) | LoweredValue::Module(v) if arc(v, seen) => v.iter().map(|(k, v)| (std::mem::size_of::<(Arc<str>, LoweredValue)>() as u64) + if arc(k, seen) { k.len() as u64 } else { 0 } + retained_bytes(v, seen)).sum(),
         LoweredValue::RecordVec(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::Map(v) if arc(v, seen) => v.iter().map(|(k, v)| std::mem::size_of::<(MapKey, LoweredValue)>() as u64 + key(k, seen) + retained_bytes(v, seen)).sum(),
         LoweredValue::Set(v) if arc(v, seen) => v.iter().map(|k| std::mem::size_of::<MapKey>() as u64 + key(k, seen)).sum(),
-        LoweredValue::Tag(v) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::Tag(v) if arc(v, seen) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::ResultOk(v) => std::mem::size_of::<LoweredValue>() as u64 + retained_bytes(v, seen),
         _ => 0,
     }
@@ -2704,6 +2736,57 @@ struct LoweredTagValue {
     name: Arc<str>,
     fields: Vec<LoweredValue>,
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+}
+
+const UNIT_TAG_CACHE: usize = 64;
+
+struct UnitTagEntry {
+    type_name: Name,
+    name: Arc<str>,
+    wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    value: Arc<LoweredTagValue>,
+}
+
+thread_local! {
+    static UNIT_TAGS: std::cell::RefCell<Vec<UnitTagEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An enum value without fields. A fieldless variant carries only its type
+/// and name, so one shared value serves every construction of it: building
+/// one is a reference count bump instead of allocating the tag and its name.
+pub(in crate::runtime::eval) fn unit_tag_value(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> LoweredValue {
+    let same_wire = |entry: &UnitTagEntry| match (&entry.wire, wire) {
+        (None, None) => true,
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    };
+    let interned = UNIT_TAGS.with_borrow(|cache| cache.iter()
+        .find(|entry| entry.type_name == type_name && entry.name.as_ref() == name && same_wire(entry))
+        .map(|entry| Arc::clone(&entry.value)));
+    if let Some(value) = interned {
+        return LoweredValue::Tag(value);
+    }
+    let value = Arc::new(LoweredTagValue {
+        type_name,
+        name: Arc::from(name),
+        fields: Vec::new(),
+        wire: wire.cloned(),
+    });
+    UNIT_TAGS.with_borrow_mut(|cache| {
+        if cache.len() < UNIT_TAG_CACHE {
+            cache.push(UnitTagEntry {
+                type_name,
+                name: Arc::clone(&value.name),
+                wire: wire.cloned(),
+                value: Arc::clone(&value),
+            });
+        }
+    });
+    LoweredValue::Tag(value)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2998,6 +3081,7 @@ impl PartialEq for LoweredValue {
             (Self::BytesView(left), Self::Bytes(right)) => left.as_slice() == right.as_ref(),
             (Self::BytesView(left), Self::BytesView(right)) => left.as_slice() == right.as_slice(),
             (Self::Digest(left), Self::Digest(right)) => left == right,
+            (Self::FsTree(left), Self::FsTree(right)) => left == right,
             (Self::Regex(left), Self::Regex(right)) => left == right,
             (Self::Status(left), Self::Status(right)) => left == right,
             (Self::Path(left), Self::Path(right)) => left == right,
@@ -3007,6 +3091,8 @@ impl PartialEq for LoweredValue {
             (Self::ProcessHandle(left), Self::ProcessHandle(right)) => left == right,
             (Self::NetJob(left), Self::NetJob(right)) => left == right,
             (Self::FsRoot(left), Self::FsRoot(right)) => left == right,
+            (Self::FsFile(left), Self::FsFile(right)) => left == right,
+            (Self::SharedMap(left), Self::SharedMap(right)) => left == right,
             (Self::SqliteDb(left), Self::SqliteDb(right)) => left == right,
             (Self::NetSocket(left), Self::NetSocket(right)) => left == right,
             (Self::FsLock(left), Self::FsLock(right)) => left == right,
@@ -3121,6 +3207,23 @@ pub(in crate::runtime::eval) fn lowered_values_semantically_equal(
                 if !lowered_values_semantically_equal(left_value, right_value) { return false; }
             }
             true
+        }
+        (LoweredValue::DenseList(left), LoweredValue::DenseList(right)) => left == right,
+        (LoweredValue::DenseList(left), right @ (LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
+            let left = left.to_values();
+            match right {
+                LoweredValue::List(right) => lowered_semantic_slice_eq(&left, right),
+                LoweredValue::SharedList(right) => lowered_semantic_slice_eq(&left, right),
+                _ => false,
+            }
+        }
+        (left @ (LoweredValue::List(_) | LoweredValue::SharedList(_)), LoweredValue::DenseList(right)) => {
+            let right_values = right.to_values();
+            match left {
+                LoweredValue::List(left) => lowered_semantic_slice_eq(left, &right_values),
+                LoweredValue::SharedList(left) => lowered_semantic_slice_eq(left, &right_values),
+                _ => false,
+            }
         }
         (LoweredValue::List(left), LoweredValue::List(right)) => {
             lowered_semantic_slice_eq(left, right)
@@ -3275,7 +3378,30 @@ mod semantic_float_equality_tests {
     }
 }
 
-const SHARED_LIST_FACT_CACHE: usize = 16;
+/// The slot of an allocation address in a fixed-size cache. The address is
+/// scattered with the splitmix64 finalizer, so page-aligned allocations, whose
+/// low bits are all zero, spread over the whole table instead of colliding in
+/// its first slot.
+pub(super) fn allocation_slot(address: usize, slots: usize) -> usize {
+    let mut mixed = address as u64;
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    mixed ^= mixed >> 33;
+    mixed as usize % slots
+}
+
+#[cfg(test)]
+#[test]
+fn allocation_slot_spreads_page_aligned_addresses() {
+    let slots = 256;
+    let mapped: std::collections::BTreeSet<usize> =
+        (0..slots).map(|page| allocation_slot((page + 1) * 0x1000, slots)).collect();
+    assert!(mapped.len() > slots / 2, "page-aligned addresses collide in {} of {slots} slots", slots - mapped.len());
+}
+
+const SHARED_LIST_FACT_CACHE: usize = 64;
 const SHARED_LIST_FACT_MIN_LEN: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -3328,7 +3454,7 @@ fn shared_list_is_context_plain(items: &Arc<Vec<LoweredValue>>) -> bool {
 
 fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow(|cache| cache[entry].as_ref()
         .filter(|known| std::ptr::eq(known.items.as_ptr(), address))
         .map_or_else(SharedListFacts::default, |known| known.facts))
@@ -3338,7 +3464,7 @@ fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
 /// entry exists, so a memoized identity always names the contents it proved.
 fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListFacts) {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow_mut(|cache| {
         match &mut cache[entry] {
             Some(known) if std::ptr::eq(known.items.as_ptr(), address) => {
@@ -3350,7 +3476,78 @@ fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListF
     });
 }
 
-const LIST_EXTENSION_CACHE: usize = 16;
+/// Drops every weak cache entry that names the list at `address`, except the
+/// accepted type, which [`make_mut_shared_list`] hands back to its caller.
+fn forget_shared_list_caches(address: *const Vec<LoweredValue>) {
+    SHARED_LIST_FACTS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|known| std::ptr::eq(known.items.as_ptr(), address)) {
+                *slot = None;
+            }
+        }
+    });
+    LIST_EXTENSIONS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|entry| {
+                std::ptr::eq(entry.source.as_ptr(), address)
+                    || std::ptr::eq(entry.target.as_ptr(), address)
+            }) {
+                *slot = None;
+            }
+        }
+    });
+}
+
+/// What the caches proved about a shared list before a write, so the write can
+/// put back what its changed items still support.
+struct SharedListEvidence {
+    facts: SharedListFacts,
+    accepted: Option<Type>,
+}
+
+/// A mutable view of `items` for a write. A cache weak reference would make
+/// `Arc::make_mut` move the list to a new address, and the next fact or type
+/// check would then walk the whole list again. When the caller is the only
+/// strong owner, nothing else names the old contents, so the cache entries
+/// are dropped and the write stays in place; the returned evidence lets the
+/// caller re-establish them from the changed items. A list another strong
+/// holder still references copies on write.
+fn make_mut_shared_list(items: &mut Arc<Vec<LoweredValue>>) -> (&mut Vec<LoweredValue>, SharedListEvidence) {
+    let evidence = take_shared_list_evidence(items);
+    if std::sync::Arc::strong_count(items) == 1 && std::sync::Arc::weak_count(items) > 0 {
+        forget_shared_list_caches(Arc::as_ptr(items));
+    }
+    (Arc::make_mut(items), evidence)
+}
+
+fn take_shared_list_evidence(items: &Arc<Vec<LoweredValue>>) -> SharedListEvidence {
+    let facts = known_shared_list_facts(items);
+    let accepted = (std::sync::Arc::strong_count(items) == 1)
+        .then(|| crate::runtime::eval::lowered_run::release_accepted(Arc::as_ptr(items) as usize))
+        .flatten();
+    SharedListEvidence { facts, accepted }
+}
+
+/// Puts back the facts and accepted type of a shared list after one item
+/// changed in place, when the changed item still supports them.
+fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: SharedListEvidence, index: usize) {
+    let Some(item) = items.get(index) else { return; };
+    let inert = evidence.facts.inert && item.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && item.is_plain_data(true);
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted
+        && matches!(&ty, Type::List(item_ty) if crate::runtime::eval::lowered_run::lowered_value_fits(item, item_ty))
+    {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
+    }
+}
+
+const LIST_EXTENSION_CACHE: usize = 64;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
 struct ListExtension {
@@ -3370,14 +3567,36 @@ thread_local! {
 /// only examine the appended items. Both weak entries pin their addresses, and
 /// a list with a weak reference is moved by every write, so a recorded pair
 /// always names the old contents and a list that begins with them.
+///
+/// A list whose only strong reference is the slot being extended is owned by
+/// this write alone: cache weak entries cannot observe the old contents, so
+/// the append stays in place through [`make_mut_shared_list`].
 fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<LoweredValue>) {
-    if std::sync::Arc::weak_count(items) == 0 {
-        Arc::make_mut(items).append(suffix);
-        return;
+    let evidence = take_shared_list_evidence(items);
+    let inert = evidence.facts.inert && suffix.iter().all(LoweredValue::is_inert);
+    let context_plain = inert || evidence.facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
+    if std::sync::Arc::strong_count(items) == 1 {
+        if std::sync::Arc::weak_count(items) > 0 {
+            forget_shared_list_caches(Arc::as_ptr(items));
+        }
+        if std::sync::Arc::weak_count(items) == 0 {
+            let accepted_fits = matches!(
+                &evidence.accepted,
+                Some(Type::List(item_ty)) if suffix.iter().all(|value| crate::runtime::eval::lowered_run::lowered_value_fits(value, item_ty))
+            );
+            Arc::make_mut(items).append(suffix);
+            if context_plain {
+                remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+            }
+            if let Some(ty) = evidence.accepted && accepted_fits {
+                crate::runtime::eval::lowered_run::remember_accepted(
+                    crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+                    &ty,
+                );
+            }
+            return;
+        }
     }
-    let facts = known_shared_list_facts(items);
-    let inert = facts.inert && suffix.iter().all(LoweredValue::is_inert);
-    let context_plain = inert || facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
     let source = Arc::downgrade(items);
     let prefix = items.len();
     Arc::make_mut(items).append(suffix);
@@ -3385,8 +3604,76 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
     }
     let target = Arc::downgrade(items);
-    let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
+    let entry = allocation_slot(Arc::as_ptr(items) as usize, LIST_EXTENSION_CACHE);
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
+}
+
+/// Replace one item of a shared list, keeping what is known of the others.
+/// Like [`append_shared_list`], a sole owner writes in place; a genuinely
+/// shared list copies on write.
+fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let (list, evidence) = make_mut_shared_list(items);
+    let inert = evidence.facts.inert && value.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && value.is_plain_data(true);
+    let accepted_fits = matches!(
+        &evidence.accepted,
+        Some(Type::List(item_ty)) if crate::runtime::eval::lowered_run::lowered_value_fits(&value, item_ty)
+    );
+    list[index] = value;
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted && accepted_fits {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replaced_item_keeps_only_the_facts_it_shares() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_inert(&items));
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(2));
+    assert!(known_shared_list_facts(&items).inert);
+    replace_shared_list_item(&mut items, 0, lowered_str_view_value(Arc::from(" row "), 1, 4));
+    let facts = known_shared_list_facts(&items);
+    assert!(facts.context_plain && !facts.inert);
+    replace_shared_list_item(&mut items, 1, LoweredValue::Int(3));
+    assert!(!known_shared_list_facts(&items).inert);
+}
+
+#[cfg(test)]
+#[test]
+fn a_sole_owner_writes_a_pinned_list_in_place_and_a_shared_one_copies() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list");
+    let address = Arc::as_ptr(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(2);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner writes in place");
+    assert_eq!(Arc::weak_count(&items), 0, "the write dropped the stale cache entry");
+    assert_eq!(items[0], LoweredValue::Int(2));
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list again");
+
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(3));
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner replaces in place");
+    assert!(known_shared_list_facts(&items).inert);
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(4)]);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner appends in place");
+    assert_eq!(items.len(), SHARED_LIST_FACT_MIN_LEN + 1);
+    assert!(known_shared_list_facts(&items).inert);
+
+    let snapshot = Arc::clone(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(5);
+    assert_ne!(Arc::as_ptr(&items), Arc::as_ptr(&snapshot), "a shared list copies on write");
+    assert_eq!(snapshot[0], LoweredValue::Int(3));
+    assert_eq!(items[0], LoweredValue::Int(5));
 }
 
 #[cfg(test)]
@@ -3413,11 +3700,28 @@ fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();
             if std::ptr::eq(current, goal) { return Some(prefix); }
+        }
+        None
+    })
+}
+
+/// The length of the prefix that `items` shares with an earlier list that
+/// `accepted` names by address, following the same recorded appends.
+fn shared_list_accepted_prefix(items: &Arc<Vec<LoweredValue>>, mut accepted: impl FnMut(*const Vec<LoweredValue>) -> bool) -> Option<usize> {
+    let mut current = Arc::as_ptr(items);
+    let mut prefix = items.len();
+    LIST_EXTENSIONS.with_borrow(|cache| {
+        for _ in 0..LIST_EXTENSION_DEPTH {
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
+                .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
+            prefix = prefix.min(entry.prefix);
+            current = entry.source.as_ptr();
+            if accepted(current) { return Some(prefix); }
         }
         None
     })
@@ -3444,6 +3748,7 @@ impl LoweredValue {
             Self::List(items) => items.iter().all(|value| value.is_plain_data(allow_views)),
             Self::SharedList(items) if allow_views => shared_list_is_context_plain(items),
             Self::SharedList(items) => shared_list_is_inert(items),
+            Self::DenseList(_) => true,
             Self::Tag(tag) => tag.fields.iter().all(|value| value.is_plain_data(allow_views)),
             Self::ResultOk(value) => value.is_plain_data(allow_views),
             Self::StrView(_) | Self::BytesView(_) if allow_views => true,
@@ -3460,7 +3765,7 @@ impl LoweredValue {
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
             LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
-            LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
+            LoweredValue::Tag(tag) => for value in &mut Arc::make_mut(tag).fields { visit(value); },
             LoweredValue::ResultOk(value) => visit(value),
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
             _ => {}
@@ -3482,6 +3787,7 @@ impl LoweredValue {
         match self.materialize_list() {
             Self::List(items) => Some(items),
             Self::SharedList(items) => Some(lower::take_shared(items)),
+            Self::DenseList(items) => Some(items.to_values()),
             _ => None,
         }
     }
@@ -3501,6 +3807,7 @@ impl LoweredValue {
             Self::Bytes(value) => Value::Bytes(value.to_vec()),
             Self::BytesView(value) => Value::Bytes(value.as_slice().to_vec()),
             Self::Digest(value) => Value::Digest(value),
+            Self::FsTree(value) => Value::FsTree(value),
             Self::Regex(value) => Value::Regex(*value),
             Self::Status(value) => Value::Status(*value),
             Self::Path(value) => Value::Path(value),
@@ -3510,6 +3817,8 @@ impl LoweredValue {
             Self::ProcessHandle(value) => Value::ProcessHandle(value),
             Self::NetJob(value) => Value::NetJob(value),
             Self::FsRoot(value) => Value::FsRoot(value),
+            Self::FsFile(value) => Value::FsFile(value),
+            Self::SharedMap(value) => Value::SharedMap(value),
             Self::FsLock(value) => Value::FsLock(value),
             Self::SshSession(value) => Value::SshSession(value),
             Self::SqliteDb(value) => Value::SqliteDb(value),
@@ -3551,6 +3860,9 @@ impl LoweredValue {
                     .map(LoweredValue::into_value)
                     .collect(),
             ),
+            Self::DenseList(value) => Value::List(
+                value.to_values().into_iter().map(LoweredValue::into_value).collect(),
+            ),
             Self::Map(value) => {
                 let mut map = BTreeMap::new();
                 for (key, value) in value.iter() {
@@ -3561,11 +3873,12 @@ impl LoweredValue {
             Self::Set(value) => Value::Set(crate::runtime::eval::lower::take_shared(value)),
             Self::Tag(value) => Value::Tag {
                 type_name: value.type_name,
-                wire: value.wire,
-                name: value.name,
+                wire: value.wire.clone(),
+                name: value.name.clone(),
                 fields: value
                     .fields
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(LoweredValue::into_value)
                     .collect(),
             },
@@ -3622,6 +3935,11 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "squeeze",
     "matches",
     "captures",
+    "summary",
+    "nodes",
+    "children",
+    "ancestors",
+    "removal",
     "parse_int",
     "parse_int_decimal",
     "parse_uint",
@@ -3631,6 +3949,12 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "bit_and",
     "bit_or",
     "clear_bits",
+    "word_and",
+    "word_or",
+    "word_xor",
+    "word_shl",
+    "word_shr",
+    "word_sar",
     "floor",
     "ceil",
     "round",
@@ -3645,6 +3969,9 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "sin",
     "cos",
     "tan",
+    "asin",
+    "acos",
+    "atan",
     "abs",
     "exited",
     "signaled",
@@ -3655,11 +3982,16 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "usage",
     "display",
     "name",
+    "name_bytes",
     "basename",
+    "basename_bytes",
     "dirname",
     "ext",
+    "ext_bytes",
     "ext_or",
+    "ext_bytes_or",
     "with_ext",
+    "with_ext_bytes",
     "normalize",
     "parent",
     "strip_prefix",
@@ -3730,10 +4062,31 @@ fn lowered_method_name(name: &str) -> bool {
 pub(super) struct WithinDeadline {
     id: u64,
     at: Instant,
+    /// While [`coarse_monotonic`] reads less than this, `at` has not passed.
+    quiet_until: Duration,
     limit: Duration,
     span: Span,
     delivered: bool,
 }
+
+/// A monotonic reading for a fraction of the cost of `Instant::now`, which
+/// every statement under a live deadline would otherwise pay. It lags by at
+/// most one timer tick, 10 ms on the slowest kernel configuration. A platform
+/// without one reads as if every quiet time had passed.
+#[inline]
+fn coarse_monotonic() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::MonotonicCoarse);
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Duration::MAX
+    }
+}
+
+const COARSE_LAG: Duration = Duration::from_millis(20);
 
 #[must_use]
 struct CleanupShield(Vec<WithinDeadline>);
@@ -3767,7 +4120,7 @@ pub(crate) struct ScopedProducerContext {
 
 #[derive(Clone, Debug, Default)]
 struct RuntimeEnv {
-    values: Option<BTreeMap<Vec<u8>, Vec<u8>>>,
+    values: Option<Arc<BTreeMap<Vec<u8>, Vec<u8>>>>,
     par_map_depth: usize,
 }
 
@@ -3777,15 +4130,15 @@ impl RuntimeEnv {
     }
 
     fn from_snapshot(env: BTreeMap<Vec<u8>, Vec<u8>>) -> Self {
-        Self { values: Some(env), par_map_depth: 0 }
+        Self { values: Some(Arc::new(env)), par_map_depth: 0 }
     }
 
     fn snapshot(&mut self) -> &BTreeMap<Vec<u8>, Vec<u8>> {
-        self.snapshot_mut()
+        self.values.get_or_insert_with(|| Arc::new(initial_env()))
     }
 
     fn snapshot_mut(&mut self) -> &mut BTreeMap<Vec<u8>, Vec<u8>> {
-        self.values.get_or_insert_with(initial_env)
+        Arc::make_mut(self.values.get_or_insert_with(|| Arc::new(initial_env())))
     }
 
     fn snapshot_clone(&mut self) -> BTreeMap<Vec<u8>, Vec<u8>> {
@@ -3815,7 +4168,7 @@ impl RuntimeEnv {
     }
 
     fn into_snapshot(self) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        self.values.unwrap_or_else(initial_env)
+        self.values.map_or_else(initial_env, Arc::unwrap_or_clone)
     }
 }
 
@@ -3881,17 +4234,16 @@ pub struct Evaluator {
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
     indexed_program: Option<Arc<FullProgram>>,
     stream_consumer_program: Option<usize>,
-    indexed_root_slots: Option<IndexedRootSlots>,
+    indexed_root_slots: Option<Box<IndexedRootSlots>>,
+    checked_storage_record: lowered_run::CheckedStorageRecord,
     scope_write_revision: u64,
     root_refresh_pending: bool,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
     lowered_slot_pool: Vec<Vec<LoweredValue>>,
-    tag_variants: FxHashMap<Name, usize>,
-    error_families: FxHashMap<Name, RuntimeErrorFamily>,
-    module_value_cache: Arc<FxHashMap<String, lowered_run::CachedModule>>,
+    module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
-    active_modules: Vec<String>,
+    active_modules: Vec<OsString>,
     /// Extra `use` search roots for modules loaded by `module.load`, so a
     /// loaded module resolves imports like the program that loads it.
     module_roots: Arc<[PathBuf]>,
@@ -3931,7 +4283,8 @@ pub struct Evaluator {
     // error it is reported for.
     pending_traceback: Option<Traceback>,
     unix_next_pid: i64,
-    host_capabilities: Vec<Option<OwnedHostCapability>>,
+    host_capabilities: BTreeMap<usize, OwnedHostCapability>,
+    next_host_capability: usize,
     resource_owner: Arc<()>,
     net_runtime: Option<NetRuntimeOwner>,
     net_agents: FxHashMap<NetAgentKey, NetAgent>,
@@ -3982,9 +4335,7 @@ pub struct Evaluator {
     // Suspended process cursors keep signal checkpoints active between pulls.
     live_process_streams: usize,
     #[cfg(feature = "native-tests")]
-    pub(super) test_mocks: FxHashMap<String, Vec<TestMock>>,
-    #[cfg(feature = "native-tests")]
-    pub(super) test_calls: Vec<TestCall>,
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
     #[cfg(feature = "native-tests")]
     pub(super) native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
@@ -4052,11 +4403,56 @@ struct CoverageSpan {
     match_keys: BTreeMap<String, u64>,
 }
 
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct CoverageTraceSite {
+    kind: u8,
+    api_id: Option<String>,
+    name: Option<String>,
+    source_span: Option<Span>,
+    definition_span: Option<Span>,
+}
+
+impl CoverageTraceSite {
+    fn of(event: TraceEvent) -> Self {
+        let TraceEvent { kind, api_id, name, source_span, definition_span, .. } = event;
+        Self {
+            kind: kind as u8,
+            api_id,
+            // Coverage only needs declaration names, not runtime command names.
+            name: if matches!(kind, TraceKind::ProcEnter | TraceKind::PureEnter) { name } else { None },
+            source_span,
+            definition_span,
+        }
+    }
+
+    fn into_event(self, event_id: u64, count: u64) -> TraceEvent {
+        let mut event = TraceEvent::new(
+            event_id,
+            TraceKind::ALL[usize::from(self.kind)],
+        )
+        .with_payload(TracePayload::Coverage { count, outcome: None });
+        if let Some(span) = self.source_span {
+            event = event.with_span(span);
+        }
+        if let Some(span) = self.definition_span {
+            event = event.with_definition_span(span);
+        }
+        if let Some(name) = self.name {
+            event = event.with_name(name);
+        }
+        if let Some(api_id) = self.api_id {
+            event = event.with_api_id(api_id);
+        }
+        event
+    }
+}
+
 struct CoverageData {
     sources: SourceMap,
     source_ids: FxHashMap<usize, SourceId>,
     source_snapshots: Vec<SourceMap>,
     hits: BTreeMap<Span, CoverageSpan>,
+    trace_sites: BTreeMap<CoverageTraceSite, u64>,
 }
 
 impl CoverageSpan {
@@ -4086,8 +4482,13 @@ impl CoverageData {
 /// in the handle and merge into the collector when it is flushed or
 /// dropped, so a counted event takes no lock.
 struct CoverageCounts {
-    shared: Arc<Mutex<CoverageData>>,
+    shared: Arc<CoverageShared>,
     local: RefCell<CoverageLocal>,
+}
+
+struct CoverageShared {
+    counted_trace: bool,
+    data: Mutex<CoverageData>,
 }
 
 #[derive(Default)]
@@ -4097,6 +4498,7 @@ struct CoverageLocal {
     index: FxHashMap<Span, u32>,
     recent: [Option<(Span, u32)>; 4],
     spans: Vec<(Span, LocalCoverageSpan)>,
+    trace_sites: FxHashMap<CoverageTraceSite, u64>,
 }
 
 /// A span's counts in one handle. Boolean and loop decisions, the counts
@@ -4124,7 +4526,7 @@ impl LocalCoverageSpan {
 
 impl CoverageLocal {
     fn span(&mut self, span: Span) -> &mut LocalCoverageSpan {
-        let slot = (span.start() ^ span.end().rotate_left(2)) as usize & 3;
+        let slot = (span.start() ^ span.end().rotate_left(2)) & 3;
         let index = match self.recent[slot] {
             Some((recent, index)) if recent == span => index,
             _ => {
@@ -4142,25 +4544,32 @@ impl CoverageLocal {
 }
 
 impl CoverageCounts {
-    fn new(shared: Arc<Mutex<CoverageData>>) -> Self {
+    fn new(shared: Arc<CoverageShared>) -> Self {
         Self { shared, local: RefCell::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CoverageData> {
-        self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.shared.data.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn flush(&self) {
-        let spans = {
+        let (spans, trace_sites) = {
             let mut local = self.local.borrow_mut();
             local.index.clear();
             local.recent = Default::default();
-            std::mem::take(&mut local.spans)
+            (
+                std::mem::take(&mut local.spans),
+                std::mem::take(&mut local.trace_sites),
+            )
         };
-        if spans.is_empty() { return; }
+        if spans.is_empty() && trace_sites.is_empty() { return; }
         let mut data = self.lock();
         for (span, counts) in spans {
             data.hits.entry(span).or_default().merge(counts.into_counts());
+        }
+        for (site, count) in trace_sites {
+            let total = data.trace_sites.entry(site).or_default();
+            *total = total.saturating_add(count);
         }
     }
 }
@@ -4242,7 +4651,7 @@ struct LoweredSharedState {
     /// owns the scope.
     within_deadlines: Vec<WithinDeadline>,
     sources: Arc<SourceMap>,
-    coverage: Option<Arc<Mutex<CoverageData>>>,
+    coverage: Option<Arc<CoverageShared>>,
     module_cache: Option<Arc<crate::prepared_cache::PreparedCache>>,
     command_name: String,
     script_operand: Option<Arc<str>>,
@@ -4256,12 +4665,10 @@ struct LoweredSharedState {
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
     indexed_program: Option<Arc<FullProgram>>,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
-    tag_variants: FxHashMap<Name, usize>,
-    error_families: FxHashMap<Name, RuntimeErrorFamily>,
-    module_value_cache: Arc<FxHashMap<String, lowered_run::CachedModule>>,
+    module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
-    active_modules: Vec<String>,
+    active_modules: Vec<OsString>,
     module_roots: Arc<[PathBuf]>,
     cwd: PathBuf,
     env: RuntimeEnv,
@@ -4271,11 +4678,21 @@ struct LoweredSharedState {
     #[cfg(feature = "native-tests")]
     native_test_host: Option<NativeTestHost>,
     #[cfg(feature = "native-tests")]
+    test_host_effects: Option<Arc<Mutex<TestHostEffects>>>,
+    #[cfg(feature = "native-tests")]
     test_temp_counter: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(feature = "native-tests")]
     linux_fake: Option<Arc<LinuxFake>>,
     #[cfg(feature = "native-tests")]
     unix_fake: Option<Arc<UnixFake>>,
+}
+
+#[cfg(feature = "native-tests")]
+#[derive(Clone, Copy)]
+pub(crate) enum TestObservation {
+    None,
+    Trace,
+    Coverage,
 }
 
 #[cfg(feature = "native-tests")]
@@ -4289,6 +4706,33 @@ impl PreparedTestProgram {
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
     ) -> TestEvalOutput {
+        let observation = if trace_enabled { TestObservation::Trace } else { TestObservation::None };
+        self.eval_test_observed(test_name, ctx, observation, force_frames, env_overlay, cancellation)
+    }
+
+    /// Evaluate a native XSHT coverage case. A nested coverage environment
+    /// alone never changes the format of a public full trace.
+    #[doc(hidden)]
+    pub fn eval_test_for_coverage(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
+        self.eval_test_observed(test_name, ctx, TestObservation::Coverage, force_frames, env_overlay, cancellation)
+    }
+
+    fn eval_test_observed(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        observation: TestObservation,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> TestEvalOutput {
         let (route_witness_invocation, env_overlay) =
             match route_witness::take_invocation_context(env_overlay) {
             Ok(context) => context,
@@ -4297,7 +4741,7 @@ impl PreparedTestProgram {
         self.eval_test_with_route_witness_sink(
             test_name,
             ctx,
-            trace_enabled,
+            observation,
             force_frames,
             env_overlay,
             cancellation,
@@ -4327,7 +4771,7 @@ impl PreparedTestProgram {
         &self,
         test_name: &str,
         ctx: Value,
-        trace_enabled: bool,
+        observation: TestObservation,
         force_frames: bool,
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
@@ -4337,6 +4781,7 @@ impl PreparedTestProgram {
         let symbols = self.symbols.clone();
         run_eval(move || {
             symbols.with_current(|| {
+                let trace_enabled = !matches!(observation, TestObservation::None);
                 if !trace_enabled && let Some(failure) = &self.setup_failure {
                     return failure.clone();
                 }
@@ -4347,6 +4792,7 @@ impl PreparedTestProgram {
                 };
                 let mut evaluator = Evaluator::new_lowered_worker(shared);
                 evaluator.test_temp_counter = Arc::default();
+                evaluator.test_host_effects = Some(Arc::default());
                 evaluator.route_witness_sink = route_witness_sink;
                 evaluator.route_witness_invocation = route_witness_invocation;
                 evaluator.force_frames |= force_frames;
@@ -4358,11 +4804,17 @@ impl PreparedTestProgram {
                     evaluator = evaluator.with_env_var(name, value);
                 }
                 evaluator = evaluator.without_harness_control_env();
-                if coverage_enabled {
-                    evaluator = evaluator.with_coverage();
+                if matches!(observation, TestObservation::Coverage) {
+                    evaluator = evaluator.with_coverage_tracing();
+                } else {
+                    if coverage_enabled {
+                        evaluator = evaluator.with_coverage();
+                    }
+                    if trace_enabled {
+                        evaluator = evaluator.with_tracing();
+                    }
                 }
                 if trace_enabled {
-                    evaluator = evaluator.with_tracing();
                     evaluator.eval_installed_indexed_test_inner(
                         &self.plan,
                         self.script_span,
@@ -4438,8 +4890,7 @@ impl OwnedHostCounts {
 /// belongs to the live slot, so aliases cannot disagree about their lifetime.
 struct OwnedHostCapability { owner_scope: u64, value: HostCapability }
 
-// Root payloads are larger than files; keep released capability slots compact.
-enum HostCapability { Root(Box<FsRootHandle>), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
+enum HostCapability { Root(Box<FsRootHandle>), File(std::fs::File), Map(crate::modules::fs::SharedMapping), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
 
 #[derive(Clone)]
 enum OwnedHostResource { Process(u64), Net(u64), Capability(usize), Ssh(u64) }
@@ -4569,12 +5020,11 @@ impl Evaluator {
             indexed_program: None,
             stream_consumer_program: None,
             indexed_root_slots: None,
+            checked_storage_record: Default::default(),
             scope_write_revision: 0,
             root_refresh_pending: false,
             indexed_dynamic_functions: Arc::new(FxHashMap::default()),
             lowered_slot_pool: Vec::new(),
-            tag_variants: FxHashMap::default(),
-            error_families: FxHashMap::default(),
             module_value_cache: Arc::new(FxHashMap::default()),
             function_modules: Arc::new(FxHashMap::default()),
             qualified_function_modules: Arc::new(FxHashMap::default()),
@@ -4604,7 +5054,8 @@ impl Evaluator {
             call_stack: Vec::new(),
             pending_traceback: None,
             unix_next_pid: 1000,
-            host_capabilities: Vec::new(),
+            host_capabilities: BTreeMap::new(),
+            next_host_capability: 0,
             resource_owner: Arc::new(()),
             net_runtime: None,
             net_agents: FxHashMap::default(),
@@ -4647,9 +5098,7 @@ impl Evaluator {
             route_witness_invocation: None,
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: None,
             #[cfg(feature = "native-tests")]
             native_test_host: None,
             #[cfg(feature = "native-tests")]
@@ -4744,7 +5193,7 @@ impl Evaluator {
     }
 
     /// Runs one scalar call on `plan` under observation. Under coverage a
-    /// plan whose branches or calls need their own events declines, and a
+    /// plan whose branches or calls lack their own events declines, and a
     /// kept result counts each of the plan's statements once, as the frame
     /// route does for a call that completes.
     #[inline(never)]
@@ -4777,8 +5226,9 @@ impl Evaluator {
         evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
-        let result = recorder.observe_call(site, evaluate);
-        self.replay_scalar_calls(&mut recorder, sources);
+        let result = recorder.observe_call(site, self.coverage.is_some(), evaluate);
+        let trace_unwind = self.replay_scalar_calls(&mut recorder, sources, 0);
+        debug_assert!(trace_unwind.is_empty());
         result
     }
 
@@ -4789,20 +5239,25 @@ impl Evaluator {
         &mut self,
         sources: &SourceMap,
         evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<T, E>,
-    ) -> Result<T, E> {
+    ) -> (Result<T, E>, Vec<indexed::full::scalar_calls::ScalarCallSite>) {
         let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
-        let result = recorder.observe_body(evaluate);
-        self.replay_scalar_calls(&mut recorder, sources);
-        result
+        let (result, unwind) = recorder.observe_body(evaluate);
+        let trace_unwind = self.replay_scalar_calls(&mut recorder, sources, unwind);
+        (result, trace_unwind)
     }
 
-    fn replay_scalar_calls(&mut self, recorder: &mut profile::ScalarCallRecorder, sources: &SourceMap) {
+    fn replay_scalar_calls(
+        &mut self, recorder: &mut profile::ScalarCallRecorder, sources: &SourceMap, unwind_count: usize,
+    ) -> Vec<indexed::full::scalar_calls::ScalarCallSite> {
         if let Some(profile) = &mut self.profile {
             profile.replay_scalar_calls(recorder, sources);
         }
+        let mut trace_unwind = Vec::new();
         if self.trace_enabled {
             let mut open = Vec::new();
-            for (site, at) in recorder.calls() {
+            let calls = recorder.calls();
+            let first_unwind = calls.len() - unwind_count;
+            for (index, (site, at)) in calls.enumerate() {
                 match site {
                     Some(site) => {
                         match site {
@@ -4818,6 +5273,11 @@ impl Evaluator {
                         open.push(site);
                     }
                     None => match open.pop().expect("a recorded exit closes a recorded call") {
+                        // The frame route attributes errors before it unwinds functions;
+                        // methods finish dispatch first, even when the method fails.
+                        indexed::full::scalar_calls::ScalarSite::Call(call) if index >= first_unwind => {
+                            trace_unwind.push(call);
+                        }
                         indexed::full::scalar_calls::ScalarSite::Call(call) => {
                             let name = call.function.display_name();
                             self.trace_exit_at(TraceKind::PureExit, Some(call.call_span), Some(&name), at);
@@ -4830,8 +5290,39 @@ impl Evaluator {
                 }
             }
         }
+        if let Some(coverage) = &self.coverage {
+            for &event in recorder.coverage_events() {
+                match event {
+                    profile::ScalarCoverageEvent::Bool(span, Some(taken)) =>
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 1),
+                    profile::ScalarCoverageEvent::Bool(span, None) => {
+                        for taken in [false, true] {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 0);
+                        }
+                    }
+                    profile::ScalarCoverageEvent::IfSelection { span, branches, selected } => {
+                        for ordinal in 0..branches {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::IfArm(usize::from(ordinal))), u64::from(selected == ordinal));
+                        }
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::IfElse), u64::from(selected == branches));
+                    }
+                    profile::ScalarCoverageEvent::Statement(span) =>
+                        coverage_count(coverage, sources, span, None, 1),
+                }
+            }
+        }
         recorder.reset();
         self.scalar_call_recorder = std::mem::take(recorder);
+        trace_unwind
+    }
+
+    fn trace_scalar_error_exits(&mut self, calls: &[indexed::full::scalar_calls::ScalarCallSite]) {
+        for call in calls {
+            let name = call.function.display_name();
+            self.trace_exit_with_definition(
+                TraceKind::PureExit, Some(call.call_span), Some(call.definition_span), Some(&name), TracePayload::None,
+            );
+        }
     }
 
     fn profile_exit(&mut self) {
@@ -4847,8 +5338,19 @@ impl Evaluator {
         self
     }
 
-    pub fn with_coverage(mut self) -> Self {
-        self.coverage = Some(CoverageCounts::new(Arc::new(Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new() }))));
+    pub fn with_coverage(self) -> Self {
+        self.with_coverage_mode(false)
+    }
+
+    pub(crate) fn with_coverage_tracing(self) -> Self {
+        self.with_tracing().with_coverage_mode(true)
+    }
+
+    fn with_coverage_mode(mut self, counted_trace: bool) -> Self {
+        self.coverage = Some(CoverageCounts::new(Arc::new(CoverageShared {
+            counted_trace,
+            data: Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new(), trace_sites: BTreeMap::new() }),
+        })));
         self
     }
 
@@ -4897,6 +5399,10 @@ impl Evaluator {
                     .with_payload(TracePayload::Coverage { count, outcome });
                 self.trace_events.push(event);
             }
+            for (site, count) in std::mem::take(&mut coverage.trace_sites) {
+                let event_id = next_event_id(&self.trace_events);
+                self.trace_events.push(site.into_event(event_id, count));
+            }
         }
         std::mem::take(&mut self.trace_events)
     }
@@ -4907,6 +5413,15 @@ impl Evaluator {
     }
 
     fn record_trace_event(&mut self, event: TraceEvent) {
+        if let Some(coverage) = &self.coverage
+            && coverage.shared.counted_trace
+        {
+            let site = CoverageTraceSite::of(event);
+            let mut local = coverage.local.borrow_mut();
+            let count = local.trace_sites.entry(site).or_default();
+            *count = count.saturating_add(1);
+            return;
+        }
         if self.trace_limit.is_some_and(|limit| self.trace_events.len() >= limit) {
             self.trace_dropped_events += 1;
         } else {
@@ -4993,6 +5508,17 @@ impl Evaluator {
     }
 
     fn lowered_shared_state(&self) -> Arc<LoweredSharedState> {
+        // Prepared test and module snapshots outlive a single invocation.
+        self.snapshot_lowered_state(false)
+    }
+
+    fn lowered_worker_state(&self) -> Arc<LoweredSharedState> {
+        self.snapshot_lowered_state(true)
+    }
+
+    fn snapshot_lowered_state(&self, for_worker: bool) -> Arc<LoweredSharedState> {
+        #[cfg(not(feature = "native-tests"))]
+        let _ = for_worker;
         Arc::new(LoweredSharedState {
             par_map_depth: self.par_map_depth(),
             waits_outlive_primary: self.waits_outlive_primary(),
@@ -5011,8 +5537,6 @@ impl Evaluator {
             module_export_signatures: self.module_export_signatures.clone(),
             indexed_program: self.indexed_program.clone(),
             indexed_dynamic_functions: self.indexed_dynamic_functions.clone(),
-            tag_variants: self.tag_variants.clone(),
-            error_families: self.error_families.clone(),
             module_value_cache: self.module_value_cache.clone(),
             function_modules: self.function_modules.clone(),
             qualified_function_modules: self.qualified_function_modules.clone(),
@@ -5025,6 +5549,8 @@ impl Evaluator {
             route_witness_invocation: self.route_witness_invocation.clone(),
             #[cfg(feature = "native-tests")]
             native_test_host: self.native_test_host.clone(),
+            #[cfg(feature = "native-tests")]
+            test_host_effects: if for_worker { self.test_host_effects.clone() } else { None },
             #[cfg(feature = "native-tests")]
             test_temp_counter: Arc::clone(&self.test_temp_counter),
             #[cfg(feature = "native-tests")]
@@ -5054,12 +5580,11 @@ impl Evaluator {
             indexed_program: shared.indexed_program.clone(),
             stream_consumer_program: None,
             indexed_root_slots: None,
+            checked_storage_record: Default::default(),
             scope_write_revision: 0,
             root_refresh_pending: false,
             indexed_dynamic_functions: shared.indexed_dynamic_functions.clone(),
             lowered_slot_pool: Vec::new(),
-            tag_variants: shared.tag_variants.clone(),
-            error_families: shared.error_families.clone(),
             module_value_cache: shared.module_value_cache.clone(),
             function_modules: shared.function_modules.clone(),
             qualified_function_modules: shared.qualified_function_modules.clone(),
@@ -5095,7 +5620,8 @@ impl Evaluator {
             call_stack: Vec::new(),
             pending_traceback: None,
             unix_next_pid: 1000,
-            host_capabilities: Vec::new(),
+            host_capabilities: BTreeMap::new(),
+            next_host_capability: 0,
             resource_owner: Arc::new(()),
             net_runtime: None,
             net_agents: FxHashMap::default(),
@@ -5146,9 +5672,7 @@ impl Evaluator {
             route_witness_invocation: shared.route_witness_invocation.clone(),
             live_process_streams: 0,
             #[cfg(feature = "native-tests")]
-            test_mocks: FxHashMap::default(),
-            #[cfg(feature = "native-tests")]
-            test_calls: Vec::new(),
+            test_host_effects: shared.test_host_effects.clone(),
             #[cfg(feature = "native-tests")]
             test_cancellation: None,
             #[cfg(feature = "native-tests")]
@@ -5159,9 +5683,21 @@ impl Evaluator {
     /// Whether the evaluator has been asked to shut down and has no time left
     /// for more items; loops check this between iterations. A non-forced
     /// shutdown still allows deferred cleanup to run to completion.
+    #[inline]
     pub(super) fn shutting_down(&self) -> bool {
         self.signal_state.shutdown_complete
             && (self.signal_state.shutdown_force || self.cleanup_depth == 0 && !self.signal_state.outcome_decided)
+    }
+
+    /// Record an ordinary failure at the same cleanup checkpoint as success.
+    /// A signal already recorded before this decision still owns cancellation.
+    fn decide_failure_cleanup(&mut self) {
+        if !self.signal_state.shutdown_complete
+            && self.signal_state.shutdown_status.is_none()
+            && signal_snapshot().primary.is_none()
+        {
+            self.signal_state.outcome_decided = true;
+        }
     }
 
     /// Whether waits go on despite a recorded primary signal: inside a hook,
@@ -5186,15 +5722,47 @@ impl Evaluator {
 
     #[inline]
     pub(super) fn shutdown_abort(&self, span: Span) -> Result<(), RuntimeError> {
+        self.shutdown_abort_at(|| span)
+    }
+
+    /// `shutdown_abort` with its span built only when the shutdown is reported.
+    #[inline(always)]
+    pub(super) fn shutdown_abort_at(&self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
         if self.shutting_down() {
-            return Err(self.shutdown_abort_error(span));
+            return Err(self.shutdown_abort_error(span()));
         }
         Ok(())
     }
 
+    /// The checkpoint a long stage or materialization takes between bounded
+    /// amounts of work: a deadline, a stopped worker or a signal ends it with
+    /// the failure that unwinds the expression.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn stage_checkpoint(&mut self, span: Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal(span)?;
+        self.shutdown_abort(span)
+    }
+
+    /// Whether a deadline, an armed hook or a stage owner can interrupt this
+    /// evaluator, so work it runs in one piece has to stay short.
+    pub(super) fn expects_interruption(&self) -> bool {
+        !self.within_deadlines.is_empty() || !self.signal_hooks.is_empty() || self.stage_abandoned.is_some()
+    }
+
     pub(super) fn blocking_wait_abort(&self, span: Span) -> Result<(), RuntimeError> {
-        let escalated =
-            self.signal_state.shutdown_complete && signal_snapshot().escalation.is_some();
+        if !self.signal_state.shutdown_complete {
+            return Ok(());
+        }
+        self.blocking_wait_abort_from_snapshot(span, signal_snapshot())
+    }
+
+    fn blocking_wait_abort_from_snapshot(
+        &self,
+        span: Span,
+        snapshot: SignalSnapshot,
+    ) -> Result<(), RuntimeError> {
+        let escalated = self.signal_state.shutdown_complete && snapshot.escalation.is_some();
         if escalated || self.shutting_down() {
             return Err(self.shutdown_abort_error(span));
         }
@@ -5203,7 +5771,7 @@ impl Evaluator {
 
     #[cold]
     fn shutdown_abort_error(&self, span: Span) -> RuntimeError {
-        RuntimeError::abort(
+        RuntimeError::shutdown_abort(
             self.signal_state.shutdown_status.unwrap_or(3),
             self.signal_state.shutdown_force,
         )
@@ -5211,6 +5779,7 @@ impl Evaluator {
     }
 
     #[cfg(feature = "native-tests")]
+    #[inline]
     fn test_cancel_request(&self) -> TestCancelRequest {
         match self
             .test_cancellation
@@ -5226,6 +5795,7 @@ impl Evaluator {
     }
 
     #[cfg(not(feature = "native-tests"))]
+    #[inline]
     fn test_cancel_request(&self) -> TestCancelRequest {
         TestCancelRequest::None
     }
@@ -5234,6 +5804,7 @@ impl Evaluator {
     /// children the way an unhooked SIGTERM does and raises one `canceled`
     /// error, which unwinds through ordinary cleanup; a forced request aborts
     /// without cleanup.
+    #[cold]
     fn deliver_test_cancel(
         &mut self,
         request: TestCancelRequest,
@@ -5264,6 +5835,7 @@ impl Evaluator {
     pub(super) fn open_within_deadline(&mut self, limit: Duration, span: Span) -> u64 {
         let id = self.next_within_id;
         self.next_within_id += 1;
+        let coarse = coarse_monotonic();
         let now = Instant::now();
         self.within_deadlines.push(WithinDeadline {
             id,
@@ -5271,6 +5843,7 @@ impl Evaluator {
             at: now
                 .checked_add(limit)
                 .unwrap_or(now + Duration::from_secs(u32::MAX as u64)),
+            quiet_until: coarse.saturating_add(limit).saturating_sub(COARSE_LAG),
             limit,
             span,
             delivered: false,
@@ -5285,8 +5858,12 @@ impl Evaluator {
 
     /// The open scope whose deadline has passed and has not been delivered:
     /// the earliest deadline, and of equal ones the outermost scope.
-    fn due_within_deadline(&self) -> Option<usize> {
+    pub(super) fn due_within_deadline(&self) -> Option<usize> {
         if self.within_deadlines.is_empty() {
+            return None;
+        }
+        let coarse = coarse_monotonic();
+        if self.within_deadlines.iter().all(|deadline| coarse < deadline.quiet_until) {
             return None;
         }
         let now = Instant::now();
@@ -5307,6 +5884,7 @@ impl Evaluator {
 
     /// A cancellation checkpoint for `within`: fails with the error that
     /// unwinds to the scope whose deadline has passed.
+    #[cold]
     pub(super) fn check_within_deadline(&mut self, span: Span) -> Result<(), RuntimeError> {
         let Some(index) = self.due_within_deadline() else {
             return Ok(());
@@ -5323,6 +5901,28 @@ impl Evaluator {
         .with_span(span);
         error.within = Some(deadline.id);
         Err(error)
+    }
+
+    /// How long a wait that began at `since` may block before it services
+    /// signals again. The longer it has waited, the less often it looks, so an
+    /// idle program is seldom woken. A deadline keeps the short interval.
+    pub(super) fn idle_wait(&self, since: Instant) -> Duration {
+        use crate::runtime::process::{IDLE_WAIT_POLL, WAIT_POLL};
+        if self.within_deadlines.is_empty() {
+            (since.elapsed() / 8).clamp(WAIT_POLL, IDLE_WAIT_POLL)
+        } else {
+            WAIT_POLL
+        }
+    }
+
+    /// [`Self::idle_wait`] for a parallel worker. A deadline or a child fed by
+    /// this evaluator needs attention sooner.
+    pub(super) fn worker_wait(&self, since: Instant) -> Duration {
+        if self.process_handles.is_empty() && self.within_deadlines.is_empty() {
+            self.idle_wait(since)
+        } else {
+            Duration::from_millis(1)
+        }
     }
 
     fn enter_cleanup_action(&mut self) -> CleanupShield {
@@ -5376,6 +5976,7 @@ impl Evaluator {
     /// Whether the stage this worker belongs to was given up and the worker
     /// has not yet failed for it. The failure is raised once, so the cleanup
     /// it starts runs to its end.
+    #[inline]
     fn stage_abandonment_pending(&self) -> bool {
         !self.stage_abandon_delivered
             && self
@@ -5386,16 +5987,17 @@ impl Evaluator {
 
     /// Whether the fast routes may run. Observation does not change the
     /// answer: each route emits the profile, trace and coverage events the
-    /// frame route emits, or declines where it cannot.
+    /// frame route emits, or declines where it cannot. Nor does a deadline, a
+    /// child, a stream or a job that is live but idle: every loop a fast route
+    /// runs takes a checkpoint after a bounded amount of work. An interruption
+    /// that is pending, or was delivered and not yet rearmed, needs the
+    /// statement checkpoints of the frame route.
     #[inline]
     pub(in crate::runtime::eval) fn scalar_fast_path_ready(&self) -> bool {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.within_deadlines.is_empty()
-            && self.process_handles.is_empty()
-            && self.live_process_streams == 0
-            && self.net_jobs.is_empty()
+            && self.within_deadlines.iter().all(|deadline| !deadline.delivered)
             && self.network_wait_depth == 0
             && !self.signal_state.hook_running
             && !self.signal_state.hook_started
@@ -5406,52 +6008,126 @@ impl Evaluator {
             && signal_snapshot().primary.is_none()
     }
 
+    /// A normal checkpoint has no pending interruption. Keep the common
+    /// prefix small so a compiled loop can inline it without the signal hook
+    /// and shutdown machinery. The order and the single signal snapshot are
+    /// shared with the interpreter, including at a native back edge.
+    #[inline(always)]
     pub(super) fn service_pending_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal_at(|| span)
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// Whether every local condition a checkpoint tests is quiet and stays quiet
+    /// until some in-thread code that can change them runs. It leaves out the
+    /// process-wide signal snapshot, which a native loop loads at every back edge.
+    /// Stage abandonment and test cancellation can be raised from another thread,
+    /// so a set-up worker or test is never called quiet here.
+    #[inline(always)]
+    pub(super) fn checkpoint_local_quiet(&self) -> bool {
+        let stage_quiet = self.stage_abandon_delivered || self.stage_abandoned.is_none();
+        #[cfg(feature = "native-tests")]
+        let cancel_quiet = self.test_cancellation.is_none();
+        #[cfg(not(feature = "native-tests"))]
+        let cancel_quiet = true;
+        stage_quiet
+            & self.within_deadlines.is_empty()
+            & self.process_handles.is_empty()
+            & cancel_quiet
+            & !self.signal_state.shutdown_complete
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// The exact checkpoint sequence: stage abandonment, deadlines, children, test
+    /// cancellation, signal snapshot and shutdown, in that order, with the span built
+    /// only when one is delivered.
+    #[cold]
+    #[inline(never)]
+    fn service_interruption(&mut self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal_at(&span)?;
+        self.shutdown_abort_at(span)
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// The checkpoint sequence with its location as its three parts.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn service_interruption_at(&mut self, file: u32, start: u32, end: u32) -> Result<(), RuntimeError> {
+        self.service_interruption(|| Span::new(SourceId::new(file as usize), start as usize, end as usize))
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// The checkpoint sequence for a while loop, whose span is its function's logical
+    /// call site, borrowed so a quiet checkpoint does not copy it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn service_interruption_while(
+        &mut self,
+        call_span: &Option<Span>,
+        file: u32,
+        start: u32,
+        end: u32,
+    ) -> Result<(), RuntimeError> {
+        self.service_interruption(|| {
+            call_span.unwrap_or_else(|| Span::new(SourceId::new(file as usize), start as usize, end as usize))
+        })
+    }
+
+    /// `service_pending_signal` with its span built only when an interruption is delivered.
+    #[inline(always)]
+    pub(super) fn service_pending_signal_at(&mut self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
         if self.stage_abandonment_pending() {
-            self.stage_abandon_delivered = true;
-            self.stage_stop_observed = true;
-            return Err(RuntimeError::new(
-                "canceled",
-                "the parallel stage that started this worker was stopped",
-            )
-            .with_span(span));
+            return Err(self.deliver_stage_abandonment(span()));
         }
-        self.check_within_deadline(span)?;
+        if !self.within_deadlines.is_empty() {
+            self.check_within_deadline(span())?;
+        }
+        if !self.process_handles.is_empty() {
+            self.drive_checkpoint_input();
+        }
+        let test_cancel = self.test_cancel_request();
+        if test_cancel != TestCancelRequest::None {
+            return self.deliver_test_cancel(test_cancel, span());
+        }
+        let snapshot = signal_snapshot();
+        let Some(primary_number) = snapshot.primary else {
+            return Ok(());
+        };
+        self.service_recorded_signal(primary_number, snapshot.escalation, span())
+    }
+
+    #[cold]
+    fn deliver_stage_abandonment(&mut self, span: Span) -> RuntimeError {
+        self.stage_abandon_delivered = true;
+        self.stage_stop_observed = true;
+        RuntimeError::new(
+            "canceled",
+            "the parallel stage that started this worker was stopped",
+        )
+        .with_span(span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drive_checkpoint_input(&mut self) {
         for live in self.process_handles.values_mut() {
             // Delivery failures remain owned by the handle and surface through
             // its wait or cleanup result, alongside other process I/O failures.
             let _ = crate::runtime::process::drive_managed_input(&mut live.child);
         }
-        let test_cancel = self.test_cancel_request();
-        if test_cancel != TestCancelRequest::None {
-            return self.deliver_test_cancel(test_cancel, span);
-        }
-        let snapshot = signal_snapshot();
-        // The entrypoint captures INT and TERM even when this script has no
-        // signal hooks, so the idle fast path must preserve pending shutdown.
-        if self.signal_hooks.is_empty()
-            && self.process_handles.is_empty()
-            && self.live_process_streams == 0
-            && self.net_jobs.is_empty()
-            && self.network_wait_depth == 0
-            && !self.signal_state.hook_running
-            && !self.signal_state.hook_started
-            && !self.signal_state.shutdown_complete
-            && snapshot.primary.is_none()
-        {
-            return Ok(());
-        }
-        let Some(primary_number) = snapshot.primary else {
-            return Ok(());
-        };
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn service_recorded_signal(
+        &mut self,
+        primary_number: i32,
+        escalation: Option<i32>,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
         let primary = hook_signal_from_number(primary_number);
-        if let Some(escalation_number) = snapshot.escalation {
-            let escalation = hook_signal_from_number(escalation_number);
-            self.trace_signal_escalate(&primary, &escalation, span);
-            self.kill_active_process_groups();
-            let _ = self.cancel_net_jobs_for_signal(span);
-            self.signal_state.shutdown_status = Some(default_signal_status(&primary));
-            self.signal_state.shutdown_complete = true;
+        if let Some(escalation_number) = escalation {
+            self.service_signal_escalation(&primary, escalation_number, span);
             return Ok(());
         }
 
@@ -5533,7 +6209,7 @@ impl Evaluator {
             self.cancel_net_jobs_for_signal(span)?;
         }
 
-        match hook_result {
+        let outcome = match hook_result {
             Ok(Flow::Continue(Value::Result(ResultValue::Err(error)))) => {
                 let error_value = *error;
                 let error = runtime_error_from_value(error_value.clone(), hook.span);
@@ -5574,10 +6250,70 @@ impl Evaluator {
                     Ok(())
                 } else {
                     self.signal_state.shutdown_complete = true;
+                    if !error.propagated {
+                        // What is recorded then belongs to an `Err` the hook handled.
+                        self.pending_traceback = None;
+                    }
                     Err(error)
                 }
             }
+        };
+        if let Err(error) = &outcome
+            && error.abort.is_none()
+        {
+            self.record_hook_failure(error, hook.span);
         }
+        outcome
+    }
+
+    #[cold]
+    fn record_hook_failure(&mut self, error: &RuntimeError, hook_span: Span) {
+        let mut error = error.clone();
+        let span = *error.span.get_or_insert(hook_span);
+        let traceback = self.pending_traceback.clone().unwrap_or_else(|| {
+            self.traceback_for_value(span, "signal.hook", &Value::Error(Box::new(error.clone())))
+        });
+        self.signal_state.hook_failure = Some(Box::new(HookFailure { error, traceback, reported: false }));
+    }
+
+    /// Ends the script with its hook's failure if nothing else has failed it,
+    /// whatever became of the error in the statement the signal interrupted
+    /// (12.2). A status the script chose gives way, as to any failure (12.3).
+    fn report_hook_failure(
+        &mut self,
+        diagnostics: &mut Vec<Diagnostic>,
+        traceback: &mut Option<Traceback>,
+        abort: &mut Option<AbortSignal>,
+        status: &mut u8,
+    ) {
+        if traceback.is_some() || abort.is_some_and(|signal| signal.force) || !self.signal_state.hook_failed() {
+            return;
+        }
+        let Some(failure) = self.signal_state.hook_failure.as_mut() else {
+            return;
+        };
+        if std::mem::replace(&mut failure.reported, true) {
+            *status = 3;
+            *abort = Some(AbortSignal { status: 3, force: false, shutdown: true });
+            return;
+        }
+        diagnostics.push(runtime_diagnostic(
+            failure.error.span.unwrap_or_else(zero_span),
+            &failure.error.message,
+            DiagnosticCode::RuntimeError,
+        ));
+        *traceback = Some(failure.traceback.clone());
+        *abort = None;
+    }
+
+    fn service_signal_escalation(&mut self, primary: &HookSignal, escalation: i32, span: Span) {
+        let escalation = hook_signal_from_number(escalation);
+        self.trace_signal_escalate(primary, &escalation, span);
+        self.kill_active_process_groups();
+        let _ = self.cancel_net_jobs_for_signal(span);
+        self.signal_state.shutdown_status = Some(default_signal_status(primary));
+        self.signal_state.shutdown_complete = true;
+        self.signal_state.escalation_serviced = true;
     }
 
     fn execute_signal_hook(&mut self, hook: &RegisteredSignalHook) -> Result<Flow, RuntimeError> {
@@ -5638,7 +6374,7 @@ impl Evaluator {
             };
             slots[slot_info.slot] = Self::share_indexed_root_value(value);
             if slot_info.mutable {
-                RootBinding::track(&mut bindings, slot_info, identity, &self.binding_values, self.binding_keys_revision, binding.revision);
+                RootBinding::track(&mut bindings, slot_info, identity, &self.binding_values, self.binding_keys_revision);
             }
         }
         let indexed_body = &hook.indexed_body;
@@ -5646,13 +6382,7 @@ impl Evaluator {
         let view = program
             .driver_step_view_absolute(indexed_body.driver_step)
             .map_err(|error| RuntimeError::new("indexed-ir", error.message.clone()).with_span(call_span))?;
-        self.indexed_root_slots = Some(IndexedRootSlots {
-            faults: Vec::new(),
-            address: slots.as_ptr() as usize,
-            scope_revision: self.scope_write_revision,
-            bindings,
-        });
-        self.root_refresh_pending = false;
+        self.bind_root_slots(&slots, bindings);
         let result = self.eval_indexed_body_as_signal_hook(
             view, indexed_body.body, &mut slots, call_span,
         );
@@ -5952,6 +6682,16 @@ impl Evaluator {
     }
 
     pub(super) fn report_cleanup_error(&mut self, error: &RuntimeError, fallback: Span) {
+        if self.signal_state.escalated_traced && error.abort.is_some_and(|signal| signal.shutdown) {
+            return;
+        }
+        if let Some(failure) = &mut self.signal_state.hook_failure
+            && failure.error.span == error.span
+            && failure.error.kind == error.kind
+            && failure.error.message == error.message
+        {
+            failure.reported = true;
+        }
         let contextual =
             self.cleanup_error_contexts
                 .iter()
@@ -6130,7 +6870,6 @@ impl Evaluator {
             )
             .expect("embedded module lowers");
             let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*sources).clone());
-            evaluator.install_compact_runtime_declarations(&declarations);
             evaluator.indexed_program = Some(Arc::new(program));
             let namespace = Name::intern(crate::stdlib::namespace_text(module.identity));
             let name = Name::intern(function);
@@ -6200,6 +6939,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::EveryEntry,
+            None,
         )
     }
 
@@ -6220,6 +6960,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::SelectedEntry,
+            None,
         )
     }
 
@@ -6229,6 +6970,7 @@ impl Evaluator {
         source_id: SourceId,
         allow_checker_only: bool,
         declarations: CompactDeclOutput,
+        shared: Option<(&SharedUnits, &lowered_run::CheckedContracts)>,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if let Some(diagnostic) = declarations
             .diagnostics
@@ -6245,6 +6987,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::EveryEntry,
+            shared,
         )
     }
 
@@ -6253,9 +6996,10 @@ impl Evaluator {
         program: &ArenaProgram,
         source_id: SourceId,
         allow_checker_only: bool,
-        declarations: CompactDeclOutput,
+        mut declarations: CompactDeclOutput,
         scope: &lower::CompactRootScope<'_>,
         cli_lowering: CliLowering,
+        shared: Option<(&SharedUnits, &lowered_run::CheckedContracts)>,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if !allow_checker_only
             && let Some(span) = compact_reveal_type_call_span(program, scope)
@@ -6268,16 +7012,15 @@ impl Evaluator {
         }
         // Text-only embedding APIs supply UTF-8 words; a checked byte entry
         // exposes their exact bytes through both main and imported args readers.
-        if !self.interactive
-            && crate::sema::check::byte_argument_main_for_root(
-                program,
-                scope.root_statements(),
-                &declarations.parameter_types,
-            )
-        {
+        let byte_script_arguments = crate::sema::check::byte_argument_main_for_root(
+            program,
+            scope.root_statements(),
+            &declarations.parameter_types,
+        );
+        declarations.loaded_with_byte_arguments = byte_script_arguments;
+        if !self.interactive && byte_script_arguments {
             self.expose_byte_script_arguments()?;
         }
-        self.install_compact_runtime_declarations(&declarations);
         let entry_source_id = source_id;
         let source_id = program.source_text_source_id().unwrap_or(source_id);
         let Some(source) = self.sources.get(source_id).map(|source| source.text()) else {
@@ -6301,7 +7044,7 @@ impl Evaluator {
             (None, CliLowering::EveryEntry) => None,
         };
         let scope = selected_scope.as_ref().unwrap_or(scope);
-        let indexed = FullBuilder::build_compact_with_scope(
+        let build = |scope: &lower::CompactRootScope<'_>| FullBuilder::build_compact_with_scope(
             program,
             &declarations,
             source,
@@ -6310,8 +7053,18 @@ impl Evaluator {
             allow_checker_only,
             crate::runtime::eval::lower::StdlibLowerLinkage::Local,
             scope,
-        )
-        .map_err(|error| compact_build_diagnostic(error, entry_source_id))?;
+        );
+        let linked = shared.and_then(|(units, contracts)| lowered_run::build_sharing_units(
+            program, &self.sources, units, byte_script_arguments, &declarations, contracts, entry_source_id, scope, build,
+        ));
+        let indexed = match linked {
+            Some(linked) => linked,
+            None => build(scope).map_err(|error| {
+                let refused = (error.construct == "full_ir_verification")
+                    .then(|| Checker::untyped_loop_source(program, &declarations.bodies)).flatten();
+                refused.unwrap_or_else(|| compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only))
+            })?,
+        };
         let root = program.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();
         let main_scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
             .and_then(|definition| {
@@ -6619,22 +7372,29 @@ impl Evaluator {
         })
     }
 
+    /// The diagnostics of lowering a checked root and every module it loads.
+    /// The roots of one workspace pass the same `units`, which lowers and
+    /// verifies each stateless module they import once for all of them; a root
+    /// checked alone passes `None`.
     pub fn compact_lowerability_diagnostics_with_view(
         view: &CheckBundleView<'_>,
         source_id: SourceId,
         sources: Arc<SourceMap>,
-        declarations: CompactDeclOutput,
+        checked: CheckOutput,
+        units: Option<&SharedUnits>,
         argv: Vec<String>,
         command_name: String,
     ) -> Vec<Diagnostic> {
         view.program().symbol_owner().with_current(|| {
             let mut evaluator =
                 Self::new_with_shared_sources_and_command(argv, sources, command_name);
+            let shared = units.map(|units| (units, lowered_run::checked_contracts(&checked.checked_declarations)));
             match evaluator.prepare_checked_compact_indexed_only_with_view(
                 view,
                 source_id,
                 true,
-                declarations,
+                Checker::compact_declarations(view.program(), checked),
+                shared.as_ref().map(|(units, contracts)| (*units, contracts)),
             ) {
                 Ok(_) => Vec::new(),
                 Err(diagnostic) => vec![diagnostic],
@@ -6980,6 +7740,7 @@ impl Evaluator {
                     }),
             );
         }
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if self.signal_state.shutdown_complete
             && traceback.is_none()
             && abort.is_none()
@@ -7098,8 +7859,11 @@ impl Evaluator {
         }
 
         self.signal_state.run_outcome_call = None;
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if traceback.is_none() && abort.is_none() && !stopped && self.signal_state.shutdown_status.is_none() {
             self.signal_state.outcome_decided = true;
+        } else if traceback.is_some() && abort.is_none() {
+            self.decide_failure_cleanup();
         }
         let cleanup_result = if abort.is_some_and(|signal: AbortSignal| signal.force)
             || self.signal_state.shutdown_force
@@ -7126,7 +7890,7 @@ impl Evaluator {
                     .driver_step_defers_on_error(index)
                     .expect("a verified deferred step carries its trigger");
                 let cleanup_failed = cleanup.is_err() || matches!(cleanup, Ok(Flow::Propagate(_)));
-                if on_error && !script_failed && !cleanup_failed {
+                if on_error && !script_failed && !cleanup_failed && !self.signal_state.hook_failed() {
                     continue;
                 }
                 let action = self
@@ -7222,6 +7986,7 @@ impl Evaluator {
                 }
             }
         }
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if traceback.is_none()
             && abort.is_none()
             && !stopped
@@ -7307,6 +8072,7 @@ impl Evaluator {
         ctx: Value,
     ) -> TestEvalOutput {
         self.capture_process_output = true;
+        self.test_host_effects = Some(Arc::default());
         let symbols = program.symbol_owner().clone();
         run_eval(move || {
             symbols.with_current(|| self.eval_test_inner(program, source_id, test_name, ctx))
@@ -7360,6 +8126,7 @@ impl Evaluator {
                 source_id,
                 false,
                 declarations,
+                None,
             )
         })?;
         let script_span = plan.script_span;
@@ -7692,12 +8459,6 @@ impl Evaluator {
         Ok(())
     }
 
-    fn install_compact_runtime_declarations(&mut self, declarations: &CompactDeclOutput) {
-        self.tag_variants
-            .extend(compact_runtime_tag_arities(declarations));
-        let (error_families, _, _, _) = compact_runtime_error_families(declarations);
-        self.error_families.extend(error_families);
-    }
 }
 
 impl Evaluator {
@@ -8085,7 +8846,7 @@ impl Evaluator {
     }
 
     fn publish_binding_identity(&mut self, identity: &RuntimeBindingIdentity, binding: Binding) {
-        let value = self.internalize_stored_binding(identity, binding.value);
+        let value = self.internalize_stored_binding(identity, stored_binding_value(binding.value));
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let bindings = Arc::make_mut(&mut self.binding_values);
         let revision = bindings.get(identity).map_or(0, |previous| {
@@ -8096,8 +8857,7 @@ impl Evaluator {
         bindings.insert(identity.clone(), Binding { revision, value, mutable: binding.mutable });
     }
 
-    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, value: LoweredValue) -> LoweredValue {
-        let mut value = stored_binding_value(value);
+    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, mut value: LoweredValue) -> LoweredValue {
         if self.binding_graph_edges.is_empty()
             && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
         { return value; }
@@ -8258,26 +9018,6 @@ impl Evaluator {
         value: LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        if let LoweredValue::SharedList(items) = &value
-            && let Some(Binding { mutable: true, value: LoweredValue::SharedList(stored), .. }) = self.binding_values.get(identity)
-            && Arc::ptr_eq(items, stored)
-        {
-            return Ok(());
-        }
-        // An Int carries no resources or binding edges. An exclusive map can
-        // validate and replace its entry through the same lookup.
-        if matches!(value, LoweredValue::Int(_))
-            && self.binding_graph_edges.is_empty()
-            && let Some(binding) = Arc::get_mut(&mut self.binding_values)
-                .and_then(|bindings| bindings.get_mut(identity))
-            && binding.mutable
-        {
-            binding.value = value;
-            binding.revision = binding.revision.wrapping_add(1);
-            self.root_refresh_pending = self.indexed_root_slots.is_some();
-            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
-            return Ok(());
-        }
         let Some(binding) = self.binding_values.get(identity).or_else(|| identity.is_script_args().then_some(&self.script_arguments.binding)) else {
             return Err(RuntimeError::new(
                 "unknown-name",
@@ -8384,15 +9124,27 @@ impl Evaluator {
         true
     }
 
+    /// Whether a value could carry a live resource out to `target`. Ownership
+    /// only moves from a scope to one of its ancestors, so without an owner
+    /// below `target` a value need not be searched, however large it is. With
+    /// many owners, asking each one could cost more than the search.
+    fn may_own_below(&self, target: u64) -> bool {
+        const ASKED: usize = 8;
+        self.owned_scope_counts.len() > ASKED
+            || self.owned_scope_counts.keys().any(|scope| *scope != target && self.scope_descends_from(*scope, target))
+    }
+
     fn push_host_capability(&mut self, value: HostCapability) -> i64 {
         let owner_scope = self.current_scope_id();
         self.register_owned_resource(owner_scope, ResourceKind::Capability);
-        self.host_capabilities.push(Some(OwnedHostCapability { owner_scope, value }));
-        self.host_capabilities.len() as i64
+        let index = self.next_host_capability;
+        self.next_host_capability += 1;
+        self.host_capabilities.insert(index, OwnedHostCapability { owner_scope, value });
+        self.next_host_capability as i64
     }
 
     fn take_host_capability(&mut self, index: usize) -> Option<HostCapability> {
-        let owned = self.host_capabilities.get_mut(index)?.take()?;
+        let owned = self.host_capabilities.remove(&index)?;
         self.forget_owned_resource(owned.owner_scope, ResourceKind::Capability);
         Some(owned.value)
     }
@@ -8449,10 +9201,15 @@ impl Evaluator {
 
     fn release_owned_capabilities(&mut self, scope: u64) {
         if self.owned_resource_count(scope, ResourceKind::Capability) == 0 { return; }
-        for index in (0..self.host_capabilities.len()).rev() {
-            if self.host_capabilities[index].as_ref().is_some_and(|live| live.owner_scope == scope)
-                && let Some(HostCapability::Lock(file)) = self.take_host_capability(index)
-            { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
+        let owned: Vec<usize> = self.host_capabilities.iter().rev()
+            .filter(|(_, live)| live.owner_scope == scope).map(|(index, _)| *index).collect();
+        for index in owned {
+            match self.take_host_capability(index) {
+                Some(HostCapability::File(file)) => { let _ = crate::modules::fs::close_file(file, zero_span()); }
+                Some(HostCapability::Map(mapping)) => { let _ = crate::modules::fs::close_map(mapping, zero_span()); }
+                Some(HostCapability::Lock(file)) => { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
+                _ => {}
+            }
         }
         for _ in crate::modules::ssh::take_scope(&self.resource_owner, scope) {
             self.forget_owned_resource(scope, ResourceKind::Capability);
@@ -8547,7 +9304,7 @@ impl Evaluator {
         let owner = match resource {
             OwnedHostResource::Process(id) => self.process_handles.get(&id).map(|live| live.owner_scope),
             OwnedHostResource::Net(id) => self.net_jobs.get(&id).map(|live| live.owner_scope),
-            OwnedHostResource::Capability(index) => self.host_capabilities.get(index).and_then(Option::as_ref).map(|live| live.owner_scope),
+            OwnedHostResource::Capability(index) => self.host_capabilities.get(&index).map(|live| live.owner_scope),
             OwnedHostResource::Ssh(id) => crate::modules::ssh::owner_scope(id, &self.resource_owner),
         };
         let Some(owner) = owner else { return; };
@@ -8555,7 +9312,7 @@ impl Evaluator {
         let kind = match resource {
             OwnedHostResource::Process(id) => { self.process_handles.get_mut(&id).expect("live owner checked").owner_scope = target; ResourceKind::Activity }
             OwnedHostResource::Net(id) => { self.net_jobs.get_mut(&id).expect("live owner checked").owner_scope = target; ResourceKind::Activity }
-            OwnedHostResource::Capability(index) => { self.host_capabilities[index].as_mut().expect("live owner checked").owner_scope = target; ResourceKind::Capability }
+            OwnedHostResource::Capability(index) => { self.host_capabilities.get_mut(&index).expect("live owner checked").owner_scope = target; ResourceKind::Capability }
             OwnedHostResource::Ssh(id) => { crate::modules::ssh::transfer(id, &self.resource_owner, target); ResourceKind::Capability }
         };
         self.forget_owned_resource(owner, kind);
@@ -8639,6 +9396,12 @@ impl Evaluator {
             LoweredValue::FsRoot(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
+            LoweredValue::FsFile(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                self.collect_capability(handle.id, worklist);
+            }
+            LoweredValue::SharedMap(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                self.collect_capability(handle.id, worklist);
+            }
             LoweredValue::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
@@ -8694,6 +9457,12 @@ impl Evaluator {
                     worklist.resources.push(OwnedHostResource::Net(handle.id));
                 }
                 Value::FsRoot(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                    self.collect_capability(handle.id, worklist);
+                }
+                Value::FsFile(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                    self.collect_capability(handle.id, worklist);
+                }
+                Value::SharedMap(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                     self.collect_capability(handle.id, worklist);
                 }
                 Value::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
@@ -8824,7 +9593,7 @@ impl Evaluator {
         value: &LoweredValue,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8845,7 +9614,7 @@ impl Evaluator {
 
     #[cfg(test)]
     fn transfer_owned_host_resources_in_stream(&mut self, stream: &StreamValue, target_scope: u64) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8869,7 +9638,7 @@ impl Evaluator {
         values: impl Iterator<Item = &'a Value>,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8956,6 +9725,20 @@ impl CancellationPolicy for Evaluator {
         self.signal_ending_wait().is_none()
     }
 
+    fn launch_canceled(&mut self) -> Option<i32> {
+        let stage_stopped = self.stage_abandonment_pending();
+        if stage_stopped {
+            self.stage_stop_observed = true;
+        }
+        if self.due_within_deadline().is_some()
+            || stage_stopped
+            || self.test_cancel_request() != TestCancelRequest::None
+        {
+            return Some(libc::SIGTERM);
+        }
+        self.signal_ending_wait()
+    }
+
     fn check_process_group(&mut self, group: ProcessGroup) -> CancellationDecision {
         self.track_process_group(group);
         // A foreground child that outlives a `within` deadline is stopped the
@@ -9031,7 +9814,6 @@ impl CancellationPolicy for Evaluator {
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Flow {
     Continue(Value),
@@ -9303,7 +10085,10 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
             let symbols = crate::symbol::SymbolOwner::current().unwrap_or_default();
             let variant_name = symbols.intern(&variant);
             let facets = error.facets();
-            let payload = error.payload();
+            let mut payload = error.payload();
+            if let Some(errno) = error.errno {
+                payload.insert("errno".into(), Value::Int(errno.into()));
+            }
             RuntimeError::from_data(crate::runtime::value::RuntimeErrorData {
                 family: "ProcessError".to_string(),
                 variant,
@@ -9408,23 +10193,33 @@ fn path_component_bytes(path: &PathValue) -> &[u8] {
     &path.bytes[component_start..end]
 }
 
+pub(super) fn path_name_bytes(path: &PathValue) -> Vec<u8> {
+    pathbuf_from_path_value(path)
+        .file_name()
+        .map(|name| name.as_bytes().to_vec())
+        .unwrap_or_default()
+}
+
+pub(super) fn path_basename_bytes(path: &PathValue) -> Vec<u8> {
+    if !path.bytes.is_empty() && path.bytes.iter().all(|byte| *byte == b'/') {
+        b"/".to_vec()
+    } else {
+        path_component_bytes(path).to_vec()
+    }
+}
+
+pub(super) fn path_extension_bytes(path: &PathValue) -> Option<Vec<u8>> {
+    pathbuf_from_path_value(path)
+        .extension()
+        .map(|extension| extension.as_bytes().to_vec())
+}
+
 pub(super) fn path_text_field(path: &PathValue, name: &str) -> Result<String, RuntimeError> {
-    let pathbuf = pathbuf_from_path_value(path);
     Ok(match name {
-        "name" => pathbuf
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        "basename" => {
-            if path.bytes.iter().all(|byte| *byte == b'/') && !path.bytes.is_empty() {
-                "/".to_string()
-            } else {
-                String::from_utf8_lossy(path_component_bytes(path)).into_owned()
-            }
-        }
-        "ext" => pathbuf
-            .extension()
-            .map(|extension| extension.to_string_lossy().into_owned())
+        "name" => String::from_utf8_lossy(&path_name_bytes(path)).into_owned(),
+        "basename" => String::from_utf8_lossy(&path_basename_bytes(path)).into_owned(),
+        "ext" => path_extension_bytes(path)
+            .map(|extension| String::from_utf8_lossy(&extension).into_owned())
             .unwrap_or_default(),
         _ => unreachable!("path text field"),
     })
@@ -9457,25 +10252,34 @@ pub(super) fn path_posix_dirname(path: &PathValue) -> Result<PathValue, RuntimeE
     }
 }
 
-pub(super) fn path_posix_extension(path: &PathValue) -> Option<String> {
+pub(super) fn path_posix_extension_bytes(path: &PathValue) -> Option<Vec<u8>> {
     let name = path_component_bytes(path);
     if name.len() < 2 {
         return None;
     }
     let dot = name[1..].iter().rposition(|byte| *byte == b'.')? + 1;
-    Some(String::from_utf8_lossy(&name[dot + 1..]).into_owned())
+    Some(name[dot + 1..].to_vec())
 }
 
-pub(super) fn path_with_ext(path: &PathValue, ext: &str) -> Result<PathValue, RuntimeError> {
-    if ext.contains('/') || ext.contains('\0') {
+pub(super) fn path_posix_extension(path: &PathValue) -> Option<String> {
+    path_posix_extension_bytes(path)
+        .map(|extension| String::from_utf8_lossy(&extension).into_owned())
+}
+
+pub(super) fn path_with_ext_bytes(path: &PathValue, ext: &[u8]) -> Result<PathValue, RuntimeError> {
+    if ext.contains(&b'/') || ext.contains(&0) {
         return Err(RuntimeError::new(
             "path-extension",
             "path extensions cannot contain '/' or NUL",
         ));
     }
     let mut pathbuf = pathbuf_from_path_value(path);
-    pathbuf.set_extension(ext);
+    pathbuf.set_extension(OsStr::from_bytes(ext));
     path_value_from_pathbuf(pathbuf)
+}
+
+pub(super) fn path_with_ext(path: &PathValue, ext: &str) -> Result<PathValue, RuntimeError> {
+    path_with_ext_bytes(path, ext.as_bytes())
 }
 
 fn initial_env() -> BTreeMap<Vec<u8>, Vec<u8>> {
@@ -10012,13 +10816,13 @@ fn append_path_component(prefix: &[u8], component: &[u8]) -> Vec<u8> {
     output
 }
 
-fn component_has_glob_meta(component: &[u8]) -> bool {
+pub(crate) fn component_has_glob_meta(component: &[u8]) -> bool {
     component
         .iter()
         .any(|byte| matches!(byte, b'*' | b'?' | b'['))
 }
 
-fn glob_component_matches(pattern: &[u8], name: &[u8]) -> bool {
+pub(crate) fn glob_component_matches(pattern: &[u8], name: &[u8]) -> bool {
     glob_component_matches_inner(pattern, name)
 }
 
@@ -10107,6 +10911,64 @@ fn compact_build_diagnostic(error: indexed::IrBuildError, entry_source_id: Sourc
         None => format!("indexed IR could not encode `{}`", error.construct),
     };
     compact_lowerability_diagnostic(span, &message, DiagnosticCode::CompactIndexedBuild)
+}
+
+// A standalone top-level reveal is a checker directive. A nested one can
+// obstruct preparation, but preparation still has to report failed builds.
+fn compact_checker_only_build_diagnostic(
+    error: indexed::IrBuildError,
+    entry_source_id: SourceId,
+    program: &ArenaProgram,
+    allow_checker_only: bool,
+) -> Diagnostic {
+    let reveal = if allow_checker_only {
+        error.span.and_then(|blocker| {
+            let function_blocker = error.construct == "full_ir_function_blocker"
+                && error.detail.as_deref() == Some("call `reveal_type`");
+            let statement_blocker = matches!(
+                error.construct,
+                "top_level_boundary_blocker" | "module_top_level_boundary_blocker"
+            );
+            if !function_blocker && !statement_blocker {
+                return None;
+            }
+            (0..program.arena.expr_tags.len()).find_map(|index| {
+                let expr = ExprId::from_index(index);
+                let span = program.arena.expr(expr).span;
+                if span.source_id != blocker.source_id
+                    || !compact_expr_is_reveal_type_call(program, expr)
+                {
+                    return None;
+                }
+                let ArenaExprKind::Call { callee, .. } = program.arena.expr(expr).kind else {
+                    return None;
+                };
+                if function_blocker {
+                    (program.arena.expr(callee).span == blocker).then_some(span)
+                } else {
+                    (blocker.start() <= span.start() && span.end() <= blocker.end()
+                        && blocker != span)
+                        .then_some(span)
+                }
+            })
+        })
+    } else {
+        None
+    };
+    let diagnostic = compact_build_diagnostic(error, entry_source_id);
+    let Some(reveal) = reveal else {
+        return diagnostic;
+    };
+    let blocker = diagnostic.labels[0].span;
+    // A statement blocker can have other unsupported constructs as well.
+    // Keep the original failed-build code, location, and explanation.
+    compact_lowerability_diagnostic(
+        blocker,
+        "cannot prepare code containing a nested `reveal_type`; use a standalone top-level call in `xsht check`",
+        DiagnosticCode::CompactIndexedBuild,
+    )
+    .with_label(crate::diagnostic::Label::secondary(reveal, "checker-only directive"))
+    .with_note(diagnostic.message)
 }
 
 fn compact_lowerability_diagnostic(span: Span, message: &str, code: DiagnosticCode) -> Diagnostic {
@@ -10457,12 +11319,7 @@ fn main_thread_stack_holds(_size: usize) -> bool {
 
 fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     const EVAL_STACK_SIZE: usize = 12 * 1024 * 1024;
-    let parent_death_signal = inherited_parent_death_signal();
-    let work = std::sync::Mutex::new(Some(f));
     let execute = || {
-        let f = work.lock().expect("evaluation work lock").take()
-            .expect("evaluation work runs once");
-        restore_parent_death_signal(parent_death_signal);
         // Measure allocation traffic on the thread that executes the script;
         // both calls are inert unless allocation counting is enabled.
         crate::mem_track::begin_stage();
@@ -10474,6 +11331,23 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     if main_thread_stack_holds(stack_size) {
         return execute();
     }
+    on_stack_of(stack_size, execute)
+}
+
+/// Runs `f` on a thread with `stack_size` bytes of stack that stands for the
+/// process: it receives the process's signals and keeps the parent-death
+/// signal the caller had.
+pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
+    let parent_death_signal = inherited_parent_death_signal();
+    let work = std::sync::Mutex::new(Some(f));
+    let progress = crate::runtime::process::WorkerProgress::for_this_thread();
+    let execute = || {
+        let _ending = progress.worker();
+        let f = work.lock().expect("evaluation work lock").take()
+            .expect("evaluation work runs once");
+        restore_parent_death_signal(parent_death_signal);
+        f()
+    };
     std::thread::scope(|scope| {
         match std::thread::Builder::new()
             .stack_size(stack_size)
@@ -10482,7 +11356,7 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
             Ok(worker) => {
                 let routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
                 routed
-                    .join(worker)
+                    .join(worker, &progress)
                     .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
             }
             // A process limit may forbid creating a thread while still allowing
@@ -10575,7 +11449,15 @@ mod compact_build_diagnostic_tests {
 
 #[cfg(test)]
 mod path_with_extension_tests {
-    use super::{PathValue, path_with_ext};
+    use super::{
+        PathValue, path_basename_bytes, path_extension_bytes, path_name_bytes,
+        path_posix_extension, path_posix_extension_bytes, path_text_field, path_with_ext,
+        path_with_ext_bytes,
+    };
+
+    fn path(bytes: &[u8]) -> PathValue {
+        PathValue::new(bytes.to_vec()).unwrap()
+    }
 
     #[test]
     fn extension_separators_and_nul_are_rejected_and_empty_removes() {
@@ -10584,6 +11466,64 @@ mod path_with_extension_tests {
         assert_eq!(path_with_ext(&path, "a\0b").unwrap_err().kind, "path-extension");
         assert_eq!(path_with_ext(&path, "").unwrap().bytes, b"dir/file");
         assert_eq!(path_with_ext(&path, "bin").unwrap().bytes, b"dir/file.bin");
+        assert_eq!(path_with_ext_bytes(&path, b"/../..").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext_bytes(&path, b"a\0b").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext_bytes(&path, b"").unwrap().bytes, b"dir/file");
+        assert_eq!(path_with_ext_bytes(&path, b"bin").unwrap().bytes, b"dir/file.bin");
+        assert_eq!(path_with_ext_bytes(&path, b"t\xffr").unwrap().bytes, b"dir/file.t\xffr");
+    }
+
+    #[test]
+    fn byte_helpers_preserve_raw_components_and_agree_with_text_fields() {
+        let raw = path(b"dir/name\xff.tar\xfe");
+        assert_eq!(path_name_bytes(&raw), b"name\xff.tar\xfe");
+        assert_eq!(path_basename_bytes(&raw), b"name\xff.tar\xfe");
+        assert_eq!(path_extension_bytes(&raw), Some(b"tar\xfe".to_vec()));
+        assert_eq!(path_posix_extension_bytes(&raw), Some(b"tar\xfe".to_vec()));
+        assert_eq!(
+            path_with_ext_bytes(&raw, b"gz").unwrap().bytes,
+            b"dir/name\xff.gz"
+        );
+
+        for bytes in [
+            &b"foo"[..],
+            b"foo.",
+            b".hidden",
+            b"a.tar.gz",
+            b"/",
+            b"//",
+            b"dir/",
+            b"dir//file",
+            b"",
+        ] {
+            let path = self::path(bytes);
+            assert_eq!(
+                path_text_field(&path, "name").unwrap(),
+                String::from_utf8_lossy(&path_name_bytes(&path)),
+                "name {bytes:?}"
+            );
+            assert_eq!(
+                path_text_field(&path, "basename").unwrap(),
+                String::from_utf8_lossy(&path_basename_bytes(&path)),
+                "basename {bytes:?}"
+            );
+            assert_eq!(
+                path_text_field(&path, "ext").unwrap(),
+                path_extension_bytes(&path)
+                    .map(|ext| String::from_utf8_lossy(&ext).into_owned())
+                    .unwrap_or_default(),
+                "ext {bytes:?}"
+            );
+            assert_eq!(
+                path_posix_extension(&path),
+                path_posix_extension_bytes(&path)
+                    .map(|ext| String::from_utf8_lossy(&ext).into_owned()),
+                "ext_or {bytes:?}"
+            );
+            let with_ext = path_with_ext(&path, "x").unwrap().bytes;
+            let with_bytes = path_with_ext_bytes(&path, b"x").unwrap().bytes;
+            assert_eq!(with_ext, with_bytes, "with_ext {bytes:?}");
+        }
     }
 }
 
@@ -10637,6 +11577,30 @@ mod runtime_env_route_witness_tests {
             assert_eq!(env.get_owned(&name), None);
         }
         assert_eq!(env.get_owned(&ordinary_name), Some(b"visible".to_vec()));
+    }
+
+    #[test]
+    fn cloned_environment_shares_its_entries_until_one_side_writes() {
+        let name = b"XSH_TEST_SHARED_NAME".to_vec();
+        let mut original = RuntimeEnv::from_snapshot(BTreeMap::from([(name.clone(), b"before".to_vec())]));
+        let mut copy = original.clone();
+        let shared = |left: &RuntimeEnv, right: &RuntimeEnv| match (&left.values, &right.values) {
+            (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+            _ => false,
+        };
+        assert!(shared(&original, &copy));
+        assert_eq!(copy.snapshot().get(&name), Some(&b"before".to_vec()));
+        assert_eq!(copy.snapshot_clone().len(), 1);
+        assert!(shared(&original, &copy), "reading must not copy the entries");
+
+        copy.insert(name.clone(), b"after".to_vec());
+        assert!(!shared(&original, &copy));
+        assert_eq!(original.get_owned(&name), Some(b"before".to_vec()));
+        assert_eq!(copy.get_owned(&name), Some(b"after".to_vec()));
+
+        original.insert(b"XSH_TEST_OTHER_NAME".to_vec(), b"x".to_vec());
+        assert_eq!(copy.get_owned(b"XSH_TEST_OTHER_NAME"), None);
+        assert_eq!(copy.into_snapshot().len(), 1);
     }
 }
 
@@ -10701,7 +11665,6 @@ mod capture_transfer_tests {
         let name = parsed.arena.symbol_owner().with_current(|| Name::intern("outer"));
         let program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::new(program));
         let namespace = u64::MAX;
         let lease = evaluator.retain_binding_namespace(namespace);
@@ -10816,7 +11779,6 @@ mod capture_transfer_tests {
         )
         .expect("stream function lowers");
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*sources).clone());
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::new(program));
         let owner_scope = evaluator.enter_owned_host_scope();
         (
@@ -10960,10 +11922,7 @@ mod capture_transfer_tests {
             }
             if let Some((capability_index, expected_scope)) = self.expected_capability_scope {
                 assert_eq!(
-                    evaluator.host_capabilities[capability_index]
-                        .as_ref()
-                        .expect("captured capability remains live")
-                        .owner_scope,
+                    evaluator.host_capabilities[&capability_index].owner_scope,
                     expected_scope
                 );
             }
@@ -10978,7 +11937,7 @@ mod capture_transfer_tests {
         let child_scope = evaluator.enter_owned_host_scope();
         let temp_root = tempfile::tempdir().unwrap();
         let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp_root).unwrap()),
+            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp_root.keep()).unwrap()),
         )));
         let root_value = Value::FsRoot(FsRootValue {
             id: root_id,
@@ -11024,7 +11983,7 @@ mod capture_transfer_tests {
         assert_eq!(evaluator.owned_streams[&outer_id].owner_scope, root_scope);
         assert!(evaluator.pending_stream_captures.is_empty());
         assert_eq!(evaluator.owned_streams[&inner_id].owner_scope, root_scope);
-        assert_eq!(evaluator.host_capabilities[0].as_ref().unwrap().owner_scope, root_scope);
+        assert_eq!(evaluator.host_capabilities[&0].owner_scope, root_scope);
         *self_stream.lock().expect("test stream holder") = None;
         evaluator.exit_owned_host_scope(child_scope).unwrap();
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
@@ -11110,7 +12069,7 @@ mod capture_transfer_tests {
         fn temp_root_value(evaluator: &mut Evaluator) -> (usize, Value) {
             let temp = tempfile::tempdir().unwrap();
             let id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-                FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
+                FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp.keep()).unwrap()),
             )));
             let value = Value::FsRoot(FsRootValue {
                 id,
@@ -11151,18 +12110,12 @@ mod capture_transfer_tests {
         let foreign_scope = foreign_evaluator.owned_streams[&foreign_owner.id].owner_scope;
         evaluator.transfer_owned_host_resources_in_stream(&foreign_stream, root_scope);
         assert_eq!(
-            evaluator.host_capabilities[foreign_capability]
-                .as_ref()
-                .unwrap()
-                .owner_scope,
+            evaluator.host_capabilities[&foreign_capability].owner_scope,
             root_scope
         );
         assert_eq!(foreign_evaluator.owned_streams[&foreign_owner.id].owner_scope, foreign_scope);
         assert_eq!(
-            evaluator.host_capabilities[foreign_capture_capability]
-                .as_ref()
-                .unwrap()
-                .owner_scope,
+            evaluator.host_capabilities[&foreign_capture_capability].owner_scope,
             child_scope
         );
 
@@ -11173,15 +12126,38 @@ mod capture_transfer_tests {
         });
         evaluator.transfer_owned_host_resources_in_stream(&missing_stream, root_scope);
         assert_eq!(
-            evaluator.host_capabilities[missing_capability]
-                .as_ref()
-                .unwrap()
-                .owner_scope,
+            evaluator.host_capabilities[&missing_capability].owner_scope,
             root_scope
         );
         assert_eq!(missing_stream.owner().unwrap().id, u64::MAX);
         assert_eq!(evaluator.current_scope_id(), child_scope);
         evaluator.exit_owned_host_scope(child_scope).unwrap();
+    }
+
+    #[test]
+    fn closed_capabilities_leave_no_entry_and_no_reusable_identity() {
+        use crate::modules::net_socket::NetSocket;
+        let mut evaluator = Evaluator::new(Vec::new());
+        let scope = evaluator.current_scope_id();
+        let open = |evaluator: &mut Evaluator| {
+            let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+            evaluator.push_host_capability(HostCapability::Socket(NetSocket::Udp(socket))) as usize - 1
+        };
+        let kept = open(&mut evaluator);
+        let mut closed = BTreeSet::new();
+        for _ in 0..1000 {
+            let index = open(&mut evaluator);
+            assert!(evaluator.take_host_capability(index).is_some());
+            assert!(closed.insert(index), "identity {index} was given out twice");
+            assert_eq!(evaluator.host_capabilities.len(), 1);
+        }
+        let fresh = open(&mut evaluator);
+        for index in closed {
+            assert!(evaluator.take_host_capability(index).is_none());
+        }
+        assert!(evaluator.host_capabilities.keys().eq([&kept, &fresh]));
+        evaluator.release_owned_capabilities(scope);
+        assert!(evaluator.host_capabilities.is_empty());
     }
 
     #[test]
@@ -11191,7 +12167,7 @@ mod capture_transfer_tests {
         let child_scope = evaluator.enter_owned_host_scope();
         let temp = tempfile::tempdir().unwrap();
         let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
+            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp.keep()).unwrap()),
         )));
         let retained_root = Value::FsRoot(FsRootValue {
             id: root_id,
@@ -11224,7 +12200,7 @@ mod capture_transfer_tests {
         assert_eq!(error.kind, "stream-capture-active");
         assert_eq!(evaluator.current_scope_id(), root_scope);
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
-        assert!(evaluator.host_capabilities[0].is_none());
+        assert!(!evaluator.host_capabilities.contains_key(&0));
         assert_eq!(evaluator.owned_streams[&owner_id].owner_scope, root_scope);
         drop(guard);
         assert!(evaluator.finish_owned_resources().is_none());
@@ -11238,7 +12214,7 @@ mod capture_transfer_tests {
         let child_scope = evaluator.enter_owned_host_scope();
         let temp = tempfile::tempdir().unwrap();
         let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
+            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp.keep()).unwrap()),
         )));
         let root_value = Value::FsRoot(FsRootValue {
             id: root_id,
@@ -11272,7 +12248,177 @@ mod capture_transfer_tests {
         assert_eq!(error.kind, "stream-state");
         assert_eq!(evaluator.current_scope_id(), root_scope);
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
-        assert!(evaluator.host_capabilities[0].is_none());
+        assert!(!evaluator.host_capabilities.contains_key(&0));
         assert!(!evaluator.owned_scope_counts.contains_key(&child_scope));
+    }
+}
+
+#[cfg(test)]
+mod interruption_checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn abandonment_precedes_due_deadline_at_the_checkpoint_span() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 11, 19);
+            let deadline = evaluator.open_within_deadline(Duration::ZERO, span);
+            evaluator.stage_abandoned = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+
+            let error = evaluator.stage_checkpoint(span).expect_err("stage abandonment wins");
+            assert_eq!(error.kind, "canceled");
+            assert_eq!(error.message, "the parallel stage that started this worker was stopped");
+            assert_eq!(error.span, Some(span));
+            assert!(evaluator.stage_abandon_delivered);
+            assert!(evaluator.stage_stop_observed);
+            assert!(!evaluator.within_deadlines[0].delivered);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("deadline is still due");
+            assert_eq!(error.kind, "within-deadline");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+        });
+    }
+
+    #[cfg(feature = "native-tests")]
+    #[test]
+    fn deadline_precedes_test_cancel_and_force_aborts_cleanup() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 21, 27);
+            let cancellation = TestCancellation::default();
+            cancellation.cancel();
+            evaluator.test_cancellation = Some(cancellation.clone());
+            let deadline = evaluator.open_within_deadline(Duration::ZERO, span);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("deadline wins");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            assert!(!evaluator.signal_state.test_cancel_delivered);
+            evaluator.close_within_deadline(deadline);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("test cancellation remains pending");
+            assert_eq!(error.kind, "canceled");
+            assert_eq!(error.message, "the test harness canceled this test");
+            assert_eq!(error.span, Some(span));
+
+            evaluator.cleanup_depth = 1;
+            cancellation.force();
+            let error = evaluator.stage_checkpoint(span).expect_err("forced cancellation ends cleanup");
+            let abort = error.abort.expect("forced shutdown abort");
+            assert_eq!(abort.status, 3);
+            assert!(abort.force && abort.shutdown);
+            assert_eq!(error.span, Some(span));
+        });
+    }
+
+    #[test]
+    fn recorded_signal_retains_shutdown_status_and_allows_normal_cleanup() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 31, 39);
+            // Exercise the post-snapshot handler without changing process-wide
+            // signal atomics while other Rust tests may be running.
+            evaluator.service_recorded_signal(libc::SIGTERM, None, span)
+                .expect("unhooked primary sets shutdown state");
+            let error = evaluator.shutdown_abort(span).expect_err("ordinary work stops");
+            let abort = error.abort.expect("shutdown abort");
+            assert_eq!(abort.status, 3);
+            assert!(!abort.force && abort.shutdown);
+            assert_eq!(error.span, Some(span));
+            evaluator.cleanup_depth = 1;
+            evaluator.shutdown_abort(span).expect("ordinary cleanup continues");
+        });
+    }
+}
+
+#[cfg(test)]
+mod coverage_trace_aggregation_tests {
+    use super::*;
+
+    #[test]
+    fn coverage_aggregates_call_events_by_site() {
+        run_eval(|| {
+            let source = "pure bump(value: Int) -> Int { value + 1 }\n\
+var total = 0\n\
+let data = b\"01234567\"\n\
+for i in range(300) {\n\
+  total += bytes.unpack_be(data.slice(0, 8), 4)?\n\
+  total += bump(i)\n\
+  let label = f\"{i}\"\n\
+  total += label.byte_len()\n\
+}\n\
+let paired = [1, 2, 3] |> par-map(jobs: 2) { |n| bump(n) }\n\
+assert paired == [2, 3, 4]\n\
+assert total > 0\n";
+            let mut sources = crate::source::SourceMap::new();
+            let source_id = sources.add_file("coverage-aggregation.xsh", source);
+            let parsed = crate::syntax::parser::Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let declarations = crate::sema::check::Checker::check_compact_declarations(
+                &parsed.arena,
+                &sources,
+                source_id,
+            );
+            assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+            let program = Arc::new(
+                FullBuilder::build_compact(
+                    &parsed.arena,
+                    &declarations,
+                    source,
+                    Arc::new(sources.clone()),
+                    source_id,
+                )
+                .expect("coverage fixture passes IR verification"),
+            );
+            let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources)
+                .with_coverage_tracing();
+            evaluator.indexed_program = Some(Arc::clone(&program));
+            for step in 0..program.driver_step_count().unwrap() {
+                evaluator
+                    .eval_indexed_driver_step(step, Span::at(source_id, 0))
+                    .expect("driver step")
+                    .expect("driver step evaluates");
+            }
+            let events = evaluator.take_trace_events();
+            let trace_sites = events
+                .iter()
+                .filter(|event| !matches!(event.kind, TraceKind::CoverageBranch | TraceKind::CoverageStatement))
+                .count();
+            assert!(
+                trace_sites <= 64,
+                "coverage retained {trace_sites} trace events for 300 loop iterations"
+            );
+            let pure_hits: u64 = events.iter().filter_map(|event| {
+                if event.kind != TraceKind::PureEnter || event.name.as_deref() != Some("bump") { return None; }
+                match &event.payload { TracePayload::Coverage { count, outcome: None } => Some(*count), _ => None }
+            }).sum();
+            assert_eq!(pure_hits, 303);
+            let label_hits: u64 = events
+                .iter()
+                .filter_map(|event| {
+                    if event.kind != TraceKind::CoverageStatement {
+                        return None;
+                    }
+                    let TracePayload::Coverage { count, outcome: None } = &event.payload else {
+                        return None;
+                    };
+                    let text = evaluator.sources.span_text(event.source_span?)?;
+                    (text.trim() == "let label = f\"{i}\"").then_some(*count)
+                })
+                .sum();
+            assert_eq!(label_hits, 300);
+        });
+    }
+}
+
+#[cfg(test)]
+mod lowered_value_layout_tests {
+    use super::{DenseList, LoweredValue};
+
+    #[test]
+    fn dense_lists_keep_lowered_values_at_thirty_two_bytes() {
+        assert_eq!(std::mem::size_of::<LoweredValue>(), 32);
+        assert!(std::mem::size_of::<DenseList>() <= std::mem::size_of::<LoweredValue>());
     }
 }

@@ -64,6 +64,8 @@ fn duplicate(source: libc::c_int, target: libc::c_int, kind: &str, span: Span) -
         let mut target_fd = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(target) });
         rio::dup2(source_fd, &mut target_fd)
             .map_err(|error| host_error(kind, io::Error::from(error), span))?;
+        // Replacing the target closed whatever it named, including a VM descriptor.
+        crate::modules::guest_memory::close_vm(target);
     } else {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EBADF) {
@@ -150,9 +152,8 @@ fn duplicate_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let span = args.span();
     let source = descriptor(args.int(0)?, kind, span)?;
     let min_fd = descriptor(args.int_or(1, 3)?, kind, span)?;
-    let source_fd = checked_fd(source, kind, span)?;
-    let saved = rio::fcntl_dupfd_cloexec(source_fd, min_fd)
-        .map_err(|error| host_error(kind, io::Error::from(error), span))?;
+    let saved = crate::script_descriptors::duplicate(source, min_fd)
+        .map_err(|error| host_error(kind, error, span))?;
     Ok(Value::ok(Value::Int(i64::from(saved.into_raw_fd()))))
 }
 

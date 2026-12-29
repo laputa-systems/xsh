@@ -499,6 +499,34 @@ impl Evaluator {
     }
 
     #[cfg(feature = "net")]
+    fn net_wait_checkpoint(&mut self, span: Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal(span)?;
+        if !self.signal_state.shutdown_complete {
+            return Ok(());
+        }
+        self.net_wait_abort_from_snapshot(span, super::signal_snapshot())
+    }
+
+    #[cfg(feature = "net")]
+    fn net_wait_abort_from_snapshot(
+        &mut self,
+        span: Span,
+        snapshot: super::SignalSnapshot,
+    ) -> Result<(), RuntimeError> {
+        // A second signal can arrive while servicing the primary hook or
+        // between servicing signals and inspecting the wait gate. Commit
+        // the same observation that ends the wait before reading its status.
+        if self.signal_state.shutdown_complete
+            && !self.signal_state.escalation_serviced
+            && let (Some(primary), Some(escalation)) = (snapshot.primary, snapshot.escalation)
+        {
+            let primary = super::hook_signal_from_number(primary);
+            self.service_signal_escalation(&primary, escalation, span);
+        }
+        self.blocking_wait_abort_from_snapshot(span, snapshot)
+    }
+
+    #[cfg(feature = "net")]
     fn wait_transport_operation_inner(
         &mut self,
         operation: &NetOperation,
@@ -507,11 +535,7 @@ impl Evaluator {
         checkpoint: bool,
     ) -> Result<Value, RuntimeError> {
         loop {
-            if checkpoint
-                && let Err(error) = self
-                    .service_pending_signal(method_span)
-                    .and_then(|()| self.blocking_wait_abort(method_span))
-            {
+            if checkpoint && let Err(error) = self.net_wait_checkpoint(method_span) {
                 let _ = operation.cancel();
                 if operation.waits_for_finalization() {
                     while let Ok(None) = operation.try_receive(Duration::from_millis(25)) {}
@@ -561,8 +585,7 @@ impl Evaluator {
         span: Span,
     ) -> Result<(usize, Result<Value, RuntimeError>), RuntimeError> {
         loop {
-            self.service_pending_signal(span)?;
-            self.blocking_wait_abort(span)?;
+            self.net_wait_checkpoint(span)?;
             if let Some(completion) = net::receive_any(operations, Duration::from_millis(25), span)?
             {
                 return Ok(completion);
@@ -926,5 +949,50 @@ fn borrowing_a_caller_owned_job_does_not_move_it_into_the_callee() {
         assert_eq!(snapshot.live_jobs, 0);
         assert_eq!(snapshot.completed_unconsumed_jobs, 0);
         assert_eq!(snapshot.completed_response_bytes, 0);
+    }
+}
+
+#[cfg(all(test, feature = "net"))]
+mod network_wait_signal_tests {
+    use super::super::{Evaluator, SignalSnapshot, zero_span};
+
+    #[test]
+    fn late_escalation_at_network_wait_preserves_primary_exit_and_diagnostic() {
+        for outcome_decided in [true, false] {
+            let mut evaluator = Evaluator::new(Vec::new());
+            evaluator.cleanup_depth = 1;
+            evaluator.signal_state.hook_started = true;
+            evaluator.signal_state.shutdown_complete = true;
+            evaluator.signal_state.outcome_decided = outcome_decided;
+            if !outcome_decided {
+                evaluator.signal_state.shutdown_status = Some(128 + libc::SIGUSR1 as u8);
+            }
+            let mut snapshot = SignalSnapshot {
+                primary: Some(libc::SIGUSR1),
+                escalation: None,
+            };
+            assert!(
+                evaluator
+                    .net_wait_abort_from_snapshot(zero_span(), snapshot)
+                    .is_ok()
+            );
+            assert!(evaluator.stderr.is_empty());
+            // Interpose at the wait gate: the primary hook's final checkpoint
+            // saw no escalation, but the gate now observes the second signal.
+            snapshot.escalation = Some(libc::SIGTERM);
+            for _ in 0..2 {
+                let error = evaluator
+                    .net_wait_abort_from_snapshot(zero_span(), snapshot)
+                    .unwrap_err();
+                assert_eq!(
+                    error.abort.expect("wait aborted").status,
+                    128 + libc::SIGUSR1 as u8
+                );
+                assert_eq!(
+                    evaluator.stderr,
+                    b"signal TERM escalated cleanup after USR1\n"
+                );
+            }
+        }
     }
 }

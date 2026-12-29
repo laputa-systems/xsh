@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub(crate) use std::collections::BTreeMap;
 pub(crate) use std::io::{BufRead, BufReader, Read, Write};
 use std::io::Seek;
@@ -14,7 +12,6 @@ pub(crate) use std::sync::{
 pub(crate) use std::time::{Duration, Instant};
 
 struct WorkspaceBinaries {
-    xshi: String,
     xsht: String,
 }
 
@@ -23,7 +20,6 @@ static WORKSPACE_BINARIES: OnceLock<WorkspaceBinaries> = OnceLock::new();
 pub(crate) fn workspace_binary(name: &str) -> &'static str {
     let binaries = WORKSPACE_BINARIES.get_or_init(resolve_workspace_binaries);
     match name {
-        "xshi" => binaries.xshi.as_str(),
         "xsht" => binaries.xsht.as_str(),
         _ => panic!("unsupported workspace binary '{name}'"),
     }
@@ -44,7 +40,6 @@ fn resolve_workspace_binaries() -> WorkspaceBinaries {
             .to_owned()
     };
     WorkspaceBinaries {
-        xshi: binary("xshi"),
         xsht: binary("xsht"),
     }
 }
@@ -86,7 +81,7 @@ fn workspace_product_prebuild_command(target_dir: &Path, profile_dir: &Path) -> 
         .map(|triple| format!(" --target {triple}"))
         .unwrap_or_default();
     format!(
-        "cargo build --locked --profile {profile}{target} --bins -p xsh -p xsht -p xshi"
+        "cargo build --locked --profile {profile}{target} --bins -p xsh -p xsht"
     )
 }
 
@@ -199,22 +194,6 @@ pub(crate) fn run_temp_script_with_args<const N: usize>(
 ) -> std::process::Output {
     let path = write_temp_script(name, source);
     let mut command = command_for_script_with_leading_args(&path, &leading_args);
-    let output = command.output().expect("run script");
-    let _ = std::fs::remove_file(path);
-    output
-}
-
-pub(crate) fn run_temp_script_with_env<const N: usize>(
-    name: &str,
-    source: &str,
-    leading_args: [&str; N],
-    env: &[(&str, &str)],
-) -> std::process::Output {
-    let path = write_temp_script(name, source);
-    let mut command = command_for_script_with_leading_args(&path, &leading_args);
-    for (key, value) in env {
-        command.env(key, value);
-    }
     let output = command.output().expect("run script");
     let _ = std::fs::remove_file(path);
     output

@@ -228,6 +228,14 @@ test test_test_roots_come_from_the_config_in_the_current_directory { |ctx|
   assert from_parent.stdout == ""
 }
 
+test test_a_missing_test_root_is_an_error { |ctx|
+  let project = fp"{nested_project(ctx)?}/project"
+  fp"{project}/xsht-config.ini".write("test_roots =\n  checks\n  renamed\n")
+  let ran = xsht(project, ["test"])?
+  assert ran.status.exited_with(2), ran.stdout
+  assert ran.stderr == "xsht: `test_roots` entry does not exist: renamed\n"
+}
+
 # A file with no config above it takes the defaults: the config of the
 # directory the command runs in governs the files of that directory's project
 # and no others.

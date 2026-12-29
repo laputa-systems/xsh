@@ -17,6 +17,7 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb\nc'
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame no_escapes cursor=9,20
 |testuser@<HOST> ~ $ echo -n no-newline
@@ -33,8 +34,10 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb\nc'
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb'
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame dash_capital_e cursor=12,20
 |testuser@<HOST> ~ $ echo -n no-newline
@@ -54,10 +57,13 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb\nc'
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb'
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb'
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame empty cursor=15,20
 |testuser@<HOST> ~ $ echo -n no-newline
@@ -80,10 +86,13 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb\nc'
 @6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb'
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a\tb'
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

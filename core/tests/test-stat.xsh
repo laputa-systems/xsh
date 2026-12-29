@@ -1,5 +1,6 @@
 use core.lib.gnu
 use support.requires
+use support.terminal
 
 type TerminalRun = {status: Int, stdout: Str, stderr: Str}
 type RawTerminalRun = {status: Int, stdout: Bytes, stderr: Str}
@@ -13,8 +14,7 @@ proc run_stat_on_terminal(ctx: TestContext, args: List[Str]) [fs, process, net, 
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/stat.xsh".display()].extend(args)
   let plan = process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", stdout, fp"{pty.name}")
   let status = process.run(plan)?
-  let stderr = unix.read_fd(pty.master, 8192)?.utf8()?
-  Ok({status: status.exit_code()?, stdout: stdout.read_text()?, stderr: stderr.replace("\r\n", with: "\n")})
+  Ok({status: status.exit_code()?, stdout: stdout.read_text()?, stderr: terminal.text_left(pty.master)?})
 }
 
 proc run_stat_with_path(ctx: TestContext, options: List[Path], name: Path) [fs, process, error] -> Result[RawTerminalRun] {

@@ -1561,7 +1561,7 @@ match dynamic {
     {XSH_MODULE_PATH: root},
   )?
   assert ! unresolved.success
-  assert "check.unknown-type" in unresolved.stderr
+  assert "check.unknown-namespace" in unresolved.stderr
 }
 
 test test_static_module_exports_bind_one_namespace { |ctx|

@@ -4,7 +4,7 @@ use crate::runtime::value::{RecordMap, RuntimeError, Value};
 use crate::source::Span;
 use deser_yaml::events::{CollectionStyle, ErrorKind, EventKind, Mark, Parser};
 use deser_yaml::style::ScalarStyle;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -45,9 +45,9 @@ impl Collection {
     fn finish(self, end: Mark, style: CollectionStyle, mapping: bool) -> Value {
         let style = match style { CollectionStyle::Block => "block", CollectionStyle::Flow => "flow" };
         if mapping {
-            let entries = self.children.chunks_exact(2).map(|pair| Value::Record(RecordMap::from([
-                ("key".into(), integer(pair[0])),
-                ("value".into(), integer(pair[1])),
+            let entries = self.children.as_chunks::<2>().0.iter().map(|&[key, value]| Value::Record(RecordMap::from([
+                ("key".into(), integer(key)),
+                ("value".into(), integer(value)),
             ]))).collect();
             node(self.start, end, "mapping", style, "", Vec::new(), entries)
         } else {
@@ -67,7 +67,7 @@ pub(crate) fn yaml_compose(text: &str, source: bool, span: Span) -> Result<Value
     let mut documents = Vec::new();
     let mut nodes = Vec::new();
     let mut stack: Vec<Collection> = Vec::new();
-    let mut anchors: HashMap<_, usize> = HashMap::new();
+    let mut anchors: FxHashMap<_, usize> = FxHashMap::default();
     let mut costs: Vec<(usize, usize)> = Vec::new();
     let mut replayed = 0;
     let mut events = 0;

@@ -59,22 +59,28 @@ pure parse_mode(spec: Str, umask: Int) -> Result[Int] {
 
 # Path.parent normalizes trailing dots; mkdir must create the directory
 # named before a literal final '.' before attempting the complete operand.
-pure lexical_parent(target: Path) -> Path {
-  let raw = target.display()
-  var end = raw.byte_len()
-  while end > 1 and raw.byte_slice(end - 1, length: 1) == "/" { end -= 1 }
-  let text = raw.byte_slice(0, length: end)
-  let parts = text.split("/")
-  return p"." when parts.len() <= 1
-  let parent = parts[0..parts.len() - 1].join("/")
-  if parent == "" { p"/" } else { fp"{parent}" }
+pure lexical_parent(target: Path) -> Result[Path] {
+  let raw = target.bytes()
+  var end = raw.len()
+  while end > 1 and raw.byte_at(end - 1) == 47 { end -= 1 }
+  var slash = end
+  while slash > 0 and raw.byte_at(slash - 1) != 47 { slash -= 1 }
+  return Ok(p".") when slash == 0
+  var cut = slash - 1
+  while cut > 1 and raw.byte_at(cut - 1) == 47 { cut -= 1 }
+  return Ok(p"/") when cut == 0
+  Path.parse_bytes(raw[..cut])
+}
+
+proc cannot_create(name: Bytes, failure: Error) {
+  gnu.error(f"cannot create directory {gnu.quote_value_bytes(name)}: {gnu.strerror(failure)}")
 }
 
 proc create_directory(target: Path, parents: Bool, mode: Int?, verbose: Bool, parent_mode: Int) [fs, process, env, io, error] {
   if parents {
     if let Ok(meta) = fs.stat(target, follow_symlinks: true) { return when meta.kind == "dir" }
 
-    let parent = lexical_parent(target)
+    let parent = lexical_parent(target)?
     if parent != "" and parent != target {
       create_directory(parent, true, null, verbose, parent_mode)
     }
@@ -91,11 +97,12 @@ proc create_directory(target: Path, parents: Bool, mode: Int?, verbose: Bool, pa
     let inherited = target.metadata()?.mode.bit_and(0o7777)
     if inherited.bit_and(parent_mode) != parent_mode { target.chmod(inherited.bit_or(parent_mode)) }
   }
-  if verbose { gnu.write_text(f"mkdir: created directory {gnu.quote(target.display())}\n") }
+  if verbose { gnu.write_text(f"mkdir: created directory {gnu.quote_bytes(target.bytes())}\n") }
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
-  let opts: MkdirOptions = cli.applet(argv, {
+proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(argv)
+  let opts: MkdirOptions = cli.applet(prepared.text, {
     gnu: {status: 1},
     parents: {form: "-p --parents", default: false},
     mode: {form: "-m --mode MODE"},
@@ -137,25 +144,26 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     if let Ok(value) = parse_mode(spec, umask) {
       mode = value
     } else {
-      gnu.error(f"invalid mode {gnu.quote_value(spec)}")
+      gnu.error(f"invalid mode {gnu.quote_value_bytes(gnu.argument_bytes(spec, prepared.raw))}")
       exit 1
     }
   }
   var failed = false
-  for name in opts.directories {
-    if name == "" {
+  for operand in opts.directories {
+    let name = gnu.argument_bytes(operand, prepared.raw)
+    if name.is_empty() {
       gnu.error("cannot create directory '': No such file or directory")
       failed = true
       continue
     }
     # Missing ancestors need owner write/search permission even when the
     # caller's mask removes them; the final directory keeps its usual mode.
-    let target = fp"{name}"
+    let target = name as Path
     if opts.parents {
-      let parent = lexical_parent(target)
+      let parent = lexical_parent(target)?
       if parent != "" {
         if let Err(failure) = create_directory(parent, true, null, opts.verbose, 0o300) {
-          gnu.cannot("create directory", name, failure)
+          cannot_create(name, failure)
           failed = true
           continue
         }
@@ -163,7 +171,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
     }
     match create_directory(target, opts.parents, mode, opts.verbose, 0) {
       Ok(_) => {}
-      Err(failure) => { gnu.cannot("create directory", name, failure)
+      Err(failure) => { cannot_create(name, failure)
         failed = true }
     }
   }

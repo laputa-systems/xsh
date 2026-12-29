@@ -17,6 +17,6 @@ proc main(...argv: List[Bytes]) {
   if opts.version { gnu.version("expand"); return }
   let stops = text.tabs(opts.tabs)
   let input = text.read_arguments(arguments, opts.paths)
-  gnu.write_bytes(text.expand(input.data, stops, opts.initial))
+  gnu.write_bytes(text.expand(input.data, stops, opts.initial, gnu_controls: true))
   exit text.finish(input.failed)
 }

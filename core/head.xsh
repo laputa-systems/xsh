@@ -168,8 +168,14 @@ proc close_output(pending: Bytes) [process, env, error, io] {
 
 proc parse_count(text: Str, what: Str) [process, env] -> Count {
   let elide = text.starts_with("-")
-  let digits = if elide or text.starts_with("+") { text.byte_slice(1) } else { text }
-  let value = tio.parse_count(digits)
+  let digits = if elide { text.byte_slice(1) } else { text }
+  # Like GNU's unsigned conversion, skip leading ASCII whitespace and an
+  # optional plus only when immediately followed by a decimal digit. A suffix
+  # alone is valid only without whitespace or a plus sign.
+  let unsigned = if rx"^[\x09-\x0d ]*\+?[0-9]".matches(digits) {
+    rx"^[\x09-\x0d ]*\+?".replace(digits, with: "")
+  } else { digits }
+  let value = tio.parse_count(unsigned)
 
   if value == null {
     gnu.error(f"invalid number of {what}: {gnu.quote_value(digits)}")
@@ -237,6 +243,17 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       continue
     }
 
+    # A device that is only passed through can be longer than what read_chunk allows.
+    var device = null
+    if wants and source.mode == "device" and (by_bytes or ! elide) {
+      guard let fd = unix.open_fd(source.path, nonblock: false) else { |failure|
+        report_cannot_open(raw_name, failure)
+        failed = true
+        continue
+      }
+      device = fd
+    }
+
     var offset = 0
     var left = total
     var held = b""
@@ -255,7 +272,13 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       } else {
         operand_io.CHUNK
       }
-      let step = if wants { tio.read_chunk(source, offset, count) } else { Ok(b"") }
+      let step = if ! wants {
+        Ok(b"")
+      } else if let fd = device {
+        unix.read_fd(fd, if by_bytes and ! elide and left < count { left } else { count })
+      } else {
+        tio.read_chunk(source, offset, count)
+      }
 
       guard let chunk = step else { |failure|
         if offset == 0 and ! tio.is_directory(failure) {
@@ -322,6 +345,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
         left -= ends.len()
       }
     }
+
+    if let fd = device { unix.close_fd(fd) }
 
     if elide and source.mode == "stdin" and ! held.is_empty() and operand_io.standard_file(0) != "" {
       let _ = unix.seek_fd(0, tio.stdin_offset()? - held.len())?

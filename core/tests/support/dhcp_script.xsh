@@ -4,7 +4,8 @@ use tests.support.dhcp_types as types
 
 ## A well-behaved reply of `kind` ("offer", "ack" or "nak") for the test
 ## subnet: address 192.168.50.100/24, a 600 second lease, the server as router
-## and resolver, the request's transaction, broadcast delivery.
+## and resolver, no interface MTU, the request's transaction, broadcast
+## delivery.
 export pure reply(kind: Str) -> types.Reply {
   types.Reply(
     kind:,
@@ -13,6 +14,7 @@ export pure reply(kind: Str) -> types.Reply {
     t1: null,
     t2: null,
     mask: "255.255.255.0",
+    mtu: null,
     routers: ["192.168.50.1"],
     classless: [],
     dns: ["192.168.50.1"],

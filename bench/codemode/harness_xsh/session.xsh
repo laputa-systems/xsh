@@ -225,7 +225,7 @@ export proc session_prompt(contexts: Path, task: tasks.Task, condition: prompts.
       "The service module `svc` (the file `svc.xsh` beside `main.xsh`; import it with `use svc`). Its exported declarations:",
       "",
       "```text",
-      pytext.rstrip(bindings.xsh_declarations(task.service)),
+      bindings.xsh_declarations(task.service).trim_end(),
       "```",
       "",
       "How the service behaves:",

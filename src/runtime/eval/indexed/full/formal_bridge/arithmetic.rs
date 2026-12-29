@@ -1519,6 +1519,7 @@ mod tests {
             .position(|op| *op == BinaryOp::Gt)
             .unwrap();
         reversed.store.binary_ops[greater] = BinaryOp::Lt;
+        reversed.store.in_place.take();
         FullVerifier::verify(&reversed).expect("the reversed comparison is still well typed");
         assert_eq!(
             execute_schedule(&reversed, &fixture.sources, &BOOLEAN_SCHEDULE).unwrap()[0].outcome,
@@ -1529,6 +1530,7 @@ mod tests {
         let mut swapped = fixture.program.clone();
         let binary = payload_start(&swapped, FullTag::ExprBinary, 0);
         swapped.store.extra.swap(binary + 1, binary + 2);
+        swapped.store.in_place.take();
         FullVerifier::verify(&swapped).expect("the swapped operands are still well typed");
         assert_eq!(
             execute_schedule(&swapped, &fixture.sources, &BOOLEAN_SCHEDULE).unwrap()[0].outcome,
@@ -1707,6 +1709,7 @@ mod tests {
         let mut changed = fixture.program.clone();
         let division = changed.store.binary_ops.iter().position(|op| *op == BinaryOp::Div).unwrap();
         changed.store.binary_ops[division] = BinaryOp::Add;
+        changed.store.in_place.take();
         FullVerifier::verify(&changed).expect("the assigned sum remains well typed");
         let observed = execute_schedule(&changed, &fixture.sources, &schedule).unwrap();
         assert_eq!(observed[2].outcome, Outcome::Value(7));
@@ -1804,6 +1807,7 @@ mod tests {
             .position(|op| *op == BinaryOp::Mul)
             .unwrap();
         wrong_operation.store.binary_ops[multiply] = BinaryOp::Sub;
+        wrong_operation.store.in_place.take();
         FullVerifier::verify(&wrong_operation).expect("the subtraction is still well typed");
         assert_eq!(
             execute_schedule(&wrong_operation, &fixture.sources, &ASSIGNMENTS_SCHEDULE).unwrap()[0]
@@ -2088,6 +2092,7 @@ mod tests {
             .position(|op| *op == BinaryOp::Add)
             .unwrap();
         wrong_operation.store.binary_ops[add] = BinaryOp::Mul;
+        wrong_operation.store.in_place.take();
         FullVerifier::verify(&wrong_operation).expect("the multiplication is still well typed");
         assert_eq!(
             execute_schedule(&wrong_operation, &fixture.sources, &SCHEDULE).unwrap()[0].outcome,
@@ -2356,6 +2361,7 @@ mod tests {
         let mut wrong_read = fixture.program.clone();
         let slot = payload_start(&wrong_read, FullTag::ExprParam, 1);
         wrong_read.store.extra[slot] = 0;
+        wrong_read.store.in_place.take();
         FullVerifier::verify(&wrong_read).expect("the changed read is still well typed");
         assert_eq!(
             execute_schedule(&wrong_read, &fixture.sources, &LET_CALL_SCHEDULE).unwrap()[0]
@@ -2470,6 +2476,7 @@ mod tests {
             .position(|op| *op == BinaryOp::Add)
             .unwrap();
         wrong_operation.store.binary_ops[add] = BinaryOp::Sub;
+        wrong_operation.store.in_place.take();
         FullVerifier::verify(&wrong_operation).expect("the subtraction is still well typed");
         assert_eq!(
             execute_schedule(&wrong_operation, &fixture.sources, &COMPUTED_LET_SCHEDULE).unwrap()[0]
@@ -2597,6 +2604,7 @@ mod tests {
             .position(|op| *op == BinaryOp::Add)
             .unwrap();
         wrong_operation.store.binary_ops[add] = BinaryOp::Mul;
+        wrong_operation.store.in_place.take();
         FullVerifier::verify(&wrong_operation).expect("the multiplied binding is still well typed");
         assert_eq!(
             execute_schedule(&wrong_operation, &fixture.sources, &SEVERAL_LET_SCHEDULE).unwrap()[0]

@@ -263,8 +263,56 @@ test test_boolean_alias_survives_a_disjoint_write_and_an_exiting_mutation {
 }
 
 test test_capture_may_end_in_a_status_run {
+  let captured = try { run.status --timeout=5s sh -c "exit 3" }
+  match captured {
+    Ok(status) => assert ! status.ok and status.exited_with(3)
+    Err(problem) => test.fail(problem.message)
+  }
+}
+
+test test_capture_tail_keeps_other_run_and_value_paths {
+  let explicitly_bound = try {
+    let status = run.status --timeout=5s sh -c "exit 3"
+    status
+  }
+  match explicitly_bound {
+    Ok(status) => assert ! status.ok and status.exited_with(3)
+    Err(problem) => test.fail(problem.message)
+  }
+
+  let collected = try { run.capture --text sh -c "printf out; exit 4" }
+  match collected {
+    Ok(output) => assert output.stdout == "out" and output.status.exited_with(4)
+    Err(problem) => test.fail(problem.message)
+  }
+
+  let plain_value = try { 7 }
+  assert plain_value is Ok(7)
+
+  let plain_run = try { run sh -c "exit 5" }
+  assert plain_run is Err(_)
+  let asserting_status = try { run.status sh -c "exit 6" ? }
+  assert asserting_status is Err(_)
+}
+
+test test_generic_capture_may_end_in_a_status_run { |ctx|
+  let ran = test.expect(
+    ctx,
+    r"""proc statuses(input) [process] {
   let captured = try { run.status sh -c "exit 3" }
-  assert captured is Ok(_)
+  let correct = if let Ok(status) = captured {
+    ! status.ok and status.exited_with(3)
+  } else { false }
+  {value: input, correct}
+}
+let word = statuses("arg")
+let number = statuses(2)
+print ${word.value} ${word.correct} ${number.value} ${number.correct}
+""",
+    status: 0,
+  )?
+  assert ran.stdout == "arg true 2 true\n", ran.stdout
+  assert ran.stderr == "", ran.stderr
 }
 
 test test_pipeline_over_an_empty_list_literal_has_no_items {

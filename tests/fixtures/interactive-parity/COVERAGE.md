@@ -1,8 +1,9 @@
 # ish PTY test parity coverage
 
-Generated from the `#[test]` lists in `/home/josh/d/ish/tests/`. A scenario name
+Covers the `#[test]` lists in the `tests/` directory of [ish](https://github.com/joshuarli/ish) at
+`90ba1f58d3fd`. A scenario name
 means `crates/xshi/tests/parity/` records it from ish and requires xshi to
-match. `known-gap` entries are listed in `known-gaps.txt` with the owning code.
+match. `known-gap` entries are listed in `<os>/known-gaps.txt` with the owning code.
 
 ## tests/pty.rs (206)
 
@@ -15,7 +16,7 @@ match. `known-gap` entries are listed in `known-gaps.txt` with the owning code.
 | `native_fs_parent_placement_accepts_command_alias_expanded_name_and_argument_substitution` | `native_fs_parent_placement_accepts_command_alias_expanded_name_and_argument_substitution` |
 | `native_fs_standalone_negation_runs_in_the_shell_process` | `native_fs_standalone_negation_runs_in_the_shell_process` |
 | `native_fs_static_dynamic_and_nested_fork_contexts_refuse_before_redirections` | `native_fs_static_dynamic_and_nested_fork_contexts_refuse_before_redirections` |
-| `native_fs_quick_no_progress_copy_stays_quiet` | `native_fs_quick_no_progress_copy_stays_quiet` |
+| `native_fs_no_progress_copy_stays_quiet` | `native_fs_quick_no_progress_copy_stays_quiet` |
 | `native_fs_ctrl_c_during_copy_returns_130_to_a_usable_prompt` | `native_fs_ctrl_c_during_copy_returns_130_to_a_usable_prompt` |
 | `native_fs_ctrl_z_is_ignored_during_copy_and_external_job_control_still_works` | `native_fs_ctrl_z_is_ignored_during_copy_and_external_job_control_still_works` |
 | `native_fs_sigterm_and_sighup_cancel_and_restore_the_terminal` | `native_fs_sigterm_cancels_and_restores_the_terminal`, `native_fs_sighup_cancels_and_restores_the_terminal` |
@@ -214,6 +215,37 @@ match. `known-gap` entries are listed in `known-gaps.txt` with the owning code.
 | `alternate_screen_sequences_pass_through_relay` | `alternate_screen_sequences_pass_through_relay` |
 | `osc52_copy_scrollback_emits_base64_session_log` | `osc52_copy_scrollback_emits_base64_session_log` |
 | `shell_sighup_at_prompt_exits_and_restores_terminal` | `shell_sighup_at_prompt_exits_and_restores_terminal` |
+
+## Cases added in c30a151..90ba1f58
+
+| ish test | xshi parity scenario |
+|---|---|
+| `fuzzy_builtin_filter_pipeline_lookup_and_redirections` | `fuzzy_builtin_filter_pipeline_lookup_and_redirections` |
+| `fuzzy_builtin_interaction_uses_tty_and_recovers_after_selection_cancel` | `fuzzy_builtin_interaction_uses_tty_and_recovers_after_selection_cancel` |
+| `fuzzy_builtin_substitution_restores_once_with_tostop_enabled` | `fuzzy_builtin_substitution_restores_once_with_tostop_enabled` |
+| `fuzzy_builtin_queued_selection_and_shell_tail_are_ordered_once` | `fuzzy_builtin_queued_selection_and_shell_tail_are_ordered_once` |
+| `fuzzy_builtin_queued_substitution_in_wholeline_builtin` | `fuzzy_builtin_queued_substitution_in_wholeline_builtin` |
+| `fuzzy_builtin_paste_controls_remain_query_text_and_cancel_has_no_output` | `fuzzy_builtin_paste_controls_remain_query_text_and_cancel_has_no_output` |
+| `process_picker_cancel_no_match_and_explicit_term_kill_acceptance` | `process_picker_cancel_no_match_and_explicit_term_kill_acceptance` |
+| `process_picker_refuses_dynamic_and_out_of_line_placements_before_effects` | `process_picker_refuses_dynamic_and_out_of_line_placements_before_effects` |
+| `process_picker_tiny_terminal_refuses_acceptance_without_signaling` | `process_picker_tiny_terminal_refuses_acceptance_without_signaling` |
+| `process_picker_can_kill_ish_suspended_child_and_fg_reaps_it` | `process_picker_can_kill_a_suspended_child_and_fg_reaps_it`, `fg_reaps_a_stopped_command_killed_from_outside` |
+| `no_config_skips_the_default_config_file` | `no_config_flag_skips_the_config_file` |
+| `typed_input_is_highlighted_before_enter` | every scenario frame compares the input line's colors; `highlight.rs` unit tests |
+| `tab_completion_offers_git_refs_and_builtin_options` | `completion_offers_git_refs_remotes_and_builtin_options` |
+| `osc7501_marks_prompt_idle_and_command_working` | `osc7501_reports_idle_at_prompts_and_working_while_a_command_runs` |
+| `osc7501_cancelled_and_refused_input_stays_idle_without_working` | `osc7501_reports_idle_at_prompts_and_working_while_a_command_runs` |
+| `osc7501_redirected_output_keeps_marker_off_command_file` | `osc7501_reports_idle_at_prompts_and_working_while_a_command_runs` |
+| `osc7577_token_passes_to_children_without_reporting` | no scenario: an inherited variable, which xshi does not read |
+| `command_mode_emits_no_osc_markers` | `delegated_ish_c_emits_no_osc133_markers` |
+| `child_reporting_modes_and_query_replies_never_reach_the_next_prompt_line` | `terminal_replies_never_reach_the_next_prompt_line` |
+| `output_left_in_the_relay_when_the_command_exits_keeps_its_line_endings` | no scenario: xshi has no output relay |
+| `startup_prompt_wait_covers_scheduling_latency_before_ish_runs` | no scenario: tests the ish test driver |
+| `fresh_worker_*` in `tests/fz_worker.rs` (4) | fz's own tests own the selector; the `fuzzy_builtin_*` scenarios own its use as a worker |
+| `command_mode_ulimit_*` (2), `command_mode_runs_control_flow_and_functions_in_process` | not implemented: `xshi -c` accepts the interactive language only |
+| `command_mode_reports_a_parse_error_with_status_2` | no scenario: the statuses match and the wording differs |
+| `command_mode_children_die_quietly_on_a_closed_pipe` | `pipeline_status_tolerates_an_upstream_sigpipe` |
+| `denv_dotenv_if_exists_uses_approved_file_and_revokes_edits` | `denv_dotenv_if_exists_uses_approved_file_and_revokes_edits` |
 
 ## src/editor/tests.rs and src/complete.rs (cases added in 15dbc90..c30a151)
 

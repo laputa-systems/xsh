@@ -87,6 +87,9 @@ fn collect_enum_symbols(output: &mut BTreeSet<String>) {
         for variant in entry.variants {
             output.insert(variant.name.to_string());
             output.insert(format!("{}.{}", entry.name, variant.name));
+            if let Some(payload) = variant.payload {
+                collect_type_symbols(&payload(), output);
+            }
         }
     }
 }
@@ -131,6 +134,12 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         Type::UdpSocket => {
             output.insert("UdpSocket".to_string());
         }
+        Type::HttpStream => {
+            output.insert("HttpStream".to_string());
+        }
+        Type::Http2Connection => {
+            output.insert("Http2Connection".to_string());
+        }
         Type::BuiltinParameter(_)
         | Type::Any
         | Type::Unknown
@@ -144,6 +153,7 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         | Type::Str
         | Type::Bytes
         | Type::Digest
+        | Type::FsTree
         | Type::Regex
         | Type::Path
         | Type::Status
@@ -159,6 +169,8 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         | Type::NetJob
         | Type::FsRoot
         | Type::FsLock
+        | Type::FsFile
+        | Type::SharedMap
         | Type::SshSession
         | Type::RelPath
         | Type::Unit => {}
@@ -334,6 +346,7 @@ mod tests {
             | Type::Str
             | Type::Bytes
             | Type::Digest
+            | Type::FsTree
             | Type::Regex
             | Type::Path
             | Type::Status
@@ -349,11 +362,14 @@ mod tests {
             | Type::NetJob
             | Type::FsRoot
             | Type::FsLock
+            | Type::FsFile
+            | Type::SharedMap
             | Type::SshSession
             | Type::SqliteDb
             | Type::TcpListener
             | Type::TcpConnection
             | Type::UdpSocket
+            | Type::HttpStream| Type::Http2Connection
             | Type::RelPath
             | Type::Unit => {}
         }

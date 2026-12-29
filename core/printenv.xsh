@@ -26,8 +26,8 @@ proc environment_entries() [env, error] -> Result[List[Bytes]] {
 
 # The value of the first entry named NAME, as getenv finds it; null when unset.
 # `env.path` is not used because it yields an empty path for an unset name.
-pure env_value(entries: List[Bytes], name: Str) -> Bytes? {
-  let prefix = bytes.from_text(f"{name}=")
+pure env_value(entries: List[Bytes], name: Bytes) -> Bytes? {
+  let prefix = bytes.concat([name, b"="])
 
   for entry in entries {
     return entry[prefix.len()..] when entry.starts_with(prefix)
@@ -38,9 +38,10 @@ pure env_value(entries: List[Bytes], name: Str) -> Bytes? {
 
 # Exit statuses: 0 when every named variable is set, 1 when any is not, 2 for
 # a usage error.
-proc main(...argv: List[Str]) [process, env, error, io] {
+proc main(...argv: List[Bytes]) [process, env, error, io] {
+  let prepared = gnu.prepare_arguments(argv)
   let opts: PrintenvOptions = cli.applet(
-    argv,
+    prepared.text,
     {
       gnu: {status: 2},
       null: {form: "-0 --null", default: false},
@@ -74,8 +75,9 @@ proc main(...argv: List[Str]) [process, env, error, io] {
 
   var missing = false
 
-  for name in opts.names {
-    if "=" in name {
+  for operand in opts.names {
+    let name = gnu.argument_bytes(operand, prepared.raw)
+    if name.find(b"=") != null {
       missing = true
     } else if let value = env_value(entries, name) {
       gnu.write_bytes(bytes.concat([value, bytes.from_text(ending)]))

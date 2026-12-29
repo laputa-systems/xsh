@@ -100,6 +100,7 @@ pub enum Type {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Path,
     List(Box<Type>),
@@ -130,11 +131,15 @@ pub enum Type {
     NetJob,
     FsRoot,
     FsLock,
+    FsFile,
+    SharedMap,
     SshSession,
     SqliteDb,
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
+    Http2Connection,
     Unit,
     Tag(Name),
     Optional(Box<Type>),
@@ -785,6 +790,25 @@ impl Type {
         }
     }
 
+    /// Whether a value of each type can equal one of the other. `Any` admits
+    /// every type at any depth, since a stored `Any` keeps no evidence.
+    pub(crate) fn may_equal(&self, other: &Self) -> bool {
+        let (left, right) = (self.equality_operand_type(), other.equality_operand_type());
+        if left.matches_expected(&right) || right.matches_expected(&left) { return true; }
+        match (&left, &right) {
+            (Self::Any, _) | (_, Self::Any) => true,
+            (Self::List(left), Self::List(right)) | (Self::Set(left), Self::Set(right)) => left.may_equal(right),
+            (Self::Map(left_key, left), Self::Map(right_key, right)) => left_key.may_equal(right_key) && left.may_equal(right),
+            (Self::Record(left), Self::Record(right)) => {
+                left.len() == right.len()
+                    && left.iter().all(|(name, left)| right.get(name).is_some_and(|right| left.may_equal(right)))
+            }
+            (Self::Optional(left), Self::Optional(right)) => left.may_equal(right),
+            (Self::Optional(inner), other) | (other, Self::Optional(inner)) => inner.may_equal(other),
+            _ => false,
+        }
+    }
+
     pub(crate) fn set_operator_result(&self, op: crate::syntax::node::BinaryOp, right: &Self) -> Option<Self> {
         if !matches!(op, crate::syntax::node::BinaryOp::Union | crate::syntax::node::BinaryOp::Intersect) { return None; }
         let (Self::Set(left), Self::Set(right_item)) = (self.unvalidated(), right.unvalidated()) else { return None };
@@ -938,10 +962,10 @@ impl Type {
             }
             Self::BuiltinParameter(_) | Self::Inference(_) | Self::Any | Self::Unknown | Self::Invalid
             | Self::Null | Self::Bool | Self::Int | Self::UInt | Self::Float | Self::Duration
-            | Self::Str | Self::Bytes | Self::Digest | Self::Regex | Self::Path | Self::ErasedRecord
+            | Self::Str | Self::Bytes | Self::Digest | Self::FsTree | Self::Regex | Self::Path | Self::ErasedRecord
             | Self::DynamicModule | Self::Status | Self::EnvPathList | Self::Error | Self::ErrorFamily(_)
             | Self::ErrorVariant { .. } | Self::ErrorFacet(_) | Self::ProcessError | Self::Function(_) | Self::SchemeCallable(_)
-            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::Unit | Self::Tag(_) => {}
+            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::FsFile | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection | Self::SharedMap | Self::Unit | Self::Tag(_) => {}
         }
     }
 
@@ -1029,6 +1053,15 @@ impl Type {
                 ok.iteration_item_type()
             }
             _ => None,
+        }
+    }
+
+    /// Whether a value of this type can be a stream.
+    pub(crate) fn admits_stream(&self) -> bool {
+        match self.unvalidated() {
+            Self::Stream(_) => true,
+            Self::Union(members) => members.iter().any(Self::admits_stream),
+            _ => false,
         }
     }
 
@@ -1179,6 +1212,7 @@ impl Type {
             BuiltinTypeName::Str => Self::Str,
             BuiltinTypeName::Bytes => Self::Bytes,
             BuiltinTypeName::Digest => Self::Digest,
+            BuiltinTypeName::FsTree => Self::FsTree,
             BuiltinTypeName::Regex => Self::Regex,
             BuiltinTypeName::Path => Self::Path,
             BuiltinTypeName::Map => Self::Map(Box::new(Self::Str), Box::new(Self::Unknown)),
@@ -1195,11 +1229,15 @@ impl Type {
             BuiltinTypeName::NetJob => Self::NetJob,
             BuiltinTypeName::FsRoot => Self::FsRoot,
             BuiltinTypeName::FsLock => Self::FsLock,
+            BuiltinTypeName::FsFile => Self::FsFile,
+            BuiltinTypeName::SharedMap => Self::SharedMap,
             BuiltinTypeName::SshSession => Self::SshSession,
             BuiltinTypeName::SqliteDb => Self::SqliteDb,
             BuiltinTypeName::TcpListener => Self::TcpListener,
             BuiltinTypeName::TcpConnection => Self::TcpConnection,
             BuiltinTypeName::UdpSocket => Self::UdpSocket,
+            BuiltinTypeName::HttpStream => Self::HttpStream,
+            BuiltinTypeName::Http2Connection => Self::Http2Connection,
             BuiltinTypeName::Result => Self::Result(Box::new(Self::Unknown), Box::new(Self::Error)),
             BuiltinTypeName::Unit => Self::Unit,
             BuiltinTypeName::RelPath => Self::rel_path(),
@@ -1219,6 +1257,7 @@ impl Type {
             Self::Str => Some(BuiltinTypeName::Str),
             Self::Bytes => Some(BuiltinTypeName::Bytes),
             Self::Digest => Some(BuiltinTypeName::Digest),
+            Self::FsTree => Some(BuiltinTypeName::FsTree),
             Self::Regex => Some(BuiltinTypeName::Regex),
             Self::Path => Some(BuiltinTypeName::Path),
             Self::Map(_, _) => Some(BuiltinTypeName::Map),
@@ -1236,11 +1275,15 @@ impl Type {
             Self::NetJob => Some(BuiltinTypeName::NetJob),
             Self::FsRoot => Some(BuiltinTypeName::FsRoot),
             Self::FsLock => Some(BuiltinTypeName::FsLock),
+            Self::FsFile => Some(BuiltinTypeName::FsFile),
+            Self::SharedMap => Some(BuiltinTypeName::SharedMap),
             Self::SshSession => Some(BuiltinTypeName::SshSession),
             Self::SqliteDb => Some(BuiltinTypeName::SqliteDb),
             Self::TcpListener => Some(BuiltinTypeName::TcpListener),
             Self::TcpConnection => Some(BuiltinTypeName::TcpConnection),
             Self::UdpSocket => Some(BuiltinTypeName::UdpSocket),
+            Self::HttpStream => Some(BuiltinTypeName::HttpStream),
+            Self::Http2Connection => Some(BuiltinTypeName::Http2Connection),
             Self::Result(_, _) => Some(BuiltinTypeName::Result),
             Self::Unit => Some(BuiltinTypeName::Unit),
             Self::BuiltinParameter(_)
@@ -1497,6 +1540,14 @@ impl Type {
             {
                 true
             }
+            // `T?` fits an optional union as `T` fits the union, except that no
+            // member converts it: the test for null has no checked boundary
+            // for its payload.
+            (Self::Optional(actual), Self::Optional(expected))
+                if matches!(expected.as_ref(), Self::Union(_)) && actual.is_stored_member(expected) =>
+            {
+                true
+            }
             (Self::Result(actual_ok, actual_err), Self::Result(expected_ok, expected_err)) => {
                 actual_ok.matches_expected(expected_ok) && actual_err.matches_expected(expected_err)
             }
@@ -1593,6 +1644,16 @@ impl Type {
                     && actual.base().matches_invariant(expected.base())
             }
             _ => self.matches_expected(expected) && expected.matches_expected(self),
+        }
+    }
+
+    /// Whether every value of this type is one that a member of `union` holds
+    /// as it stands.
+    fn is_stored_member(&self, union: &Type) -> bool {
+        match (self, union) {
+            (Self::Union(actual), Self::Union(_)) => actual.iter().all(|member| member.is_stored_member(union)),
+            (actual, Self::Union(members)) => members.iter().any(|member| actual.matches_stored(member)),
+            _ => false,
         }
     }
 
@@ -1807,6 +1868,7 @@ impl Type {
             Self::Str => Some("Str".to_string()),
             Self::Bytes => Some("Bytes".to_string()),
             Self::Digest => Some("Digest".to_string()),
+            Self::FsTree => Some("FsTree".to_string()),
             Self::Regex => Some("Regex".to_string()),
             Self::Path => Some("Path".to_string()),
             Self::List(inner) => Some(format!("List[{}]", inner.annotation_source()?)),
@@ -1843,11 +1905,15 @@ impl Type {
             Self::NetJob => Some("NetJob".to_string()),
             Self::FsRoot => Some("FsRoot".to_string()),
             Self::FsLock => Some("FsLock".to_string()),
+            Self::FsFile => Some("FsFile".to_string()),
+            Self::SharedMap => Some("SharedMap".to_string()),
             Self::SshSession => Some("SshSession".to_string()),
             Self::SqliteDb => Some("SqliteDb".to_string()),
             Self::TcpListener => Some("TcpListener".to_string()),
             Self::TcpConnection => Some("TcpConnection".to_string()),
             Self::UdpSocket => Some("UdpSocket".to_string()),
+            Self::HttpStream => Some("HttpStream".to_string()),
+            Self::Http2Connection => Some("Http2Connection".to_string()),
             Self::Tag(name) => Some(name.to_string()),
             Self::Optional(inner) => Some(format!("{}?", inner.annotation_source()?)),
             Self::Union(members) => Some(format!(
@@ -1904,6 +1970,7 @@ impl fmt::Display for Type {
             Self::Str => write!(f, "Str"),
             Self::Bytes => write!(f, "Bytes"),
             Self::Digest => write!(f, "Digest"),
+            Self::FsTree => write!(f, "FsTree"),
             Self::Regex => write!(f, "Regex"),
             Self::Path => write!(f, "Path"),
             Self::List(inner) => write!(f, "List[{inner}]"),
@@ -1946,11 +2013,15 @@ impl fmt::Display for Type {
             Self::NetJob => write!(f, "NetJob"),
             Self::FsRoot => write!(f, "FsRoot"),
             Self::FsLock => write!(f, "FsLock"),
+            Self::FsFile => write!(f, "FsFile"),
+            Self::SharedMap => write!(f, "SharedMap"),
             Self::SshSession => write!(f, "SshSession"),
             Self::SqliteDb => write!(f, "SqliteDb"),
             Self::TcpListener => write!(f, "TcpListener"),
             Self::TcpConnection => write!(f, "TcpConnection"),
             Self::UdpSocket => write!(f, "UdpSocket"),
+            Self::HttpStream => write!(f, "HttpStream"),
+            Self::Http2Connection => write!(f, "Http2Connection"),
             Self::Unit => write!(f, "Unit"),
             Self::Tag(name) => {
                 let identity = name.as_str();
@@ -2284,6 +2355,36 @@ mod tests {
     use crate::symbol::{Name, SymbolOwner};
     use crate::syntax::node::Effect;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn equality_admits_any_at_every_depth_and_no_other_mismatch() {
+        let list = |item| Type::List(Box::new(item));
+        let map = |item| Type::Map(Box::new(Type::Str), Box::new(item));
+        let optional = |item| Type::Optional(Box::new(item));
+        for (left, right) in [
+            (list(Type::Any), list(Type::Int)),
+            (map(list(Type::Any)), map(list(Type::Str))),
+            (optional(list(Type::Any)), list(Type::Int)),
+            (list(Type::Int), list(Type::Int)),
+        ] {
+            assert!(left.may_equal(&right) && right.may_equal(&left), "{left} {right}");
+        }
+        for (left, right) in [
+            (list(Type::Int), list(Type::Str)),
+            (list(Type::Any), Type::Int),
+            (list(Type::Any), map(Type::Int)),
+            (map(list(Type::Int)), map(list(Type::Str))),
+            (optional(Type::Int), optional(Type::Str)),
+        ] {
+            assert!(!left.may_equal(&right) && !right.may_equal(&left), "{left} {right}");
+        }
+        SymbolOwner::new().with_current(|| {
+            let record = |name: &str, item| Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(Name::intern(name), item)])));
+            assert!(record("a", list(Type::Any)).may_equal(&record("a", list(Type::Int))));
+            assert!(!record("a", list(Type::Any)).may_equal(&record("b", list(Type::Int))));
+            assert!(!record("a", list(Type::Str)).may_equal(&record("a", list(Type::Int))));
+        });
+    }
 
     #[test]
     fn readonly_argv_compatibility_preserves_container_invariance() {

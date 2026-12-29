@@ -1,7 +1,7 @@
 use alloc::{vec, vec::Vec};
 
 use crate::{
-    error::BacktrackLimitExceeded,
+    error::{Interrupt, SearchStopped},
     int::{NonMaxUsize, U32},
     nfa::{State, StateID, NFA},
     utf8,
@@ -20,10 +20,13 @@ enum Frame {
     RestoreEntered { sid: StateID, at: usize },
 }
 
-struct Backtracker<'a> {
+struct Backtracker<'a, 'i> {
     nfa: &'a NFA,
     haystack: &'a [u8],
+    /// The steps left before the next poll, and those left after it.
     steps: u64,
+    reserve: u64,
+    interrupt: &'a mut Interrupt<'i>,
     slots: Vec<Option<NonMaxUsize>>,
     entered: Vec<usize>,
     stack: Vec<Frame>,
@@ -36,40 +39,55 @@ pub(crate) fn search(
     haystack: &[u8],
     at: usize,
     slots: &mut [Option<NonMaxUsize>],
-) -> Result<bool, BacktrackLimitExceeded> {
+    interrupt: &mut Interrupt<'_>,
+) -> Result<bool, SearchStopped> {
     for slot in slots.iter_mut() {
         *slot = None;
     }
     let len = u64::try_from(haystack.len()).unwrap_or(u64::MAX);
+    let limit = BASE_STEPS.saturating_add(STEPS_PER_BYTE.saturating_mul(len));
+    let steps = limit.min(u64::try_from(interrupt.left).unwrap_or(u64::MAX));
     let mut backtracker = Backtracker {
         nfa,
         haystack,
-        steps: BASE_STEPS.saturating_add(STEPS_PER_BYTE.saturating_mul(len)),
+        steps,
+        reserve: limit - steps,
+        interrupt,
         slots: vec![None; nfa.group_len().saturating_mul(2)],
         entered: vec![NOT_ENTERED; nfa.len()],
         stack: Vec::new(),
     };
-    let mut start = at;
-    while start <= haystack.len() {
-        if nfa.is_start_anchored() && start > 0 {
-            break;
-        }
-        if backtracker.run(nfa.start(), start)?.is_some() {
-            let copied = slots.len().min(backtracker.slots.len());
-            slots[..copied].copy_from_slice(&backtracker.slots[..copied]);
-            return Ok(true);
-        }
-        start += utf8::decode_lossy(&haystack[start..]).1.max(1);
+    let found = backtracker.leftmost(at)?;
+    if found {
+        let copied = slots.len().min(backtracker.slots.len());
+        slots[..copied].copy_from_slice(&backtracker.slots[..copied]);
     }
-    Ok(false)
+    if backtracker.interrupt.polls() {
+        backtracker.interrupt.left =
+            usize::try_from(backtracker.steps).unwrap_or(usize::MAX);
+    }
+    Ok(found)
 }
 
-impl<'a> Backtracker<'a> {
+impl Backtracker<'_, '_> {
+    fn leftmost(&mut self, mut start: usize) -> Result<bool, SearchStopped> {
+        while start <= self.haystack.len() {
+            if self.nfa.is_start_anchored() && start > 0 {
+                break;
+            }
+            if self.run(self.nfa.start(), start)?.is_some() {
+                return Ok(true);
+            }
+            start += utf8::decode_lossy(&self.haystack[start..]).1.max(1);
+        }
+        Ok(false)
+    }
+
     fn run(
         &mut self,
         sid: StateID,
         at: usize,
-    ) -> Result<Option<usize>, BacktrackLimitExceeded> {
+    ) -> Result<Option<usize>, SearchStopped> {
         let base = self.stack.len();
         self.stack.push(Frame::Explore { sid, at });
         while self.stack.len() > base {
@@ -91,10 +109,28 @@ impl<'a> Backtracker<'a> {
         Ok(None)
     }
 
-    fn spend(&mut self, steps: usize) -> Result<(), BacktrackLimitExceeded> {
+    fn spend(&mut self, steps: usize) -> Result<(), SearchStopped> {
         let steps = u64::try_from(steps).unwrap_or(u64::MAX);
+        match self.steps.checked_sub(steps) {
+            Some(left) => {
+                self.steps = left;
+                Ok(())
+            }
+            None => self.poll_and_spend(steps),
+        }
+    }
+
+    #[cold]
+    fn poll_and_spend(&mut self, steps: u64) -> Result<(), SearchStopped> {
+        let left = self
+            .steps
+            .saturating_add(self.reserve)
+            .checked_sub(steps)
+            .ok_or(SearchStopped::BacktrackLimit)?;
+        self.interrupt.poll()?;
         self.steps =
-            self.steps.checked_sub(steps).ok_or(BacktrackLimitExceeded)?;
+            left.min(u64::try_from(self.interrupt.left).unwrap_or(u64::MAX));
+        self.reserve = left - self.steps;
         Ok(())
     }
 
@@ -102,7 +138,7 @@ impl<'a> Backtracker<'a> {
         &mut self,
         mut sid: StateID,
         mut at: usize,
-    ) -> Result<Option<usize>, BacktrackLimitExceeded> {
+    ) -> Result<Option<usize>, SearchStopped> {
         let nfa = self.nfa;
         let haystack = self.haystack;
         loop {
@@ -232,7 +268,7 @@ impl<'a> Backtracker<'a> {
         at: usize,
         behind: Option<usize>,
         negate: bool,
-    ) -> Result<bool, BacktrackLimitExceeded> {
+    ) -> Result<bool, SearchStopped> {
         let mut from = at;
         for _ in 0..behind.unwrap_or(0) {
             if from == 0 {

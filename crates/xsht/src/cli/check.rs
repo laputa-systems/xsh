@@ -7,7 +7,6 @@ use crate::xsht::cli::{
     load_config, text_bytes,
 };
 use crate::xsht::config::config_for_file;
-use crate::xsht::format::Formatter;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,12 +15,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, LabelStyle};
-use xsh::execution::evaluator::Evaluator;
+use xsh::execution::evaluator::{Evaluator, SharedUnits};
 use xsh::frontend::check::{
     AnnotationFact, AnnotationFactKind, CheckOptions, CheckOutput, CheckSession, Checker,
 };
 use xsh::frontend::load as loader;
 use xsh::frontend::source::{SourceId, SourceMap};
+use xsh::frontend::syntax::arena::{ArenaProgram, ArenaRange, ArenaStmtKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AnnotationPolicy {
@@ -189,16 +189,6 @@ pub fn check_paths_timed(
     });
     timings.record(Stage::Discover, discover_started.elapsed());
 
-    // Annotation rewrites files that later entries import, so each entry must
-    // finish before the next one loads.
-    let worker_count = if annotation_selection.is_some() {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1)
-            .min(files.len().max(1))
-    };
     let shared_workspace = if annotation_selection.is_none() {
         let load_started = Instant::now();
         let workspace = load_check_workspace(&files);
@@ -210,45 +200,74 @@ pub fn check_paths_timed(
     } else {
         None
     };
-    let next_file = AtomicUsize::new(0);
-    let mut reports = std::thread::scope(|scope| {
-        let (report_tx, report_rx) = crossbeam_channel::unbounded();
-        for _ in 0..worker_count {
-            let report_tx = report_tx.clone();
-            let (files, next_file) = (&files, &next_file);
-            let shared_workspace = shared_workspace.as_ref();
-            std::thread::Builder::new()
-                .name("xsht-check".to_string())
-                .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
-                .spawn_scoped(scope, move || {
-                    loop {
-                        if cancellation_output().is_some() {
-                            break;
+    let skipped = if annotation_selection.is_none()
+        && let Some(workspace) = shared_workspace.as_ref()
+    {
+        skipped_roots(&files, workspace)
+    } else {
+        vec![false; files.len()]
+    };
+    let check_entries = |indices: &[usize]| {
+        // Annotation rewrites files that later entries import, so each entry must
+        // finish before the next one loads.
+        let worker_count = if annotation_selection.is_some() {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(1)
+                .min(indices.len().max(1))
+        };
+        let next_index = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let (report_tx, report_rx) = crossbeam_channel::unbounded();
+            for _ in 0..worker_count {
+                let report_tx = report_tx.clone();
+                let (files, next_index) = (&files, &next_index);
+                let shared_workspace = shared_workspace.as_ref();
+                std::thread::Builder::new()
+                    .name("xsht-check".to_string())
+                    .stack_size(super::FRONTEND_WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        loop {
+                            if cancellation_output().is_some() {
+                                break;
+                            }
+                            let position = next_index.fetch_add(1, Ordering::Relaxed);
+                            let Some(&file_index) = indices.get(position) else {
+                                break;
+                            };
+                            let report = check_entry(
+                                &files[file_index].to_string_lossy(),
+                                annotation_selection,
+                                timings,
+                                shared_workspace,
+                            );
+                            if report_tx.send((file_index, report)).is_err() {
+                                break;
+                            }
                         }
-                        let file_index = next_file.fetch_add(1, Ordering::Relaxed);
-                        let Some(file) = files.get(file_index) else {
-                            break;
-                        };
-                        let report = check_entry(
-                            &file.to_string_lossy(),
-                            annotation_selection,
-                            timings,
-                            shared_workspace,
-                        );
-                        if report_tx.send((file_index, report)).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .expect("spawn checker worker");
-        }
-        drop(report_tx);
-        report_rx.iter().collect::<Vec<_>>()
-    });
+                    })
+                    .expect("spawn checker worker");
+            }
+            drop(report_tx);
+            report_rx.iter().collect::<Vec<_>>()
+        })
+    };
+    let (skipped_indices, root_indices): (Vec<usize>, Vec<usize>) =
+        (0..files.len()).partition(|&index| skipped[index]);
+    let mut reports = check_entries(&root_indices);
+    let mut expected_reports = root_indices.len();
+    if !skipped_indices.is_empty()
+        && reports.iter().any(|(_, report)| report_has_diagnostics(report))
+    {
+        reports.extend(check_entries(&skipped_indices));
+        expected_reports += skipped_indices.len();
+    }
     if let Some(output) = cancellation_output() {
         return output;
     }
-    assert_eq!(reports.len(), files.len(), "checker worker panicked");
+    assert_eq!(reports.len(), expected_reports, "checker worker panicked");
 
     // Entries are checked in any order and reported in file order, so the
     // output and the cross-file deduplication never depend on scheduling.
@@ -316,11 +335,185 @@ enum EntryOutput {
     Diagnostics(Vec<Diagnostic>),
 }
 
-struct CheckWorkspace {
-    sources: Arc<SourceMap>,
-    program: Arc<xsh::frontend::syntax::arena::ArenaProgram>,
-    session: CheckSession,
-    entries: rustc_hash::FxHashMap<String, loader::LoadedArenaEntry>,
+pub(crate) struct CheckWorkspace {
+    pub(crate) sources: Arc<SourceMap>,
+    pub(crate) program: Arc<xsh::frontend::syntax::arena::ArenaProgram>,
+    pub(crate) session: CheckSession,
+    pub(crate) units: Option<SharedUnits>,
+    pub(crate) entries: rustc_hash::FxHashMap<String, loader::LoadedArenaEntry>,
+}
+
+fn canonical_path(path: &std::path::Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn entry_imports(files: &[std::path::PathBuf], workspace: &CheckWorkspace) -> Vec<rustc_hash::FxHashSet<usize>> {
+    let program = workspace.program.as_ref();
+    let file_indices = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| (canonical_path(file), index))
+        .collect::<rustc_hash::FxHashMap<_, _>>();
+    let mut imports = vec![rustc_hash::FxHashSet::default(); files.len()];
+    for (index, file) in files.iter().enumerate() {
+        let path = file.to_string_lossy();
+        let Some(entry) = workspace.entries.get(path.as_ref()) else {
+            continue;
+        };
+        if !entry.diagnostics.is_empty() {
+            continue;
+        }
+        let entry_path = canonical_path(file);
+        let mut pending = Vec::new();
+        let mut visited = rustc_hash::FxHashSet::default();
+        for statement in program.arena.stmt_ids(entry.statements) {
+            if let ArenaStmtKind::Use(use_id) = program.arena.stmt_kind(statement)
+                && let Some(key) = program.arena.use_stmt(use_id).resolved.as_ref()
+            {
+                pending.push(Arc::clone(key));
+            }
+        }
+        while let Some(key) = pending.pop() {
+            if !visited.insert(Arc::clone(&key)) {
+                continue;
+            }
+            for module in program
+                .modules
+                .iter()
+                .filter(|module| module.key.as_str() == key.as_ref())
+            {
+                if let Some(source) = workspace.sources.get(module.source_id) {
+                    let path = canonical_path(std::path::Path::new(source.name()));
+                    if path != entry_path
+                        && let Some(&imported) = file_indices.get(&path)
+                    {
+                        imports[index].insert(imported);
+                    }
+                }
+                for statement in program.module_statements(module) {
+                    if let ArenaStmtKind::Use(use_id) = program.arena.stmt_kind(statement)
+                        && let Some(next) = program.arena.use_stmt(use_id).resolved.as_ref()
+                    {
+                        pending.push(Arc::clone(next));
+                    }
+                }
+            }
+        }
+    }
+    imports
+}
+
+fn skipped_roots(files: &[std::path::PathBuf], workspace: &CheckWorkspace) -> Vec<bool> {
+    let imports = entry_imports(files, workspace);
+    let standard_records = xsh::frontend::check::record_schemas();
+    let mut valid = vec![false; files.len()];
+    let mut candidate = vec![false; files.len()];
+    let mut kept = vec![false; files.len()];
+    for (index, file) in files.iter().enumerate() {
+        let path = file.to_string_lossy();
+        let Some(entry) = workspace.entries.get(path.as_ref()) else {
+            kept[index] = true;
+            continue;
+        };
+        if !entry.diagnostics.is_empty() {
+            kept[index] = true;
+            continue;
+        }
+        valid[index] = true;
+        let source = workspace
+            .sources
+            .get(entry.source_id)
+            .map(|source| source.text())
+            .unwrap_or("");
+        if defines_entry(workspace.program.as_ref(), entry.statements, &standard_records)
+            || !xsh::frontend::syntax::grouping::grouping_errors(
+                workspace.program.as_ref(),
+                entry.statements,
+                source,
+            )
+            .is_empty()
+        {
+            kept[index] = true;
+        } else {
+            candidate[index] = true;
+        }
+    }
+    let mut covered = vec![false; files.len()];
+    for index in 0..files.len() {
+        if kept[index] && valid[index] {
+            for &imported in &imports[index] {
+                covered[imported] = true;
+            }
+        }
+    }
+    loop {
+        let uncovered = (0..files.len())
+            .filter(|&index| candidate[index] && !kept[index] && !covered[index])
+            .collect::<Vec<_>>();
+        if uncovered.is_empty() {
+            break;
+        }
+        let mut upstream = uncovered
+            .iter()
+            .copied()
+            .filter(|&index| {
+                !uncovered
+                    .iter()
+                    .any(|&other| other != index && imports[other].contains(&index))
+            })
+            .collect::<Vec<_>>();
+        if upstream.is_empty() {
+            upstream.push(uncovered[0]);
+        }
+        for index in upstream {
+            kept[index] = true;
+            for &imported in &imports[index] {
+                covered[imported] = true;
+            }
+        }
+    }
+    (0..files.len())
+        .map(|index| candidate[index] && !kept[index])
+        .collect()
+}
+
+fn report_has_diagnostics(report: &EntryReport) -> bool {
+    report.status.is_some()
+        || !report.lowering_diagnostics.is_empty()
+        || report.output.iter().any(|part| match part {
+            EntryOutput::Text(text) => !text.is_empty(),
+            EntryOutput::Diagnostics(diagnostics) => !diagnostics.is_empty(),
+        })
+}
+
+fn defines_entry(
+    program: &ArenaProgram,
+    statements: ArenaRange,
+    standard_records: &BTreeMap<&'static str, xsh::frontend::check::Type>,
+) -> bool {
+    program.arena.stmt_ids(statements).any(|statement| {
+        let mut inner = statement;
+        while let ArenaStmtKind::Export(next) = program.arena.stmt_kind(inner) {
+            inner = next;
+        }
+        match program.arena.stmt_kind(inner) {
+            ArenaStmtKind::CliMain(_) => true,
+            ArenaStmtKind::ProcDef(definition) => {
+                let definition = program.arena.function_def(definition);
+                (!definition.test_declaration && definition.name.as_str() == "main")
+                    || xsh::frontend::syntax::node::CoreCommand::from_name(
+                        &definition.name.as_str(),
+                    )
+                    .is_some()
+            }
+            ArenaStmtKind::ErrorDef(definition) => {
+                let name = program.arena.error_def(definition).name.as_str();
+                xsh::frontend::check::Type::from_name(&name) != xsh::frontend::check::Type::Unknown
+                    || standard_records.contains_key(name.as_str())
+            }
+            _ => false,
+        }
+    })
 }
 
 fn load_check_workspace(files: &[std::path::PathBuf]) -> Option<CheckWorkspace> {
@@ -334,17 +527,23 @@ fn load_check_workspace(files: &[std::path::PathBuf]) -> Option<CheckWorkspace> 
             continue;
         };
         inputs.push(loader::ArenaEntryInput {
+            path: Some(file.clone()),
             file: path,
             bytes,
             module_roots: config.module_roots(),
         });
     }
+    load_workspace_inputs(inputs)
+}
+
+pub(crate) fn load_workspace_inputs(inputs: Vec<loader::ArenaEntryInput>) -> Option<CheckWorkspace> {
     if inputs.is_empty() {
         return None;
     }
     let loaded = loader::parse_load_entries_shared_arena_only(inputs);
     let session = CheckSession::new(Arc::clone(&loaded.program), Arc::clone(&loaded.sources));
     Some(CheckWorkspace {
+        units: (loaded.entries.len() > 1).then(|| SharedUnits::new(&loaded.program)),
         sources: loaded.sources,
         program: loaded.program,
         session,
@@ -411,7 +610,6 @@ fn check_entry(
             }
         }
     };
-    let line_width = file_config.line_width();
     let module_roots = file_config.module_roots();
 
     let load_started = Instant::now();
@@ -468,14 +666,18 @@ fn check_entry(
         .as_ref()
         .or_else(|| workspace.map(|workspace| &workspace.session))
         .expect("a check session is available for the entry");
+    let units = if local_session.is_some() { None } else { workspace.and_then(|workspace| workspace.units.as_ref()) };
     let view = session.view_for_root(statements, source_id);
     let mut checked = timings.time(Stage::Check, || {
-        session.check_view(&view, CheckOptions::for_check_cli())
+        let checked = session.check_view(&view, CheckOptions::for_check_cli());
+        session.release_root_record(source_id);
+        checked
     });
     checked.diagnostics.extend(view.program().symbol_owner().with_current(|| {
         Checker::check_public_module_docs_for(view.program(), view.root_statements())
     }));
     if !checked.diagnostics.is_empty() {
+        loader::offer_missing_imports(&mut checked.diagnostics, &report.sources, &module_roots);
         return report.failed(2, EntryOutput::Diagnostics(checked.diagnostics));
     }
 
@@ -499,7 +701,8 @@ fn check_entry(
             &view,
             source_id,
             Arc::clone(&report.sources),
-            Checker::compact_declarations(view.program(), checked),
+            checked,
+            units,
             Vec::new(),
             xsh::execution::script::script_command_name(path_str),
         )
@@ -518,30 +721,16 @@ fn check_entry(
                 annotated.replace_range(start..end, &replacement);
             }
 
-            let mut fmt_sources = SourceMap::new();
-            let fmt_id = fmt_sources.add_file(path_str, annotated.clone());
-            let reformatted = Formatter::new()
-                .with_line_width(line_width)
-                .format_source(fmt_id, &annotated);
-            if !reformatted.diagnostics.is_empty() {
-                let rendered =
-                    DiagnosticRenderer::new().render(&reformatted.diagnostics, &fmt_sources);
-                return report.failed(2, EntryOutput::Text(rendered));
+            if let Err(diagnostics) =
+                validate_annotation_candidate(path_str, annotated.clone(), module_roots)
+            {
+                return report.failed(2, EntryOutput::Text(diagnostics));
             }
-            if reformatted.formatted != original {
-                if let Err(diagnostics) = validate_annotation_candidate(
-                    path_str,
-                    reformatted.formatted.clone(),
-                    module_roots,
-                ) {
-                    return report.failed(2, EntryOutput::Text(diagnostics));
-                }
-                if let Err(err) = fs::write(path_str, &reformatted.formatted) {
-                    return report.failed(
-                        4,
-                        EntryOutput::Text(format!("xsht: failed to write '{path_str}': {err}\n")),
-                    );
-                }
+            if let Err(err) = fs::write(path_str, &annotated) {
+                return report.failed(
+                    4,
+                    EntryOutput::Text(format!("xsht: failed to write '{path_str}': {err}\n")),
+                );
             }
         }
     } else {
@@ -674,7 +863,6 @@ fn annotation_source_for_fact(fact: &AnnotationFact) -> Option<String> {
     fact.ty.annotation_source()
 }
 
-#[allow(clippy::single_call_fn)]
 fn annotation_edits(
     checked: &CheckOutput,
     facts: &[AnnotationFact],
@@ -730,7 +918,7 @@ fn annotation_edits(
                 let end = initializer.start().min(source.len());
                 let start = span.start().min(end);
                 if let Some(offset) = source[start..end].rfind('=').map(|offset| start + offset) {
-                    edits.push((offset, offset, format!(": {ty} ")));
+                    edits.push(clause_edit(source, offset, &format!(": {ty}")));
                 }
             }
             AnnotationFactKind::DefaultedParam { span, default } => {
@@ -743,13 +931,13 @@ fn annotation_edits(
                 let end = default.start().min(source.len());
                 let start = span.start().min(end);
                 if let Some(offset) = source[start..end].rfind('=').map(|offset| start + offset) {
-                    edits.push((offset, offset, format!(": {ty} ")));
+                    edits.push(clause_edit(source, offset, &format!(": {ty}")));
                 }
             }
             AnnotationFactKind::InferredPureReturn { body }
             | AnnotationFactKind::ExportedProcReturn { body } => {
                 if policy.returns && body.source_id == target_source {
-                    edits.push((body.start(), body.start(), format!(" -> {ty} ")));
+                    edits.push(clause_edit(source, body.start(), &format!(" -> {ty}")));
                 }
             }
         }
@@ -759,7 +947,14 @@ fn annotation_edits(
     edits
 }
 
-#[allow(clippy::single_call_fn)]
+/// Inserts `clause` after the text before `offset` on its line, with one space
+/// between the clause and what follows.
+fn clause_edit(source: &str, offset: usize, clause: &str) -> (usize, usize, String) {
+    let at = source[..offset].trim_end_matches([' ', '\t']).len();
+    let text = if at == offset { format!("{clause} ") } else { clause.to_owned() };
+    (at, at, text)
+}
+
 fn validate_annotation_candidate(
     path: &str,
     source: String,
@@ -787,7 +982,8 @@ fn validate_annotation_candidate(
         &view,
         source_id,
         Arc::clone(&sources),
-        Checker::compact_declarations(view.program(), checked),
+        checked,
+        None,
         Vec::new(),
         xsh::execution::script::script_command_name(path),
     );
@@ -800,7 +996,9 @@ fn validate_annotation_candidate(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_annotation_candidate;
+    use super::{
+        entry_imports, load_check_workspace, skipped_roots, validate_annotation_candidate,
+    };
     use std::fs;
     use tempfile::TempDir;
 
@@ -834,5 +1032,102 @@ mod tests {
             fs::read_to_string(&module_path).expect("read imported module"),
             module_source
         );
+    }
+
+    #[test]
+    fn imported_roots_skip_modules_but_keep_entries_and_error_files() {
+        let root = TempDir::new().expect("create project root");
+        let files = [
+            ("lib.xsh", "##! Library.\n## Return one.\nexport pure value() -> Int { 1 }\n"),
+            (
+                "entry.xsh",
+                "##! Entry.\nuse lib\n## Return one.\nexport pure value() -> Int { 1 }\n## Run.\nproc main(...argv: List[Str]) { print f\"{lib.value()}\" }\n",
+            ),
+            ("broken.xsh", "let =\n"),
+            ("orphan_lib.xsh", "##! Orphan.\n## Return one.\nexport pure orphan() -> Int { 2 }\n"),
+            ("core_lib.xsh", "proc print() -> Result[Unit] { return Ok() }\n"),
+            ("importer_core.xsh", "use core_lib\n"),
+            ("builtin_error_lib.xsh", "error Path = Broken\n"),
+            ("importer_builtin.xsh", "use builtin_error_lib\n"),
+            (
+                "consumer.xsh",
+                "use lib\nuse entry\nuse broken\nuse orphan_lib\nprint f\"{lib.value()}{entry.value()}\"\n",
+            ),
+            ("plain.xsh", "print \"plain\"\n"),
+        ];
+        let paths = files
+            .iter()
+            .map(|(name, source)| {
+                let path = root.path().join(name);
+                fs::write(&path, source).expect("write fixture");
+                path
+            })
+            .collect::<Vec<_>>();
+        let workspace = load_check_workspace(&paths).expect("load workspace");
+        let skipped = skipped_roots(&paths, &workspace);
+        let skips = |name: &str| {
+            let index = files
+                .iter()
+                .position(|(candidate, _)| *candidate == name)
+                .expect("fixture exists");
+            skipped[index]
+        };
+        assert!(skips("lib.xsh"));
+        assert!(!skips("entry.xsh"));
+        assert!(!skips("broken.xsh"));
+        assert!(!skips("orphan_lib.xsh"));
+        assert!(!skips("core_lib.xsh"));
+        assert!(!skips("builtin_error_lib.xsh"));
+        assert!(!skips("consumer.xsh"));
+        assert!(!skips("plain.xsh"));
+        let imports = entry_imports(&paths, &workspace);
+        for (index, &is_skipped) in skipped.iter().enumerate() {
+            if is_skipped {
+                assert!(
+                    (0..paths.len())
+                        .any(|root_index| !skipped[root_index]
+                            && imports[root_index].contains(&index)),
+                    "a skipped root is reached by an unskipped root"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn import_cycles_keep_a_root_that_reaches_every_skipped_cycle_file() {
+        let root = TempDir::new().expect("create project root");
+        let files = [
+            ("a.xsh", "use b\n"),
+            ("b.xsh", "use a\n"),
+            ("c.xsh", "use d\n"),
+            ("d.xsh", "use e\n"),
+            ("e.xsh", "use c\n"),
+        ];
+        let paths = files
+            .iter()
+            .map(|(name, source)| {
+                let path = root.path().join(name);
+                fs::write(&path, source).expect("write fixture");
+                path
+            })
+            .collect::<Vec<_>>();
+        let workspace = load_check_workspace(&paths).expect("load workspace");
+        let skipped = skipped_roots(&paths, &workspace);
+        assert!(!(skipped[0] && skipped[1]), "a two-file cycle keeps a root");
+        assert!(
+            !(skipped[2] && skipped[3] && skipped[4]),
+            "a three-file cycle keeps a root"
+        );
+        let imports = entry_imports(&paths, &workspace);
+        for (index, &is_skipped) in skipped.iter().enumerate() {
+            if is_skipped {
+                assert!(
+                    (0..paths.len())
+                        .any(|root_index| !skipped[root_index]
+                            && imports[root_index].contains(&index)),
+                    "a skipped cycle root is reached by an unskipped root"
+                );
+            }
+        }
     }
 }

@@ -197,12 +197,35 @@ impl<'a> Parser<'a> {
     ) -> ArenaParseFragment {
         let symbols = arena.symbol_owner().clone();
         symbols.with_current(|| {
-            Self::from_source(source_id, source, symbols.clone()).parse_into_arena_builder(arena)
+            Self::from_source_for_preparation(source_id, source, symbols.clone()).parse_into_arena_builder(arena)
         })
     }
 
     pub(crate) fn from_source(source_id: SourceId, source: &'a str, symbols: crate::symbol::SymbolOwner) -> Self {
-        let lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact();
+        Self::from_source_with_lexer_checkpoint(source_id, source, symbols, None)
+    }
+
+    pub(crate) fn from_source_for_preparation(
+        source_id: SourceId,
+        source: &'a str,
+        symbols: crate::symbol::SymbolOwner,
+    ) -> Self {
+        Self::from_source_with_lexer_checkpoint(
+            source_id,
+            source,
+            symbols,
+            crate::runtime::process::active_preparation_checkpoint(),
+        )
+    }
+
+    fn from_source_with_lexer_checkpoint(
+        source_id: SourceId,
+        source: &'a str,
+        symbols: crate::symbol::SymbolOwner,
+        checkpoint: Option<fn()>,
+    ) -> Self {
+        let mut lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact_with_checkpoint(checkpoint);
+        lexed.note_escaped_raw_quotes(source);
         let mut parser = Self::new_with_token_table(source_id, source, lexed.token_table);
         parser.tokens_match_source = true;
         parser.quoted = lexed.quoted;
@@ -1477,6 +1500,105 @@ mod tests {
     }
 
     #[test]
+    fn preparation_list_pattern_children_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let children = vec!["_"; length].join(", ");
+            for malformed in [false, true] {
+                let suffix = if malformed { ", ..rest, _" } else { "" };
+                let source = format!("let result = match subject {{ [{children}{suffix}] => 1 }}\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), (length + 2 * usize::from(malformed) - 1) / 256);
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_declaration_parameters_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let params = (0..length).map(|index| format!("arg{index}: Int = {index}")).collect::<Vec<_>>().join(", ");
+            for malformed in [false, true] {
+                let suffix = if malformed { ", :" } else { "" };
+                let source = format!("pure sample({params}{suffix}) -> Int {{ 1 }}\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), (length + usize::from(malformed) - 1) / 256);
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_record_schema_fields_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let fields = (0..length).map(|index| format!("field{index}: Int = {index}")).collect::<Vec<_>>().join(", ");
+            for (suffix, malformed) in [("", false), (",\n", false), (",\n:", true)] {
+                let source = format!("type Row = {{{fields}{suffix}}}\nassert true\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                let attempts = length + usize::from(malformed);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), (attempts - 1) / 256);
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+            }
+        }
+    }
+
+    #[test]
     fn preparation_block_statements_check_between_groups() {
         std::thread_local! {
             static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1538,6 +1660,59 @@ mod tests {
                 assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
                 assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
                 assert_eq!(instrumented.arena, standalone.arena);
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_match_statement_arms_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let arms = (0..length)
+                .map(|index| format!("{index} => assert true"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for malformed in [false, true] {
+                let suffix = if malformed { "\n99999\n" } else { "\n" };
+                let source = format!("match 1 {{\n{arms}{suffix}}}\nassert true\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                // A malformed arm still counts as an attempt at the next boundary.
+                assert_eq!(
+                    CHECKS.with(|checks| checks.replace(0)),
+                    (length + usize::from(malformed) - 1) / 256,
+                    "{length}, {malformed}"
+                );
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+                let mut statements = instrumented.arena.statement_ids();
+                let first = statements.next().expect("match statement");
+                let arena = &instrumented.arena.arena;
+                let ArenaStmtKind::Match { arms, .. } = arena.stmt(first).kind else {
+                    panic!("expected a match statement");
+                };
+                assert_eq!(arena.match_arms(arms).len(), length);
+                assert!(matches!(
+                    arena.stmt(statements.next().expect("statement after match")).kind,
+                    ArenaStmtKind::Assert { .. }
+                ));
+                assert!(statements.next().is_none());
             }
         }
     }
@@ -1621,6 +1796,69 @@ mod tests {
         let lexed = super::Lexer::new(source_id, "       \nlet x = 1\n").lex_compact();
         let output = Parser::new_with_token_table(source_id, source, lexed.token_table).parse_arena_only();
         assert_eq!(output.arena.module_doc(), Some(super::Span::new(source_id, 0, "##! doc\n".len())));
+    }
+
+    #[test]
+    fn preparation_run_tail_operands_check_between_groups() {
+        std::thread_local! {
+            static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn checkpoint() {
+            CHECKS.with(|checks| checks.set(checks.get() + 1));
+        }
+
+        for length in [3, 256, 257, 513] {
+            let redirect = length / 2;
+            let tail = (0..length)
+                .map(|index| if index == redirect {
+                    "> output.log".to_owned()
+                } else {
+                    format!("word_{index}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            for malformed in [false, true] {
+                let suffix = if malformed { " @" } else { "" };
+                let source = format!("run /bin/true {tail}{suffix}\nassert true\n");
+                let symbols = crate::symbol::SymbolOwner::new();
+                let parse = |instrumented| symbols.clone().with_current(|| {
+                    let mut parser = Parser::from_source(SourceId::new(0), &source, symbols.clone());
+                    if instrumented {
+                        parser.nested_preparation_checkpoint = Some(checkpoint);
+                    }
+                    parser.parse_arena_only()
+                });
+                let standalone = parse(false);
+                assert_eq!(CHECKS.with(|checks| checks.replace(0)), 0);
+                let instrumented = parse(true);
+                assert_eq!(
+                    CHECKS.with(|checks| checks.replace(0)),
+                    (length + usize::from(malformed) - 1) / 256,
+                    "{length}, {malformed}"
+                );
+                assert_eq!(instrumented.diagnostics.is_empty(), !malformed, "{:?}", instrumented.diagnostics);
+                assert_eq!(format!("{:?}", instrumented.diagnostics), format!("{:?}", standalone.diagnostics));
+                assert_eq!(instrumented.arena, standalone.arena);
+                let arena = &instrumented.arena.arena;
+                let first = instrumented.arena.statement_ids().next().expect("run statement");
+                let ArenaStmtKind::Command(cmd_id) = arena.stmt(first).kind else {
+                    panic!("expected command");
+                };
+                let ArenaCommand::Run(run_id) = &arena.command_stmt(cmd_id).command else {
+                    panic!("expected run");
+                };
+                let form = arena.run_form(*run_id);
+                let [segment] = arena.run_segments(form.segments) else {
+                    panic!("expected one run segment");
+                };
+                assert!(!segment.grouped);
+                let operands = arena.run_tail_operands(segment.tail);
+                assert_eq!(operands.len(), length);
+                for (index, operand) in operands.iter().enumerate() {
+                    assert_eq!(matches!(operand, ArenaRunTailOperand::Redirection(_)), index == redirect);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1736,8 +1974,8 @@ proc main(args: List[Str]) -> Result[Unit] {
         let diagnostic = output
             .diagnostics
             .iter()
-            .find(|diag| diag.code == Some(DiagnosticCode::ParseExpectedExpression))
-            .expect("expected expression diagnostic");
+            .find(|diag| diag.code == Some(DiagnosticCode::ParseDollarName))
+            .expect("dollar name diagnostic");
         assert!(diagnostic.message.contains("command-word syntax"));
         assert!(diagnostic.message.contains("use `name` directly"));
     }

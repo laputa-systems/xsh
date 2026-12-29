@@ -283,6 +283,31 @@ proc open_probe_socket(v6: Bool) [process, net, error] -> Result[Int, Error] {
   Ok(fd)
 }
 
+## Keep the clock's own UDP receiver out of the probe destination range.
+## Otherwise a loopback probe can land in the timestamp socket instead of
+## eliciting ICMP port unreachable, and poison the next clock reading.
+export proc clock_outside_probe_ports(clock: icmp.Clock, base_port: Int) [process, net, error] -> Result[icmp.Clock, Error] {
+  var candidate = clock
+  var tries = 0
+  while candidate.fd >= 0 {
+    let address = linux.getsockname(candidate.fd) ?? { |_|
+      unix.close_fd(candidate.fd)
+      return Ok(icmp.Clock(-1, b""))
+    }
+    return Ok(candidate) when address.port < base_port or address.port >= base_port + HISTORY_SLOTS
+    if tries == 3 {
+      unix.close_fd(candidate.fd)
+      return Ok(icmp.Clock(-1, b""))
+    }
+    # Keep this port reserved until the replacement is bound.
+    let previous = candidate
+    candidate = icmp.open_clock()?
+    unix.close_fd(previous.fd)
+    tries += 1
+  }
+  Ok(candidate)
+}
+
 ## Run tracepath for the operands in `argv`.
 export proc execute(argv: List[Str]) [net, process, env, time, error, io] -> Result[Unit, Error] {
   let opts: Options = cli.applet(
@@ -351,7 +376,8 @@ export proc execute(argv: List[Str]) [net, process, env, time, error, io] -> Res
   }
   defer unix.close_fd(fd)
   let c = linux.net_constants()
-  let clock = icmp.open_clock()?
+  let clock = clock_outside_probe_ports(icmp.open_clock()?, base_port)?
+  defer { if clock.fd >= 0 { unix.close_fd(clock.fd) } }
   var walk: Walk = Walk(mtu:, hops_to: -1, hops_from: -1, history: {}, slot: 0, names: {})
   var finished = false
   var ttl = 1

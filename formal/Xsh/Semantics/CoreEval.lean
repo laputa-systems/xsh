@@ -291,6 +291,8 @@ def handleOf : Value Declaration Identity Source → Option (Nat × Identity)
   | .networkJob reference => some (1, reference.identity)
   | .filesystemRoot reference => some (2, reference.identity)
   | .filesystemLock reference => some (3, reference.identity)
+  | .filesystemFile reference => some (6, reference.identity)
+  | .filesystemSharedMap reference => some (7, reference.identity)
   | .sshSession reference => some (4, reference.identity)
   | .stream reference => some (5, reference.identity)
   | _ => none
@@ -409,6 +411,8 @@ mutual
     | .networkJob reference, right => handleEqual same (.networkJob reference) right
     | .filesystemRoot reference, right => handleEqual same (.filesystemRoot reference) right
     | .filesystemLock reference, right => handleEqual same (.filesystemLock reference) right
+    | .filesystemFile reference, right => handleEqual same (.filesystemFile reference) right
+    | .filesystemSharedMap reference, right => handleEqual same (.filesystemSharedMap reference) right
     | .sshSession reference, right => handleEqual same (.sshSession reference) right
     | .stream reference, right => handleEqual same (.stream reference) right
     | left, right => if isNull right && !isNull left then some false else none
@@ -777,10 +781,25 @@ def numericMethod (errors : Errors Declaration Identity Source) (name : String)
       match IntegerOps.applyBitset operator value mask with
       | .value result => .value (integer result)
       | .negativeOperand => .failure (.runtime errors.bitset)
-    | none => .unsupported
+    | none =>
+      let word := encodeInt value
+      let result := fun bits => Result.value (integer (decodeInt bits))
+      match method with
+      | "word_and" => result (word &&& encodeInt mask)
+      | "word_or" => result (word ||| encodeInt mask)
+      | "word_xor" => result (word ^^^ encodeInt mask)
+      | "word_shl" | "word_shr" | "word_sar" =>
+        if mask.val < 0 ∨ 64 ≤ mask.val then .failure (.runtime errors.bitset)
+        else
+          let n := mask.val.toNat
+          if method = "word_shl" then result (word <<< n)
+          else if method = "word_shr" then result (word >>> n)
+          else result (BitVec.sshiftRight word n)
+      | _ => .unsupported
   | _, _, _ => .unsupported
 
 def isNumericMethod : String → Bool
+  | "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar" => true
   | "float" | "floor" | "ceil" | "round" | "bit_and" | "bit_or" | "clear_bits" | "parse_float" => true
   | _ => false
 

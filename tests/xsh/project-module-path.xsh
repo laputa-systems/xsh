@@ -48,6 +48,30 @@ test xsh_resolves_use_through_the_project_module_path { |ctx|
   assert check_output.status.exited_with(0), check_output.stderr
 }
 
+test xsh_runs_a_script_below_a_config_it_may_not_read { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root reads every config") }
+  let root = project(ctx, "unreadable-config", "module_path = lib\n")?
+  let config = fp"{root}/xsht-config.ini"
+  let importing = fp"{root}/bin/entry.xsh"
+  let alone = fp"{root}/bin/alone.xsh"
+  alone.write("print \"ran\"\n")
+  config.chmod(0)
+  defer { config.chmod(0o600) }
+
+  let ran = run.capture --text "xsh" $alone
+  assert ran.status.exited_with(0), ran.stderr
+  assert ran.stdout == "ran\n" and ran.stderr == "", ran.stderr
+
+  # The import fails, and the config that would have named its root is why.
+  let failed = run.capture --text "xsh" $importing
+  assert failed.status.exited_with(2), failed.stderr
+  assert "xsht-config.ini" in failed.stderr and "its module roots were not searched" in failed.stderr, failed.stderr
+
+  let checked = run.capture --text "xsht" check $alone
+  assert ! checked.status.ok
+  assert "xsht-config.ini" in checked.stderr, checked.stderr
+}
+
 test a_same_name_entry_imports_the_project_module { |ctx|
   let root = test.temp_dir(ctx, name: "same-name-entry")?
   fp"{root}/tools".mkdir()
@@ -243,6 +267,45 @@ test answers_are_not_found_from_the_starting_directory {
   }
 }
 
+# Entries whose module roots differ load a shared module once per root set.
+# A `const` that reads another module's const through its `use` must resolve
+# in every copy, not only in the first one loaded.
+test xsht_check_resolves_imported_consts_in_every_module_root_context { |ctx|
+  let outer = test.temp_dir(ctx, name: "const-contexts")?
+  let root = fp"{outer}/mods"
+  root.mkdir()
+  fp"{outer}/other".mkdir()
+  fp"{root}/xsht-config.ini".write("test_roots = .\n")
+  fp"{root}/a.xsh".write("##! Constants.\n\n## Names.\nexport const T = [\"x\", \"y\"]\n")
+  fp"{root}/b.xsh".write("""##! Names.
+
+use a
+
+const ALL = a.T
+
+## The names.
+export pure names() -> List[Str] {
+  ALL
+}
+""")
+  let entry = "use b\n\nprint (b.names().join(\",\"))\n"
+  fp"{root}/e1.xsh".write(entry)
+  fp"{outer}/other/e2.xsh".write(entry)
+
+  cd (root) {
+    let single = run.capture --text XSH_MODULE_PATH=$root xsht check e1.xsh
+    assert single.status.exited_with(0), single.stderr
+    let both = run.capture --text XSH_MODULE_PATH=$root xsht check e1.xsh "../other/e2.xsh"
+    assert both.status.exited_with(0), both.stderr
+    assert "check.const" not in both.stderr, both.stderr
+    let reversed = run.capture --text XSH_MODULE_PATH=$root xsht check "../other/e2.xsh" e1.xsh
+    assert reversed.status.exited_with(0), reversed.stderr
+    let ran = run.capture --text XSH_MODULE_PATH=$root xsh "../other/e2.xsh"
+    assert ran.status.exited_with(0), ran.stderr
+    assert ran.stdout == "x,y\n", ran.stdout
+  }
+}
+
 # `xsht test` and `xsht ast` load each file with the roots of the config above
 # that file, not those of the config in the starting directory.
 test xsht_test_and_ast_take_module_roots_per_file { |ctx|
@@ -268,4 +331,27 @@ test answers_resolve_through_the_nearest_config {
     let tree = run.capture --text "xsht" ast "project/tests/test-answers.xsh"
     assert tree.status.exited_with(0), tree.stderr
   }
+}
+
+test test_symlinked_entry_resolves_imports_beside_target { |ctx|
+  let root = test.temp_dir(ctx, name: "symlinked-entry-imports")?
+  fp"{root}/target/lib".mkdir()
+  fp"{root}/bin/lib".mkdir()
+  fp"{root}/target/applet".write("use lib.probe\nprint probe.value()\n")
+  fp"{root}/target/lib/probe.xsh".write("##! Target module.\n## Return the target value.\nexport pure value() -> Str { \"target\" }\n")
+  fp"{root}/bin/lib/probe.xsh".write("##! Link module.\n## Return the link value.\nexport pure value() -> Str { \"link\" }\n")
+  let link = fp"{root}/bin/applet"
+  link.symlink(to: p"../target/applet")
+
+  # Do not let the harness's module path mask the two relative candidates.
+  let route = {
+    ["XSH_INTERNAL_TEST_FORCE_FRAMES"]: item.value
+    for item in env.entries()? if item.name == b"XSH_INTERNAL_TEST_FORCE_FRAMES"
+  }
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, link], cwd: root, env: route, env_clear: true, stdout:, stderr:)
+  let status = process.run(command)?
+  assert status.exited_with(0), stderr.read_text()?
+  assert stdout.read_bytes()? == b"target\n"
 }

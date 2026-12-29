@@ -57,20 +57,7 @@ proc reuse(ctx: TestContext, at: Checkout, artifacts: List[ArtifactRow], runs: M
   fp"{fake}/artifacts.json".write(json.encode({total_count: artifacts.len(), artifacts: artifacts})?)
   for {key, value} in runs { fp"{fake}/run-{key}.json".write(json.encode(value)?) }
   for {key, value} in job_pages { fp"{fake}/jobs-{key}.json".write(json.encode(value)?) }
-  fp"{fake}/gh".write(r"""#!/bin/sh
-dir=$(dirname "$0")
-case "$*" in
-  "api --method GET repos/laputa-systems/xsh/actions/artifacts?name=test-tree-$TREE&per_page=100")
-    if [ "$QUERY_ERROR" = yes ]; then echo "fixture API failure" >&2; exit 69; fi
-    cat "$dir/artifacts.json" ;;
-  "api --method GET repos/laputa-systems/xsh/actions/runs/"*"/jobs?filter=latest&per_page=100")
-    id=${4#repos/laputa-systems/xsh/actions/runs/}; id=${id%%/*}
-    cat "$dir/jobs-$id.json" ;;
-  "api --method GET repos/laputa-systems/xsh/actions/runs/"*)
-    cat "$dir/run-${4##*/}.json" ;;
-  *) echo "unexpected gh request: $*" >&2; exit 70 ;;
-esac
-""", mode: 0o755)
+  fp"{fake}/gh".symlink(to: fp"{fs.cwd()?}/dev/tests/fixtures/ci-reuse-gh.sh")
   let path = e"PATH"?
   let script = fp"{fs.cwd()?}/dev/ci_reuse.xsh"
   let flags = [word for name in REQUIRED for word in ["--require", name]]

@@ -84,11 +84,6 @@ export proc hand_off(data: Bytes) [env, process, net, error] -> Result[Bool, Err
     return Err(error.failure("XSH_TUI_INPUT_FD is not a descriptor number"))
   }
   return Err(error.failure("XSH_TUI_INPUT_FD is not a descriptor number")) when fd < 0
-  var written = 0
-  while written < data.len() {
-    let count = unix.write_fd(fd, data[written..])?
-    return Err(error.failure("XSH_TUI_INPUT_FD accepted no bytes")) when count <= 0
-    written += count
-  }
+  unix.write_all_fd(fd, data)
   Ok(true)
 }

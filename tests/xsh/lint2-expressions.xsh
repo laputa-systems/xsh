@@ -237,13 +237,69 @@ test test_fmt_enum_comments_stay_with_their_variants { |ctx|
   assert declaration in text, text
 }
 
+test test_fmt_record_type_comments_stay_with_their_fields { |ctx|
+  let declaration = "export type Host = {\n  # as the resolver sees it\n  name: Str,\n  port: Int, # café\n  # last\n}"
+  let file = script(ctx, declaration + "\ntype Pair = {a: Int, b: Int} # both\n")?
+  assert_formats_stably(file)
+  let text = file.read_text()?
+  assert declaration in text, text
+  assert "type Pair = {a: Int, b: Int} # both" in text, text
+}
+
+test test_fmt_keeps_one_space_before_a_comment_after_an_authored_declaration { |ctx|
+  for declaration in [
+    "type Host = {\n  # inside\n  name: Str,\n}",
+    "enum Choice {\n  # inside\n  Empty,\n}",
+    "error Lookup =\n  # inside\n  Missing(name: Str)",
+  ] {
+    let file = script(ctx, declaration + " # after\n")?
+    assert_formats_stably(file)
+    let text = file.read_text()?
+    assert declaration + " # after\n" in text, text
+  }
+}
+
+test test_fmt_parameter_comments_stay_with_their_parameters { |ctx|
+  let header = "export pure add(\n  # left operand\n  a: Int,\n  b: Int, # café\n  # last\n) -> Int"
+  let file = script(ctx, "##! Parameter comment test.\n\n## Add operands.\n" + header + " { a+b }  # after\nprint (add(1,2))\n")?
+  assert_checked(file)
+  let before = run.text ${ctx.xsh_bin} $file
+  assert before == "3\n", before
+  assert_formats_stably(file)
+  let text = file.read_text()?
+  assert header + " { a + b } # after\n" in text, text
+  assert (run.text ${ctx.xsh_bin} $file) == before
+}
+
+test test_fmt_comment_bearing_callable_forms_preserve_the_authored_header { |ctx|
+  for pair in [
+    ["proc add(a: Int # before comma\n, b: Int) -> Int", " { a+b }"],
+    ["pure first(a, # after comma\n b)", " { a }"],
+    ["pure empty( # empty\n) -> Int", " { 0 }"],
+    ["pure defaulted(a = 1 # last\n)", " { a }"],
+    ["stream items(\n  # count\n  value: Int,\n) -> Stream[Int]", " { yield value }"],
+    ["cli main(\n  # label\n  value: Str,\n)", " { print $value }"],
+    ["type Render = pure(\n  # label\n  value: Str,\n) -> Str", ""],
+    ["type Plugin = module {\n  export pure render(\n    # label\n    value: Str,\n  ) -> Str\n}", ""],
+    ["pure invoke(f: pure(\n  # label\n  value: Int,\n) -> Int) -> Int", " { f(1) }"],
+  ] {
+    let source = pair[0] + pair[1] + " # after\n"
+    let file = script(ctx, source)?
+    assert_checked(file)
+    assert_formats_stably(file)
+    let text = file.read_text()?
+    assert pair[0] in text, text
+    assert " # after\n" in text, text
+  }
+}
+
 # The tail of a function whose return type is inferred is the function's
 # value: the bare call there would return what the binding drops, so the
 # helper would stop being a `Unit` procedure, and writing `return` after the
 # bare call draws `lint.redundant-bare-return`. The rule does not report what
 # its own fix cannot do. A helper that declares its return is still reported.
 test test_redundant_discard_leaves_the_tail_of_an_inferred_return_body { |ctx|
-  let source = r"""proc assert_invalid_net_input(ctx: TestContext, source: Str, kind: Str) [error] {
+  let source = r"""proc assert_invalid_net_input(ctx: TestContext, source: Str, kind: Str) [fs, process, error] {
   let _ = test.expect(ctx, source, status: 3, stderr: [kind])?
 }
 
@@ -266,7 +322,7 @@ test test_invalid_input { |ctx|
   assert_checked(file)
   assert findings(file, "lint.redundant-discard")? == 0
 
-  let declared = source.replace("[error] {", with: "[error] -> Result[Unit] {")
+  let declared = source.replace("[fs, process, error] {", with: "[fs, process, error] -> Result[Unit] {")
   file.write(declared)
   assert findings(file, "lint.redundant-discard")? == 1
   assert fixed(file, "lint.redundant-discard")? == declared.replace("  let _ = test", with: "  test")
@@ -291,7 +347,7 @@ test test_test_expect_and_redundant_discard_use_project_width_for_replacements {
   assert "test.expect(\n" in expected.stderr, expected.stderr
 
   let discard = fp"{root}/discard.xsh"
-  discard.write(r"""proc perform(ctx: TestContext) [error] -> Result[Unit] {
+  discard.write(r"""proc perform(ctx: TestContext) [fs, process, error] -> Result[Unit] {
   let _ = test.expect(ctx, "exit 1", status: 1, stderr: ["this fragment is long enough to wrap the generated expectation"])?
 }
 """)

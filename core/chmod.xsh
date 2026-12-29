@@ -134,7 +134,7 @@ proc change(target: Path, spec: Str, reference: Int?, opts: perm.Options, top: B
       if opts.verbosity == "verbose" { gnu.write_text(f"neither symbolic link {gnu.quote(f"{target}")} nor referent has been changed\n") }
       return true
     }
-    let dangling = is_link and (failure.errno ?? gnu.errno(failure)) == 2
+    let dangling = is_link and gnu.errno(failure) == 2
     if ! opts.quiet {
       if dangling {
         gnu.error(f"cannot operate on dangling symlink {gnu.quote(f"{target}")}")

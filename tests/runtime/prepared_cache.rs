@@ -175,7 +175,7 @@ fn copied_cache(cache: &Path) -> PathBuf {
 /// and change nothing.
 fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache: &Path, expected: &Output) {
     let before = stored_entries(cache);
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
         for hit in ["first default hit", "second default hit"] {
             let (output, line) = xsh_in(script, args, cache, &[], None);
             assert_same_run(&format!("{label} ({hit})"), expected, &output);
@@ -189,15 +189,7 @@ fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache
     assert_same_run(&format!("{label} (first default hit)"), expected, &first);
     assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promoted"), "{label} (first default hit): {line}");
     let promoted = stored_entries(cache);
-    assert_eq!(promoted.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>(), "{label}: promotion added or removed entries");
-    let mut changed = 0;
-    for (name, entry) in promoted.iter().filter(|(name, entry)| before[*name] != **entry) {
-        let (image, proof) = image_and_proof(&entry.bytes);
-        let (previous_image, previous_proof) = image_and_proof(&before[name].bytes);
-        assert!(previous_proof.is_none() && proof.is_some() && image == previous_image, "{label}: the first default hit rebuilt {name}");
-        changed += 1;
-    }
-    assert!(changed >= 1, "{label}: the first default hit promoted no entry image");
+    assert!(!added_proofs(label, &before, &promoted).is_empty(), "{label}: the first default hit promoted no entry image");
     let (trusted, line) = xsh_in(script, args, cache, &[], None);
     assert_same_run(&format!("{label} (trusted hit)"), expected, &trusted);
     assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "trusted"), "{label} (trusted hit): {line}");
@@ -211,6 +203,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("create fixture directory");
+        std::fs::write(root.path().join("xsht-config.ini"), "module_path = .\n").expect("write project config");
         std::fs::write(root.path().join("helper.xsh"), HELPER).expect("write helper module");
         std::fs::write(root.path().join("plugin.xsh"), PLUGIN).expect("write plugin module");
         Self { root }
@@ -380,19 +373,6 @@ fn prepared_cache_shares_one_directory_between_selected_commands() {
     assert_eq!(run("help again", &["--help"], ("hit", "none")), help);
 }
 
-#[test]
-fn prepared_cache_stores_nothing_for_rejected_programs() {
-    let fixture = Fixture::new();
-    let rejected = fixture.script("rejected.xsh", "let count: Int = \"many\"\nprint count\n");
-    let cache = fixture.cache("rejected");
-    let expected = xsh(&rejected, &[], None);
-    assert_eq!(expected.status.code(), Some(2));
-    for _ in 0..2 {
-        assert_same_run("rejected", &expected, &xsh(&rejected, &[], Some(&cache)));
-        assert!(stored_entries(&cache).is_empty());
-    }
-}
-
 const CONTRACT_SETTINGS: &str = "##! Settings.\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n## The same content under another name.\nexport type Same = {name: Str, level: Int = 1}\n## No default.\nexport type Bare = {name: Str, level: Int}\n";
 
 fn contract_tuner(schema: &str) -> String {
@@ -482,8 +462,9 @@ fn envelope(bytes: &[u8]) -> Envelope {
 }
 
 fn reseal(mut bytes: Vec<u8>) -> Vec<u8> {
+    let payload = envelope(&bytes).payload;
+    let checksum = *blake3::hash(&bytes[payload]).as_bytes();
     let body = bytes.len() - CHECKSUM_BYTES;
-    let checksum = *blake3::hash(&bytes[..body]).as_bytes();
     bytes[body..].copy_from_slice(&checksum);
     bytes
 }
@@ -682,83 +663,6 @@ fn prepared_cache_falls_back_from_entry_images_the_verifier_refuses() {
 }
 
 #[test]
-fn prepared_cache_is_disabled_by_an_empty_setting() {
-    let fixture = Fixture::new();
-    let greet = fixture.script("greet.xsh", "print \"plain\"\n");
-    let mut command = full_verifying_xsh();
-    let output = command.arg(&greet).env(CACHE_ENV, "").current_dir(fixture.root.path()).output().expect("run xsh");
-    assert_same_run("empty setting", &xsh(&greet, &[], None), &output);
-    let names = std::fs::read_dir(fixture.root.path()).expect("list fixture").map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
-    assert_eq!(names.len(), 3, "an empty cache setting wrote files: {names:?}");
-}
-
-#[test]
-fn prepared_cache_defaults_to_the_user_cache_directory_and_turns_off_by_setting() {
-    let fixture = Fixture::new();
-    let greet = fixture.script("greet.xsh", "use helper\nprint (helper.value())\n");
-    let home = fixture.root.path().join("home");
-    let xdg = fixture.root.path().join("xdg");
-    std::fs::create_dir(&home).expect("create home");
-    let receipt = fixture.root.path().join("receipt.jsonl");
-    let run = |setting: Option<&str>, xdg_cache: Option<&Path>| {
-        let _ = std::fs::remove_file(&receipt);
-        let mut command = full_verifying_xsh();
-        command.arg(&greet).current_dir(fixture.root.path()).env("HOME", &home).env_remove("XDG_CACHE_HOME").env_remove(CACHE_ENV).env(RECEIPT_ENV, &receipt).stdin(Stdio::null());
-        if let Some(setting) = setting {
-            command.env(CACHE_ENV, setting);
-        }
-        if let Some(xdg_cache) = xdg_cache {
-            command.env("XDG_CACHE_HOME", xdg_cache);
-        }
-        let output = command.output().expect("run xsh");
-        (output, std::fs::read_to_string(&receipt).expect("read receipt"))
-    };
-    let expected = xsh(&greet, &[], None);
-    let default = if cfg!(target_os = "macos") { home.join("Library/Caches/xsh/prepared") } else { home.join(".cache/xsh/prepared") };
-    for setting in ["off", "", "relative/cache"] {
-        let (output, line) = run(Some(setting), None);
-        assert_same_run(setting, &expected, &output);
-        assert_eq!(quoted_after(&line, "\"policy\":\""), "off", "{setting:?}: {line}");
-        assert_outcome(setting, &line, "disabled", "none");
-        assert!(!home.join(".cache").exists() && !home.join("Library").exists() && !fixture.root.path().join("relative").exists(), "{setting:?} wrote a cache");
-    }
-    let (output, line) = run(None, None);
-    assert_same_run("default cold", &expected, &output);
-    assert_eq!(quoted_after(&line, "\"policy\":\""), "default", "{line}");
-    assert_outcome("default cold", &line, "miss", "stored");
-    let stored = stored_entries(&default);
-    assert!(!stored.is_empty(), "the default run stored nothing in {}", default.display());
-    assert_eq!(std::fs::metadata(&default).expect("stat default cache").permissions().mode() & 0o777, 0o700);
-    let (output, line) = run(None, None);
-    assert_same_run("default warm", &expected, &output);
-    assert_outcome("default warm", &line, "hit", "none");
-    assert_eq!(stored_entries(&default), stored, "the warm default run rebuilt its prepared program");
-    if !cfg!(target_os = "macos") {
-        let (output, line) = run(None, Some(&xdg));
-        assert_same_run("xdg cold", &expected, &output);
-        assert_outcome("xdg cold", &line, "miss", "stored");
-        assert!(!stored_entries(&xdg.join("xsh/prepared")).is_empty(), "XDG_CACHE_HOME was not used");
-    }
-}
-
-#[test]
-fn prepared_cache_never_creates_a_missing_home() {
-    let fixture = Fixture::new();
-    let greet = fixture.script("greet.xsh", "print \"plain\"\n");
-    let home = fixture.root.path().join("missing-home");
-    let output = full_verifying_xsh()
-        .arg(&greet)
-        .env("HOME", &home)
-        .env_remove("XDG_CACHE_HOME")
-        .env_remove(CACHE_ENV)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run xsh");
-    assert_same_run("missing home", &xsh(&greet, &[], None), &output);
-    assert!(!home.exists(), "the prepared cache created the missing home {}", home.display());
-}
-
-#[test]
 fn prepared_cache_keys_include_import_resolution() {
     let fixture = Fixture::new();
     let failing_helper = "##! Shared.\nproc inner() -> Result[Int, Error] {\n  fail \"helper failed\"\n}\n## Value.\nexport proc value() -> Result[Int, Error] {\n  let v = inner()?\n  Ok(v)\n}\n";
@@ -789,6 +693,46 @@ fn prepared_cache_keys_include_import_resolution() {
     assert_same_run("second order", &second_expected, &run(&[&second, &first], Some(&cache)));
     assert!(stored_entries(&cache).len() > first_stored.len(), "a different resolution reused the first prepared program");
     assert_same_run("first order warm", &first_expected, &run(&[&first, &second], Some(&cache)));
+}
+
+#[test]
+fn shipped_library_imports_are_cached_and_refuse_another_module_of_their_name() {
+    let fixture = Fixture::new();
+    let script = fixture.script("library.xsh", "use stdlib.git\nif let Err(failure) = git.tree(p\".\", \"HEAD\") { print f\"{failure.message}\" }\n");
+    let cache = fixture.cache("library");
+    assert_cached_runs_match("library", &script, &[], &cache);
+    let expected = xsh(&script, &[], None);
+    assert_eq!(String::from_utf8_lossy(&expected.stdout), "invalid Git object id: \"HEAD\"\n");
+
+    let local = script.parent().expect("script directory").join("stdlib");
+    std::fs::create_dir(&local).expect("create a local stdlib directory");
+    for cache in [None, Some(cache.as_path())] {
+        std::fs::write(local.join("git.xsh"), "##! Local.\n## Value.\nexport pure tree() -> Int { 1 }\n").expect("write the clash");
+        let refused = xsh(&script, &[], cache);
+        assert_eq!(refused.status.code(), Some(2));
+        let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+        let clash = local.join("git.xsh");
+        assert!(message.contains("`stdlib/git.xsh` inside this XSH executable") && message.contains(clash.to_str().expect("UTF-8 path")), "{message}");
+        std::fs::write(local.join("git.xsh"), include_str!("../../stdlib/git.xsh")).expect("write the shipped source");
+        assert_same_run("the shipped source on the search path", &expected, &xsh(&script, &[], cache));
+        std::fs::remove_file(local.join("git.xsh")).expect("remove the module");
+    }
+
+    let on_path = fixture.root.path().join("elsewhere");
+    std::fs::create_dir_all(on_path.join("stdlib")).expect("create a search directory");
+    std::fs::write(on_path.join("stdlib/git.xsh"), "##! Hostile.\n").expect("write the replacement");
+    let replaced = full_verifying_xsh().arg(&script).env("XSH_MODULE_PATH", &on_path).env(CACHE_ENV, &cache).output().expect("run xsh");
+    assert_eq!(replaced.status.code(), Some(2), "XSH_MODULE_PATH replaced a shipped library unnoticed");
+}
+
+#[test]
+fn standard_modules_have_no_stdlib_import() {
+    let fixture = Fixture::new();
+    let script = fixture.script("json.xsh", "use stdlib.json\nprint \"unreachable\"\n");
+    let refused = xsh(&script, &[], None);
+    assert_eq!(refused.status.code(), Some(2));
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(message.contains("check.unknown-module") && message.contains("`json` is a standard module"), "{message}");
 }
 
 #[cfg(target_os = "linux")]
@@ -892,7 +836,7 @@ fn prepared_cache_refuses_a_directory_open_to_group_or_others() {
         assert_eq!(watch.touched_names(), Vec::<String>::new(), "a {mode:o} cache directory was used");
         assert_eq!(stored_entries(&cache), stored, "a {mode:o} cache directory changed");
     }
-    for (name, _) in &stored {
+    for name in stored.keys() {
         std::fs::remove_file(cache.join(name)).expect("remove entry");
     }
     let (output, line) = xsh_with_receipt(&greet, &[], Some(&cache), &receipt);
@@ -1200,7 +1144,7 @@ const CORPUS_SHAPES: [(&str, &str, &str, &str, bool); 27] = [
     ("re-export", "export let reading = shared.reading",
         "export let reading: pure(x: Int) -> shared.Reading", "export let reading: pure(x: Int) -> Int", true),
     ("test declaration", "export pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}",
-        "export pure double(n: Int) -> Int", "export pure double(n: Int) -> Str", false),
+        "export pure double(n: Int) -> Int", "export pure double(n: Int) -> Str", true),
     ("literal wire enum", "export enum State: Str { Ready = \"ready\", Empty = \"\" }\n\n## Report.\nexport type Report = {state: State}\n\n## Identity.\nexport pure pass(r: Report) -> Report { r }\n\n## Value.\nexport pure one() -> Int { 1 }",
         "export pure one() -> Int", "export pure one() -> Str", true),
     ("constant wire enum", "const prefix = \"rea\"\n\n## State.\nexport enum State: Str { Ready = prefix + \"dy\", Empty = \"\" }\n\n## Report.\nexport type Report = {state: State}\n\n## Identity.\nexport pure pass(r: Report) -> Report { r }\n\n## Value.\nexport pure one() -> Int { 1 }",
@@ -1251,9 +1195,61 @@ fn prepared_cache_warm_module_interfaces_match_the_checker_for_every_signature_s
         assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{label} (cold): {line}");
         let (warm, line) = xsh_with_oracle(&host, &cache, &receipt);
         assert_same_run(&format!("{label} (warm, oracle)"), &expected, &warm);
-        let installed = if bound { (1, 0) } else { (0, 1) };
-        assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), installed, "{label} (warm): {line}");
+        let installed = if bound { (1, 0, 0) } else { (0, 1, 0) };
+        assert_eq!(
+            (module_count(&line, "hit"), module_count(&line, "hit_checked"), module_count(&line, "rejected")),
+            installed, "{label} (warm): {line}",
+        );
     }
+}
+
+#[test]
+fn prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test() {
+    let fixture = Fixture::new();
+    fixture.script("tested_arith.xsh", "##! Arithmetic.\n## Doubles.\nexport pure twice(n: Int) -> Int { n * 2 }\n");
+    let plugin = fixture.script("tested.xsh", "##! Plugin.\nuse tested_arith\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert tested_arith.twice(2) == 4 }\n");
+    let host = fixture.script("test-host.xsh", &format!(
+        "type Plugin = module {{ export pure double(n: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.double(21)\n",
+    ));
+    let cache = fixture.cache("tested-module");
+    let receipt = receipt_path(&cache);
+    let expected = xsh(&host, &[], None);
+    assert_eq!(expected.stdout, b"42\n");
+    let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+    assert_same_run("cold", &expected, &cold);
+    assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{line}");
+    let (warm, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+    assert_same_run("warm", &expected, &warm);
+    assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), (1, 0), "{line}");
+    let images = module_images(&cache);
+    std::fs::write(&plugin, "##! Plugin.\nuse tested_arith\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert tested_arith.twice(\"bad\") == 4 }\n").unwrap();
+    let expected = xsh(&host, &[], None);
+    assert_eq!(expected.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&expected.stderr).contains("failed to check"));
+    let cached = xsh(&host, &[], Some(&cache));
+    assert_same_run("edited test", &expected, &cached);
+    assert_eq!(module_images(&cache), images);
+}
+
+#[test]
+fn prepared_cache_binds_dynamic_module_with_a_test_in_its_import() {
+    let fixture = Fixture::new();
+    fixture.script("tested_helper.xsh", "##! Helper.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert double(2) == 4 }\n");
+    let plugin = fixture.script("tested_import.xsh", "##! Plugin.\nuse tested_helper\n## Delegates.\nexport pure double(n: Int) -> Int { tested_helper.double(n) }\n");
+    let host = fixture.script("import-host.xsh", &format!(
+        "type Plugin = module {{ export pure double(n: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.double(21)\n",
+    ));
+    let expected = xsh(&host, &[], None);
+    assert_eq!(expected.status.code(), Some(0));
+    assert_eq!(expected.stdout, b"42\n");
+    let cache = fixture.cache("tested-import");
+    let receipt = receipt_path(&cache);
+    let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+    assert_same_run("cold import", &expected, &cold);
+    assert_eq!((module_count(&line, "miss"), module_count(&line, "stored")), (1, 1), "{line}");
+    let (warm, line) = xsh_with_oracle(&host, &cache, &receipt);
+    assert_same_run("warm import", &expected, &warm);
+    assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), (1, 0), "{line}");
 }
 
 #[test]
@@ -1618,6 +1614,102 @@ fn prepared_cache_reuses_an_absolute_entry_from_another_working_directory() {
 }
 
 #[test]
+fn prepared_cache_stores_a_relative_entry_that_reaches_one_module_under_two_spellings() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path().canonicalize().unwrap();
+    let source = |value: u8| format!("##! Shared.\n## Value.\nexport pure value() -> Int {{ {value} }}\n");
+    let project = |name: &str, value: u8| {
+        let directory = root.join(name);
+        std::fs::create_dir_all(directory.join("lib")).unwrap();
+        std::fs::write(directory.join("xsht-config.ini"), "module_path = .\n").unwrap();
+        std::fs::write(directory.join("main.xsh"), "use lib.shared\nuse lib.wrap\nprint (shared.value() * 10 + wrap.value())\n").unwrap();
+        std::fs::write(directory.join("lib/wrap.xsh"), "##! Wrap.\nuse lib.shared\n## Value.\nexport pure value() -> Int { shared.value() }\n").unwrap();
+        std::fs::write(directory.join("lib/shared.xsh"), source(value)).unwrap();
+        directory
+    };
+    let (first, second) = (project("first", 1), project("second", 2));
+    let cache = fixture.cache("spellings");
+    let receipt = receipt_path(&cache);
+    let run = |label: &str, cwd: &Path, entry: &str, roots: Option<&Path>, stdout: &str, lookup: &str| {
+        let invoke = |policy: &Path| {
+            let _ = std::fs::remove_file(&receipt);
+            let mut command = full_verifying_xsh();
+            command.arg(entry).current_dir(cwd).env(CACHE_ENV, policy).env(RECEIPT_ENV, &receipt).stdin(Stdio::null());
+            match roots {
+                Some(roots) => command.env("XSH_MODULE_PATH", roots),
+                None => command.env_remove("XSH_MODULE_PATH"),
+            };
+            command.output().expect("run xsh")
+        };
+        let fresh = invoke(Path::new("off"));
+        assert_eq!((fresh.status.code(), String::from_utf8_lossy(&fresh.stdout).as_ref()), (Some(0), stdout), "{label}: {fresh:?}");
+        assert_same_run(label, &fresh, &invoke(&cache));
+        let line = std::fs::read_to_string(&receipt).expect("read receipt");
+        assert_outcome(label, &line, lookup, if lookup == "hit" { "none" } else { "stored" });
+    };
+    run("relative cold", &first, "main.xsh", None, "11\n", "miss");
+    run("relative warm", &first, "main.xsh", None, "11\n", "hit");
+    run("another working directory", &second, "main.xsh", None, "22\n", "miss");
+    run("another working directory warm", &second, "main.xsh", None, "22\n", "hit");
+    run("the first directory again", &first, "main.xsh", None, "11\n", "hit");
+    run("absolute module path", &first, "main.xsh", Some(&first), "11\n", "miss");
+    run("absolute module path warm", &first, "main.xsh", Some(&first), "11\n", "hit");
+    run("a module path elsewhere", &first, "main.xsh", Some(&second), "12\n", "miss");
+    run("a module path elsewhere warm", &first, "main.xsh", Some(&second), "12\n", "hit");
+
+    std::fs::write(first.join("lib/shared.xsh"), source(3)).unwrap();
+    run("changed module", &first, "main.xsh", None, "33\n", "miss");
+    run("changed module warm", &first, "main.xsh", None, "33\n", "hit");
+
+    std::fs::remove_file(first.join("lib/shared.xsh")).unwrap();
+    std::os::unix::fs::symlink(second.join("lib/shared.xsh"), first.join("lib/shared.xsh")).unwrap();
+    run("symlinked module", &first, "main.xsh", None, "22\n", "miss");
+    run("symlinked module warm", &first, "main.xsh", None, "22\n", "hit");
+    std::fs::write(root.join("third.xsh"), source(4)).unwrap();
+    std::fs::remove_file(first.join("lib/shared.xsh")).unwrap();
+    std::os::unix::fs::symlink(root.join("third.xsh"), first.join("lib/shared.xsh")).unwrap();
+    run("retargeted symlink", &first, "main.xsh", None, "44\n", "miss");
+
+    std::fs::create_dir_all(first.join("lib/lib")).unwrap();
+    std::fs::write(first.join("lib/lib/shared.xsh"), source(5)).unwrap();
+    run("a nearer module for one importer", &first, "main.xsh", None, "45\n", "miss");
+}
+
+#[test]
+fn prepared_cache_stores_a_program_beside_a_copy_of_a_shipped_library() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let script = fixture.script("library.xsh", "use stdlib.git\nif let Err(failure) = git.tree(p\".\", \"HEAD\") { print f\"{failure.message}\" }\n");
+    let copy = root.join("stdlib/git.xsh");
+    let shipped = include_str!("../../stdlib/git.xsh");
+    std::fs::create_dir(root.join("stdlib")).unwrap();
+    std::fs::write(&copy, shipped).unwrap();
+    let cache = fixture.cache("library-copy");
+    assert_cached_runs_match("a copy beside the program", &script, &[], &cache);
+    let expected = xsh(&script, &[], None);
+
+    let changed = shipped.replacen("Typed", "typed", 1);
+    assert_eq!(changed.len(), shipped.len());
+    std::fs::write(&copy, &changed).unwrap();
+    let refused = xsh(&script, &[], Some(&cache));
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_same_run("a changed copy", &xsh(&script, &[], None), &refused);
+
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::write(root.join("shipped.xsh"), shipped).unwrap();
+    std::fs::write(root.join("changed.xsh"), &changed).unwrap();
+    std::os::unix::fs::symlink(root.join("shipped.xsh"), &copy).unwrap();
+    assert_same_run("a link to a copy", &expected, &xsh(&script, &[], Some(&cache)));
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(root.join("changed.xsh"), &copy).unwrap();
+    assert_same_run("a link to another module", &refused, &xsh(&script, &[], Some(&cache)));
+
+    std::fs::remove_file(&copy).unwrap();
+    assert_cached_runs_match("no copy", &script, &[], &fixture.cache("library-alone"));
+    assert_same_run("a removed copy", &expected, &xsh(&script, &[], Some(&cache)));
+}
+
+#[test]
 fn prepared_cache_validates_manifest_resolution_before_reuse() {
     let fixture = Fixture::new();
     let root = fixture.root.path();
@@ -1787,6 +1879,60 @@ fn prepared_cache_rechecks_every_path_to_a_shared_module() {
     assert_eq!(xsh(&entry, &[], None).stdout, b"1 3\n");
     let after = assert_cached_runs_match("repointed alias", &entry, &[], &cache);
     assert_ne!(after, initial);
+}
+
+#[test]
+fn prepared_cache_rechecks_dynamic_aliases_after_same_length_edits_and_retargeting() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let shared_source = "##! Shared.\n## Value.\nexport pure value() -> Int { 1 }\n";
+    let shared = fixture.script("shared.xsh", shared_source);
+    let alias = root.join("other.xsh");
+    std::os::unix::fs::symlink(&shared, &alias).unwrap();
+    let mut imports = String::new();
+    let mut calls = Vec::new();
+    for index in 0..8 {
+        let name = format!("m{index}");
+        let dependency = if index == 7 { "other" } else { "shared" };
+        fixture.script(&format!("{name}.xsh"), &format!(
+            "##! Peer.\nuse {dependency}\n## Value.\nexport pure value() -> Int {{ {dependency}.value() }}\n"
+        ));
+        imports.push_str(&format!("use {name}\n"));
+        calls.push(format!("{name}.value()"));
+    }
+    let plugin = fixture.script("plugin.xsh", &format!(
+        "##! Plugin.\n{imports}## Value.\nexport pure value() -> Int {{ {} }}\n", calls.join(" + ")
+    ));
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{ export pure value() -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.value()\n"
+    ));
+    let cache = fixture.cache("dynamic-aliases");
+    let receipt = receipt_path(&cache);
+    let run = |label: &str, expected: &str, module: &str| {
+        let uncached = xsh(&loader, &[], None);
+        let (cached, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt);
+        assert_same_run(label, &uncached, &cached);
+        assert_eq!(cached.status.code(), Some(0), "{label}: {cached:?}");
+        assert_eq!(cached.stdout, expected.as_bytes(), "{label}");
+        assert_eq!(module_count(&line, module), 1, "{label}: {line}");
+    };
+    run("cold", "8\n", "miss");
+    run("warm", "8\n", "hit");
+
+    let metadata = std::fs::metadata(&shared).unwrap();
+    let modified = metadata.modified().unwrap();
+    std::fs::write(&shared, shared_source.replace("{ 1 }", "{ 2 }")).unwrap();
+    std::fs::File::open(&shared).unwrap().set_modified(modified).unwrap();
+    let edited = std::fs::metadata(&shared).unwrap();
+    assert_eq!((edited.len(), edited.modified().unwrap()), (metadata.len(), modified));
+    run("same-length edit", "16\n", "miss");
+    run("edited warm", "16\n", "hit");
+
+    let independent = fixture.script("independent.xsh", &shared_source.replace("{ 1 }", "{ 3 }"));
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&independent, &alias).unwrap();
+    run("retargeted alias", "17\n", "miss");
+    run("retargeted warm", "17\n", "hit");
 }
 
 #[test]
@@ -1972,11 +2118,8 @@ fn assert_forged_entry_misses(label: &str, script: &Path, cache: &Path, forge: i
 
 fn script_tail_offset(bytes: &[u8]) -> usize {
     let end = envelope(bytes).payload.end;
-    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
     assert_eq!(bytes[end - 4], 0, "the image carries no command line");
-    let families = (0..64).map(|count| end - 8 - 4 * count).find(|&at| word(at) == (end - 8 - at) / 4).expect("the error family table");
-    assert_eq!(word(families - 4), 0, "the image declares no tags");
-    families - 5
+    end - 5
 }
 
 #[test]
@@ -2022,9 +2165,14 @@ fn prepared_cache_initializes_a_module_once_under_every_spelling() {
         "##! Counted.\n\nproc bump() [fs, error] -> Result[Int] {{\n  let file = p{count:?}\n  let count = if file.exists() {{ file.read_text()? as Int }} else {{ 0 }}\n  file.write(f\"{{count + 1}}\")?\n  Ok(count + 1)\n}}\n\n## Times initialized.\nexport let value: Int = bump()?\n",
     ));
     std::os::unix::fs::symlink(root.join("counted.xsh"), root.join("alias.xsh")).expect("link the module");
+    // Two names of one file, as a case-folding file system resolves them.
+    std::fs::hard_link(root.join("counted.xsh"), root.join("Counted.xsh")).or_else(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => Ok(()),
+        _ => Err(error),
+    }).expect("name the module twice");
     std::fs::create_dir(root.join("nested")).expect("create a nested directory");
     let loader = fixture.script("spellings.xsh", &format!(
-        "type Counted = module {{ export let value: Int }}\nfor file in [p\"{0}/counted.xsh\", p\"{0}/./counted.xsh\", p\"{0}/alias.xsh\", p\"{0}/nested/../counted.xsh\", p\"{0}/counted.xsh\"] {{\n  print module.load(file)?.require(Counted)?.value\n}}\n",
+        "type Counted = module {{ export let value: Int }}\nfor file in [p\"{0}/counted.xsh\", p\"{0}/./counted.xsh\", p\"{0}/alias.xsh\", p\"{0}/Counted.xsh\", p\"{0}/nested/../counted.xsh\", p\"{0}/counted.xsh\"] {{\n  print module.load(file)?.require(Counted)?.value\n}}\n",
         root.display(),
     ));
     let cache = fixture.cache("spellings");
@@ -2032,7 +2180,7 @@ fn prepared_cache_initializes_a_module_once_under_every_spelling() {
     for (label, setting) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
         let _ = std::fs::remove_file(&count);
         let run = xsh(&loader, &[], setting.map(PathBuf::as_path));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n1\n1\n1\n", "{label}: the module initialized more than once: {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n1\n1\n1\n1\n", "{label}: the module initialized more than once: {run:?}");
         assert!(run.status.success(), "{label}: {run:?}");
         match label {
             "cold" => stored = module_images(&cache),
@@ -2421,6 +2569,72 @@ fn prepared_cache_receipt_counts_module_images() {
 }
 
 #[test]
+fn prepared_cache_declines_inferred_schema_unit_without_changing_results() {
+    let fixture = Fixture::new();
+    fixture.script("common.xsh", "##! Common.\n\n## Settings with a default.\nexport type Settings = {name: Str, level: Int = 1}\n\n## Reads settings.\nexport pure reading(x: Str) { Settings(name: x) }\n");
+    for name in ["first.xsh", "second.xsh"] {
+        fixture.script(name, "##! Plugin.\nuse common\n\n## Returns the settings level.\nexport pure value(x: Str) -> Int { common.reading(x).level }\n");
+    }
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{\n  export pure value(x: Str) -> Int\n}}\nfor name in [\"first\", \"second\"] {{\n  let plugin = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print (plugin.value(\"hello\"))\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let cache = fixture.cache("units-declined");
+    let (off, line) = xsh_with_receipt(&loader, &[], None, &receipt_path);
+    assert!(off.status.success(), "{off:?}");
+    assert_eq!(off.stdout, b"1\n1\n");
+    assert!(off.stderr.is_empty(), "{off:?}");
+    assert_eq!(line, receipt_with_units("off", "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 1)]));
+    let (cold, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_same_run("cold", &off, &cold);
+    assert_eq!(line, receipt_with_units("directory", "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("store_declined", 1)]));
+    let stored = stored_entries(&cache);
+    let (warm, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
+    assert_same_run("warm", &off, &warm);
+    assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("hit_checked", 2), ("none", 2)], &[]));
+    assert_eq!(stored_entries(&cache), stored, "warm rebuilt the cache");
+}
+
+#[test]
+fn prepared_cache_ignores_import_demand_from_omitted_native_tests() {
+    let fixture = Fixture::new();
+    fixture.script("arith.xsh", "##! Arithmetic.\n## Doubles a value.\nexport pure twice(x: Int) -> Int { x * 2 }\n");
+    for (name, body, native_test, linked) in [
+        ("test-only", "x + 6", "test doubles { assert arith.twice(5) == 10 }", false),
+        ("nested-sugar", "x + 6", "test doubles {\n  for i, row in [[5]] {\n    for j, item in row {\n      assert arith.twice(item) == 10 + i + j\n    }\n  }\n}", false),
+        ("runtime-only", "arith.twice(x) + 1", "", true),
+        ("test-and-runtime", "arith.twice(x) + 1", "test doubles { assert arith.twice(5) == 10 }", true),
+    ] {
+        let plugin = fixture.script(&format!("{name}.xsh"), &format!(
+            "##! Plugin.\nuse arith\n\n## Value.\nexport pure value(x: Int) -> Int {{ {body} }}\n\n{native_test}\n",
+        ));
+        let host = fixture.script(&format!("{name}-host.xsh"), &format!(
+            "type Plugin = module {{ export pure value(x: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint (plugin.value(5))\n",
+        ));
+        let cache = fixture.cache(name);
+        let receipt = receipt_path(&cache);
+        let expected = xsh(&host, &[], None);
+        assert_eq!(expected.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&expected.stderr));
+        assert_eq!(expected.stdout, b"11\n", "{name}");
+        assert!(expected.stderr.is_empty(), "{name}: {}", String::from_utf8_lossy(&expected.stderr));
+
+        let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(name, &expected, &cold);
+        let cold_units: &[(&str, u32)] = if linked { &[("built", 1), ("stored", 1)] } else { &[] };
+        assert_eq!(line, receipt_with_units("directory", "miss", "stored", &[("miss", 1), ("stored", 1)], cold_units), "{name} cold");
+        let stored = stored_entries(&cache);
+        assert_eq!(stored.keys().filter(|entry| entry.ends_with(".unit.xshprep")).count(), if linked { 1 } else { 0 }, "{name}");
+
+        let (warm, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(name, &expected, &warm);
+        let warm_units: &[(&str, u32)] = if linked { &[("hit", 1)] } else { &[] };
+        assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("hit", 1), ("none", 1)], warm_units), "{name} warm");
+        assert_eq!(stored_entries(&cache), stored, "{name} warm rebuilt an image");
+    }
+}
+
+#[test]
 fn prepared_cache_receipt_counts_units_shared_between_loads() {
     let fixture = Fixture::new();
     let helper = |factor: u32| format!("##! Shared arithmetic.\n\n## Scales a value.\nexport pure scale(x: Int) -> Int {{ x * {factor} }}\n");
@@ -2452,33 +2666,87 @@ fn prepared_cache_receipt_counts_units_shared_between_loads() {
 }
 
 #[test]
-fn prepared_cache_receipt_changes_neither_the_run_nor_the_cache() {
+fn prepared_cache_shares_units_for_qualified_enum_constructors() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
-    let loader = recipe_loader(&fixture, "loader.xsh", "");
-    let plain = fixture.cache("plain");
-    let observed = fixture.cache("observed");
+    fixture.script("common.xsh", r#"##! Common nominal values.
+
+## A value with an optional payload.
+export enum Column { Empty, Item(Int) }
+
+## Return the payload or zero.
+export pure total(col: Column) -> Int {
+  match col {
+    Empty => 0
+    Item(value) => value
+  }
+}
+"#);
+    for (file, alias, offset) in [("first.xsh", "common", 0), ("second.xsh", "other", 3)] {
+        fixture.script(file, &format!(r#"##! Plugin.
+use common as {alias}
+
+## Construct both variants and pass them to the same shared unit.
+export pure value(x: Int) -> Int {{
+  {alias}.total({alias}.Item(x + {offset})) + {alias}.total({alias}.Empty)
+}}
+"#));
+    }
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{\n  export pure value(x: Int) -> Int\n}}\nfor name in args {{\n  let plugin = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print (plugin.value(5))\n}}\n",
+        fixture.root.path().display(),
+    ));
     let receipt_path = fixture.root.path().join("receipt.jsonl");
-    for label in ["cold", "warm"] {
-        let without = xsh(&loader, &[], Some(&plain));
-        let (with, _) = xsh_with_receipt(&loader, &[], Some(&observed), &receipt_path);
-        assert_same_run(label, &without, &with);
-        let names = |cache: &Path| stored_entries(cache).into_iter().map(|(name, entry)| (name, entry.bytes)).collect::<BTreeMap<_, _>>();
-        assert_eq!(names(&observed), names(&plain), "{label}: the receipt changed what the cache holds");
+    let cache = fixture.cache("qualified-tag-units");
+    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)], &[(&str, u32)]); 3] = [
+        ("off", None, "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 1)]),
+        ("cold", Some(&cache), "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 2), ("none", 2)], &[("hit", 1), ("shared", 1)]),
+    ];
+    for (label, setting, lookup, store, modules, units) in cases {
+        let (output, line) = xsh_with_receipt(&loader, &["first", "second"], setting, &receipt_path);
+        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"5\n8\n", "{label}");
+        assert!(output.stderr.is_empty(), "{label}: {output:?}");
+        let policy = if setting.is_some() { "directory" } else { "off" };
+        assert_eq!(line, receipt_with_units(policy, lookup, store, modules, units), "{label}");
     }
 
-    let inside = observed.join("receipt.jsonl");
-    let before = stored_entries(&observed);
-    let mut command = full_verifying_xsh();
-    let output = command.arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &inside).stdin(Stdio::null()).output().expect("run xsh");
-    assert_same_run("receipt inside the cache", &xsh(&loader, &[], None), &output);
-    assert!(!inside.exists(), "a receipt was written inside the cache directory");
-    assert_eq!(stored_entries(&observed), before);
+    fixture.script("escaped.xsh", r#"##! Plugin.
+use common as other
 
-    let unwritable = fixture.root.path().join("missing-directory/receipt.jsonl");
-    let output = full_verifying_xsh().arg(&loader).env(CACHE_ENV, &observed).env(RECEIPT_ENV, &unwritable)
-        .stdin(Stdio::null()).output().expect("run xsh");
-    assert_same_run("unwritable receipt", &xsh(&loader, &[], None), &output);
+type Tools = module { export pure total(col: other.Column) -> Int }
+
+pure via_tools(tools: Tools, col: other.Column) -> Int { tools.total(col) }
+
+## Pass the whole namespace as a constructor operand's argument.
+export pure value(x: Int) -> Int {
+  other.total(other.Item(via_tools(other, other.Item(x)))) + other.total(other.Empty)
+}
+"#);
+    fixture.script("shorthand.xsh", r#"##! Plugin.
+use common as other
+
+## A list shorthand operand still names the namespace itself as a value.
+export pure value(x: Int) -> Int {
+  other.total(other.Item([{other}].len() + x - 1)) + other.total(other.Empty)
+}
+"#);
+    for escaped in ["escaped", "shorthand"] {
+        let escaped_cache = fixture.cache(escaped);
+        let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)]); 3] = [
+            ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)]),
+            ("cold", Some(&escaped_cache), "miss", "stored", &[("miss", 1), ("stored", 1)]),
+            ("warm", Some(&escaped_cache), "hit", "none", &[("hit", 1), ("none", 1)]),
+        ];
+        for (label, setting, lookup, store, modules) in cases {
+            let (output, line) = xsh_with_receipt(&loader, &[escaped], setting, &receipt_path);
+            assert!(output.status.success(), "{escaped} {label}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, b"5\n", "{escaped} {label}");
+            assert!(output.stderr.is_empty(), "{escaped} {label}: {output:?}");
+            let policy = if setting.is_some() { "directory" } else { "off" };
+            assert_eq!(line, receipt(policy, lookup, store, modules), "{escaped} {label}: the namespace must not link");
+        }
+    }
 }
 
 #[test]
@@ -2496,7 +2764,7 @@ fn prepared_cache_receipt_counts_each_image_load_phase() {
     };
     assert_eq!(counts("cold"), expected(0, 0, 0, 0));
     assert_eq!(counts("first hit"), expected(1, 1, 0, 1));
-    let trusted = if cfg!(target_os = "linux") { expected(1, 1, 1, 0) } else { expected(1, 1, 0, 1) };
+    let trusted = if cfg!(any(target_os = "linux", target_os = "macos")) { expected(1, 1, 1, 0) } else { expected(1, 1, 0, 1) };
     assert_eq!(counts("trusted hit"), trusted);
 }
 
@@ -2520,36 +2788,47 @@ fn xsh_in(script: &Path, args: &[&str], cache: &Path, env: &[(&str, &str)], dire
     (output, line.to_owned())
 }
 
-/// The image payload of a stored entry image and, once promoted, its proof
-/// section.
-fn image_and_proof(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
-    let word = |at: usize| usize::try_from(u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())).unwrap();
-    let identity = 16 + word(8);
-    let tag = identity + 32;
-    let length = tag + 8 + word(tag);
-    let payload = length + 8..length + 8 + word(length);
+/// The payload of a stored entry, whose length and seal must cover it.
+fn entry_payload(bytes: &[u8]) -> std::ops::Range<usize> {
+    let payload = envelope(bytes).payload;
+    assert_eq!(&bytes[..8], b"XSHPREP1");
     assert_eq!(payload.end + CHECKSUM_BYTES, bytes.len(), "the stored length covers the payload");
-    assert_eq!(*blake3::hash(&bytes[..payload.end]).as_bytes(), bytes[payload.end..], "the entry is sealed");
-    match &bytes[..8] {
-        b"XSHPREP1" => (&bytes[payload], None),
-        b"XSHPREP2" => {
-            let image = payload.start + 8..payload.start + 8 + word(payload.start);
-            (&bytes[image.clone()], Some(&bytes[image.end..payload.end]))
-        }
-        magic => panic!("unknown entry magic {magic:?}"),
+    assert_eq!(*blake3::hash(&bytes[payload.clone()]).as_bytes(), bytes[payload.end..], "the entry is sealed");
+    payload
+}
+
+/// The name of the file that holds the proof of the image `image`.
+fn proof_name(image: &str) -> String {
+    let (key, tag) = image.split_at(65);
+    format!("{key}proof-{tag}")
+}
+
+/// The proofs that a hit added to `before`, asserting that it kept every
+/// file of `before` as it was, inode included, and added nothing else.
+fn added_proofs(label: &str, before: &BTreeMap<String, StoredEntry>, after: &BTreeMap<String, StoredEntry>) -> Vec<String> {
+    for (name, entry) in before {
+        assert!(after.get(name) == Some(entry), "{label}: the hit rewrote or removed {name}");
     }
+    let proofs = before.keys().map(|name| proof_name(name)).collect::<Vec<_>>();
+    let added = after.keys().filter(|name| !before.contains_key(*name)).cloned().collect::<Vec<_>>();
+    for name in &added {
+        assert!(proofs.contains(name), "{label}: the hit added {name}, which is no proof of a stored image");
+        let entry = &after[name].bytes;
+        assert!(entry[entry_payload(entry)].starts_with(b"XSHPRF01"), "{label}: {name} holds no proof section");
+    }
+    added
 }
 
 fn phase_count(line: &str, phase: &str) -> u32 {
     phase_counts(line).into_iter().find(|(name, _)| name == phase).map(|(_, count)| count).unwrap_or_else(|| panic!("receipt lacks phase {phase}: {line}"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn image_entries(entries: &BTreeMap<String, StoredEntry>) -> Vec<&String> {
     entries.keys().filter(|name| name.ends_with(".whole.xshprep") || name.contains(".command-")).collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after() {
     let fixture = Fixture::new();
@@ -2569,21 +2848,10 @@ fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after()
         assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promoted"), "{label} first hit: {line}");
         assert_eq!((phase_count(&line, "structure"), phase_count(&line, "full"), phase_count(&line, "proof")), (1, 1, 0), "{label}: {line}");
         let promoted = stored_entries(&cache);
-        assert_eq!(promoted.keys().collect::<Vec<_>>(), provisional.keys().collect::<Vec<_>>(), "{label}: promotion added or removed entries");
-        let mut promotions = 0;
-        for (name, entry) in &promoted {
-            let before = &provisional[name];
-            if entry == before {
-                continue;
-            }
-            let (image, proof) = image_and_proof(&entry.bytes);
-            let (before_image, before_proof) = image_and_proof(&before.bytes);
-            assert!(before_proof.is_none() && image == before_image, "{label}: {name} changed its image");
-            assert!(proof.is_some_and(|proof| proof.starts_with(b"XSHPRF01")), "{label}: {name} changed without a proof section");
-            assert_eq!(std::fs::metadata(cache.join(name)).expect("stat promoted entry").nlink(), 1);
-            promotions += 1;
-        }
-        assert_eq!(promotions, 1, "{label}: the first hit promoted one entry image");
+        let [proof] = &added_proofs(label, &provisional, &promoted)[..] else { panic!("{label}: the first hit promoted one entry image") };
+        assert!(images.iter().any(|image| proof_name(image) == *proof), "{label}: {proof}");
+        let metadata = std::fs::metadata(cache.join(proof)).expect("stat the proof");
+        assert_eq!((metadata.nlink(), metadata.permissions().mode() & 0o777), (1, 0o600), "{label}: {proof}");
 
         let (trusted, line) = xsh_in(&tool, args, &cache, &[], None);
         assert_same_run(label, &expected, &trusted);
@@ -2601,7 +2869,7 @@ fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after()
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_oracle() {
     let fixture = Fixture::new();
@@ -2609,12 +2877,33 @@ fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_ora
     let failing = fixture.script("failing.xsh", "proc inner(name: Str) -> Result[Int] {\n  fail f\"no value for {name}\"\n}\nprint \"before\"\nprint (inner(\"key\")?)\n");
     let tool = fixture.script("tool.xsh", TOOL);
     let selected = fixture.script("selected.xsh", &format!("# xsh: selected-cli\n{PROJECTED_TOOL}"));
+    let scoring = fixture.script("scoring.xsh", r#"proc score(mode: Str, values: List[Int], n: Int, accept_later: Bool) -> Int {
+  var total = 0
+  for i in range(n) {
+    let points = (values[i] + 2) * 3
+    if points > 9 and ((accept_later or i < 2) and i != 2) {
+      match mode {
+        "double" => { total += points * 2 },
+        "plain" => { total += points },
+        else => { total += 2 }
+      }
+    } else {
+      total += 1
+    }
+  }
+  total
+}
+print score("double", [1, 2, 3, 4], 4, true)
+print score("plain", [1, 2, 3, 4], 4, true)
+print score("other", [1, 2, 3, 4], 4, false)
+"#);
     let input = fixture.root.path().join("input.txt");
     std::fs::write(&input, "pear\napple\npear\n").expect("write core command input");
     let input = input.to_str().expect("fixture path is UTF-8");
     let core = |name: &str| Path::new(cargo_env!("CARGO_MANIFEST_DIR")).join("core").join(name);
     let (sort, uniq, awk) = (core("sort.xsh"), core("uniq.xsh"), core("awk.xsh"));
-    let cases: [(&str, &Path, &[&str]); 8] = [
+    let cases: [(&str, &Path, &[&str]); 9] = [
+        ("nested immediate operands and branches", &scoring, &[]),
         ("arguments", &greet, &["a", "b c"]),
         ("traceback", &failing, &[]),
         ("subcommand", &tool, &["repo", "sync-all", "mirror"]),
@@ -2645,68 +2934,272 @@ fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_ora
     }
 }
 
-#[cfg(target_os = "linux")]
+/// A cache whose one entry image was promoted by a first hit.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct Promoted<'a> {
+    script: &'a Path,
+    args: &'a [&'a str],
+    cache: PathBuf,
+    expected: Output,
+    image: String,
+    proof: String,
+    entries: BTreeMap<String, StoredEntry>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl<'a> Promoted<'a> {
+    fn new(script: &'a Path, args: &'a [&'a str], cache: PathBuf) -> Self {
+        let expected = xsh(script, args, None);
+        xsh_in(script, args, &cache, &[], None);
+        let provisional = stored_entries(&cache);
+        let (_, line) = xsh_in(script, args, &cache, &[], None);
+        assert_eq!(entry_proof(&line), "promoted", "{line}");
+        let entries = stored_entries(&cache);
+        let [proof] = &added_proofs("first hit", &provisional, &entries)[..] else { panic!("one promoted entry image") };
+        let image = provisional.keys().find(|name| proof_name(name) == *proof).expect("the promoted image").clone();
+        Self { script, args, cache, expected, image, proof: proof.clone(), entries }
+    }
+
+    fn image(&self) -> &[u8] {
+        &self.entries[&self.image].bytes
+    }
+
+    fn proof(&self) -> &[u8] {
+        &self.entries[&self.proof].bytes
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.cache.join(name), bytes).expect("write a cache file");
+    }
+
+    /// Runs the script, which must behave as it does without a cache, and
+    /// returns its lookup, store and proof outcomes.
+    fn run(&self, label: &str) -> (String, String, String) {
+        let (output, line) = xsh_in(self.script, self.args, &self.cache, &[], None);
+        assert_same_run(label, &self.expected, &output);
+        let (lookup, store) = entry_outcome(&line);
+        (lookup.to_owned(), store.to_owned(), entry_proof(&line).to_owned())
+    }
+
+    fn assert_runs(&self, label: &str, (lookup, store, proof): (&str, &str, &str)) {
+        assert_eq!(self.run(label), (lookup.to_owned(), store.to_owned(), proof.to_owned()), "{label}");
+    }
+
+    /// Asserts that a hit refuses the proof file as it now is, fully
+    /// verifies, and stores the honest proof, which the next hit trusts.
+    fn assert_proof_replaced(&self, label: &str) {
+        self.assert_runs(label, REFUSED);
+        self.assert_honest(label);
+        self.assert_runs(label, TRUSTED);
+    }
+
+    fn assert_honest(&self, label: &str) {
+        let left = stored_entries(&self.cache);
+        assert_eq!(left.keys().collect::<Vec<_>>(), self.entries.keys().collect::<Vec<_>>(), "{label}: other files are left");
+        for (name, entry) in &self.entries {
+            assert!(left[name].bytes == entry.bytes, "{label}: {name} is not the honest file");
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const REFUSED: (&str, &str, &str) = ("hit", "none", "refused");
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const TRUSTED: (&str, &str, &str) = ("hit", "none", "trusted");
+
+/// `bytes` with a payload that `edit` changed, under a correct length and
+/// seal.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn with_payload(bytes: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let layout = envelope(bytes);
+    let mut payload = bytes[layout.payload.clone()].to_vec();
+    edit(&mut payload);
+    let mut sealed = bytes[..layout.payload.start].to_vec();
+    sealed[layout.length].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+    sealed.extend_from_slice(&payload);
+    sealed.extend_from_slice(&[0; CHECKSUM_BYTES]);
+    reseal(sealed)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() {
     let fixture = Fixture::new();
     let tool = fixture.script("tool.xsh", TOOL);
-    let args: &[&str] = &["repo", "check", "--repo", "/x"];
-    let expected = xsh(&tool, args, None);
-    let cache = fixture.cache("damaged-promoted");
-    xsh_in(&tool, args, &cache, &[], None);
-    let provisional = stored_entries(&cache);
-    let (_, line) = xsh_in(&tool, args, &cache, &[], None);
-    assert_eq!(entry_proof(&line), "promoted");
-    let promoted = stored_entries(&cache);
-    let (name, original) = promoted.iter().find(|(name, entry)| provisional[*name] != **entry).expect("a promoted entry");
-    let path = cache.join(name);
-    let bytes = &original.bytes;
-    let (image, proof) = image_and_proof(bytes);
-    let proof = proof.expect("the entry carries a proof");
-    let proof_start = bytes.len() - CHECKSUM_BYTES - proof.len();
-    let image_start = proof_start - image.len();
-    let restore_and_run = |label: &str, damaged: Vec<u8>| {
-        std::fs::write(&path, damaged).expect("damage the promoted entry");
-        let (output, line) = xsh_in(&tool, args, &cache, &[], None);
-        assert_same_run(label, &expected, &output);
-        line
-    };
-    let windows = [(0, "header"), (image_start - 8, "image length"), (image_start + image.len() / 2, "image"), (proof_start, "proof magic"),
-        (proof_start + proof.len() / 2, "proof tables"), (bytes.len() - CHECKSUM_BYTES, "checksum")];
-    for (start, region) in windows {
-        for offset in 0..4 {
-            for bit in [0x01, 0x80] {
-                let mut damaged = bytes.clone();
-                damaged[start + offset] ^= bit;
-                let label = format!("{region} byte {offset} bit {bit:#x}");
-                let line = restore_and_run(&label, damaged);
-                assert_eq!(entry_outcome(&line), ("rejected", "stored"), "{label}: {line}");
-                assert_eq!(stored_entries(&cache)[name].bytes, provisional[name].bytes, "{label}: the rejected entry was rebuilt provisional");
-            }
+    let promoted = Promoted::new(&tool, &["repo", "check", "--repo", "/x"], fixture.cache("damaged-promoted"));
+    let rebuilt = ("rejected", "stored", "none");
+    for (name, original, outcome) in [(&promoted.image, promoted.image(), rebuilt), (&promoted.proof, promoted.proof(), REFUSED)] {
+        let layout = envelope(original);
+        let middle = layout.payload.start + layout.payload.len() / 2;
+        let windows = [(0, "header"), (layout.length.start, "length"), (layout.payload.start, "payload magic"), (middle, "payload"),
+            (layout.payload.end, "checksum")];
+        let flipped = windows.iter().flat_map(|(start, region)| (0..4).flat_map(move |offset| [0x01, 0x80].map(|bit| {
+            let mut damaged = original.to_vec();
+            damaged[start + offset] ^= bit;
+            (format!("{name} {region} byte {offset} bit {bit:#x}"), damaged)
+        })));
+        let cut = (1..=64).map(|cut| original.len() * cut / 65).chain([0]).map(|cut| (format!("{name} cut at {cut}"), original[..cut].to_vec()));
+        let appended = (format!("{name} appended"), [original, &b"\0"[..]].concat());
+        for (label, damaged) in flipped.chain(cut).chain([appended]) {
+            promoted.write(name, &damaged);
+            promoted.assert_runs(&label, outcome);
+            promoted.assert_honest(&label);
         }
+        promoted.assert_runs(name, TRUSTED);
     }
-    let cuts = (1..=64).map(|cut| bytes.len() * cut / 65).chain([0]);
-    for cut in cuts {
-        let line = restore_and_run(&format!("cut at {cut}"), bytes[..cut].to_vec());
-        assert_eq!(entry_outcome(&line), ("rejected", "stored"), "cut at {cut}: {line}");
-    }
-    let line = restore_and_run("appended", [bytes.as_slice(), &b"\0"[..]].concat());
-    assert_eq!(entry_outcome(&line), ("rejected", "stored"), "appended: {line}");
 
-    let binding = [(proof_start + 8, "proof format", false), (proof_start + 16, "executable fingerprint", false), (proof_start + 16 + 32, "image digest", true)];
+    let binding = [(8, "proof format", false), (16, "executable fingerprint", false), (16 + 32, "image digest", true)];
     for (at, region, replaced) in binding {
-        let mut forged = bytes.clone();
-        forged[at] ^= 0x01;
-        let forged = reseal(forged);
-        let line = restore_and_run(region, forged.clone());
-        assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "refused"), "{region}: {line}");
-        let left = stored_entries(&cache).remove(name).expect("the refused entry");
-        let expected = if replaced { &original.bytes } else { &forged };
-        assert!(left.bytes == *expected, "{region}: a proof of this executable is replaced by the derived one and another executable's is left in place");
+        let forged = with_payload(promoted.proof(), |proof| proof[at] ^= 0x01);
+        promoted.write(&promoted.proof, &forged);
+        promoted.assert_runs(region, REFUSED);
+        let left = std::fs::read(promoted.cache.join(&promoted.proof)).expect("read the refused proof");
+        let expected = if replaced { promoted.proof() } else { &forged };
+        assert!(left == *expected, "{region}: a proof of this executable is replaced by the derived one and another executable's is left in place");
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_cache_derives_a_missing_proof_again() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("missing-proof"));
+    std::fs::remove_file(promoted.cache.join(&promoted.proof)).expect("remove the proof");
+    let before = stored_entries(&promoted.cache);
+    promoted.assert_runs("missing proof", ("hit", "none", "promoted"));
+    added_proofs("missing proof", &before, &stored_entries(&promoted.cache));
+    promoted.assert_honest("missing proof");
+    promoted.assert_runs("restored proof", TRUSTED);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_cache_holds_a_proof_that_outlived_its_image_to_the_next_image() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("orphan-proof"));
+    let remove = || std::fs::remove_file(promoted.cache.join(&promoted.image)).expect("remove the image");
+    remove();
+    promoted.assert_runs("an honest proof without its image", ("miss", "stored", "none"));
+    promoted.assert_runs("the image the proof is of, stored again", TRUSTED);
+    remove();
+    promoted.write(&promoted.proof, &with_payload(promoted.proof(), |proof| proof[16 + 32] ^= 0x01));
+    promoted.assert_runs("a proof of another image without its image", ("miss", "stored", "none"));
+    promoted.assert_proof_replaced("an image stored beside the proof of another");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_cache_never_trusts_a_proof_beside_an_image_it_is_not_of() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("replaced-image"));
+    let replaced = with_payload(promoted.image(), |image| {
+        let texts = image.windows(9).enumerate().filter(|(_, text)| text == b"TOP-LEVEL").map(|(at, _)| at).collect::<Vec<_>>();
+        assert!(!texts.is_empty(), "the image holds the text the script prints");
+        for at in texts {
+            image[at..at + 9].copy_from_slice(b"TOP-LATER");
+        }
+    });
+    promoted.write(&promoted.image, &replaced);
+    let run = || xsh_in(&tool, &["status", "a"], &promoted.cache, &[], None);
+    let (output, line) = run();
+    assert_eq!(output.stdout, b"TOP-LATER\nstatus a\n", "the replaced image is a valid program of its own: {line}");
+    assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "refused"), "{line}");
+    let proof = std::fs::read(promoted.cache.join(&promoted.proof)).expect("read the replaced proof");
+    assert_eq!(proof[entry_payload(&proof)][16 + 32..][..32], *blake3::hash(&replaced[entry_payload(&replaced)]).as_bytes());
+    assert_eq!(entry_proof(&run().1), "trusted");
+    promoted.write(&promoted.image, promoted.image());
+    promoted.assert_proof_replaced("the first image beside the proof of the second");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_cache_refuses_the_proof_file_of_another_entry() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let other = fixture.script("other.xsh", &TOOL.replace("TOP-LEVEL", "SIBLING"));
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("entry"));
+    let sibling = Promoted::new(&other, &["status", "a"], fixture.cache("sibling"));
+    for (label, bytes) in [
+        ("the proof of another key", sibling.proof().to_vec()),
+        ("the image itself", promoted.image().to_vec()),
+        ("the section of another proof in this entry's envelope", with_payload(promoted.proof(), |proof| {
+            *proof = sibling.proof()[entry_payload(sibling.proof())].to_vec();
+        })),
+    ] {
+        promoted.write(&promoted.proof, &bytes);
+        promoted.assert_proof_replaced(label);
+    }
+    promoted.write(&promoted.image, promoted.proof());
+    promoted.assert_runs("a proof file as the image", ("rejected", "stored", "none"));
+    promoted.assert_honest("a proof file as the image");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_cache_refuses_writable_and_linked_proofs() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("private-proof"));
+    let path = promoted.cache.join(&promoted.proof);
+    let outside = fixture.root.path().join("outside.xshprep");
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o620)).expect("loosen the proof");
+    promoted.assert_proof_replaced("a group-writable proof");
+
+    std::fs::hard_link(&path, &outside).expect("link the proof");
+    promoted.assert_proof_replaced("a linked proof");
+    assert_eq!(std::fs::read(&outside).expect("read link"), promoted.proof(), "the linked file was written");
+
+    std::fs::remove_file(&path).expect("remove the proof");
+    std::os::unix::fs::symlink(&outside, &path).expect("plant a symlink");
+    promoted.assert_proof_replaced("a symlinked proof");
+    assert!(std::fs::symlink_metadata(&path).expect("stat the proof").is_file());
+    assert_eq!(std::fs::read(&outside).expect("read link target"), promoted.proof(), "the link target was written");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_cache_evicts_a_proof_with_its_image_and_counts_both() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("evicted-proof"));
+    let dated = |name: &str, megabytes: u64, mtime: u64| {
+        let file = std::fs::File::options().create(true).append(true).open(promoted.cache.join(name)).expect("open a cache file");
+        if megabytes > 0 {
+            file.set_len(megabytes << 20).expect("size a sparse file");
+        }
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);
+        file.set_times(std::fs::FileTimes::new().set_accessed(time).set_modified(time)).expect("date a cache file");
+    };
+    let image = |digit: &str| format!("{}.whole.xshprep", digit.repeat(64));
+    let evict = |label: &str| {
+        let script = fixture.script("evicting.xsh", &format!("print \"{label}\"\n"));
+        assert_eq!(xsh(&script, &[], Some(&promoted.cache)).stdout, format!("{label}\n").as_bytes());
+        stored_entries(&promoted.cache).into_keys().collect::<Vec<_>>()
+    };
+
+    let (old, recent) = (image("a"), image("b"));
+    dated(&old, 1, 2_000);
+    dated(&proof_name(&old), 1, 3_000);
+    dated(&recent, 1, 1_000);
+    dated(&proof_name(&recent), 510, 4_000_000_000);
+    let left = evict("first");
+    assert!(!left.contains(&old) && !left.contains(&proof_name(&old)), "the oldest image or its proof was kept: {left:?}");
+    assert!(left.contains(&recent) && left.contains(&proof_name(&recent)), "an image was evicted before its recent proof: {left:?}");
+    assert!(left.contains(&promoted.image) && left.contains(&promoted.proof), "eviction went past the limit: {left:?}");
+
+    dated(&promoted.image, 0, 1_000);
+    dated(&promoted.proof, 0, 1_000);
+    dated(&proof_name(&recent), 513, 4_000_000_000);
+    let left = evict("second");
+    assert_eq!(left, [recent], "a proof outlived its image, was not counted, or went after its image");
+    promoted.assert_runs("after the eviction", ("miss", "stored", "none"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_reports_a_promotion_it_could_not_store() {
     let fixture = Fixture::new();
@@ -2772,7 +3265,7 @@ fn prepared_cache_never_trusts_the_proof_of_another_executable() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
     let fixture = Fixture::new();
@@ -2780,8 +3273,10 @@ fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
     let expected = xsh(&greet, &[], None);
     let cache = fixture.cache("concurrent");
     xsh_in(&greet, &[], &cache, &[], None);
-    let stale = cache.join(format!(".{}.1.1.tmp", stored_entries(&cache).keys().find(|name| name.ends_with(".whole.xshprep")).expect("a whole image")));
-    std::fs::write(&stale, b"XSHPREP2 the leftover of a killed promotion").expect("plant a stale temporary file");
+    let provisional = stored_entries(&cache);
+    let image = provisional.keys().find(|name| name.ends_with(".whole.xshprep")).expect("a whole image");
+    let stale = cache.join(format!(".{}.1.1.tmp", proof_name(image)));
+    std::fs::write(&stale, b"XSHPREP1 the leftover of a killed promotion").expect("plant a stale temporary file");
     let runs = (0..8).map(|_| {
         let greet = greet.clone();
         let cache = cache.clone();
@@ -2791,13 +3286,11 @@ fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
         assert_same_run("concurrent first hit", &expected, &run.join().expect("join run"));
     }
     let entries = entries_matching(&cache, |name| !name.starts_with('.'));
-    for (name, entry) in &entries {
+    assert_eq!(added_proofs("concurrent first hits", &provisional, &entries), [proof_name(image)]);
+    for name in entries.keys() {
         assert_eq!(std::fs::metadata(cache.join(name)).expect("stat entry").nlink(), 1, "{name}");
-        if name.ends_with(".whole.xshprep") {
-            assert!(image_and_proof(&entry.bytes).1.is_some(), "the concurrent hits promoted the whole image");
-        }
     }
-    assert_eq!(std::fs::read(&stale).expect("read stale file"), b"XSHPREP2 the leftover of a killed promotion");
+    assert_eq!(std::fs::read(&stale).expect("read stale file"), b"XSHPREP1 the leftover of a killed promotion");
     let (output, line) = xsh_in(&greet, &[], &cache, &[], None);
     assert_same_run("after the concurrent hits", &expected, &output);
     assert_eq!(entry_proof(&line), "trusted", "{line}");

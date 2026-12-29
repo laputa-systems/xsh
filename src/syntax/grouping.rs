@@ -1,15 +1,15 @@
 //! Where an expression must be parenthesized.
 //!
 //! `needs_parens` derives from the grammar's operator table the one answer
-//! shared by the printer and the checker: `xsht fmt` emits exactly these
-//! parentheses, and `check.redundant-parens` rejects every other source
-//! parenthesis. A parenthesis is required only when removing it changes the
+//! shared by the printer, the checker and the linter: `xsht fmt` emits exactly these
+//! parentheses, and `lint.redundant-parens` reports every other source
+//! parenthesis, which the checker accepts. A parenthesis is required only when removing it changes the
 //! parse or breaks a grouping rule.
 
-use crate::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label};
-use crate::source::Span;
+use crate::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label, Severity};
+use crate::source::{SourceId, Span};
 use crate::syntax::arena::{
-    ArenaExprKind, ArenaFmtPart, ArenaProgram, ArenaRange, ArenaRecordFieldKind,
+    ArenaExprKind, ArenaExprTag, ArenaFmtPart, ArenaProgram, ArenaRange, ArenaRecordFieldKind,
     ArenaSpawnTarget, ArenaStmtKind, AstArena, ExprId,
 };
 use crate::syntax::grammar::{
@@ -17,7 +17,7 @@ use crate::syntax::grammar::{
     binary_right_operand_precedence,
 };
 use crate::syntax::lexer::{lex_spellings, tokens_stay_separate};
-use crate::syntax::node::BinaryOp;
+use crate::syntax::node::{BinaryOp, UnaryOp};
 use crate::syntax::token::{Keyword, TokenTag};
 use rustc_hash::FxHashMap;
 
@@ -361,7 +361,7 @@ fn binding_power(kind: &ArenaExprKind) -> u8 {
         | ArenaExprKind::Index { .. }
         | ArenaExprKind::Slice { .. }
         | ArenaExprKind::Try(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. } => POSTFIX,
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. } => POSTFIX,
     }
 }
 
@@ -440,13 +440,14 @@ pub fn inline_stage_expr(
     ) {
         return None;
     }
-    let block = arena.block(stage.block?);
+    let callback = arena.written_callback(stage)?;
+    let block = arena.block(callback.body);
     let mut statements = arena.stmt_ids(block.statements);
     let (Some(statement), None) = (statements.next(), statements.next()) else {
         return None;
     };
     match arena.stmt(statement).kind {
-        ArenaStmtKind::Expr(expr) if block.params.is_empty() && reads_inline(arena, expr) => {
+        ArenaStmtKind::Expr(expr) if callback.params.is_empty() && reads_inline(arena, expr) => {
             Some(expr)
         }
         _ => None,
@@ -499,7 +500,7 @@ fn reads_inline(arena: &AstArena, expr: ExprId) -> bool {
             | ArenaExprKind::Run(_)
             | ArenaExprKind::Spawn(_)
             | ArenaExprKind::Wait(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Capture(_)
             | ArenaExprKind::Collect { .. }
@@ -745,7 +746,7 @@ pub fn needs_parens(arena: &AstArena, source: &str, expr: ExprId, context: Conte
                     kind,
                     ArenaExprKind::Try(_)
                         | ArenaExprKind::NullSafeField { .. }
-                        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                         | ArenaExprKind::Index { guarded: true, .. }
                         | ArenaExprKind::Slice { guarded: true, .. }
                 )
@@ -960,7 +961,7 @@ fn lead_needs_parens(arena: &AstArena, kind: &ArenaExprKind, lead: Lead, context
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Retry { .. }
@@ -1187,6 +1188,7 @@ pub fn child_context(arena: &AstArena, parent: ExprId, context: Context, child: 
         | ArenaExprKind::Loop { .. }
         | ArenaExprKind::Retry { .. }
         | ArenaExprKind::ValueBlock(_)
+        | ArenaExprKind::JsonSchema(_)
         | ArenaExprKind::ContextScope { .. } => open(Follow::CLOSE),
     }
 }
@@ -1267,6 +1269,7 @@ fn for_each_operand(arena: &AstArena, parent: ExprId, mut visit: impl FnMut(Expr
         | ArenaExprKind::ErrorContext { .. }
         | ArenaExprKind::ContextScope { .. }
         | ArenaExprKind::TempDirScope { .. }
+        | ArenaExprKind::JsonSchema(_)
         | ArenaExprKind::ResourceScope { .. } => {}
     }
 }
@@ -1326,7 +1329,7 @@ pub fn for_each_child(arena: &AstArena, parent: ExprId, mut visit: impl FnMut(Ex
         | ArenaExprKind::Wait(_)
         | ArenaExprKind::Try(_)
         | ArenaExprKind::Capture(_)
-        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+        | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
         | ArenaExprKind::Convert { .. }
         | ArenaExprKind::Collect { .. }
         | ArenaExprKind::Loop { .. }
@@ -1372,32 +1375,24 @@ pub fn statement_may_continue(kind: &ArenaStmtKind) -> bool {
     )
 }
 
-/// `check.redundant-parens`, `check.mixed-logical`, and
-/// `check.ambiguous-grouping` for the root source.
-pub fn grouping_diagnostics(program: &ArenaProgram, source: &str) -> Vec<Diagnostic> {
-    grouping_diagnostics_in_range(program, program.statements, source)
-}
-
-/// Check parenthesized spelling only in one root range of a shared arena.
-pub fn grouping_diagnostics_in_range(
+/// The source `root_statements` came from and its written pairs of parentheses
+/// by the expression they hold, outermost last. `None` when `source` is not
+/// that source's text, whose spelling only a holder of the text can judge.
+fn paren_groups(
     program: &ArenaProgram,
     root_statements: ArenaRange,
     source: &str,
-) -> Vec<Diagnostic> {
+) -> Option<(SourceId, FxHashMap<ExprId, Vec<Span>>)> {
     let arena = &program.arena;
-    let Some(source_id) = arena
+    let source_id = arena
         .stmt_ids(root_statements)
         .next()
-        .map(|id| arena.stmt(id).span.source_id)
-    else {
-        return Vec::new();
-    };
-    // Only a check that holds the root source text can judge its spelling.
+        .map(|id| arena.stmt(id).span.source_id)?;
     if arena
         .stmt_ids(root_statements)
         .any(|id| source.get(arena.stmt(id).span.range()).is_none())
     {
-        return Vec::new();
+        return None;
     }
     let mut grouped: FxHashMap<ExprId, Vec<Span>> = FxHashMap::default();
     for (expr, span) in &program.paren_groups {
@@ -1409,189 +1404,251 @@ pub fn grouping_diagnostics_in_range(
             grouped.entry(*expr).or_default().push(*span);
         }
     }
-    let mut parents: FxHashMap<ExprId, ExprId> = FxHashMap::default();
-    let mut arm_bodies = Vec::new();
+    Some((source_id, grouped))
+}
+
+/// Whether an expression of this kind spells operands whose own extent the
+/// source around them decides. Delimited children are judged against the
+/// source that follows them, which only the source layout decides.
+fn holds_operand(tag: ArenaExprTag) -> bool {
+    use ArenaExprTag as Tag;
+    !matches!(
+        tag,
+        Tag::Null
+            | Tag::BoolFalse
+            | Tag::BoolTrue
+            | Tag::Int
+            | Tag::Float
+            | Tag::Duration
+            | Tag::Str
+            | Tag::PathStr
+            | Tag::GlobStr
+            | Tag::FmtString
+            | Tag::PathFmtString
+            | Tag::Bytes
+            | Tag::Regex
+            | Tag::Ident
+            | Tag::Item
+            | Tag::List
+            | Tag::ListComp
+            | Tag::MapComp
+            | Tag::Record
+            | Tag::If
+            | Tag::Run
+            | Tag::SpawnRun
+            | Tag::Capture
+            | Tag::Loop
+            | Tag::Collect
+            | Tag::Retry
+            | Tag::ValueBlock
+            | Tag::EnvString
+            | Tag::EnvPathList
+    )
+}
+
+/// `check.mixed-logical` and `check.ambiguous-grouping` for the source of
+/// `root_statements`: the parentheses an expression needs and does not have.
+pub fn grouping_errors(
+    program: &ArenaProgram,
+    root_statements: ArenaRange,
+    source: &str,
+) -> Vec<Diagnostic> {
+    let Some((source_id, grouped)) = paren_groups(program, root_statements, source) else {
+        return Vec::new();
+    };
+    let arena = &program.arena;
     let mut diagnostics = Vec::new();
-    let source_rows = arena.source_rows();
-    for parent in source_rows.expr_ids(source_id) {
-        use crate::syntax::arena::ArenaExprTag as Tag;
-        let tag = arena.expr_tags[parent.index()];
+    let mut mixed_fallbacks: Vec<Span> = Vec::new();
+    let mut mixed_operands: Vec<Span> = Vec::new();
+    for parent in arena.source_rows().expr_ids(source_id) {
+        crate::runtime::process::preparation_checkpoint();
         // An expansion's own expressions are not spelled in the source, so
         // they hold nothing and no source text follows them.
-        if arena.expr_is_synthetic(parent) {
+        if arena.expr_is_synthetic(parent) || !holds_operand(arena.expr_tags[parent.index()]) {
             continue;
         }
-        let logical = matches!(
-            tag,
-            Tag::BinaryResultFallback | Tag::BinaryOr | Tag::BinaryAnd
-        );
-        let holds_operand = !matches!(
-            tag,
-            Tag::Null
-                | Tag::BoolFalse
-                | Tag::BoolTrue
-                | Tag::Int
-                | Tag::Float
-                | Tag::Duration
-                | Tag::Str
-                | Tag::PathStr
-                | Tag::GlobStr
-                | Tag::FmtString
-                | Tag::PathFmtString
-                | Tag::Bytes
-                | Tag::Regex
-                | Tag::Ident
-                | Tag::Item
-                | Tag::List
-                | Tag::ListComp
-                | Tag::MapComp
-                | Tag::Record
-                | Tag::If
-                | Tag::Run
-                | Tag::SpawnRun
-                | Tag::Capture
-                | Tag::Loop
-                | Tag::Collect
-                | Tag::Retry
-                | Tag::ValueBlock
-                | Tag::EnvString
-                | Tag::EnvPathList
-        );
-        if !logical && !holds_operand {
-            continue;
-        }
-        let expr = arena.expr(parent);
-        // Delimited children are judged against the source that follows
-        // them, which only the source layout decides.
-        if holds_operand {
-            for_each_operand(arena, parent, |child| {
-                if !grouped.is_empty() {
-                    parents.insert(child, parent);
-                }
-                if !grouped.contains_key(&child)
-                    && held_ambiguously(
-                        spelled_slot(arena, parent, child, source),
-                        &arena.expr(child).kind,
-                    )
-                {
-                    diagnostics.push(ambiguous_grouping(arena, child, source));
-                }
-            });
-            if let ArenaExprKind::Match { arms, .. } = expr.kind
-                && !grouped.is_empty()
+        for_each_operand(arena, parent, |child| {
+            if !grouped.contains_key(&child)
+                && held_ambiguously(
+                    spelled_slot(arena, parent, child, source),
+                    &arena.expr(child).kind,
+                )
             {
-                arm_bodies.extend(arena.match_expr_arms(arms).iter().map(|arm| arm.value));
+                diagnostics.push(ambiguous_grouping(arena, child, source));
             }
-        }
+        });
+        let expr = arena.expr(parent);
         if let ArenaExprKind::Binary { op, left, right } = expr.kind {
+            if op == BinaryOp::ResultFallback
+                && [left, right].iter().any(|operand| {
+                    !grouped.contains_key(operand) && mixes_logical(op, &arena.expr(*operand).kind)
+                })
+            {
+                mixed_fallbacks.push(expr.span);
+                if let Some(value) = intended_fallback(arena, source_id, parent, &grouped) {
+                    let diagnostic = mixed_logical(value, source);
+                    if !diagnostics.contains(&diagnostic) {
+                        diagnostics.push(diagnostic);
+                    }
+                } else {
+                    diagnostics.push(unclear_fallback(expr.span));
+                }
+                continue;
+            }
             for operand in [left, right] {
                 if !grouped.contains_key(&operand) && mixes_logical(op, &arena.expr(operand).kind) {
-                    diagnostics.push(mixed_logical(arena, operand, source));
+                    mixed_operands.push(arena.expr(operand).span);
                 }
             }
         }
     }
+    // Grouping an `and` or `or` inside an ungrouped `??` would settle which
+    // operand the fallback belongs to.
+    diagnostics.extend(
+        mixed_operands
+            .into_iter()
+            .filter(|operand| {
+                !mixed_fallbacks
+                    .iter()
+                    .any(|fallback| fallback.start() <= operand.start() && operand.end() <= fallback.end())
+            })
+            .map(|operand| mixed_logical(operand, source)),
+    );
+    diagnostics.sort_by_key(|diagnostic| diagnostic.labels.first().map(|label| label.span.start()));
+    diagnostics
+}
+
+/// `lint.redundant-parens` for the source of `root_statements`: the
+/// parentheses whose removal changes neither the parse nor
+/// `grouping_errors`.
+pub fn redundant_parens(
+    program: &ArenaProgram,
+    root_statements: ArenaRange,
+    source: &str,
+) -> Vec<Diagnostic> {
+    let Some((source_id, grouped)) = paren_groups(program, root_statements, source) else {
+        return Vec::new();
+    };
+    if grouped.is_empty() {
+        return Vec::new();
+    }
+    let arena = &program.arena;
+    let source_rows = arena.source_rows();
+    let mut parents: FxHashMap<ExprId, ExprId> = FxHashMap::default();
+    let mut arm_bodies = Vec::new();
+    for parent in source_rows.expr_ids(source_id) {
+        if arena.expr_is_synthetic(parent) || !holds_operand(arena.expr_tags[parent.index()]) {
+            continue;
+        }
+        for_each_operand(arena, parent, |child| {
+            parents.insert(child, parent);
+        });
+        if let ArenaExprKind::Match { arms, .. } = arena.expr(parent).kind {
+            arm_bodies.extend(arena.match_expr_arms(arms).iter().map(|arm| arm.value));
+        }
+    }
     let mut redundant: Vec<Span> = Vec::new();
-    if !grouped.is_empty() {
-        let mut groups = Groups {
-            arena,
-            source,
-            grouped: &grouped,
-            parents: &parents,
-            statements: FxHashMap::default(),
-            contexts: FxHashMap::default(),
-        };
-        groups
-            .statements
-            .extend(arm_bodies.into_iter().map(|body| (body, Lead::ArmBody)));
-        for statement in source_rows.stmt_ids(source_id) {
-            if let ArenaStmtKind::Let {
-                initializer: value, ..
-            }
-            | ArenaStmtKind::Var {
-                initializer: value, ..
-            }
-            | ArenaStmtKind::Const {
-                initializer: value, ..
-            }
-            | ArenaStmtKind::Guard {
-                initializer: value, ..
-            }
-            | ArenaStmtKind::Assign { value, .. }
-            | ArenaStmtKind::Return(Some(value))
-            | ArenaStmtKind::Yield(value)
-            | ArenaStmtKind::Defer(value, _) = arena
-                .stmt(statement)
-                .kind
-                && let crate::syntax::arena::ArenaExprOrRun::Expr(expr) = value
-            {
-                groups.statements.insert(expr, Lead::Initializer);
-            }
+    let mut groups = Groups {
+        arena,
+        source,
+        grouped: &grouped,
+        parents: &parents,
+        statements: FxHashMap::default(),
+        contexts: FxHashMap::default(),
+    };
+    groups
+        .statements
+        .extend(arm_bodies.into_iter().map(|body| (body, Lead::ArmBody)));
+    for statement in source_rows.stmt_ids(source_id) {
+        if let ArenaStmtKind::Let {
+            initializer: value, ..
         }
-        groups.mark_statements(program.statement_ids());
-        for block_id in source_rows.block_ids(source_id) {
-            let block = arena.block(block_id);
-            groups.mark_statements(arena.stmt_ids(block.statements));
+        | ArenaStmtKind::Var {
+            initializer: value, ..
         }
-        for statement in source_rows.stmt_ids(source_id) {
-            if let ArenaStmtKind::Match { arms, .. } = arena
-                .stmt(statement)
-                .kind
-            {
-                for arm in arena.match_arms(arms) {
-                    // An unbraced arm's block is its one statement.
-                    let block = arena.block(arm.block);
-                    if let Some(stmt) = arena.stmt_ids(block.statements).next()
-                        && arena.span(block.span).start() == arena.stmt(stmt).span.start()
-                        && let ArenaStmtKind::Expr(expr) = arena.stmt(stmt).kind
-                    {
-                        groups.statements.insert(expr, Lead::ArmStatement);
-                    }
+        | ArenaStmtKind::Const {
+            initializer: value, ..
+        }
+        | ArenaStmtKind::Guard {
+            initializer: value, ..
+        }
+        | ArenaStmtKind::Assign { value, .. }
+        | ArenaStmtKind::Return(Some(value))
+        | ArenaStmtKind::Yield(value)
+        | ArenaStmtKind::Defer(value, _) = arena
+            .stmt(statement)
+            .kind
+            && let crate::syntax::arena::ArenaExprOrRun::Expr(expr) = value
+        {
+            groups.statements.insert(expr, Lead::Initializer);
+        }
+    }
+    groups.mark_statements(arena.stmt_ids(root_statements));
+    for block_id in source_rows.block_ids(source_id) {
+        let block = arena.block(block_id);
+        groups.mark_statements(arena.stmt_ids(block.statements));
+    }
+    for statement in source_rows.stmt_ids(source_id) {
+        if let ArenaStmtKind::Match { arms, .. } = arena
+            .stmt(statement)
+            .kind
+        {
+            for arm in arena.match_arms(arms) {
+                // An unbraced arm's block is its one statement.
+                let block = arena.block(arm.block);
+                if let Some(stmt) = arena.stmt_ids(block.statements).next()
+                    && arena.span(block.span).start() == arena.stmt(stmt).span.start()
+                    && let ArenaStmtKind::Expr(expr) = arena.stmt(stmt).kind
+                {
+                    groups.statements.insert(expr, Lead::ArmStatement);
                 }
             }
         }
-        for (expr, spans) in &grouped {
-            let mut spans = spans.clone();
-            spans.sort_by_key(|span| std::cmp::Reverse(span.end() - span.start()));
-            let mut context = groups.context(*expr);
-            // A `|>` method stage is rebuilt as a call on this receiver, but
-            // the source spells the receiver as a pipeline input.
-            let after = &source[spans[0].end()..];
-            if matches!(context.slot, Slot::Postfix { .. })
-                && Follow::of_source(&after[..after.find('\n').unwrap_or(after.len())], false).token
-                    == FollowToken::PipeGt
-            {
-                context = Context {
-                    slot: Slot::PipelineInput { structured: false },
-                    follow: Follow::spaced(FollowToken::PipeGt),
-                    ..context
-                };
-            }
-            let required = needs_parens(arena, source, *expr, context)
-                || removal_breaks_children(arena, source, *expr, context, &grouped)
-                || removal_merges_tokens(source, spans[0], arena.expr(*expr).span)
-                || ((context.slot != Slot::Open || context.follow.is_suffix())
-                    && !matches!(arena.expr(*expr).kind, ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::ValuePipelineCall { .. })
-                    && spells_pipeline(&source[spans[0].start() + 1..spans[0].end() - 1]))
-                // A spaced `?` applies to a command only as the last token
-                // before a delimiter; the printer writes `(command)?` instead.
-                || (matches!(arena.expr(*expr).kind, ArenaExprKind::Try(_))
-                    && source[spans[0].start() + 1..spans[0].end() - 1].trim_end().strip_suffix('?').is_some_and(|text| text.ends_with([' ', '\t'])));
-            redundant.extend(if required { &spans[1..] } else { &spans[..] });
+    }
+    for (expr, spans) in &grouped {
+        let mut spans = spans.clone();
+        spans.sort_by_key(|span| std::cmp::Reverse(span.end() - span.start()));
+        let mut context = groups.context(*expr);
+        // A `|>` method stage is rebuilt as a call on this receiver, but
+        // the source spells the receiver as a pipeline input.
+        let after = &source[spans[0].end()..];
+        if matches!(context.slot, Slot::Postfix { .. })
+            && Follow::of_source(&after[..after.find('\n').unwrap_or(after.len())], false).token
+                == FollowToken::PipeGt
+        {
+            context = Context {
+                slot: Slot::PipelineInput { structured: false },
+                follow: Follow::spaced(FollowToken::PipeGt),
+                ..context
+            };
         }
+        let required = needs_parens(arena, source, *expr, context)
+            || removal_breaks_children(arena, source, *expr, context, &grouped)
+            || removal_merges_tokens(source, spans[0], arena.expr(*expr).span)
+            || ((context.slot != Slot::Open || context.follow.is_suffix())
+                && !matches!(arena.expr(*expr).kind, ArenaExprKind::Pipeline { .. } | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::ValuePipelineCall { .. })
+                && spells_pipeline(&source[spans[0].start() + 1..spans[0].end() - 1]))
+            // A spaced `?` applies to a command only as the last token
+            // before a delimiter; the printer writes `(command)?` instead.
+            || (matches!(arena.expr(*expr).kind, ArenaExprKind::Try(_))
+                && source[spans[0].start() + 1..spans[0].end() - 1].trim_end().strip_suffix('?').is_some_and(|text| text.ends_with([' ', '\t'])));
+        redundant.extend(if required { &spans[1..] } else { &spans[..] });
     }
     // Pairs that are not nested inside one another can be removed together;
     // an inner pair is judged again once the outer one is gone.
     redundant.sort_by_key(|span| (span.start(), std::cmp::Reverse(span.end())));
     let mut outer_end = 0;
-    for span in redundant {
-        if span.start() >= outer_end {
-            diagnostics.push(redundant_parens(span, source));
+    redundant.retain(|span| {
+        let outermost = span.start() >= outer_end;
+        if outermost {
             outer_end = span.end();
         }
-    }
-    diagnostics.sort_by_key(|diagnostic| diagnostic.labels.first().map(|label| label.span.start()));
-    diagnostics
+        outermost
+    });
+    redundant
+        .into_iter()
+        .map(|span| redundant_pair(span, source))
+        .collect()
 }
 
 /// Removes every redundant pair of parentheses inside `within` from `source`,
@@ -1624,9 +1681,8 @@ pub fn try_remove_redundant_parens(
             }
             break;
         }
-        let mut fixes: Vec<(usize, usize, String)> = grouping_diagnostics(&parsed.arena, &text)
+        let mut fixes: Vec<(usize, usize, String)> = redundant_parens(&parsed.arena, parsed.arena.statements, &text)
             .into_iter()
-            .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckRedundantParens))
             .flat_map(|diagnostic| diagnostic.fix_hints)
             .filter_map(|hint| Some((hint.span?.start(), hint.span?.end(), hint.replacement?)))
             .filter(|(start, end, _)| {
@@ -1793,7 +1849,7 @@ fn removal_merges_tokens(source: &str, group: Span, inner: Span) -> bool {
     first_merges || last_merges || brace_escape
 }
 
-fn redundant_parens(span: Span, source: &str) -> Diagnostic {
+fn redundant_pair(span: Span, source: &str) -> Diagnostic {
     let inner = source[span.start() + 1..span.end() - 1].trim();
     // `(.).name` is the item's field `.name`, not `..name`.
     let fix = if inner == "."
@@ -1808,8 +1864,8 @@ fn redundant_parens(span: Span, source: &str) -> Diagnostic {
     } else {
         FixHint::replacement(span, "remove the parentheses", inner)
     };
-    Diagnostic::error("parentheses do not change how this expression parses")
-        .with_code(DiagnosticCode::CheckRedundantParens)
+    Diagnostic::new(Severity::Warning, "parentheses do not change how this expression parses")
+        .with_code(DiagnosticCode::LintRedundantParens)
         .with_label(Label::primary(span, "remove these parentheses"))
         .with_fix_hint(fix)
 }
@@ -1846,11 +1902,119 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
             span,
             "add parentheses",
             format!("({text})"),
-        ))
+        ).exact())
 }
 
-fn mixed_logical(arena: &AstArena, operand: ExprId, source: &str) -> Diagnostic {
-    let span = arena.expr(operand).span;
+/// The `n ?? 0` of `ready and n ?? 0 > 2 and open` or of `ready and 2 < n ?? 0`,
+/// or the `flag ?? false` of `flag ?? false and ready`, whole when it ends a
+/// longer chain of fallbacks. A literal beside `??` that is not a `Bool` is
+/// the fallback of a compared value, since a comparison gives a `Bool`. A
+/// `Bool` literal beside `and` or `or` is the fallback, since the two would
+/// otherwise reduce to one operand. Any other fallback leaves two readings.
+fn intended_fallback(
+    arena: &AstArena,
+    source_id: SourceId,
+    fallback: ExprId,
+    grouped: &FxHashMap<ExprId, Vec<Span>>,
+) -> Option<Span> {
+    let rows = arena.source_rows();
+    let mut start = fallback;
+    while !grouped.contains_key(&start)
+        && let Some(outer) = rows.expr_ids(source_id).find(|outer| {
+            matches!(
+                arena.expr(*outer).kind,
+                ArenaExprKind::Binary { op: BinaryOp::ResultFallback, right, .. } if right == start
+            )
+        })
+    {
+        start = outer;
+    }
+    if let ArenaExprKind::Binary { left, .. } = arena.expr(start).kind {
+        start = left;
+    }
+    while let ArenaExprKind::Binary { op, right, .. } = arena.expr(start).kind
+        && is_logical(op)
+        && !grouped.contains_key(&start)
+    {
+        start = right;
+    }
+    let tested = match arena.expr(start).kind {
+        ArenaExprKind::Binary { op, right, .. } if is_comparison(op) && !grouped.contains_key(&start) => {
+            start = right;
+            true
+        }
+        _ => false,
+    };
+    if matches!(arena.expr(start).kind, ArenaExprKind::Unary { op: UnaryOp::Not, .. }) && !grouped.contains_key(&start) {
+        return None;
+    }
+    let mut end = fallback;
+    while let ArenaExprKind::Binary {
+        op: BinaryOp::ResultFallback,
+        right,
+        ..
+    } = arena.expr(end).kind
+        && (end == fallback || !grouped.contains_key(&end))
+    {
+        end = right;
+    }
+    let mut innermost = None;
+    while let ArenaExprKind::Binary { op, left, .. } = arena.expr(end).kind
+        && !grouped.contains_key(&end)
+    {
+        innermost = Some(op);
+        end = left;
+    }
+    let plain = !tested && innermost.is_none_or(is_logical);
+    let compared = match innermost {
+        Some(op) if is_comparison(op) => !tested,
+        Some(op) if !is_logical(op) => false,
+        _ => tested,
+    };
+    let value = match arena.expr(end).kind {
+        ArenaExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } if !grouped.contains_key(&end) => expr,
+        _ => end,
+    };
+    let literal = !grouped.contains_key(&value)
+        && matches!(
+            arena.expr(value).kind,
+            ArenaExprKind::Int(_)
+                | ArenaExprKind::Float(_)
+                | ArenaExprKind::Duration(_)
+                | ArenaExprKind::Str(_)
+                | ArenaExprKind::FmtString(_)
+                | ArenaExprKind::PathStr(_)
+                | ArenaExprKind::PathFmtString(_)
+                | ArenaExprKind::Bytes(_)
+        );
+    let flag = matches!(arena.expr(value).kind, ArenaExprKind::Bool(_)) && !grouped.contains_key(&value);
+    let start = grouped
+        .get(&start)
+        .and_then(|groups| groups.iter().map(|group| group.start()).min())
+        .unwrap_or(arena.expr(start).span.start());
+    let end = arena.expr(end).span;
+    let intended = (compared && literal) || (plain && flag);
+    intended.then(|| Span::new(end.source_id, start, end.end()))
+}
+
+/// A `??` mixed with `and` or `or` whose fallback could be either the value
+/// beside it or the whole test. Neither is offered as an edit.
+fn unclear_fallback(span: Span) -> Diagnostic {
+    Diagnostic::error("group `and`, `or`, and `??` explicitly when mixing them")
+        .with_code(DiagnosticCode::CheckMixedLogical)
+        .with_label(Label::primary(
+            span,
+            "add parentheses around the intended operand",
+        ))
+        .with_note(
+            "`(flag ?? other) and ready` always tests `ready`; `flag ?? (other and ready)` tests it only when `flag` is missing",
+        )
+}
+
+fn mixed_logical(span: Span, source: &str) -> Diagnostic {
     let text = &source[span.range()];
     Diagnostic::error("group `and`, `or`, and `??` explicitly when mixing them")
         .with_code(DiagnosticCode::CheckMixedLogical)
@@ -1862,5 +2026,5 @@ fn mixed_logical(arena: &AstArena, operand: ExprId, source: &str) -> Diagnostic 
             span,
             "add parentheses",
             format!("({text})"),
-        ))
+        ).exact())
 }

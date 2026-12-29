@@ -157,6 +157,7 @@ pub fn fs_entry_type() -> Type {
         ("blocks_512".to_string(), Type::Int),
         ("executable".to_string(), Type::Bool),
         ("name".to_string(), Type::Str),
+        ("name_bytes".to_string(), Type::Bytes),
         ("kind".to_string(), Type::Str),
         ("ext".to_string(), Type::Str),
         ("group_executable".to_string(), Type::Bool),
@@ -316,7 +317,6 @@ pub fn archive_entry_type() -> Type {
     ]))
 }
 
-#[allow(clippy::single_call_fn)]
 pub fn regex_match_type() -> Type {
     Type::Record(name_type_map(vec![
         ("start".to_string(), Type::Int),
@@ -483,6 +483,105 @@ pub fn udp_socket_fields() -> BTreeMap<String, Type> {
     ])
 }
 
+pub fn net_request_head_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("method".to_string(), Type::Str),
+        ("target".to_string(), Type::Str),
+        ("version".to_string(), Type::Str),
+        ("headers".to_string(), Type::List(Box::new(net_header_type()))),
+        ("consumed".to_string(), Type::Int),
+    ]))
+}
+
+pub fn net_url_type() -> Type {
+    let optional = |ty| Type::Optional(Box::new(ty));
+    Type::Record(name_type_map(vec![
+        ("href".to_string(), Type::Str),
+        ("origin".to_string(), optional(Type::Str)),
+        ("scheme".to_string(), Type::Str),
+        ("username".to_string(), Type::Str),
+        ("password".to_string(), Type::Str),
+        ("host".to_string(), optional(Type::Str)),
+        ("port".to_string(), optional(Type::Int)),
+        ("path".to_string(), Type::Str),
+        ("query".to_string(), optional(Type::Str)),
+        ("params".to_string(), Type::List(Box::new(net_header_type()))),
+        ("fragment".to_string(), optional(Type::Str)),
+    ]))
+}
+
+pub fn net_ready_type() -> Type {
+    let indexes = || Type::List(Box::new(Type::Int));
+    Type::Record(name_type_map(vec![
+        ("readable".to_string(), indexes()),
+        ("writable".to_string(), indexes()),
+        ("listeners".to_string(), indexes()),
+        ("http2".to_string(), indexes()),
+    ]))
+}
+
+pub fn net_wait_any_type() -> Type {
+    let indexes = || Type::List(Box::new(Type::Int));
+    Type::Record(name_type_map(vec![
+        ("udp_readable".to_string(), indexes()),
+        ("udp_writable".to_string(), indexes()),
+        ("readable".to_string(), indexes()),
+        ("writable".to_string(), indexes()),
+        ("listeners".to_string(), indexes()),
+        ("files".to_string(), indexes()),
+    ]))
+}
+
+fn http2_event(fields: Vec<(&str, Type)>) -> Type {
+    let id = [("id", Type::Int)];
+    Type::Record(name_type_map(id.into_iter().chain(fields).map(|(name, ty)| (name.to_string(), ty)).collect()))
+}
+
+fn header_list() -> Type {
+    Type::List(Box::new(net_header_type()))
+}
+
+pub fn http2_request_type() -> Type {
+    http2_event(vec![
+        ("method", Type::Str), ("path", Type::Str), ("authority", Type::Str), ("headers", header_list()), ("end", Type::Bool),
+    ])
+}
+
+pub fn http2_response_type() -> Type {
+    http2_event(vec![("status", Type::Int), ("headers", header_list()), ("end", Type::Bool)])
+}
+
+pub fn http2_data_type() -> Type {
+    http2_event(vec![("data", Type::Bytes), ("end", Type::Bool)])
+}
+
+pub fn http2_trailers_type() -> Type {
+    http2_event(vec![("headers", header_list())])
+}
+
+pub fn http2_reset_type() -> Type {
+    http2_event(vec![("code", Type::Int)])
+}
+
+pub fn http2_writable_type() -> Type {
+    http2_event(Vec::new())
+}
+
+pub fn http2_closed_type() -> Type {
+    Type::Record(name_type_map(vec![("code".to_string(), Type::Int)]))
+}
+
+pub fn http_stream_fields() -> BTreeMap<String, Type> {
+    name_type_map(vec![
+        ("status".to_string(), Type::Int),
+        ("reason".to_string(), Type::Str),
+        ("headers".to_string(), Type::List(Box::new(net_header_type()))),
+        ("url".to_string(), Type::Str),
+        ("effective_url".to_string(), Type::Str),
+        ("redirect_count".to_string(), Type::Int),
+    ])
+}
+
 pub fn udp_datagram_type() -> Type {
     Type::Record(name_type_map(vec![
         ("data".to_string(), Type::Bytes),
@@ -516,6 +615,21 @@ pub fn fs_copy_tree_result_type() -> Type {
 
 pub fn fs_lock_type() -> Type {
     Type::FsLock
+}
+
+pub fn fs_file_type() -> Type {
+    Type::FsFile
+}
+
+pub fn fs_shared_map_type() -> Type {
+    Type::SharedMap
+}
+
+pub fn fs_file_identity_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("dev".to_string(), Type::Int),
+        ("ino".to_string(), Type::Int),
+    ]))
 }
 
 pub fn fs_lock_fields() -> BTreeMap<String, Type> {
@@ -1213,6 +1327,14 @@ pub fn spawn_record_type() -> Type {
     ]))
 }
 
+pub fn process_capture_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("status".to_string(), Type::Status),
+        ("stdout".to_string(), Type::Bytes),
+        ("stderr".to_string(), Type::Bytes),
+    ]))
+}
+
 pub fn process_wait_any_type() -> Type {
     Type::Record(name_type_map(vec![
         ("index".to_string(), Type::Int),
@@ -1236,6 +1358,7 @@ pub fn unix_pid1_event_type() -> Type {
             "children".to_string(),
             Type::List(Box::new(unix_child_event_type())),
         ),
+        ("ready".to_string(), Type::List(Box::new(Type::Int))),
     ]))
 }
 

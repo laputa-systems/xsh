@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::sema::types::Composite;
 use super::{
     BTreeMap, CheckBundleView, Checker, CheckedFunctionKind, CoreCommand, ErrorFamilyInfo,
@@ -76,9 +74,27 @@ fn collect_body_type_facts(
     let mut assign_targets = FxHashSet::default();
     let mut expression_spans = Vec::new();
     let mut failure_only_completion_expressions = FxHashSet::default();
+    let mut tails = vec![body];
+    while let Some(block) = tails.pop() {
+        let Some(tail) = arena.stmt_ids(arena.block(block).statements).last() else { continue };
+        match arena.stmt_kind(arena.core_stmt_id(tail)) {
+            ArenaStmtKind::Expr(expression) if is_direct_err_constructor(arena, expression) => {
+                failure_only_completion_expressions.insert(expression);
+            }
+            ArenaStmtKind::Match { arms, .. } => {
+                tails.extend(arena.match_arms(arms).iter().map(|arm| arm.block));
+            }
+            ArenaStmtKind::If { branches, else_block } => {
+                tails.extend(arena.if_branches(branches).iter().map(|branch| branch.block));
+                tails.extend(else_block);
+            }
+            _ => {}
+        }
+    }
     let mut types = Vec::new();
     let mut tail_types = BTreeMap::new();
     while let Some((child, usage)) = pending.pop() {
+        crate::runtime::process::preparation_checkpoint();
         match child {
             ArenaChild::Expr(id) if expressions.insert((id, usage)) => {
                 let expression = arena.expr(id);
@@ -122,13 +138,6 @@ fn collect_body_type_facts(
                 }
             }
             ArenaChild::Block(id) if blocks.insert((id, usage)) => {
-                if id == body
-                    && let Some(tail) = arena.stmt_ids(arena.block(id).statements).last()
-                    && let ArenaStmtKind::Expr(expression) = arena.stmt_kind(arena.core_stmt_id(tail))
-                    && is_direct_err_constructor(arena, expression)
-                {
-                    failure_only_completion_expressions.insert(expression);
-                }
                 arena.for_each_block_child(id, |child| pending.push((child, usage)));
             }
             ArenaChild::Pattern(id) if patterns.insert((id, usage)) => {
@@ -238,6 +247,29 @@ impl Checker {
             _ => return None,
         };
         (*produced == family).then_some(node.span)
+    }
+
+    fn untyped_empty_lists(program: &ArenaProgram, body_types: &BTreeMap<ExprId, Type>) -> Vec<Span> {
+        body_types.iter()
+            .filter(|&(&expression, ty)| ty.contains_recovery()
+                && matches!(program.arena.expr_kind(expression), crate::syntax::arena::ArenaExprKind::List(items) if items.is_empty()))
+            .map(|(&expression, _)| program.arena.expr_span(expression))
+            .collect()
+    }
+
+    fn untyped_empty_maps(
+        &self,
+        program: &ArenaProgram,
+        owner: super::EffectDeclarationId,
+        component: &std::collections::BTreeSet<super::EffectDeclarationId>,
+        body_types: &BTreeMap<ExprId, Type>,
+        formals: &[Type],
+    ) -> Vec<Span> {
+        body_types.iter()
+            .filter(|&(&expression, ty)| self.is_checked_empty_map_constructor(program, expression)
+                && matches!(self.type_constraints.unresolved_local_holes_are_input_bound(owner, component, std::slice::from_ref(ty), formals), Ok(false)))
+            .map(|(&expression, _)| program.arena.expr_span(expression))
+            .collect()
     }
 
     fn report_unanchored_call_types(
@@ -472,18 +504,20 @@ impl Checker {
                 body_types.insert(value, resolved);
             }
         }
-        let inferred_success = self.function_return_types.get(&body_span).and_then(|ty| match ty {
-            Type::Result(success, _) if **success != Type::Unknown && !success.contains_recovery() => Some((**success).clone()),
-            _ => None,
-        });
-        if let Some(inferred_success) = inferred_success {
+        if let Some(Type::Result(inferred_success, inferred_error)) = self.function_return_types.get(&body_span)
+            && **inferred_success != Type::Unknown
+            && !inferred_success.contains_recovery()
+        {
             for expression in failure_only_completion_expressions {
                 if self.result_constructors.get(&program.arena.expr_span(expression)) != Some(&super::CheckedResultConstructor::Err) { continue; }
                 if let Some(Type::Result(success, error)) = body_types.get_mut(&expression)
                     && **success == Type::Unknown
                     && !error.contains_recovery()
                 {
-                    **success = inferred_success.clone();
+                    *success = inferred_success.clone();
+                    if **inferred_error == Type::Error && error.matches_expected(inferred_error) {
+                        *error = inferred_error.clone();
+                    }
                 }
             }
         }
@@ -605,7 +639,21 @@ impl Checker {
                         }
                     }
                 }
-                self.error(body_span, &format!("callable generalization failed: {error:?}"), DiagnosticCode::CheckLocalInference);
+                let before = self.diagnostics.len();
+                match error {
+                    crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::RecoveryType) => {
+                        for span in Self::untyped_empty_lists(program, &body_types) { self.report_untyped_empty_list(span); }
+                    }
+                    crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::UnresolvedType) => {
+                        for span in self.untyped_empty_maps(program, declaration.effect_declaration(), component, &body_types, &types[..types.len() - 1]) {
+                            self.report_untyped_empty_map(span);
+                        }
+                    }
+                    _ => {}
+                }
+                if self.diagnostics.len() == before {
+                    self.error(body_span, &format!("callable generalization failed: {error:?}"), DiagnosticCode::CheckLocalInference);
+                }
                 return None;
             }
         };
@@ -897,11 +945,16 @@ impl Checker {
             let previous = self.call_instantiations.insert(span, instantiation);
             assert!(previous.is_none(), "a call instantiation is published once");
         }
-        self.stream_stage_types.retain(|(namespace, span), stage| {
-            *namespace != self.current_namespace || !generalized_pipeline_stages.contains(span)
-                || !(self.type_constraints.resolve(&stage.input).is_ok_and(|ty| ty.contains_inference())
-                    || self.type_constraints.resolve(&stage.output).is_ok_and(|ty| ty.contains_inference()))
-        });
+        // Visit only this body's stage facts, in the same order as retain.
+        for span in generalized_pipeline_stages {
+            let key = (self.current_namespace, span);
+            if self.stream_stage_types.get(&key).is_some_and(|stage| {
+                self.type_constraints.resolve(&stage.input).is_ok_and(|ty| ty.contains_inference())
+                    || self.type_constraints.resolve(&stage.output).is_ok_and(|ty| ty.contains_inference())
+            }) {
+                self.stream_stage_types.remove(&key);
+            }
+        }
         for span in generalized_body_spans {
             self.expr_types.remove(&span);
             self.projections.remove(&span);
@@ -1043,6 +1096,31 @@ impl Checker {
         self.generalize_pending_function(program, def_id)?;
         let pending = self.declaration_inference.pending(declaration)?.clone();
         let callable = Arc::clone(pending.generalized()?);
+        // The indexed generic producer boundary only transports Error or Str.
+        // Check resolved source contributions before publishing its body facts.
+        if pending.kind == crate::sema::types::CallableKind::Stream && callable.is_quantified() {
+            let incompatible = self.producer_propagations
+                .get(&effect_declaration)
+                .into_iter()
+                .flat_map(|sites| sites.iter())
+                .filter_map(|(&span, errors)| {
+                    errors.iter().find_map(|error| {
+                        let error = self.type_constraints.resolve(error).ok()?;
+                        let domain = error.unvalidated();
+                        (!domain.contains_inference() && !domain.contains_recovery()
+                            && !super::types::producer_error_domain_fits(domain, &Type::Error)
+                            && !super::types::producer_error_domain_fits(domain, &Type::Str))
+                            .then_some((span, error))
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !incompatible.is_empty() {
+                for (span, error) in incompatible {
+                    self.error(span, &format!("a generic stream producer cannot propagate {error}; use Error or Str, or handle it inside a capture"), DiagnosticCode::CheckTryError);
+                }
+                return None;
+            }
+        }
         let effects = match (pending.kind, effect_fact) {
             (_, Some(fact)) => fact.effective.clone(),
             (crate::sema::types::CallableKind::Pure, None) => super::CheckedEffects::unknown(),
@@ -1535,6 +1613,15 @@ impl Checker {
         }
     }
 
+    fn report_builtin_type_name(&mut self, span: Span, name: Name, message: &str) {
+        self.error_with_note(
+            span,
+            message,
+            DiagnosticCode::CheckDuplicateName,
+            format!("XSH already defines a type `{name}` in every file; choose another name for this one"),
+        );
+    }
+
     pub(super) fn collect_definitions_arena(
         &mut self,
         program: &ArenaProgram,
@@ -1545,16 +1632,17 @@ impl Checker {
         let stmt_ids: Vec<StmtId> = statements.into_iter().collect();
         self.check_test_declaration_names_arena(program, &stmt_ids, false);
         let mut names = FxHashSet::default();
+        let mut pending_variants = Vec::new();
         for stmt_id in &stmt_ids {
             let (kind, span) = exported_stmt_kind_arena(program, *stmt_id);
             match kind {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
-                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                    if is_builtin_type_name(&def.name.as_str()) {
+                        self.report_builtin_type_name(
                             span,
+                            def.name,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
-                            DiagnosticCode::CheckDuplicateName,
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
@@ -1575,32 +1663,18 @@ impl Checker {
                     self.check_enum_constructor_names(program, def, &mut names);
                     let body =
                         type_def_body_arena(type_program.clone(), def_id, self.current_namespace);
-                    self.type_defs.insert(def.name, body.clone());
                     if let TypeDefBody::TagUnion(variants) = &body {
-                        for variant in variants {
-                            let field_types = variant
-                                .fields
-                                .iter()
-                                .map(|field| self.type_from_ann(field))
-                                .collect();
-                            self.tag_variants.insert(
-                                variant.name,
-                                TagVariantInfo {
-                                    type_name: variant.type_name,
-                                    field_count: variant.fields.len(),
-                                    field_types,
-                                },
-                            );
-                        }
+                        pending_variants.extend_from_slice(variants);
                     }
+                    self.type_defs.insert(def.name, body);
                 }
                 ArenaStmtKind::ErrorDef(def_id) => {
                     let def = program.arena.error_def(def_id);
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                        self.report_builtin_type_name(
                             span,
+                            def.name,
                             "error family name conflicts with a built-in type",
-                            DiagnosticCode::CheckDuplicateName,
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
@@ -1656,7 +1730,31 @@ impl Checker {
                 _ => {}
             }
         }
-        for stmt_id in stmt_ids {
+        for variant in pending_variants {
+            let field_types = variant
+                .fields
+                .iter()
+                .map(|field| self.type_from_ann(field))
+                .collect();
+            self.tag_variants.insert(
+                variant.name,
+                TagVariantInfo {
+                    type_name: variant.type_name,
+                    field_count: variant.fields.len(),
+                    field_types,
+                },
+            );
+        }
+        self.collect_function_signatures(program, source, &stmt_ids);
+    }
+
+    fn collect_function_signatures(
+        &mut self,
+        program: &ArenaProgram,
+        source: &str,
+        stmt_ids: &[StmtId],
+    ) {
+        for &stmt_id in stmt_ids {
             let (kind, _) = exported_stmt_kind_arena(program, stmt_id);
             match kind {
                 ArenaStmtKind::ProcDef(def_id) => {
@@ -1694,7 +1792,6 @@ impl Checker {
                     );
                     self.streams.insert(def.name, sig);
                 }
-                ArenaStmtKind::ErrorDef(_) => {}
                 _ => {}
             }
         }
@@ -1723,10 +1820,10 @@ impl Checker {
                 );
             }
             if is_builtin_or_standard_record_type_name(variant.name.as_str()) {
-                self.error(
+                self.report_builtin_type_name(
                     span,
+                    variant.name,
                     "enum constructor conflicts with a built-in type",
-                    DiagnosticCode::CheckDuplicateName,
                 );
             }
         }
@@ -1757,11 +1854,7 @@ impl Checker {
                 program.arena.stmt_kind(statement),
                 ArenaStmtKind::CliMain(_)
             ) {
-                self.error(
-                    program.arena.stmt_span(statement),
-                    "`cli main` is only permitted in the entry module",
-                    DiagnosticCode::CheckCliEntry,
-                );
+                self.error(program.arena.stmt_span(statement), IMPORTED_CLI_MAIN, DiagnosticCode::CheckCliEntry);
             }
         }
         self.collect_type_imports_arena(program, stmt_ids.iter().copied());
@@ -1771,11 +1864,11 @@ impl Checker {
             match kind {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
-                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                    if is_builtin_type_name(&def.name.as_str()) {
+                        self.report_builtin_type_name(
                             span,
+                            def.name,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
-                            DiagnosticCode::CheckDuplicateName,
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
@@ -1794,6 +1887,13 @@ impl Checker {
                 }
                 ArenaStmtKind::ErrorDef(def_id) => {
                     let def = program.arena.error_def(def_id);
+                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
+                        self.report_builtin_type_name(
+                            span,
+                            def.name,
+                            "error family name conflicts with a built-in type",
+                        );
+                    }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
                     if !names.insert(def.name) {
                         self.error(
@@ -1814,16 +1914,6 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(
-                        program,
-                        source,
-                        def_id,
-                        CheckedFunctionKind::Proc,
-                        statement_is_exported_arena(program, stmt_id),
-                    );
-                    if !def.test_declaration {
-                        self.procs.insert(def.name, sig);
-                    }
                 }
                 ArenaStmtKind::PureDef(def_id) => {
                     let def = program.arena.function_def(def_id);
@@ -1835,14 +1925,6 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(
-                        program,
-                        source,
-                        def_id,
-                        CheckedFunctionKind::Pure,
-                        statement_is_exported_arena(program, stmt_id),
-                    );
-                    self.pures.insert(def.name, sig);
                 }
                 ArenaStmtKind::StreamDef(def_id) => {
                     let def = program.arena.function_def(def_id);
@@ -1854,18 +1936,11 @@ impl Checker {
                             DiagnosticCode::CheckDuplicateName,
                         );
                     }
-                    let sig = self.function_sig_arena(
-                        program,
-                        source,
-                        def_id,
-                        CheckedFunctionKind::Stream,
-                        statement_is_exported_arena(program, stmt_id),
-                    );
-                    self.streams.insert(def.name, sig);
                 }
                 _ => {}
             }
         }
+        self.collect_function_signatures(program, source, stmt_ids);
 
         // Inferred bodies need constructor signatures before any statement
         // bodies are checked, just as root declarations do.
@@ -1943,7 +2018,21 @@ impl Checker {
                                     let ty = binding.ty.clone();
                                     let checked = binding.schemas.expectation.clone();
                                     if ty.contains_typed_callable() {
-                                        exports.value_contracts.extend(self.value_export_contracts(program, module.name, name, annotation, checked, &ty));
+                                        let alternatives = if annotation.is_none()
+                                            && let ArenaExprOrRun::Expr(expression) = initializer
+                                        {
+                                            self.export_schemas_at(program.arena.expr_span(expression))
+                                        } else { &[] };
+                                        let schemas = if alternatives.is_empty() { vec![checked] }
+                                            else { alternatives.iter().cloned().map(Some).collect() };
+                                        for schema in schemas {
+                                            for (path, contract) in self.value_export_contracts(program, module.name, name, annotation, schema, &ty) {
+                                                let contracts = exports.value_contracts.entry(path).or_default();
+                                                if !contracts.iter().any(|existing| existing.same_requirement(&contract)) {
+                                                    contracts.push(contract);
+                                                }
+                                            }
+                                        }
                                         // Materialized inferred fields still carry their actual
                                         // declaration's schema identity, not a structural guess.
                                         if annotation.is_none()
@@ -1957,7 +2046,7 @@ impl Checker {
                                                     use crate::sema::constants::SchemaComponent::Field;
                                                     exports.value_contracts.insert(
                                                         vec![Field(name), Field(field)],
-                                                        self.scheme_value_contract(program, &alias.signature),
+                                                        vec![self.scheme_value_contract(program, &alias.signature)],
                                                     );
                                                 }
                                             }
@@ -2504,7 +2593,7 @@ impl Checker {
                     .unwrap_or(body),
             };
             if diagnose {
-                if is_builtin_or_standard_record_type_name(name.as_str())
+                if is_builtin_type_name(&name.as_str())
                     || self.type_defs.contains_key(&name)
                 {
                     self.error(
@@ -2573,7 +2662,7 @@ impl Checker {
 }
 
 /// Collects destructured names through the arena's binding-target child relation.
-fn append_binding_target_names_arena(
+pub(super) fn append_binding_target_names_arena(
     program: &ArenaProgram,
     target: crate::syntax::arena::BindingTargetId,
     names: &mut Vec<Name>,
@@ -2729,6 +2818,39 @@ fn params_arena(program: Arc<ArenaProgram>, range: ArenaRange) -> Vec<ContractPa
         .collect()
 }
 
+/// An import that names no standard module, library or file, with the
+/// candidates the loader searched.
+pub(crate) fn unknown_import(path: &[Name], searched_candidates: Option<&[std::path::PathBuf]>, span: Span) -> Diagnostic {
+    let mut diagnostic = Diagnostic::error("only standard modules can be imported")
+        .with_code(DiagnosticCode::CheckUnknownModule)
+        .with_label(Label::primary(span, "unknown module"));
+    if let Some(paths) = searched_candidates {
+        diagnostic.labels.push(Label::secondary(
+            span,
+            format!(
+                "module search tried {}",
+                paths.iter()
+                    .map(|path| format!("`{}`", path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+    if let [root, name] = path
+        && *root == "stdlib"
+        && api_spec().module(&name.as_str()).is_some()
+    {
+        diagnostic.labels.push(Label::secondary(
+            span,
+            format!("`{name}` is a standard module: write `{name}.…` without `use`"),
+        ));
+    }
+    diagnostic
+}
+
+/// Why a module that is not the entry may not declare `cli main`.
+pub(crate) const IMPORTED_CLI_MAIN: &str = "`cli main` is only permitted in the entry module";
+
 impl Checker {
     pub(super) fn check_use_arena(
         &mut self,
@@ -2758,22 +2880,7 @@ impl Checker {
         }
         let path_names: Vec<Name> = arena.arena.names(path).collect();
         if path_names.len() != 1 || api_spec().module(&path_names[0].as_str()).is_none() {
-            let mut diagnostic = Diagnostic::error("only standard modules can be imported")
-                .with_code(DiagnosticCode::CheckUnknownModule)
-                .with_label(Label::primary(span, "unknown module"));
-            if let Some(paths) = searched_candidates {
-                diagnostic.labels.push(Label::secondary(
-                    span,
-                    format!(
-                        "module search tried {}",
-                        paths.iter()
-                            .map(|path| format!("`{}`", path.display()))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                ));
-            }
-            self.diagnostics.push(diagnostic);
+            self.diagnostics.push(unknown_import(&path_names, searched_candidates, span));
             return;
         }
         if let Some(alias) = alias {
@@ -3115,7 +3222,11 @@ impl Checker {
 
 pub(super) fn is_builtin_or_standard_record_type_name(name: impl AsRef<str>) -> bool {
     let name = name.as_ref();
-    Type::from_name(name) != Type::Unknown || standard_record_type(name).is_some()
+    is_builtin_type_name(name) || standard_record_type(name).is_some()
+}
+
+fn is_builtin_type_name(name: &str) -> bool {
+    Type::from_name(name) != Type::Unknown
 }
 
 #[cfg(test)]

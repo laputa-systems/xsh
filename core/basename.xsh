@@ -21,32 +21,6 @@ type BasenameOptions = {
   version: Bool,
   names: List[Str],
 }
-type RawArgument = {marker: Str, value: Bytes}
-type PreparedArguments = {text: List[Str], raw: List[RawArgument]}
-
-# The shared option parser takes text; NUL-marked operands preserve Unix argv bytes.
-pure prepare_arguments(argv: List[Bytes]) -> PreparedArguments {
-  var text = []
-  var raw: List[RawArgument] = []
-  for index in range(argv.len()) {
-    let argument = argv[index]
-    if let Ok(value) = argument.utf8() {
-      text += [value]
-    } else {
-      let marker = f"\0basename-raw-argument-{index}\0"
-      text += [marker]
-      raw += [{marker: marker, value: argument}]
-    }
-  }
-  {text: text, raw: raw}
-}
-
-pure argument_bytes(value: Str, raw: List[RawArgument]) -> Bytes {
-  for argument in raw {
-    return argument.value when argument.marker == value
-  }
-  bytes.from_text(value)
-}
 
 # The last path component of NAME after trailing slashes are dropped; a NAME of
 # only slashes is "/". A SUFFIX is removed unless that would leave nothing.
@@ -63,7 +37,7 @@ pure basename_value(name: Bytes, suffix: Bytes) -> Bytes {
 }
 
 proc main(...argv: List[Bytes]) [process, env, error, io] {
-  let prepared = prepare_arguments(argv)
+  let prepared = gnu.prepare_arguments(argv)
   let opts: BasenameOptions = cli.applet(
     prepared.text,
     {
@@ -87,8 +61,8 @@ proc main(...argv: List[Bytes]) [process, env, error, io] {
     return
   }
 
-  var names = [argument_bytes(name, prepared.raw) for name in opts.names]
-  var suffix = argument_bytes(opts.suffix ?? "", prepared.raw)
+  var names = [gnu.argument_bytes(name, prepared.raw) for name in opts.names]
+  var suffix = gnu.argument_bytes(opts.suffix ?? "", prepared.raw)
 
   if names.is_empty() {
     gnu.missing_operand()

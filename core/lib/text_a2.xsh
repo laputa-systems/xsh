@@ -253,8 +253,18 @@ export proc byte_columns() [env] -> Bool {
   locale in ["", "C", "POSIX"]
 }
 
+# GNU tab applets count NUL as zero, and nonprinting control characters as
+# one column (wcwidth returns a negative value). Keep combining marks zero-width.
+pure tab_column_width(data: Bytes, at: Int, unit: Character, by_bytes: Bool) -> Int {
+  let value = data.byte_at(at) ?? 0
+  return 0 when value == 0
+  return 1 when by_bytes
+  return 1 when unit.width == 0 and (value < 128 or (value == 194 and unit.size == 2))
+  unit.width
+}
+
 ## Expand tabs by locale columns, with byte-preserving backspace and newline accounting.
-export proc expand(data: Bytes, spec: Tabs, initial = false, tab_byte = 9) [env] -> Bytes {
+export proc expand(data: Bytes, spec: Tabs, initial = false, tab_byte = 9, gnu_controls = false) [env] -> Bytes {
   let by_bytes = byte_columns()
   var column = 0
   var leading = true
@@ -281,8 +291,8 @@ export proc expand(data: Bytes, spec: Tabs, initial = false, tab_byte = 9) [env]
           if column > 0 { column -= 1 }
           leading = false
         } else {
-          column += unit.width
-          if value != 32 { leading = false }
+          column += if gnu_controls { tab_column_width(data, at, unit, by_bytes) } else { unit.width }
+          if initial and leading and blank_size(data, at, by_bytes) == 0 { leading = false }
         }
       }
 
@@ -339,7 +349,12 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
             cursor += unit.size
             if boundary == next { aligned = true }
           }
-          if next > pos and next <= column and aligned and (leading or at - start > 1 or value == 9) {
+
+          # A nonleading single space just before a finite last stop stays
+          # pending: blanks beyond that stop cannot make it a tab.
+          let pending_at_last_stop = spec.interval == 0 and ! leading and value != 9
+            and pos == origin and next > 0 and next == origin + 1 and next == spec.stops[-1]
+          if next > pos and next <= column and aligned and ! pending_at_last_stop and (leading or at - start > 1 or value == 9) {
             yield b"\t"
             pos = next
             converted = true
@@ -353,8 +368,21 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
       held = at
     } else {
       let unit = if by_bytes { {size: 1, width: if value == 0 { 0 } else { 1 }} } else { character(data, at) }
+      let width = tab_column_width(data, at, unit, by_bytes)
       at += unit.size
-      if value == 10 { column = 0; leading = true } else if value == 8 { if column > 0 { column -= 1 } } else if value == 9 { let next = next_stop(column, spec); column = if next < 0 { column + 1 } else { next } } else { column += unit.width; if value != 32 { leading = false } }
+      if value == 10 {
+        column = 0
+        leading = true
+      } else if value == 8 {
+        if column > 0 { column -= 1 }
+        leading = false
+      } else if value == 9 {
+        let next = next_stop(column, spec)
+        column = if next < 0 { column + 1 } else { next }
+      } else {
+        column += width
+        if value != 32 { leading = false }
+      }
     }
   }
   bytes.concat([@out, data[held..]])

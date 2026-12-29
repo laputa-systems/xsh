@@ -77,6 +77,13 @@ impl ResolvedBindings {
     pub(super) fn collect_bundle_with_assignment_facts(
         view: &CheckBundleView<'_>,
     ) -> (Self, AssignmentFacts) {
+        Self::collect_bundle_with_block_checkpoint(view, crate::runtime::process::preparation_checkpoint)
+    }
+
+    fn collect_bundle_with_block_checkpoint(
+        view: &CheckBundleView<'_>,
+        block_checkpoint: fn(),
+    ) -> (Self, AssignmentFacts) {
         let program = view.program;
         let mut resolver = ScopeChecker {
             program,
@@ -84,6 +91,7 @@ impl ResolvedBindings {
             assignment_facts: AssignmentFacts::default(),
             scopes: Vec::new(),
             namespace: None,
+            module_namespaces: module_namespaces(program),
             globals: FxHashMap::default(),
             zero_variants: FxHashSet::default(),
             callable: None,
@@ -92,6 +100,7 @@ impl ResolvedBindings {
             assignment_capture: false,
             assignment_raw_blocks: Vec::new(),
             assignment_raw_statements: Vec::new(),
+            block_checkpoint,
         };
         resolver.predeclare(view.statement_ids(), true);
         for module in view.modules.iter().copied() {
@@ -216,9 +225,10 @@ impl ResolvedBindings {
         program: &ArenaProgram,
     ) {
         let globals = module_globals(&self.declarations);
+        let namespaces = module_namespaces(program);
         let expressions = owner.expression_namespaces.keys().copied();
-        resolve_module_field_expressions(&mut owner.expressions, expressions.clone(), program, &self.declarations, &globals);
-        resolve_module_field_expressions(&mut self.expressions, expressions, program, &self.declarations, &globals);
+        resolve_module_field_expressions(&mut owner.expressions, expressions.clone(), program, &self.declarations, &globals, &namespaces);
+        resolve_module_field_expressions(&mut self.expressions, expressions, program, &self.declarations, &globals, &namespaces);
     }
 
     pub(super) fn immutable_value_source(&self, program: &ArenaProgram, expression: ExprId) -> Option<ExprId> {
@@ -264,12 +274,28 @@ fn module_globals(
         .collect()
 }
 
+/// The declaration namespace of each module whose key differs from its name.
+/// A file reached under different module roots is loaded once per root set:
+/// every copy keeps the file's name as its declaration namespace, while the
+/// key that `use` resolves to (and `BindingKind::Module` holds) is distinct.
+fn module_namespaces(program: &ArenaProgram) -> FxHashMap<Name, Name> {
+    program
+        .modules
+        .iter()
+        .filter_map(|module| {
+            let key = Name::intern(&module.key);
+            (key != module.name).then_some((key, module.name))
+        })
+        .collect()
+}
+
 fn resolve_module_field_expressions(
     resolved: &mut FxHashMap<ExprId, BindingId>,
     expressions: impl Iterator<Item = ExprId>,
     program: &ArenaProgram,
     declarations: &FxHashMap<BindingId, BindingDeclaration>,
     globals: &FxHashMap<(Option<Name>, Name), BindingId>,
+    namespaces: &FxHashMap<Name, Name>,
 ) {
     for expression in expressions {
         let ArenaExprKind::Field { base, name } = program.arena.expr_kind(expression) else {
@@ -285,6 +311,7 @@ fn resolve_module_field_expressions(
         else {
             continue;
         };
+        let namespace = namespaces.get(namespace).unwrap_or(namespace);
         if let Some(&target) = globals.get(&(Some(*namespace), name)) {
             if let Some(existing) = resolved.get(&expression) {
                 assert_eq!(
@@ -329,6 +356,7 @@ struct ScopeChecker<'a> {
     assignment_facts: AssignmentFacts,
     scopes: Vec<FxHashMap<Name, BindingId>>,
     namespace: Option<Name>,
+    module_namespaces: FxHashMap<Name, Name>,
     globals: FxHashMap<(Option<Name>, Name), BindingId>,
     zero_variants: FxHashSet<(Option<Name>, Name)>,
     callable: Option<FunctionDefId>,
@@ -337,6 +365,7 @@ struct ScopeChecker<'a> {
     assignment_capture: bool,
     assignment_raw_blocks: Vec<BlockId>,
     assignment_raw_statements: Vec<StmtId>,
+    block_checkpoint: fn(),
 }
 
 impl ScopeChecker<'_> {
@@ -352,25 +381,36 @@ impl ScopeChecker<'_> {
     }
 
     fn predeclare(&mut self, statements: impl IntoIterator<Item = StmtId>, global: bool) {
-        for statement in statements {
-            let mut inner = statement;
-            while let ArenaStmtKind::Export(exported) = self.program.arena.stmt_kind(inner) {
-                inner = exported;
+        for (index, statement) in statements.into_iter().enumerate() {
+            self.checkpoint_group(index);
+            self.predeclare_statement(statement, global);
+        }
+    }
+
+    fn predeclare_statement(&mut self, statement: StmtId, global: bool) {
+        let mut inner = statement;
+        while let ArenaStmtKind::Export(exported) = self.program.arena.stmt_kind(inner) {
+            inner = exported;
+        }
+        if let ArenaStmtKind::TypeDef(definition) = self.program.arena.stmt_kind(inner)
+            && let ArenaTypeDefBody::TagUnion(variants) = self.program.arena.type_def(definition).body
+        {
+            for variant in self.program.arena.tag_variants(variants) {
+                if variant.fields.is_empty() { self.zero_variants.insert((self.namespace, variant.name)); }
             }
-            if let ArenaStmtKind::TypeDef(definition) = self.program.arena.stmt_kind(inner)
-                && let ArenaTypeDefBody::TagUnion(variants) = self.program.arena.type_def(definition).body
-            {
-                for variant in self.program.arena.tag_variants(variants) {
-                    if variant.fields.is_empty() { self.zero_variants.insert((self.namespace, variant.name)); }
-                }
-            }
-            if global && let ArenaStmtKind::Use(import) = self.program.arena.stmt_kind(inner) {
-                self.import(import, self.program.arena.stmt_span(inner), true);
-            }
-            if let ArenaStmtKind::Const { target, .. } = self.program.arena.stmt_kind(inner) {
-                self.target(target, self.program.arena.stmt_span(inner),
-                    BindingKind::Constant(inner), global, inner != statement);
-            }
+        }
+        if global && let ArenaStmtKind::Use(import) = self.program.arena.stmt_kind(inner) {
+            self.import(import, self.program.arena.stmt_span(inner), true);
+        }
+        if let ArenaStmtKind::Const { target, .. } = self.program.arena.stmt_kind(inner) {
+            self.target(target, self.program.arena.stmt_span(inner),
+                BindingKind::Constant(inner), global, inner != statement);
+        }
+    }
+
+    fn checkpoint_group(&self, index: usize) {
+        if index != 0 && index & 255 == 0 {
+            (self.block_checkpoint)();
         }
     }
 
@@ -394,7 +434,10 @@ impl ScopeChecker<'_> {
         let id = self.declare(BindingOrigin::Args, args,
             Span::at(crate::source::SourceId::new(0), 0), BindingKind::Runtime, false, false);
         self.bind(args, id);
-        for statement in statements { self.stmt(statement); }
+        for (index, statement) in statements.into_iter().enumerate() {
+            self.checkpoint_group(index);
+            self.stmt(statement);
+        }
         self.scopes.pop();
         self.assignment_raw_blocks.truncate(block_anchor_count);
         self.assignment_raw_statements.truncate(statement_anchor_count);
@@ -449,8 +492,15 @@ impl ScopeChecker<'_> {
             self.bind(name, id);
         }
         let statements: Vec<_> = self.program.arena.stmt_ids(body.statements).collect();
-        self.predeclare(statements.iter().copied(), false);
-        for statement in statements { self.stmt(statement); }
+        // Complete local declaration discovery before resolving any statement's reads.
+        for (index, statement) in statements.iter().copied().enumerate() {
+            self.checkpoint_group(index);
+            self.predeclare_statement(statement, false);
+        }
+        for (index, statement) in statements.into_iter().enumerate() {
+            self.checkpoint_group(index);
+            self.stmt(statement);
+        }
         self.scopes.pop();
         self.assignment_capture = previous_capture;
     }
@@ -764,6 +814,12 @@ impl ScopeChecker<'_> {
                 }
                 self.expr(else_value);
             }
+            ArenaExprKind::List(items) => {
+                for (index, item) in self.program.arena.list_element_exprs(items).enumerate() {
+                    self.checkpoint_group(index);
+                    self.expr(item);
+                }
+            }
             ArenaExprKind::Record(fields) => {
                 for field in self.program.arena.record_fields(fields) {
                     if let ArenaRecordFieldKind::Shorthand { name, span } = field.kind
@@ -781,7 +837,6 @@ impl ScopeChecker<'_> {
             | ArenaExprKind::PathStr(_) | ArenaExprKind::GlobStr(_)
             | ArenaExprKind::FmtString(_) | ArenaExprKind::PathFmtString(_)
             | ArenaExprKind::Bytes(_) | ArenaExprKind::Regex(_)
-            | ArenaExprKind::List(_)
             | ArenaExprKind::Unary { .. }
             | ArenaExprKind::Binary { .. }
             | ArenaExprKind::Call { .. } | ArenaExprKind::ValuePipelineCall { .. }
@@ -792,7 +847,7 @@ impl ScopeChecker<'_> {
             | ArenaExprKind::Run(_) | ArenaExprKind::Spawn(_)
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_) | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. } | ArenaExprKind::Loop { .. }
             | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(_)
             | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. }
@@ -801,7 +856,7 @@ impl ScopeChecker<'_> {
         if let ArenaExprKind::Field { base, name } = node.kind
             && let Some(base) = self.facts.expressions.get(&base)
             && let BindingKind::Module(owner) = self.facts.declarations[base].kind
-            && let Some(&id) = self.globals.get(&(Some(owner), name))
+            && let Some(&id) = self.globals.get(&(Some(self.module_namespaces.get(&owner).copied().unwrap_or(owner)), name))
         {
             self.facts.expressions.insert(expression, id);
         }
@@ -900,6 +955,170 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed.arena.symbol_owner().with_current(|| verify(&ResolvedBindings::collect(&parsed.arena)));
+    }
+
+    fn flat_function_with_statements(length: usize, invalid: bool) -> String {
+        use std::fmt::Write as _;
+
+        let mut source = String::from("pure sample() -> Int {\nlet value0 = seed\nconst seed = 1\n");
+        for index in 1..length - 2 {
+            writeln!(source, "let value{index} = value{} + 1", index - 1).unwrap();
+        }
+        let suffix = if invalid { " + missing_name" } else { "" };
+        writeln!(source, "value{}{suffix}\n}}", length - 3).unwrap();
+        source
+    }
+
+    #[test]
+    fn preparation_polls_between_lexical_block_statement_groups() {
+        std::thread_local! {
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            POLLS.with(|polls| polls.set(polls.get() + 1));
+        }
+
+        for length in [3, 256, 257, 512, 513] {
+            for invalid in [false, true] {
+                let source = flat_function_with_statements(length, invalid);
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    let (plain, plain_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, || {});
+                    let (polled, polled_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll);
+                    assert_eq!(POLLS.with(|polls| polls.replace(0)), 2 * ((length - 1) / 256));
+                    let seed = plain.declarations.iter().find_map(|(&id, declaration)| {
+                        (declaration.name == "seed" && matches!(declaration.kind, BindingKind::Constant(_))).then_some(id)
+                    }).expect("the block predeclares the constant");
+                    assert!(plain.expressions.values().any(|&id| id == seed), "the earlier initializer resolves the later constant");
+                    assert!(plain.same_facts(&polled));
+                    assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_polls_between_lexical_file_statement_groups() {
+        std::thread_local! {
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            POLLS.with(|polls| polls.set(polls.get() + 1));
+        }
+
+        for length in [3, 256, 257, 512, 513] {
+            for unresolved in [false, true] {
+                let mut source = String::from("let first = seed\n");
+                for index in 0..length - 2 {
+                    let value = if unresolved && index == 0 { "missing" } else { "first" };
+                    source.push_str(&format!("let value_{index} = {value}\n"));
+                }
+                source.push_str("const seed = 7\n");
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    let (plain, plain_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, || {});
+                    let (polled, polled_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll);
+                    // Predeclaration and resolution each visit the same physical
+                    // file statements; no nested statement or list contributes.
+                    assert_eq!(POLLS.with(|polls| polls.replace(0)), 2 * ((length - 1) / 256));
+                    let seed = plain.declarations.iter().find_map(|(&id, declaration)| {
+                        (declaration.name == "seed" && matches!(declaration.kind, BindingKind::Constant(_))).then_some(id)
+                    }).expect("the file predeclares the constant");
+                    assert!(plain.expressions.values().any(|&id| id == seed));
+                    assert!(plain.same_facts(&polled));
+                    assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_polls_between_lexical_list_elements() {
+        std::thread_local! {
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            POLLS.with(|polls| polls.set(polls.get() + 1));
+        }
+
+        for length in [3, 256, 257, 512, 513] {
+            for unresolved in [false, true] {
+                let repeated = "value, ".repeat(length - 2);
+                let last = if unresolved { "bad_name" } else { "value" };
+                let items = format!("@seed, {repeated}{last}");
+                let source = format!(
+                    "pure sample(value: Int) -> List[Int] {{\nlet seed = [value]\nlet outer = [{items}]\nlet inner = {{\nlet value = 2\n[{items}]\n}}\nouter + inner\n}}\n"
+                );
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    let (plain, plain_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, || {});
+                    let (polled, polled_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll);
+                    assert_eq!(POLLS.with(|polls| polls.replace(0)), 2 * ((length - 1) / 256));
+                    assert!(plain.same_facts(&polled));
+                    assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
+                    let expected_reads = length - 1 - usize::from(unresolved);
+                    let reads = |name: &str, parameter: bool| {
+                        let id = polled.declarations.iter().find_map(|(&id, declaration)| {
+                            (declaration.name == name
+                                && matches!(id.0, BindingOrigin::Parameter(..)) == parameter)
+                                .then_some(id)
+                        }).expect("the fixture declares this binding");
+                        polled.expressions.values().filter(|&&read| read == id).count()
+                    };
+                    assert_eq!(reads("value", true), expected_reads + 1);
+                    assert_eq!(reads("value", false), expected_reads);
+                    assert_eq!(reads("seed", false), 2);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_interruption_does_not_return_partial_lexical_facts() {
+        struct TestInterruption;
+
+        std::thread_local! {
+            static STOP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            let index = POLLS.with(|polls| {
+                let index = polls.get() + 1;
+                polls.set(index);
+                index
+            });
+            if STOP.with(std::cell::Cell::get) == index {
+                std::panic::panic_any(TestInterruption);
+            }
+        }
+
+        let source = flat_function_with_statements(513, false);
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        // Both boundaries of predeclaration (1 and 2), then both of resolution (3 and 4).
+        for stop in 1..=4 {
+            STOP.with(|target| target.set(stop));
+            let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll)
+                })
+            }));
+            assert!(interrupted.expect_err("partial facts escaped an interruption").is::<TestInterruption>());
+            assert_eq!(POLLS.with(|polls| polls.replace(0)), stop);
+        }
     }
 
     #[test]

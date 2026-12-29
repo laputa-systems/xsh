@@ -1,8 +1,8 @@
 use super::{
     ArenaCommand, ArenaExprKind, ArenaExprOrRun, ArenaStmtKind, AssignOp, BlockId, BuildExprId, BuildExprRow,
     DeferKind, BuildPatternRow, BuildStmtId, BuildStmtRow, CompactLowerConstructProbe, ExprId, FxHashMap,
-    LoweredValue, Name, RuntimeOp, SlotScope, Span, StmtId, Type, cleanup_lowered_pattern_slots,
-     lowered_arena_run_capture_type,
+    LoweredValue, Name, RuntimeOp, SlotScope, Span, StmtId, Type, arena_run_tail_kind,
+    cleanup_lowered_pattern_slots,
 };
 
 enum ResourceScopeBody {
@@ -289,6 +289,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         };
         let saved = slots.enter();
         let slot = slots.reserve("collect list");
+        // The verifier proves a top-level slot's type against its writers, but
+        // takes a function slot's type as given.
+        if current_function.is_none()
+            && matches!(domain, CollectLoweringDomain::Ordinary)
+            && let Some(ty) = self.concrete_checked_type(expression)
+            && !slots.record_checked_slot_type(slot, self.canonicalize_checked_type(ty))
+        {
+            slots.exit(saved);
+            return None;
+        }
         let storage = match &storage_type {
             Some(ty) => CollectSlot::Generalized { slot, ty: ty.clone() },
             None => CollectSlot::Ordinary(slot),
@@ -1246,29 +1256,58 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     let missing_ok = lowerer.scope_expression(BuildExprRow::Bool(true), ground(Type::Bool), domain);
                     lowerer.scope_expression(BuildExprRow::FsRemove { path, missing_ok: Some(missing_ok), span }, unit_result.clone(), domain)
                 };
+                // Arm cleanup before mkdir. The native call and its assignment
+                // continuation publish one result before another statement can
+                // service cancellation. Only an acquired directory is removed.
+                let acquired_slot = slots.reserve("tempdir.acquired");
+                let acquired_type = Type::Result(Box::new(Type::Unit), Box::new(Type::Error));
+                if !slots.record_checked_slot_type(acquired_slot, acquired_type.clone()) { return None; }
+                let message = self.scope_expression(BuildExprRow::Str("tempdir was not acquired".into()), ground(Type::Str), domain);
+                let unset = self.scope_expression(BuildExprRow::ModuleCall {
+                    call_plan: None, op: RuntimeOp::ErrorFailure, args: vec![Some(message)], span,
+                }, ground(Type::Error), domain);
+                let unset = self.scope_expression(BuildExprRow::Err { value: unset, cause: None }, unit_result.clone(), domain);
+                let acquisition = push_build_row!(self, stmt, BuildStmtRow::Let { slot: acquired_slot, value: unset, annotation: Some(acquired_type) });
+                if matches!(domain, ScopeLoweringDomain::Generalized { .. }) {
+                    slots.scheme_declarations.insert(acquisition, super::super::SchemeLocalDeclaration {
+                        ty: unit_result.clone(), mutability: super::super::SchemeLocalMutability::Mutable,
+                    });
+                }
+                let acquired = self.scope_expression(BuildExprRow::Param(acquired_slot), unit_result.clone(), domain);
+                let done = push_build_row!(self, pattern, BuildPatternRow::ResultOk { slot: None, unit_only: false });
+                let failed = push_build_row!(self, pattern, BuildPatternRow::ResultErr { slot: None, unit_only: false });
+                let nothing = self.scope_expression(BuildExprRow::Unit, ground(Type::Unit), domain);
+                let removal = remove(self, domain);
+                let removal = self.scope_expression(BuildExprRow::Try { value: removal, span }, ground(Type::Unit), domain);
+                let cleanup = self.scope_expression(BuildExprRow::MatchExpr {
+                    value: acquired, arms: vec![(done, None, removal), (failed, None, nothing)], span,
+                }, ground(Type::Unit), domain);
+                let cleanup = push_build_row!(self, stmt, BuildStmtRow::Defer { value: cleanup, kind: DeferKind::Always });
+
                 let inner = slots.enter();
                 let scope = (|| {
-                    let removal = remove(self, domain);
-                    let removal = self.scope_expression(BuildExprRow::Try { value: removal, span }, ground(Type::Unit), domain);
-                    let mut body = vec![push_build_row!(self, stmt, BuildStmtRow::Defer { value: removal, kind: DeferKind::Always })];
                     let value = at(self, domain);
                     let path_slot = self.tempdir_path_binding(block, slots, domain)?;
-                    body.push(self.scope_declaration(path_slot, value, ground(Type::Path), slots, domain));
-                    self.scope_body_in_domain(block, body, span, slots, current_function, item_slot, domain)
+                    let binding = self.scope_declaration(path_slot, value, ground(Type::Path), slots, domain);
+                    self.scope_body_in_domain(block, vec![binding], span, slots, current_function, item_slot, domain)
                 })();
                 slots.exit(inner);
                 let scope = scope?;
                 let ty = match domain { ScopeLoweringDomain::Generalized { types, .. } => types.get(&scope)?.clone(), _ => ground(Type::Unit) };
                 let path_value = at(self, domain);
                 let created = self.scope_expression(BuildExprRow::FsMkdir { path: path_value, parents: None, span }, unit_result.clone(), domain);
-                let done = push_build_row!(self, pattern, BuildPatternRow::ResultOk { slot: None, unit_only: false });
+                let publish = push_build_row!(self, stmt, BuildStmtRow::Assign { slot: acquired_slot, op: AssignOp::Set, value: created, check: None, span });
                 let failure = self.tempdir_failure(slots, ty.clone(), domain);
-                let entered = self.scope_expression(BuildExprRow::MatchExpr { value: created, arms: vec![(done, None, scope), failure], span }, ty.clone(), domain);
+                let entered = self.scope_expression(BuildExprRow::MatchExpr {
+                    value: acquired, arms: vec![(done, None, scope), failure], span,
+                }, ty.clone(), domain);
+                let entered = push_build_row!(self, stmt, BuildStmtRow::Value { value: entered });
+                let entered = self.scope_expression(BuildExprRow::ValueBlock { body: vec![publish, entered], span }, ty.clone(), domain);
                 let cleared = remove(self, domain);
-                let done = push_build_row!(self, pattern, BuildPatternRow::ResultOk { slot: None, unit_only: false });
                 let failure = self.tempdir_failure(slots, ty.clone(), domain);
                 let outcome = self.scope_expression(BuildExprRow::MatchExpr { value: cleared, arms: vec![(done, None, entered), failure], span }, ty.clone(), domain);
-                let body = vec![self.scope_declaration(at_slot, path, ground(Type::Path), slots, domain), push_build_row!(self, stmt, BuildStmtRow::Value { value: outcome })];
+                let body = vec![self.scope_declaration(at_slot, path, ground(Type::Path), slots, domain), acquisition, cleanup,
+                    push_build_row!(self, stmt, BuildStmtRow::Value { value: outcome })];
                 Some(self.scope_expression(BuildExprRow::ValueBlock { body, span }, ty, domain))
             } else {
                 let root_result = SchemeType::Result(Box::new(ground(Type::FsRoot)), Box::new(ground(Type::Error)));
@@ -1487,7 +1526,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 block,
                 false,
                 &self.bodies.expr_types,
-                &self.declarations.tag_variants_by_name,
                 &self.bodies.conversions,
                 &self.bodies.argument_bindings,
                 &self.bodies.checked_control_flow,
@@ -1543,6 +1581,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.lower_tail_stmt_as_expr(tail, slots, current_function, item_slot)
                 {
                     let stmt = push_build_row!(self, stmt, BuildStmtRow::Value { value });
+                    self.scratch.borrow_mut().statement_spans[stmt.index()] = Some(self.program.arena.stmt_span(tail));
                     if transfers_resource {
                         self.scratch.borrow_mut().mark_resource_transfer(stmt);
                         emitted_transfer = true;
@@ -1574,7 +1613,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     /// Lower a single value-producing tail statement to an expression: a bare
-    /// expression, a captured run, a tail-bare-ident, or a value-producing `if`/`match` whose
+    /// expression, a value-producing run, a tail-bare-ident, or an `if`/`match` whose
     /// branch blocks retain ordinary lexical statements and a checked tail.
     pub(super) fn lower_tail_stmt_as_expr(
         &mut self,
@@ -1599,7 +1638,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let ArenaCommand::Run(run) = command.command else {
                     return None;
                 };
-                lowered_arena_run_capture_type(&self.program.arena, run)?;
+                arena_run_tail_kind(&self.program.arena, run)?;
                 self.lower_run_binding_value(run, slots, current_function, item_slot)
             }
             ArenaStmtKind::If {

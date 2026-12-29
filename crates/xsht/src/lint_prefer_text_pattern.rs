@@ -1,6 +1,7 @@
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, Label, Severity};
 use xsh::frontend::check::Type;
 use xsh::frontend::source::Span;
+use xsh::frontend::symbols::Name;
 use xsh::frontend::syntax::arena::{
     ArenaBindingTargetKind, ArenaCallArgKind, ArenaExprKind, ArenaExprOrRun, ArenaStmtKind, StmtId,
 };
@@ -55,9 +56,8 @@ pub(super) fn lint_positional_text(linter: &mut super::Linter<'_>, stmts: &[Stmt
             linter.diagnostics.push(diagnostic);
         }
         let span = linter.arena.stmt(*stmt).span;
-        linter
-            .diagnostics
-            .extend(prefix_test_with_slice(linter.source, span));
+        let diagnostics = prefix_test_with_slice(linter, span);
+        linter.diagnostics.extend(diagnostics);
     }
 }
 
@@ -102,19 +102,23 @@ fn split_read_by_position(
         return None;
     };
     let separator = plain_literal(separator)?;
-    // The pieces read by a literal position in the rest of the block.
-    let name = name.as_str();
+    let bindings = &linter.checked_output.as_deref()?.resolved_bindings;
+    let binding = bindings.target(target)?;
+    // Count only reads of this exact split binding, not same-spelled fields
+    // or another binding in a nested scope.
+    let name_text = name.as_str();
     let mut positions = Vec::new();
     for later in &stmts[index + 1..] {
         let later = tokens(linter.source, arena.stmt(*later).span);
         for window in later.windows(4) {
             if let [
-                (TokenTag::Ident, word, _),
+                (TokenTag::Ident, word, start),
                 (TokenTag::LBracket, ..),
                 (TokenTag::Int, position, _),
                 (TokenTag::RBracket, ..),
             ] = window
-                && *word == name.as_str()
+                && *word == name_text.as_str()
+                && bindings.at(Span::new(stmt.span.source_id, *start, *start + word.len()), name) == Some(binding)
                 && let Ok(position) = position.parse::<usize>()
                 && !positions.contains(&position)
             {
@@ -138,7 +142,7 @@ fn split_read_by_position(
         .with_code(DiagnosticCode::LintPreferTextPattern)
         .with_label(Label::secondary(
             stmt.span,
-            format!("`{name}[N]` is read below; consider `if let f\"{holes}\" = ...`"),
+            format!("`{name_text}[N]` is read below; consider `if let f\"{holes}\" = ...`"),
         ))
         .with_note(
             "the pattern must match the whole text, and its last hole takes the rest, including any further separator",
@@ -146,8 +150,12 @@ fn split_read_by_position(
     )
 }
 
-fn prefix_test_with_slice(source: &str, span: Span) -> Vec<Diagnostic> {
-    let tokens = tokens(source, span);
+fn prefix_test_with_slice(linter: &super::Linter<'_>, span: Span) -> Vec<Diagnostic> {
+    let Some(checked) = linter.checked_output.as_deref() else {
+        return Vec::new();
+    };
+    let bindings = &checked.resolved_bindings;
+    let tokens = tokens(linter.source, span);
     let mut diagnostics = Vec::new();
     // A statement nested in this one is visited with its own block, so only
     // a test outside every brace of this statement is this statement's.
@@ -180,11 +188,16 @@ fn prefix_test_with_slice(source: &str, span: Span) -> Vec<Diagnostic> {
         let Some(prefix) = plain_literal(literal) else {
             continue;
         };
+        let name = Name::intern(*subject);
+        let Some(binding) = bindings.at(Span::new(span.source_id, *start, *start + subject.len()), name) else {
+            continue;
+        };
         let sliced = tokens[at + 6..].windows(5).any(|later| {
             matches!(
                 later,
-                [(TokenTag::Ident, word, _), (TokenTag::Dot, ..), (TokenTag::Ident, "byte_slice", _), (TokenTag::LParen, ..), (TokenTag::Int, offset, _)]
+                [(TokenTag::Ident, word, start), (TokenTag::Dot, ..), (TokenTag::Ident, "byte_slice", _), (TokenTag::LParen, ..), (TokenTag::Int, offset, _)]
                     if word == subject && offset.parse::<usize>() == Ok(prefix.len())
+                    && bindings.at(Span::new(span.source_id, *start, *start + word.len()), name) == Some(binding)
             )
         });
         if !sliced {
@@ -262,6 +275,33 @@ mod tests {
                 .any(|label| label.contains("f\"#define {rest}\" = line")),
             "{labels:?}"
         );
+    }
+
+    #[test]
+    fn exact_binding_reads_inside_a_nested_block_still_get_advice() {
+        let source = "pure probe(text: Str) -> Str {\n  let parts = text.split(\":\")\n  if parts.len() > 1 {\n    return parts[0] + parts[1]\n  }\n  if text.starts_with(\"é\") {\n    return text.byte_slice(2, text.byte_len() - 2)\n  }\n  \"\"\n}\n";
+        let diagnostics = notes(source, true);
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        assert!(diagnostics.iter().all(|diagnostic| diagnostic.fix_hints.is_empty()));
+    }
+
+    #[test]
+    fn same_spelled_fields_and_shadowed_bindings_are_not_text_patterns() {
+        for source in [
+            // split shadow.
+            "pure probe(text: Str) -> Int {\n  let parts = text.split(\":\")\n  let count = parts.len()\n  if count > 0 {\n    let parts = [7, 8]\n    return parts[0] + parts[1]\n  }\n  0\n}\nprint (probe(\"a:b\"))\n",
+            // split field.
+            "pure probe(text: Str) -> Int {\n  let parts = text.split(\":\")\n  let count = parts.len()\n  let row = {parts: [7, 8]}\n  count + row.parts[0] + row.parts[1]\n}\nprint (probe(\"a:b\"))\n",
+            // split shadow mixed.
+            "pure probe(text: Str) -> Str {\n  let parts = text.split(\":\")\n  let first = parts[0]\n  if first != \"\" {\n    let parts = [\"x\", \"y\"]\n    return first + parts[1]\n  }\n  first\n}\nprint (probe(\"a:b\"))\n",
+            // prefix field.
+            "pure probe(text: Str) -> Str {\n  let row = {text: \"wxyz\"}\n  if text.starts_with(\"ab\") {\n    return row.text.byte_slice(2, 2)\n  }\n  \"\"\n}\nprint (probe(\"abcd\"))\n",
+            // prefix shadow.
+            "pure probe(text: Str) -> Str {\n  if text.starts_with(\"ab\") {\n    let text = \"wxyz\"\n    return text.byte_slice(2, 2)\n  }\n  \"\"\n}\nprint (probe(\"abcd\"))\n",
+        ] {
+            let diagnostics = notes(source, true);
+            assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        }
     }
 
     #[test]

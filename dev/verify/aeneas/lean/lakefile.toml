@@ -6,7 +6,7 @@ packagesDir = "../../../../.work/impl-packages"
 [[require]]
 name = "aeneas"
 git = "https://github.com/laputa-systems/aeneas.git"
-rev = "6d7c51a5bcaafd876542afa5804f53b4173abaff"
+rev = "f2df0c27cf7542eeed3607dd199ce212a267b377"
 subDir = "backends/lean"
 
 [[require]]

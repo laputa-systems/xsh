@@ -1,0 +1,63 @@
+== frame branch cursor=1,54
+|testuser@<HOST> ~ $ cd repo
+|testuser@<HOST> ~/repo main $ git switch feature/login
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+== frame remote cursor=2,45
+|testuser@<HOST> ~ $ cd repo
+|testuser@<HOST> ~/repo main $ git switch feature/login^C
+|testuser@<HOST> ~/repo main $ git push origin
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+== frame refs_and_paths cursor=3,45
+|testuser@<HOST> ~ $ cd repo
+|testuser@<HOST> ~/repo main $ git switch feature/login^C
+|testuser@<HOST> ~/repo main $ git push origin^C
+|testuser@<HOST> ~/repo main $ git checkout fe
+|feather.txt  feature/login
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+== frame option cursor=4,42
+|testuser@<HOST> ~ $ cd repo
+|testuser@<HOST> ~/repo main $ git switch feature/login^C
+|testuser@<HOST> ~/repo main $ git push origin^C
+|testuser@<HOST> ~/repo main $ git checkout fe^C
+|testuser@<HOST> ~/repo main $ cp --replace
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
+== frame all_refs cursor=5,40
+|testuser@<HOST> ~ $ cd repo
+|testuser@<HOST> ~/repo main $ git switch feature/login^C
+|testuser@<HOST> ~/repo main $ git push origin^C
+|testuser@<HOST> ~/repo main $ git checkout fe^C
+|testuser@<HOST> ~/repo main $ cp --replace^C
+|testuser@<HOST> ~/repo main $ git merge
+|feature/login  fixed  main
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 git
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~/repo

@@ -105,6 +105,7 @@ export pure reply_datagram(reply: types.Reply, request: wire.Message) -> Bytes {
     [
       wire.option(51, bytes.pack_be(reply.lease, 4) ?? b"") ?? b"",
       wire.option(1, address_bytes(reply.mask)) ?? b"",
+      if let mtu = reply.mtu { wire.option(26, bytes.pack_be(mtu, 2) ?? b"") ?? b"" } else { b"" },
     ]
   }
   let timers = [

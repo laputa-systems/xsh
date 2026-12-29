@@ -4,275 +4,281 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-**Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.**
-The shell-to-XSH track starts here: port XSH's own development, release and
-qualification tooling first, then Stuff, Buildlib and usr, while the fleet's
-remaining shell is inventoried in parallel. Fix the bootstrap boundary before
-mass conversion. XSH's exact-green, Linux-first release model is the template for
-[continuous foundational delivery](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-continuous-foundational-delivery-approved-2026-12-17); keep its release latency low and
-report regressions in it as defects.
+Finished work is not kept here; Git holds it. The version before the December 23 trim is
+`git show 059e43450:docs/roadmap.md`.
 
-**Owner direction, 2026-12-17: stabilization above features.** XSH is the
-center of the fleet's [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
-and takes its largest share of engineering. A temporary feature freeze holds.
-The exceptions are capabilities that Stuff, Buildlib or Laputa need, deficiencies
-that any approved fleet migration demonstrates, and fixes those consumers find,
-which proceed immediately. XSH is to become the fleet's sole first-party
-scripting, automation and orchestration language
+### Continuous qualified evolution
+
+The owner lifted the general feature freeze on 2026-12-27. Stabilization closed
+on 2026-12-25 with the [published release and consumer results](#stabilization-results).
+Stability remains a requirement for every change. Track later defects as ordinary
+tickets and hold affected changes until they pass. Language work can start before
+a downstream project is blocked.
+
+| Change | How it reaches production |
+| --- | --- |
+| Correctness fix | Reproduce the failure, keep a regression test and deliver as soon as the applicable checks pass. |
+| Runtime or compiler optimization | Prove equivalence against the reference, including failures and visible effects. Measure the benefit and check for regressions on real fleet workloads. |
+| Additive API or capability | Exercise the public contract and failure paths in a real consumer. |
+| Compatible language improvement | Review an RFC, define the semantics in the [formal model](../formal/SPEC-PLAN.md), and qualify the implementation against existing programs and representative new uses. |
+| Breaking language change | Also obtain explicit owner approval and test the fleet migration before merging. |
+| Radical change to language semantics | Explore independently in [Lab](https://github.com/joshuarli/lab/blob/master/docs/roadmap.md#breakthrough-research). Require independent qualification before applying the relevant production criteria above. |
+
+Keep the existing correctness, formal, differential, performance, release and
+downstream checks for each change. Test and Lint must pass on the integration
+candidate. Record experimental evidence, qualification, publication and adoption
+separately. A release alone says nothing about which consumers use it.
+
+**Era V priorities.** Bring inferred ownership, compact representations and
+effect analysis together in [native compilation](#campaign-native-compilation).
+For XLD, check which relocation records can reuse storage without losing fields
+or changing evaluation order. Measure allocation and end-to-end cost separately.
+Promote fusion and specialization one proven transformation at a time.
+In parallel, measure incremental preparation across XTS worktrees. Recheck
+source identity, import resolution and invalidation before reusing prepared work.
+Compare against clean preparation on both unchanged and edited sources.
+
+### Language and library proposals
+
+**Owner direction, 2026-12-22: what XSH takes from Blood.** Blood is a young language with
+effect handlers, generational references and a query-based compiler. Approved, in this order:
+
+1. **Exhaustive model checking as a library.** Done for the first consumer
+   ([iac #28](https://github.com/joshuarli/iac/pull/28), `tests/support/explore.xsh`). Move it to a
+   shared place only when a second project uses it.
+2. **Profile the checker before designing anything.** Done. A query
+   engine is not justified. Reusing the results of tests without host effects is dropped: in Stuff
+   they take 0.7% of test time.
+3. **Effect handlers on paper first.** Done and [rejected](DESIGN.md#leave-these-out):
+   rewriting real Stuff tests with them saved too little.
+4. **Trailing blocks on paper first.** Done and [rejected](DESIGN.md#leave-these-out), for cleanup,
+   transactions and polling and for libraries that describe something: five real programs got
+   little or no shorter with them.
+
+**HTML is not a campaign (owner, 2026-12-24).** Typed templates, HTML parsing, selectors and
+reversible templates were considered and not started. A function with typed inputs that returns an
+`f"..."` string is already checked, `template.render` has two users outside tests, and an `Html` type
+found no mistake in Stuff's dashboard for 7% more code. Programs that have to parse HTML came up in
+[#1789](https://github.com/laputa-systems/xsh/issues/1789), so `stdlib.html` parses, reads and writes
+it. Typed and reversible templates still wait for a consumer.
+
+**Library ideas (owner, 2026-12-25).** Approved: a deadline stops a wait for a file lock, decoding can
+refuse unknown fields, and one redaction helper replaces the fleet's copies. Waiting for a consumer:
+structured logging, progress output, a persistent result cache, a binary layout library, and browser
+control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
+host effects stays rejected, for the reasons in [XSH-530](DESIGN.md#leave-these-out).
+
+Consider performance budgets in tests, benchmarks shared with Blood and a
+Blood arm in the authoring comparison. Each needs its own case. Ownership syntax, general macros
+and a compiler rewrite remain out of scope.
+
+**Record composition (owner, 2026-12-26).** Revisit
+[Blood #7968](https://github.com/anomalyco/blood/issues/7968) in this order.
+These are research questions. Apply the [language gates](#continuous-qualified-evolution) before promotion.
+
+1. **Can the checker prove a field absent?** Today `{...{a: 1}, ...{b: 2}}` fails
+   with `check.spread-hides-field` even though both literals are visible. Start with
+   exact literals. A structural schema gives a lower bound, so a missing name
+   alone proves nothing. Keep negative tests for width conversion and branch
+   joins that hide a conflicting field. Preserve source evaluation order,
+   last-writer precedence and the remainder of a leading inferred spread.
+2. **Can two independently inferred rows compose?** Model absence and disjointness
+   alongside [QuantifiedRows](../formal/Xsh/Calls/QuantifiedRows.lean). Keep
+   disjoint shape union separate from ordered value spread. Try existing syntax
+   on a Buildlib or IaC workflow that carries a revision through building and
+   qualification. Reject deployment before qualification and verify the receipt
+   against the actual artifact. A field alone cannot authenticate its origin.
+   Consider explicit row parameters only for a useful case inference cannot express.
+3. **Which facts survive lowering?** Coordinate with [#1655](https://github.com/laputa-systems/xsh/issues/1655)
+   and XSH-558. Require the verifier to check shape evidence independently.
+   A fixed layout must preserve extra fields or decline the conversion. Compare
+   interpreter and native results, preparation cost, specialization count,
+   code size and runtime on the same consumer.
+4. **Would typed traversal of heterogeneous fields remove enough code?** Try
+   a schema encoder, redaction or an XMCP schema on paper first. Revisit typed
+   SQL projections, aliases and joins only with an xsqlite consumer. Assess
+   these separately before adding compile-time machinery or embedded syntax.
+
+### Stabilization results
+
+XSH is the center of the fleet's
+[consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
+and takes its largest share of engineering. XSH is to become the
+fleet's sole first-party scripting, automation and orchestration language
 ([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
-the Python, TypeScript, shell and Makefile ports report the deficiencies they
-find here. Write a shell-to-XSH porting guide beside
-[the TypeScript guide](typescript-porting-guide.md). Work these areas first:
+the Python, TypeScript, Rust, shell and Makefile ports report the deficiencies they find here. The
+[Rust](rust-porting-guide.md), [shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
+[TypeScript](typescript-porting-guide.md) guides say how to port each kind.
+Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Type and semantic correctness | XSH-481, XSH-446, XSH-376 |
-| Runtime integrity | XSH-465, XSH-380, XSH-235 |
-| Process control and liveness | XSH-461, XSH-274 |
-| Performance | XSH-225, XSH-191, XSH-483 |
-| Tooling and formal verification | XSH-443, XSH-149 |
+| Performance | XSH-558, XSH-483 |
 
-XSH-225 (quadratic collection growth) and XSH-273 (fast-path and ordinary
-evaluation disagree) lead. These tickets are also the groundwork for
-[native compilation](#campaign-native-compilation); see its prerequisites.
+These are also the groundwork for [native compilation](#campaign-native-compilation).
 
-The phase ends at a qualified revision on which every known Linux-relevant P1
-and P2 semantic and runtime-integrity defect is resolved, each deferred platform
-issue has an explicit disposition, and representative consumer acceptance tests
-pass. Defects found after that revision do not reopen the gate. Profiling and
-read-only compiler research may proceed during stabilization.
+**Stabilization is complete (2026-12-25).** The qualified revision is `36d6927d6`, published as
+[`release-36d6927d`](https://github.com/laputa-systems/xsh/releases/tag/release-36d6927d690a1cff29f300c1b5cd4e19c5e3b39f).
+Its x86-64 and AArch64 Linux packages passed every release test, and it contains the fix of XSH-633.
+The acceptance tests ran on the published x86-64 files, on a native Linux host:
 
-**Owner priority, 2026-12-16: Forge is on the critical path.** Qualify the owned Forge backend on native Linux XSH builds, with exact Buildlib toolchain provenance, no target fallback, existing release correctness gates and a pinned reference/rollback artifact. Fix backend defects in Forge; promote only the reviewed, qualified candidate. Do not block unrelated correctness work or waive gates to switch the compiler.
+| Consumer | Passed | Failed | Skipped |
+| --- | ---: | ---: | --- |
+| Stuff `a8cd4c7c` | 1,715 | 0 | 0 |
+| Buildlib `c01da19d` | 543 | 0 | 0 |
+| Laputa `067e119f` | 1,290 | 0 | 7, which need Tailscale's source, a Debian image or Firecracker |
 
-**Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every normative rule moves into Lean or into a table in code that a test ties to the implementation, and the prose that stated it is deleted. [`formal/SPEC-PLAN.md`](../formal/SPEC-PLAN.md) orders the work, records what is done and lists the documents that may stay prose. It runs in parallel lanes and does not wait on the performance order in **Sequence**. The Lint job's prose guard (`dev/prose.xsh`) keeps new normative prose out.
+The following platform issues had separate dispositions at the checkpoint.
 
-**Python to XSH (planned 2026-12-12).** Next: run P0, the dead-code pass, then P1, following [the campaign](#campaign-python-to-xsh). Parked branch: `port/dev-python-1`.
+| Issue | Disposition |
+| --- | --- |
+| No macOS files in this release: one test used `/bin/true`, which macOS keeps elsewhere | Fixed in the test (#1577). The next release has all three platforms |
+| XSH-640: an atomic write to a long name can fail on macOS | Being fixed on `fix/macos-open-files` |
+| The full `xsht` run on macOS can exhaust its 256 open files | Being investigated on the same branch |
+| XSH-221: the development gate on macOS loses test programs that Kache collected | Fixed: a gate run lets Kache collect only before its first test program |
+| XSH-35: physical suspend | Waits for real hardware |
+| Native Asterinas qualification and Crabc-linked XSH | Stay under **Pending gates**; they qualify other systems, not Linux |
 
-**SX clean-room authoring (paused 2026-12-14; resume only when the owner explicitly asks).** Use the [existing Code Mode harness](../bench/codemode/README.md)
-and preserve the [historical SX report](../bench/codemode/results/REPORT.md) and frozen
-guide/corpus. That pilot used HY4, requested medium but reported max. The compact guide
-cut tokens per solved compared with the long XSH baseline, but first-shot correct was
-25.0% versus 91.7% for TypeScript on eight held-out tasks; it is not evidence about Luna.
+XSH-632 is a missing Linux capability, not a defect. Laputa's service manager needs it.
 
-Next: attest the actual Luna model and Medium reasoning in a clean room with the same
-task, capability and repair budgets for XSH and TypeScript. Keep model/provider drift,
-unavailable tools and infrastructure failures distinct from program failures. First
-prove the oracle with known-good and wrong-effect controls and a non-billable smoke.
-Primary: first-shot correctness on matched tasks with task-level uncertainty; secondary:
-within-three correctness, tool/repair turns, and all tokens per solved task including
-failures. Report static and interactive measurements separately. Use development failures
-to improve the compact guide and the API facts it points to; verify examples against the
-pinned product, freeze the candidate before loading a fresh held-out set, and register
-comparability margins before scoring. Do not claim TypeScript parity from successful
-repairs alone or start a paid model run without authorization.
+### Delivery and engineering priorities
 
-The [offline draft](https://github.com/laputa-systems/xsh/tree/draft/sx-luna-offline)
-at `c42b6ba7` preserves the historical arm and passed eight controls including
-route drift, missing attestation, hidden wrong output, unauthorized writes, and the
-repair cap. A plan-only run reports no scored pairs. The first frozen `xsh` and `xsht`
-(`08d7fe15…`, `a4a5c9be…`) were never archived and their build is not reproducible
-(mimalloc embeds the build clock), so on 2026-12-12 the toolchain was re-frozen from
-the same lane base `c68ac9594` as a static musl build inside the pinned `xsh-test`
-image with fixed mounts and `SOURCE_DATE_EPOCH`; three independent builds reproduce
-its SHA-256 ([Setup](../bench/codemode/README.md#setup)). The TypeScript image is now
-pinned by its base layers and `/opt/ts` contents, which a rebuild reproduces; its
-image ID never could. On that boundary, in Claude Cloud: isolation held, all 40
-references passed, all 86 wrong programs were rejected, the selected guide held 50 of
-50 checks, and the new `luna-smoke` (replayed programs, no model call) held 46 of 46
-controls.
+**Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
+development, release and qualification tooling first, then Stuff, Buildlib and usr, while the
+fleet's remaining shell is inventoried in parallel. Fix the bootstrap boundary before mass
+conversion. XSH's exact-green, Linux-first release model is the template for
+[continuous foundational delivery](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-continuous-foundational-delivery-approved-2026-12-17);
+keep its release latency low and report regressions in it as defects.
 
-The live route uses `openai/gpt-6-luna` at medium through the vault-backed agent dir (`CODEX_API_KEY`; spend is authorized) with the same 8,192 output-token and 180-second limits on both arms. Run trials from the case-sensitive volume (`CODEMODE_RUNS`, [Setup](../bench/codemode/README.md#setup)). The first dev run (six pairs, toolchain `ded677340`, guide `selected.md`) gave XSH 4/6 first shot and 6/6 within three; TypeScript was 6/6 first shot. Both XSH misses had one cause: `not` used as prefix negation. On 2026-12-12 the boundary was rebaselined on `468300e4`. That revision adds `parse.not-prefix`, and the XSH arm now reads `luna.md`, which is `selected.md` plus the `!` and labeled-argument lines. It is requalified natively on arm64: 40 references, 86 rejections, 55 guide checks and 46 smoke controls pass. Two clean arm64 builds reproduce the pins bit for bit; the x86_64 pins come from one clean emulated build. The next matrix is fixed in [preregistration.json](../bench/codemode/preregistration.json): 12 native and 12 shared fresh tasks, three samples, alternating order, and a 0.10 first-shot margin. The six dev pairs were rerun on the new boundary (`luna-dev-468300e4`; all attested). XSH was correct first shot on 4 of 6 and TypeScript on 5 of 6; both arms were correct within three on 6 of 6. The `not` failure did not recur. A reserved-keyword line was then added, and `luna.md` is frozen by digest in the preregistration. The 24 `pre` tasks are authored, reviewed for fairness and qualified. A verifier gap that two authors hit (a reassigned top-level `var` string) is fixed in `0aedae48`, now the pinned toolchain, and every split requalifies on it. `luna-trials --split pre` runs the 144 preregistered cells, rerunning an unscored cell once and excluding it if it stays unscored, and `luna-report` reads the registered decision. The preregistered matrix is scored (2026-12-13): first-shot XSH − TS −63.9% [−76.4, −51.4], worse than the −10% margin; within three −11.1%, inconclusive; tokens 4.67×. See the [README](../bench/codemode/README.md#preregistered-result-2026-12-13). Static rejections dominate, and four fix lanes target the largest classes: Result-unwrap hints, multi-line pattern alternation plus `try`/`retry` hints, and two verifier gaps on valid programs. All four have landed, and the toolchain is re-pinned on `659195fe` and fully requalified. The optional-field-receiver proof passed a second opus soundness review after the first found a root-block `defer` writer; the checker half of that hole is XSH-428. On the explore split (20 tasks × 5 samples), `luna-2.md` raised XSH first shot from 40% to 52% on `0aedae48`. Run-to-run variance is large (TypeScript moved 81–90% between runs), so guides are now compared in concurrent runs. On `659195fe`, run together: `luna-2` 50% first shot and 88% within three, `luna-3` 58% and 88%; TypeScript 89–90%, tokens 2.9×. The fixes mostly turned rejections into repairs. The top remaining rejection, `try svc.f(x)`, also had a wrong fix hint that produced nested Results; a fix is in flight. Explore runs choose the guide with `--xsh`. Each later guide was measured against its predecessor in a concurrent run: `luna-4` 67% versus `luna-3` 52%, then `luna-5` 74% (within three 92%, tokens 2.1×, XSH − TS −12% [−26, +1]) versus `luna-4` 64%. `luna-5.md` is the guide to freeze. The `try` and `@field` hint fixes have landed (`0d432a80`), and a fixture-boundary flake now reruns the variant once instead of stopping a run. A confirmatory matrix needs fresh tasks, because `pre` failures shaped the toolchain fixes: 24 `pre2` tasks (12 native, 12 shared) are authored, and each preregistered split freezes its own guide. An opus fairness review found no must-fix; the three closest clones of `pre` tasks were replaced and the wording fixes applied. The toolchain is re-pinned on `0d432a80`; every guide, dev, held, pre and pre2 requalify on it. [preregistration-2.json](../bench/codemode/preregistration-2.json) freezes `luna-5.md` with the first registration's margins. Its sensitivity set drops the nine tasks with a guide-tuned twin, and its limitations disclose the tuning. The second preregistered matrix is scored (2026-12-13, six concurrent cells, about 8 minutes): first-shot XSH − TS −25.0% [−37.5, −12.5], worse than the −10% margin; within three −2.8% [−8.3, +2.8], inconclusive; tokens 2.74×. See the [README](../bench/codemode/README.md#second-preregistered-result-2026-12-13), which also lists the two unscored starts. A value-position `run` whose `--timeout` expired or whose redirect failed bound `Err` into a Status. That is fixed on master (`bc66c2d9`) after two opus reviews and stays out of the matrix toolchain. The XSH port of the `bench/codemode` harness has three merged slices: `luna-report` (byte-identical on 12 recorded runs), re-judging recorded programs (zero differences on 455 programs), and plan, live author call, trial runner and smoke (plans and smoke rows equal Python's; a live 12-cell dev run through the XSH runner scored 6/6 attested pairs). The XSH harness does not yet carry `xsh-luna6` or the vault check, and the Python harness is still the one `bench/codemode/codemode` runs. The pre2 rejections drove three product fixes on master after the pinned toolchain: two `compact.indexed-build` verifier gaps (`461e472e`), module-name bindings (`9bee43b8`) and the run status fix (`bc66c2d9`). `luna-6.md` (pre2 rejection classes) measured equal to `luna-5` on explore (`luna-explore-7-*`, concurrent: XSH first shot 64% both, static rejections 26/126 both; TypeScript 87% and 93%). A locked vault now stops `luna-trials` before any cell. An exploratory arm64 toolchain on `033fece7` (branch `bench/explore-033fece7`, aarch64 pins only) measured the fixes against `0d432a80` concurrently on explore with `luna-5` (`luna-explore-8-*`): XSH first shot 78% against 72%, XSH − TS −11% [−17, −5] against −23% [−33, −13], static rejections 21/119 against 22/124. TypeScript moved 89% to 95% between the runs, so the gain is within run noise. The nested-scope shape is now a checker diagnostic with a `?` fix (`bbe2ed6f`); the language keeps the nested Result. `bench/codemode/codemode` runs the XSH harness for qualification and every `luna-*` command. The `~/usr` agent rules (`~/.agents/instructions/xsh.md`) are merged and installed. The third preregistered matrix is registered on master (`efbbdf1c`): toolchain `e5f24f65` (two arm64 builds bit-identical, x86_64 one emulated build), guide `luna-7.md` (luna-5 with the module-name rule as the checker now has it, the nested-scope `?`, and Str slicing by character; 82/82 checks), 24 fresh `pre3` tasks that an independent review found fair after one fix and seven wording or facts fixes, and `preregistration-3.json` with the pre2 margins and a ten-task sensitivity set. Qualification on `e5f24f65`: references and judges pass for dev, held, pre, pre2 and pre3, and `luna-smoke` holds 259/259 on pre3. Before registration the harness gained two fixes: the fixture service mounts its spec's directory (a single-file mount lost `spec.json` three times), and a reply's code block closes only at a line-start fence (a ``` inside a program string cut it short). The pre3 matrix (`luna-pre3`, 72/72 pairs) read worse: first shot −37.5% [−50.0, −25.0], within three −2.8% [−13.9, +9.7], tokens 3.37×; see the [README](../bench/codemode/README.md#third-preregistered-result-2026-12-13). Result and Optional operators applied where they do not fit caused 25 of the 38 rejected XSH programs, the class `luna-6` already targeted without effect, so guide text has stopped moving it. The experimental `lang/conventional` branch (never merged) accepts those habits and the other common ones; on pre3 it raised XSH first shot from 51% to 75% (gap −13.9% against −37.5%), and on explore from 73% to 77% in a concurrent run; see the [README](../bench/codemode/README.md#conventional-syntax-branch-2026-12-13). Master gained richer checker diagnostics with `xsht check --format json` (`91f800bc`) and an exploratory muse-ember route (explore: XSH first shot 79%, TS 95.5%). Branch round 2 (2026-12-14) accepts `List[T>`, `exit N if`, `()`, Optional `var` without a value, `path / name`, runtime top-level `const`, `print` of `Str?` and functions named after modules: on pre3 XSH first shot rose to 84.7% (gap −4.2% [−16.7, +8.3]); on explore it stayed at 77% as removed rejections turned into wrong programs; see the [README](../bench/codemode/README.md#conventional-syntax-branch-2026-12-13). `luna-trials` now reads the vault key once per run (`bf5d00dc`), so a run that outlasts vault's 15-minute idle cache no longer stalls on a prompt. Master adopted the approved round 1 and round 2 forms on 2026-12-14 (#246): Result and Optional forgiveness on plain values, `()`, `Path / Str` and `Path / Path`, `if` guards after control statements, and `List[T>` closers in declared types. The same merge moved every `bench/codemode` command to the XSH harness and deleted `codemode-py`. `luna-report --first-executed` (#248) scores the first program the checker accepted. On `luna-explore-10-branch` that is 85% for XSH against 77% first shot, and XSH − TS narrows from −17% [−30, −5] to −10% [−21, 0], with −14% [−26, −4] on shared tasks. When the owner resumes it, work in this order (owner, 2026-12-14). Steps 1 and 2 use the runs already on disk:
-  1. Classify the wrong programs on `luna-explore-10-branch` (14 of 109 XSH programs completed with wrong output) as surprising stdlib behaviour (naming, defaults, output format), a missing guide fact, or an author reasoning error. The first two are fixable on our side.
-  2. Check whether forgiveness hides bugs: count how many wrong programs use a forgiven construct (`?` or `??` on a plain value, a Result field read, `Ok`/`Err` patterns on a plain value). If they cluster there, a lint warning at those sites would bring the signal back without the rejection.
-  3. Improve repair hints for the wrong-output cases that steps 1 and 2 find. Within three, XSH is already close to TypeScript, so the lever is first-repair quality.
-  4. Cut token cost, the largest remaining gap (2.1× to 3.4× TypeScript across matrices): shrink the guide without losing its checked facts, and cut repair-turn overhead. Report tokens per solved task per change, from concurrent runs.
-  5. Then re-pin the toolchain on a master revision with the adopted forms and register a fresh `pre4` matrix reporting first shot and first executed, with a concurrent muse-ember arm.
+**Owner priority, 2026-12-16: Forge is on the critical path.** Qualify the owned Forge backend on
+native Linux XSH builds, with exact Buildlib toolchain provenance, no target fallback, the existing
+release correctness gates and a pinned reference/rollback artifact. Fix backend defects in Forge;
+promote only the reviewed, qualified candidate. Do not block unrelated correctness work or waive
+gates to switch the compiler. [What is missing](DEVELOPMENT.md#forge-status-and-open-work) before
+`dist` and the Release workflow move.
 
-Comparative scores remain unverified.
+**Owner order, 2026-12-13.** Fix obvious, reproducible correctness bugs from [TODO](../TODO.md) on
+Linux first: disjoint fixes in parallel, a reproduction before the change, and a check of the route
+actually affected. Leave macOS-dependent fixes parked, and do not turn this into a backlog burn-down
+or a language redesign. Land the small [redesign preflight](#performance-redesign-preflight) before
+integrating invasive performance work; then refresh the shipping baseline and start the
+[performance checkpoint](#next-performance-checkpoint). The
+[binary-size work](#reduce-shipping-code-size) remains secondary. No new release gate.
 
-**Immediate execution order (owner, 2026-12-13).**
-1. Fix obvious, reproducible correctness bugs from [TODO](../TODO.md) on
-   Linux first. Take disjoint fixes in parallel, repro before changing code,
-   and verify the actual affected route. Leave macOS-dependent fixes parked;
-   do not turn this pass into a backlog burn-down or a language redesign.
-2. The Linux allocator cutover landed in [#169](https://github.com/laputa-systems/xsh/pull/169)
-   and the interactive guest cleanup in [#170](https://github.com/laputa-systems/xsh/pull/170).
-   Record the exact post-cutover shipping baseline before broad performance work.
-3. Land the small [redesign preflight](#performance-redesign-preflight) before
-   integrating invasive work. Only after the allocator cutover, refresh the
-   shipping baseline and start the broader [performance checkpoint](#next-performance-checkpoint)
-   and [binary-size campaign](#reduce-shipping-code-size). No new release gate;
-   the Lean language-definition and unrelated work can continue.
+**Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every
+normative rule moves into Lean or into a table in code that a test ties to the implementation, and
+the prose that stated it is deleted. [`formal/SPEC-PLAN.md`](../formal/SPEC-PLAN.md) orders the work and
+records what is done. It runs in parallel lanes and does not wait on the performance order in
+**Sequence**. Apart from it, broader proof expansion stays paused ([semantic
+soundness](#campaign-semantic-soundness)); 11 of 77 universal obligations were closed at the pause.
 
-**Agent-first XSHT migration (owner, 2026-12-14; start now).** Run the
-[three migration lanes](#campaign-agent-first-xsht-tooling) in parallel:
-test policy, syntax and lint policy, and conversion of Rust black-box test
-families. Deliver large, coherent PRs that remove the Rust paths they
-replace. Typed XSH values are canonical; CLI output is derived. No
-allocator, release-gate, or performance-sequence change.
+**Git from XSH (owner, 2026-12-23).** `stdlib/git.xsh` is on master. Next: a release that contains
+it, then the Stuff and usr pins and the deletion of their wrappers ([campaign](#campaign-git-from-xsh)).
 
-**Checker-to-runtime release contract (2026-12-11).** Add a bounded Linux checkpoint that takes the same supported source fixtures through check, lowering, IR verification, and the applicable execution routes. Compare observable results and diagnostics, and prove the check refuses a missing route or a differing result. Extend the existing soundness and route gates rather than create another runner. Link Lean evidence only for the cases it actually covers; do not substitute model theorems for runtime correspondence or skip native proof. This is separate from process-test stabilization and allocator tuning; it is not yet a release gate.
+**Agent-first XSHT migration (owner, 2026-12-14).** Three lanes run in parallel: test policy, syntax
+and lint policy, and conversion of Rust black-box tests ([campaign](#campaign-agent-first-xsht-tooling)).
+Deliver large, coherent PRs that remove the Rust paths they replace. Typed XSH values are canonical;
+CLI output is derived. No allocator, release-gate or performance-sequence change. XSH-488 is parked
+and XSH-486 deferred, with their retry conditions in the campaign.
 
-The first slice is in `crates/xsh-fuzz/{src/harness.rs,tests/soundness.rs}`. The sandbox
-clears the worker environment, so setting the forced-frames test marker outside it
-does not exercise that route. Pass it only to the explicit forced-frames worker, use
-the same fixed legal-source cases and existing reference oracle, and require exact
-status, stdout and stderr on default and forced frames. A pair of known differing
-successful outputs must fail comparison. Run the focused test and
-`cargo dev gate --case test-soundness` on the pinned Linux verification profile
-before wiring a release requirement. This scopes two configurations, not all
-optimized routes or an extension of a Lean theorem.
+**Python to XSH.** P0 to P8 are done; P9 and P10 of [the campaign](#campaign-python-to-xsh) remain.
+P1 on master replaces the parked branch `port/dev-python-1`.
 
-The [focused review](https://github.com/laputa-systems/xsh/commit/01b8084f9e18b3878c40b07a0b0bd1571dffd1a6)
-passed five tests on Linux x86-64 musl, pinned `nightly-2026-11-09`,
-offline locked verification build. Three legal-source cases agreed across
-the checker, reference outputs and both execution routes; the comparison
-rejected differing successful outputs. The harness kept its environment
-filtering and sent the marker only to the explicit frames worker.
-The full `test-soundness` gate still needs the exact Linux image registered;
-this is not a release qualification.
+**SX clean-room authoring (paused 2026-12-14; resume only when the owner explicitly asks).** The
+[README](../bench/codemode/README.md) holds the setup and the three scored matrices: XSH is worse than
+TypeScript first shot in each (−63.9, −25.0 and −37.5 points), inconclusive within three, at 2.7 to
+4.7 times the tokens. Preserve the [historical report](../bench/codemode/results/REPORT.md), its frozen
+guide and corpus, and the [offline draft](https://github.com/laputa-systems/xsh/tree/draft/sx-luna-offline).
+Comparative scores after master adopted the accepted forms (#246) remain unverified. When the owner
+resumes it, work in this order (owner, 2026-12-14); steps 1 and 2 use runs already on disk:
 
+1. Classify the 14 wrong programs of `luna-explore-10-branch` as surprising stdlib behavior, a missing
+   guide fact or an author reasoning error. The first two are fixable on our side.
+2. Count how many wrong programs use a forgiven construct (`?` or `??` on a plain value, a Result field
+   read, `Ok`/`Err` patterns on a plain value). If they cluster there, a lint warning at those sites
+   would bring the signal back without the rejection.
+3. Improve repair hints for the wrong-output cases from steps 1 and 2.
+4. Cut token cost: shrink the guide without losing its checked facts, and cut repair-turn overhead.
+   Report tokens per solved task per change, from concurrent runs.
+5. Re-pin the toolchain on a master revision with the adopted forms and register a fresh `pre4` matrix
+   reporting first shot and first executed, with a concurrent muse-ember arm.
 
-**Process-test stability (2026-12-11).** The [XSH-336/339 draft](https://github.com/laputa-systems/xsh/tree/draft/xsh-336-339-process-tests) at `d2677552` eliminates sleep-dependent readiness and tests slow progress against an actual stall. The focused Linux controls passed; nine exact change-gate cases remain open. The locked amd64 test image was reachable and digest-verified, but a rootless VFS executor ran out of unpack headroom before it could register the image. Do not retry a large cold pull on that storage or replace the pin: use an executor with the exact image already registered and matching warm verification artifacts. This is not a runtime or macOS qualification.
+Rules that hold on resumption: attest the actual model and reasoning; give both arms the same task,
+capability and repair budgets; keep provider and infrastructure failures apart from program failures;
+prove the oracle with known-good and wrong-effect controls first; freeze the candidate and register
+margins before loading fresh held-out tasks; do not claim parity from repairs alone; do not start a
+paid model run without authorization. Compare guides only in concurrent runs, because TypeScript alone
+moved between 81% and 95% from run to run. Guide text no longer reduces misapplied Result and Optional
+operators: `luna-6` targeted them and scored the same as `luna-5`.
 
-**Performance campaign active (2026-12-05). Persistent prepared programs (XSH-229) landed in `4c98de932`; qualifying them and the operational supplement below come next.** Parallel lanes were each gated on the integrated tree before push. Against base `f7cfd9b05` (verification build, `instructions:u`, interleaved pairs, both Laputa oracles byte-identical at Laputa `b0258d17`), the Laputa catalog fell from 4,004M to 3,525M instructions (-12.0%) and the world plan from 5,934M to 4,987M (-16.0%) at `678eb278b`. These are verification-build counts, not shipping wall time: link-time optimization in the shipped profile already removes part of what the inlining slices save (lane 33: catalog -2.55% verification, -0.63% shipping). No shipping timing window has run since the December 4 winddown; run one before any headline claim. Accepted on master: the consumed-receiver and named-callback fixes (`f7cfd9b05`, `66d0ab533`); whole-input sort for integer keys and key columns (`770f129d3`, `2c92eebef`); one-allocation string results and static call binding (`03c1a5b25`, `f97f5e4ac`); source-row and span lookup sharing (`9839e5e72`..`8ccc70b62`); inline index/try/fallback stores (`df33c9256`, `f47b48fad`); main's argument domain and identical-expectation checks (`a564c5bb3`, `abf6f4bd7`); in-place JSON `require` (`492607c3a`); typed wide returns (`490b9e295`); integer pipeline callbacks, -91% on the abstraction pipeline pair (`a2f13d566`, `4f5f4b3dd`); the inline-call panic fix (`7f35d82d9`); checker call-instance and record-domain reuse (`82d01bad8`, `eaabcc5da`); one-pass plain JSON decode with incremental limits, -12% on core-json-large (`eb7ab0717`, `b3d1f5021`); per-variant instruction decode and verified field reads, -5.5% world plan (`1a1e65888`..`de0e16492`); in-procedure list appends, -90% to -98% at 8,000 appends (`9689dab2a`, `890071db8`); frame-call identity and lease reuse (`4af6d3bac`, `34eefd4d9`, `70e33c488`); packed span-key sorting (`1d8c09406`); linear top-level appends without published readers, with failed-assignment atomicity (`0a4032ccb`, `29cdb0153`); typed integer trees by bounded recursion (`8c41f699b`); sorted owned host-scope parents (`8b1d397f2`); mutable-capture-only refresh after calls, -23% on the capture fixture (`99c48c58c`); inlined arena and symbol accessors (`5be8e051c`, `2abde4b37`); shared module body fact rows, -2.9% catalog (`678eb278b`).
+**Checker-to-runtime release contract (2026-12-11).** A bounded Linux checkpoint that takes the same
+supported sources through check, lowering, IR verification and each applicable execution route, and
+fails on a missing route or a differing result. It extends the existing soundness and route gates, not
+a new runner; it links Lean evidence only for the cases that evidence covers, and it is not yet a
+release gate. The first slice is the unmerged branch
+[`draft/xsh-release-contract-forced-frames`](https://github.com/laputa-systems/xsh/commit/01b8084f9e18b3878c40b07a0b0bd1571dffd1a6),
+whose five focused tests passed. Next: rebase it and run `cargo dev gate --case test-soundness` on the
+pinned Linux verification profile before wiring a release requirement. The sandbox clears the worker
+environment, so pass the forced-frames marker only to the explicit forced-frames worker.
 
-**Native macOS qualification (2026-12-09).** Passed on a native macOS 26.6.2 arm64 host at `087ac3551` plus the profile test fix (rebased onto `bed6f51a2`, docs-only since): `cargo dev test macos --ci` passed every Rust lane, and the native corpus (`cargo dev test xsh`) passed 14,903 tests, 0 failed, 1,322 skipped. `profile_sleep_and_compute_are_distinguished` failed on every run here: it required the 200 ms sleeper and the ~25 ms compute loop to be within 4× of each other in wall time, a host-speed ratio rather than profiler behavior. It now checks attribution directly: the sleeper is at least 200 ms blocked and at least 80% blocked, and compute is at least 80% exclusive with no blocked time. The first native run's other failures came from the host, not XSH (now in [Testing](TESTING.md#native-macos-qualification)): a Spotlight-indexed `TMPDIR` resets atimes, a symlinked `TMPDIR` breaks path checks, and the HTTPS fixtures need the Rustls `python3.15`. The pinned Laputa CPython serves those fixtures on macOS 26, but it crashes in `os.pipe` because macOS 26 lacks `pipe2`, so it must not shadow `python3`.
+**Performance campaign (2026-12-05).** The runtime slices have landed. What is left:
 
-**Owner steering for the next phase (2026-12-05).** Prefer structural improvements that remove machinery over narrow fast paths. Planned split: module preparation and reusable artifacts about 35%, binding and value representation 30%, general calls, expressions and pipelines 20%, profiler fidelity and qualification 15%. Defer specialist utility tuning, scheduler redesign (XSH-192) and marginal instruction-count reductions. Instruction counts are supplementary evidence; results qualify on shipping products in a quiet timing window. Keep the scoreboard's primary targets open and specialist applications separately budgeted. In order:
+- **Shipping window, not run since December 4.** No headline claim before it: the recorded gains,
+  persistent prepared programs included, are verification-build counts. On a quiet host with every
+  lane stopped, measure shipping products of the campaign baseline `f7cfd9b05`, the predecessor and
+  the current head on Linux musl and native macOS arm64, with application sources fixed. Report per
+  row the absolute wall and CPU distribution, paired change and uncertainty, memory scope, the
+  preparation state from the cache receipt, the oracle result and a disposition (improved, regressed,
+  inconclusive, unsupported). Reject a row whose receipt disagrees with its label, never sum
+  independent peaks, put miss and edit cost and disk use beside hit gains, compare durability rows
+  only at equal guarantees, and do not let a portfolio average hide a short-command regression. An
+  unavailable platform is unqualified. Recheck `abs-record-return-b`, revert any slice that does not
+  hold, then update the scoreboard.
+- **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
+  filesystem work and large syncs, separating computation, preparation and host operations. Python's
+  `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
+- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits),
+  XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
+  slice without a ticket is verified field projection.
+- **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow
+  fast paths: module preparation and reusable artifacts about 35%, binding and value representation
+  30%, general calls, expressions and pipelines 20%, profiler fidelity and qualification 15%. Defer
+  specialist utility tuning, scheduler redesign and marginal instruction-count reductions.
+  Instruction counts are supplementary evidence. Keep the scoreboard's primary targets open and
+  specialist applications separately budgeted. The module error contract stays (D5, XSH-233).
+- **Integration.** Do not integrate a risky runtime change until an independent adversarial review and a
+  differential run of base against candidate have both reported; prove or refute each review claim with
+  a test before acting on it. Codex's content filter stopped most reviews of verifier acceptance
+  rules and evaluator internals, whatever the wording, so send those to another reviewer.
+- [Approaches measured and rejected](#rejected-approaches-december-5-to-8), with retry conditions.
 
-1. **Persistent verified prepared programs (XSH-229), landed in `4c98de932`; not yet qualified.** Default on under the user cache directory; `XSH_PREPARED_CACHE=off` keeps fresh-source rows. A hit still loads and parses the source closure, digests it, decodes the image and runs the full verifier. `module.load` is not covered yet (lane 40). The landing's numbers are verification-build instruction and task-clock counts; the macOS runtime-identity path (Mach-O `LC_UUID`) passed on native macOS arm64 at `0a2154958` (macOS 27.2.1, verification build: its unit test, the seven `prepared_cache` and three `module_resolution` integration tests, and an end-to-end pass over first store, unrewritten hit, edit and restore, four kinds of damage, off, the default `~/Library/Caches/xsh/prepared` directory and a copied binary; a hit ran 299M instructions against 624M off and 716M cold). Qualify on shipping products per the supplement before any headline claim. The module error contract stays (D5, XSH-233).
-2. **Binding publication architecture (XSH-225).** Compare selective publication from verified read sets, shared collection representations, and one canonical binding representation with indexed access. Acceptance is linear collection construction with calls, branches, `match` and transformations in the loop body. The ticket's mixed-inventory workload is the acceptance.
-3. **Observer route fidelity (XSH-234).** Profile and trace observation no longer change execution routes, and since lane 79 coverage keeps the statement driver, inline expressions, straight-line scalar plans and pipeline scalars; four route families still fall back to frames under coverage (XSH-234). Required attribution stays in `xsht`; hardware counters stay optional.
-4. **Natural abstraction.** Common typed execution machinery for procedures, pure functions, callbacks and stages. Report absolute performance of both helper and direct forms; the ratio alone does not judge a change. Include the live operational contexts of XSH-240.
-5. **Verified execution boundary (XSH-235).** Make payload/store provenance a type invariant; focused formal work only on boundaries that justify unchecked access, publication elision, prepared-program reuse and ownership transfer. The language definition is a separate campaign, not part of this item: see **Language definition in Lean** under [Status](#status).
-6. **usr sync in the primary portfolio.** Compare the XSH implementation with its Python predecessor on short commands, warm reuse, filesystem work and large syncs; separate computation, preparation and host operations; compare equal durability guarantees: XSH durable writes take `durability: .Barrier` or `.Full` (F_BARRIERFSYNC or F_FULLFSYNC on macOS), and Python's `os.fsync` there is weaker than both. XSH-230 (umask) is fixed.
-7. **Shipping measurement window.** Fixed campaign baseline, immediate predecessor and the current XSH/Laputa pair, with complete oracles, absolute latency and memory.
+**Unattended operation (owner, 2026-12-05).** While away, the owner took the parent's recommendation on
+every open decision. Nothing recorded here ends or renews that grant.
 
-**Unattended operation (owner, 2026-12-05).** The owner is away and takes the parent's recommendation on every open decision; the goal is to finish this roadmap. Record each decision taken on the owner's behalf under **Decisions taken while unattended** below.
+**Pending gates.**
 
-- **Protocol (throughput mode).** Lanes prove a slice with the verification build, focused tests and interleaved `instructions:u` pairs; they do not run the gate. The parent integrates lanes in batches without squashing, runs one change gate per batch in `.work/wt/gate` with paths from the last gated commit, fetches, and pushes the batch when it passes. Prose-only commits to this file and `TODO.md` take the native `mdtool` check. Wall-clock acceptance is deferred to the shipping window, where a slice that does not hold is reverted. A risky runtime change is not integrated until an independent adversarial review and a differential run of base against candidate have both reported; review claims are proved or refuted with a test before they are acted on.
-- **Codex is exhausted (2026-12-05 22:56 UTC; resets 2026-12-12 13:01).** Its usage limit stopped lanes 57, 58 and 66 mid-run. As the owner's plan says, lanes are native Claude Opus lanes (medium effort) from here, and reviews stay with Gemini while its five-hour quota lasts. Gemini's weekly quota ran out on 2026-12-06 23:14 UTC (resets in about six days), so from the lane 87 delta on, reviews are native Opus reviewers in a detached checkout with fresh context, the same prompts, and the prebuilt binaries of the reviewed commit to demonstrate findings (`.work/tmp/codex/review-*.prompt`; reports in the task results, findings recorded here and in tickets). Lane 66 was finished by the parent, lanes 57 and 58 were handed to Opus lanes with the previous agents' notes. Until then the rest of this paragraph is history.
-- **Who does the work.** The parent (Claude Fable) orchestrates, integrates and verifies; no other Fable lanes. New lanes run through the Codex CLI until its usage runs out: `gpt-6.2-astra` at high effort for the hardest structural work, `gpt-6.2-sol` at high effort for expert lanes, `gpt-6.1-terra` at high effort for worker lanes (the newest Terra available). Driver: `.work/tmp/codex/run.sh NAME WORKTREE MODEL EFFORT PROMPTFILE`, one non-interactive `codex exec` per lane with stdin closed, rules in `.work/tmp/lane-common-codex.md`, results in `.work/tmp/codex/NAME.N.{md,jsonl}`; continue a lane with `run.sh ... resume THREAD_ID`. When Codex is exhausted, fall back to native Claude lanes (Opus, medium effort), sparingly. Adversarial reviews and design consultations go to Gemini (`agy`, `gemini-4-neon-xhigh`, read-only in a detached worktree) while its five-hour quota lasts (exhausted 18:06 UTC on 2026-12-05, resets about 20:45 UTC); otherwise to a read-only Codex run of the other model (`CODEX_SANDBOX=read-only run.sh ...`: Sol reviews Astra's lanes, Astra reviews Sol's). Codex stops reviews of changes to the verifier's acceptance rules and to the in-place method classification: the provider's content filter ended five runs on lanes 58 and 55 with no report, whatever the wording. Those reviews wait for Gemini; do not retry them on Codex. A delta review of lane 41R was stopped the same way after three earlier reviews of that lane went through, so treat any Codex review of evaluator or verifier internals as likely to fail and have the Gemini route ready.
-- **Evidence.** Raw results worth keeping go under `.work/evidence/` (reviews, the sort anatomy and its microprograms, paired closure rows, the hit design consultation); summaries go in commit messages and here.
-- **In flight (2026-12-12; master is pushed through `52da94d90`, reconciled with the work other sessions pushed while this one was out of usage).** Origin's 30 commits came first and this session's commits were rebased on them; the remote's XSH-346 took that ID, so the local tickets then numbered 346 to 352 became 347 to 353. Lanes 93, 92 (slice 1), 98 and 95 have landed (items 9k, 17, 9m and 9l). Gate batch 21 (`5b5c463dd`) and batch 22 (`72d0e77ef`, 91 cases) passed every case except infrastructure incompletes: `product changed: xsht` on the `xsht` integration cases, which reproduces on origin's own head and is XSH-379, and the 29 privileged native-core cases, which pass in the root lane. Lane 97 has landed (item 9n); lane 99 has landed (item 13a). Next in line after those: lane 92 slices 2 and 3, then the P2 tickets XSH-362, 370 and 376.
+- Native Asterinas qualification, frozen at XSH `07ff456b9` and kernel `a3fa9d45` (two vCPUs, 4 GiB): of
+  10,653 selected IDs, batches 1–7, 9–14 and 20–21 gave 7,319 passed, 233 skipped and 29 failed.
+  Batches 8 and 15–19 (3,072 IDs) have no final result; batch 17 stopped while cancelling
+  `test_uu_rm_rm_recursive_very_deep_hierarchy`. Resume them on fresh disks with the original selection
+  from `1e39a054f`, and preserve the partial disk events and original failures. Current-pin
+  qualification is separate.
+- The [joint guest gate](#crabc-linked-xsh-on-asterinas) for Crabc-linked XSH.
 
-**Work queue (2026-12-05, in order within each wave; waves overlap where files do not).**
+**Parked branches.** Compare one with master only when its campaign reaches that item; require the
+current baseline or the relevant verifier proof before reuse.
 
-Wave 1, in flight:
-
-1. **Batch gates.** Batch 1 (lanes 28, 45, 44) passed 43 of 44 cases. The failing one, `test-tooling-unit`, fails on one test, `lint_callable_alias::…callable_aliases_keep_schema_contexts_and_preserve_default_values`, which also fails at `6a1c3632f`, before the batch: it is older than this campaign's lanes, and lane 62 (Terra) is fixing it. Another session pushed local master through `470b23783` and added four commits of its own (`3b057e039`..`e0f3e5322`: `argv[0]` for children, no creation of a missing home for the cache, a lint fixture). Local master is rebased on that; the gate for everything since `e0f3e5322` is running. Assume origin can take whatever is on local master, so only reviewed work goes there. The lint regression came from `4e9b8ea1b` (structural aliases made transparent to callable-contract equivalence); lane 62 fixed it in `a37162515` by comparing declared schema contexts in the lint only. **The gate needs a quiet host.** Its runtime budget is fixed per tier: at load 90 the batch-2 run finished 17 of 52 cases before the budget expired, and a rerun in chunks at load 100 to 145 timed out in `source`, `test-runtime-unit` and `test-lowering` (explicit `--case` also rejects some plan entries, such as `test-formal-raw-export` and the `native-*` prefixes, so chunking by case is not a way around it). No case failed on an assertion except two tests since fixed: the `FsRoot` registry census (`cf9b1fcf7`) and the staged-marker race in the interrupted copy test (`133791549`). Batch 3 (2026-12-06, the range through `aec851d48`, by path in chunks and then per case with retries): 78 of 80 cases passed; `test-runtime-unit` and `test-lowering` ran every test green (1,888 and 1,850 passed) and were incomplete only because the gate's skip filter named the old module of seven ignored image measurements, which origin fixed in `48ed1a5c0`. **Origin merge (2026-12-06).** Origin gained 30 commits while the campaign was unpublished (the stream pull `Err` fix, durable write modes, twelve tickets); local master merged them in `90c80d5ab`, without rebasing or squashing. Verified on the merged tree: both oracles on both routes with the cache off, cold and warm, the native sweep on both routes with no failure (origin repaired `run-argv.xsh`), the formal bridge tests, a full `lake build` (412 jobs) and the formal inventory check, which was stale on master and is repaired in `ea8a761ba`. Origin's ticket numbers stand; the campaign's colliding tickets were renumbered (XSH-253 to 268, 254 to 269, 256 to 270, 257 to 271, 258 to 272, 262 to 273, 263 to 274), and commits before the merge name the old numbers. `core/tests/test-ss.xsh` failed three tests on this host before and after the merge because `ss` could not name cgroups when one cgroup directory was unreadable; fixed with a fixture test. Batch 4 (`f8ef0cfb5`): 86 of 87; the failure was origin's own `every_registry_path_method_lowers`, fixed in `0db3d9844`. Batch 5 (`80e751516`): 81 of 89 cases ran; the two unit cases failed on one test whose forged store kept a stale mark cache (a defect of the test that lane 67's per-block marks exposed; `cc3a95ecd`), the stdlib case was incomplete because origin's macOS durability test skipped itself on Linux (`5f6f79f30`), a wall-clock profile assertion failed twice under six concurrent compiles, and eight cases did not run because the planner refuses a chunk that names `core/tests/test-ss.xsh`, one of whose tests needs namespaces. Batch 6 (`6327463e8`): 89 of 90, every case that can run in the unprivileged lane; the `test-ss.xsh` file case is refused by design and its tests ran through the namespace lane (84 passed) and the shared core scenario (10,053 passed, none failed, 29 skipped where the lane's kernel refuses namespaces); the root lane passed 27 of 28, the exception being a mode assertion that a setgid checkout breaks (XSH-280). Throughput mode let two unit-test failures reach master and one reach a lane's final verification, so parent verification now runs the whole lib suite, not name filters. The push of `a7c0f6b0b` then failed CI on both workflows: `xsht lint` reported 103 warnings in test and fixture files that recent lanes added, and the repository layout-perturbation test failed on one of those findings (XSH-295). The gate's change tier skips the repository lint and `lint_format_invariance` tests, so neither a lane nor a batch gate had run them. Fixed in 25 lint-only commits, one rule each, with three files excluded where the flagged shape is what a test or measured fixture exercises; every lane must now be lint-clean before it reports, and parent verification runs `xsht lint`. Batch 7 (lanes 67c and 75, `85636dc6a`): 35 of 35 after a rerun of one case that timed out under load. Lint commits (`5c54395e3`): 40 of 41 change cases, the forty-first being the refused `test-ss.xsh` file case; namespace lane 84 of 84 on a rerun (a DHCP link-flap test failed once at load 30) and the core scenario unchanged at 10,053 passed. Batch 8 (lane 68, `92044479f`): 38 of 40, then 40 of 40 on the next head: `check-docs` saw the SPEC one commit before it was regenerated, and a CPU-time scaling assertion read 61x for 16x the appends under load where instructions read 11.6x on three binaries. Batch 9 (lane 77, `925e97f25`): 31 of 31. `925e97f25` is pushed. Batch 10 (lane 74, `1953faf81`): 35 of 35, pushed. CI on `925e97f25` then failed its Test job in the fuzz soundness target: a seeded mutant that type-checks was refused by the IR verifier with an internal diagnostic. The defect dates from 2026-10-23 and no lane introduced it: seed 5 picks a fixture by index over every small `.xsh` file, and newly added files moved it onto one whose mutant has an `Any` field. For `Result[List[Any]]` the lowering stores no checked type on `Ok([7])`, so the verifier derived `Result[List[Int]]` from the payload and refused it. Lane 80 (native Opus; `bf383e998`) lets the verifier accept a value whose every branch tail is such an `Ok`, each payload still being checked against the declared success type; forged-store tests keep a forged `Result[List[Str]]` and a stored `List[Int]` payload refused (XSH-301 for the cleaner design, XSH-302 for a checker difference found on the way). Neither the gate's change tier nor parent verification ran the soundness target (no path selects the `test-soundness` case), so every batch now runs `cargo dev gate --case test-soundness` as well. Batch 11 (the span constructor and lane 76, `5f3e9c436`): 32 of 32. Batch 12 (lanes 78 and 80, `bf383e998`): 40 of 40, and the soundness case 18 of 18. `38bb31f42` is pushed. Batch 13 (lanes 81 and 79, `8d3574da1`): 39 of 39 and the soundness case 18 of 18, with one case rerun: `native-tests/xsh/generic-pipeline-callbacks.xsh` timed out in the container while the host ran three builds (load average above 100) and cut its chunk short; the four unfinished cases pass on rerun, and the file passed 520 further runs (120 serial on both routes, 400 at 24-way concurrency). Batch 14 (the cache stack of lanes 57 and 73, lanes 83, 84 and 85, the effect-rule table and the cache key fix, `f97034525`): two test failures, both in how the tests met the gate container and neither in the product. The filesystem allowlist did not name the new receipt module, and the receipt test's unwritable-directory case stores anyway where the suite runs as root. `f130d7a28` adds the allowlist entry and skips that case where the directory accepts writes. Batch 15 (the same range plus the lazy line table, `f130d7a28`): 59 of 59, with `dev/tests/test-native-workflows.xsh` run through the `native-dev/tests` suite (290 passed, 3 outside the lane) and `lane/root-native` alone (28 of 28), and the soundness case 18 of 18. Batch 16 (`f130d7a28..dfd8a2595`: the XSH-290 and XSH-312 fixes and lanes 86, 82 and 88): 55 of 56 cases plus `lane/root-native` alone (29 of 29) and the soundness case 18 of 18. The failing case, `test-runtime`, failed on one test, `dynamic_import_fifo_is_read_once_on_miss_and_stale_retry`, a race in the test's `recreated` case on a busy host (the second payload written into the first FIFO while the reader still held it); `4884ccd46` makes the test wait for the script's marker, and `test-runtime` then passed (201 cases). Batch 17 (`d76d5e3ca..a4a03b40f`: lane 87 and the decode fix `4b3a975b5`): 37 of 37 cases and the soundness case 18 of 18. `f130d7a28` is pushed. Batch 18 (`1822fd6e2..aaa03ed2d`: lane 91 and the list-extension test fix `580697ef3`): 42 of 42 cases and the soundness case; `test-runtime` failed once on `xsht_syscall_trace_subprocess_spawn_reaches_exec`, a 10 s wait on a ptrace-traced run that timed out at load 40, and its chunk of eight cases passed when rerun (XSH-336). Batch 19 (`aaa03ed2d..c5adca9e7`: lane 90): 33 of 33 cases and the soundness case; pushed.
-2. **Lane 40, `module.load` image reuse: landed on local master (`62dabdf18`, `9e6ba79ad`).** Rebased over the cache trust rules by a Sol lane: `is_published_name` also admits `<64 hex>.module.xshprep`, with tests for module eviction, writable and hard-linked images and foreign names; warm Laputa catalog -13.72%, plan -7.86%, cache off +0.03%; each cold oracle stores 105 module images and warm runs leave their inodes, mtimes and bytes alone. The rebase found a failing fixture on master (the Lean record document still held the symbol IDs from before `digest_stream` and `read_chunks`); the parent refreshed it. The review fixes are in: the cache handle is a field of the evaluator instead of a process static, a warm decode interns into the parsed module's symbol owner, and the tests prove reuse by unchanged inode, mtime and bytes; two of them fail with the fix reverted. Warm Laputa catalog -13.77%, plan -8.02%; a miss costs +6.45% and +4.46%; 727 native tests over the 35 `module.load` files pass off, cold and warm. The rebase has to make master's cache trust rules (`is_published_name`, eviction, permission and link checks) cover module image names. The author found a verifier gap, filed as XSH-270.
-3. **Lane 41R, binding publication repair (XSH-225; Astra): landed on local master (26 commits through `b0225b6bf`); follow-up lane 66 landed too (`0cfa1ea4f`, `0d9721a58`, `b68457173`, `8e22209c6`).** Lane 66: a view of at most one eighth of a backing buffer of 64 KiB or more is copied once when it enters a binding (XSH-264: 300 small slices of distinct 1 MiB buffers peak at 32 MB instead of 340 MB, for `Bytes.slice` and both bracket forms); eight plugin variants of the review's stale-slot scenario ran clean and a guard test pins the namespace invariant; two failing slots, a changed failure and a root write after a failure are now reported and cleared correctly, and a `defer` no longer reads a failed slot's stale value; `xs = xs + suffix` with a leased callback in the prefix was quadratic and now appends in place; the untested hunks have tests. No row above +0.1%; verified by the parent on master (oracles off, cold, warm; 143 focused tests). On the integrated tree (with lanes 40, 60 and 65) the six binding-publication files, both Laputa oracles with the cache off, cold and warm, and the live-context witnesses pass; loops -95% to -99.5%, catalog -1.09%, world plan -0.80%. The Gemini delta review (`.work/evidence/review-lane41r4-gemini.md`) made three claims, which the parent ran: the stale-slot scenario after a failed root refresh did not reproduce (right output, nothing on stderr, base and candidate); the retention claim is real but narrower than stated, since bracket slices already pinned their buffers on master and only `Bytes.slice` changed (XSH-264); the missing tests are missing. Lane 66 (Astra, `fix/lane66-binding-followup`) adds one retention rule at publication, settles the reachability question with a trace, fixes the refresh failure state for two failing slots, and adds the tests. Earlier state: The third repair fixed the unwind after a failed refresh, shares byte slices instead of copying them (4,000 appends of a record with a sibling buffer allocate 1.0 MB against 39.9 GB on the base), and commits in place with a leased callback in the prefix (0.96 MB against 770 MB). Loops -94.9% to -99.5%, controls -5.2% and -6.5%, catalog -0.95%, plan -0.65%. Still open and recorded with a skipped scaling test: appends copy while a hook is armed, under trace, or in a context scope (item 15). The 25 commits merge onto master without textual conflict; backup at `backup/lane41-repair-f085f7334`. Third review: The review (`.work/evidence/review-lane41r3-sol.md`) asks for four things: a failed root refresh must not block unwinding (a suspicion, treated as a defect); normalizing a compact view copies its sibling fields and backing buffer on each append; a leased callback in the prefix sends every append to the copying fallback; and appends still copy while a signal hook is armed, which is item 15. After this round the new commits get a delta review and the lane lands. Second repair: All three second-review findings reproduced and are fixed (refresh by per-binding write revision; compact representations normalized at publication; the suffix transfers ownership, so a live `FsRoot`, stream or callback lease no longer makes appends quadratic: allocation grows 2.2x to 3.4x for 4x the appends). The review's suspicion also reproduced, on the pre-lane base too: after 270 dependency reloads a retained record showed another key's spelling, because `module.load` dropped the old program's symbol owner; records crossing programs now own their dynamic key spellings. Accumulation loops -94.9% to -99.4%, the two controls now -3.6% and -5.0%, Laputa catalog -0.96%, plan -0.67%; 1,389 native tests and 99 differential programs pass. Second review: The review (`.work/evidence/review-lane41r-sol.md`): a scope write that replaces a callable with another specialization of the same declaration is not seen by the root frame, because the refresh test uses language equality; a compact record representation now stays in the store and nested path assignment through it fails; a live host capability in scope (an `FsRoot`, a stream, a callback lease) disqualifies every in-place append, so the loop is quadratic again. List evaluation order, failure atomicity, uniqueness and snapshots held up. The second repair also has to bring the two regressed controls within 1%. Earlier result: Four of the review's six claims reproduced with tests (tombstone visible at block-exit cancellation, during error unwind, to `module.load` children and through `+=`); the two shared-representation claims did not. The binding store now holds the complete list through argument evaluation, dispatch, cleanup and unwind, a successful self-append commits its validated suffix through the store, and all four append forms share one take gate. Top-level accumulation loops -94% to -99%; Laputa catalog -0.78%, plan -0.63%; two already-linear controls regress against the pre-lane base (match in `let` +4.54%, interpolation +2.07%), which the second review is asked to explain before integration. 0 of 99 differential programs diverge.
-4. **Lane 49R, live-context liveness repair (XSH-240; Sol): parked on `perf/lane49-live-contexts` (`ac8edbe71`); not landed.** Round three reproduced all eight findings of the second review and fixed them with one evaluator work budget on every route, each charge proved by a mutation (`.work/evidence/lane49r/`). With the exclusions lifted the gains held (helper -39% to -40% under a deadline or an owned child, integer pipeline -91% under a hook, deadline or owned child), but every no-context row exceeded +0.5% (up to +2.3%) and the world plan cost +0.68%. The fallback that restores the base exclusions and keeps the liveness fixes still costs +0.96% on a no-context integer pipeline and +0.66% on the world plan, over the campaign limit, so it is parked too. Cause: a per-route budget charge with no cheaper place to sit. Retry condition: slice (a) of item 17, whose statement driver has one checkpoint per statement and loop turn; that lane takes this branch's tests, route audit and mutation list as acceptance. The measurement harness (`439794ae7`, `b137452e2`) is on master; the liveness gaps that are older than the lane are XSH-274 (a `within` deadline does not interrupt a materialized `sum` or `repeat`; a pending signal waits behind a later fault). History: The first repair added polls where the first review pointed; the second review (`.work/evidence/review-lane49r-astra.md`) found the next unpolled sites: a direct scalar call after a swallowed deadline, `any`/`all` predicates ahead of a pending signal, materialized stages drained between polls (older than the lane, against SPEC 10.4), a 256-step bound that does not compose across expression entries, a duplicate cleanup diagnostic, and a re-armed cancellation that interrupts an abandoned worker's own deferred action. It also found that the measurement harness wrapped three fixtures wrongly. The third round replaces per-site polls with one evaluator-owned work budget that every unit of unpolled work charges, zeroed by events that make a poll due, with interruption mode as evaluator state. If that cannot keep both the bound and at least half of the measured gains (helper -40%, pipeline -91% under a deadline) with no-context rows within 0.5%, the lane restores the base exclusions and its goal moves into evaluator slice (a) of item 17.
-5. **Parse-free and check-free cache hits: landed (lane 57, 37 commits through `1cdfa7243`).** A static entry hit no longer parses to prepare: it validates the entry's closure from file bytes, derives the script driver from the parsed entry and installs the verified image. A `module.load` image is keyed by the module's own source closure and carries its checked interface in a tail; a warm hit whose tail is bound to the verified program installs it without running the checker, and a hit is a miss unless each exported function's checked signature equals the verified one. Six review rounds (`.work/evidence/review-lane57*-gemini.md`, `review-lane57-sol.md`) moved the design from comparing image fields to deriving every installed fact from the verified program, the parsed source and the runtime value; `docs/ARCHITECTURE.md` now states what a hit trusts and names the entry run state as not yet verified (item 11). Parent verification of the 57 and 73 stack at `efe5de622`: both Laputa oracles off, cold and warm on both routes and with the cache oracle on; the native sweep on both routes; 3,332 lib tests, 43 cache tests, 79 `xsht` CLI tests, 18 soundness tests; the inventory. Laputa pairs against `8041e2f60` (user instructions, median of 3): catalog off +0.15%, cold +0.54%, warm -17.64%; plan off +0.13%, cold -5.63%, warm -7.88%. On the 72 cache-off rows the worst is `startup-template` at +0.67%: the same 55 calls of `script_implementation_effect_rule`, which scans the whole API spec per call and which the stack does not touch, compile to more instructions. `28f8b9528` replaces the scan with a table built once (`startup-template` -1.41% against the stack, -0.76% against the pre-stack master; the other 71 rows within +0.11%). The worker DAG's primed-cache control then exposed a regression of the stack: the closure locator hashed the working directory, so a script run by absolute path from a second directory missed and stored its image again, where the content-keyed cache had reused it; no measured row changes directory. `f97034525` hashes the working directory only when the entry, its importer, an `XSH_MODULE_PATH` directory or a project root is relative, with a test of both cases. Follow-ups: XSH-305 (per-plugin copies of imported schemes, about 12 MB peak RSS when measured), XSH-308 (a closure with schema-typed signatures still runs the checker: 0 of 64 fixture plugins and 73 of Laputa's 105 preparations install from the tail), XSH-306 and XSH-307 (path identity edges and the tail oracle), XSH-309 and XSH-310 (hit checks that should miss earlier, profile of a refused hit, the entry parse). A warm profile of the catalog after the stack (1,748M instructions) put the checker at 19.9%, IR verification at 11.6%, parsing at 4.9% and image decoding at 4.5%, which is why XSH-308 (lane 87) runs before unit images. It also showed `SourceFile::new` at 1.7%: every source built its line table on load, used or not. `9f6bc2b41` builds the table on first use: catalog -0.35% cache off and -1.82% warm, world plan -0.21% and -0.84%, outputs identical (`.work/evidence/lazy-lines/`). **Lane 87 (native Opus, two rounds) landed on master (six commits through `68983a159`); XSH-308 closed.** A warm module hit derives each ground function's contract from the verified program and the parsed source and binds it only where it provably equals what the checker publishes; otherwise the checker runs (`hit_checked`) or the hit is a miss. The image tail no longer stores schemes or contracts (magic `XSHMOD05`). Parent-verified on master's code: warm catalog 1,722.8M to 1,376.9M instructions (-20.1%), warm plan 3,471.9M to 3,124.9M (-10.0%), 64-plugin dynamic hit 4,678M to 3,957M (-15.4%), cache-off rows -0.08%; lib 3,372, cache integration 54 on both routes, oracle sweeps cold and warm clean (`.work/evidence/lane87/`). Round one's review found six cases where the derived contract differed from the checker's or a forged default or rest flag was accepted; round two answers them, and its review (Opus, about 90 scratch modules under the oracle) found nothing to fix before landing. Follow-ups: XSH-319 (binding is quadratic in a module's definitions: a 16,000-function plugin loads warm in 1.98 s against 0.58 s with no cache), XSH-322 (a module that declares a `test` stays on the checker: 544 of 954 loadable `core/` modules), XSH-323 (three honest shapes that do not bind), XSH-324 (the tail's two remaining fields have no reader), XSH-325 (the oracle does not compare the symbol owner).
-6. **Lane 60, decoder and verifier cost (Sol): landed on local master (`1068b358c`, `1f44bf0ad`, `d2bff5b73`), reviewed clean (`.work/evidence/review-lane60-astra.md`).** After the rebase: static hit -7.61%, 64-plugin hit -7.52%, Laputa catalog -0.42% off and -2.37% warm, plan -0.27% off and -1.36% warm. Cached payload descriptors, no return-flow rebuild for owners with no try or loop, packed producer ancestry reused: static hit -7.54%, 64-plugin hit -7.44%, cache off -1.50%; warm Laputa catalog -2.34%, plan -1.39%. A test-only replay of the old scanner and full return analysis gave 88,892 identical verifier and image-error events. No remaining removable item reaches 2%: the rest of verification is proof work, so the next step is verifying shared modules once (item 13). The 64 plugin loads make 424 import occurrences of 40 distinct modules; a unit must export callable contracts, producer summaries keyed by return projection, and binding evidence.
-7. **Lane 58, in-place evaluation of pure builtins (Astra, then a native Opus lane; item 4): landed on local master (nine commits through `35a43e64b`); the delta review's two items are recorded in XSH-234 and XSH-273, not fixed.** The follow-up found that one shared route for in-place statement values costs +0.5% to +0.75% on six abstraction rows (patch kept in `.work/evidence/lane58/`), and could not build a verified program for the wrapper-mode gap. Against master before it (parent's pairs): Laputa world plan -4.20%, catalog -0.76%; the lane's rows against its pin: directory rows -6.3% to -6.8%, abstraction branch -6.1%, stage -2.7%, `core-traversal` -4.2% to -5.7%, JSON about -1%, no row above +0.04%. The keyed-sort gain it was written for no longer shows because master's `sort` rewrite removed that cost first (with the older core it is still -15% to -16%). The rebase kept master's three-way inline outcome in place of the lane's own escape fix (the test stays), classified `FsRoot.read_chunks` as effectful, and added one commit: in-place comparisons, value methods and byte lengths run on the inline tree, because on master they had left it for the in-place evaluator, which repeats root publication and stream registration at every node (+2.8% and +1.7% on two abstraction rows before the commit). The Gemini delta review (`.work/evidence/review-lane58c-gemini.md`) found no reachable panic and no semantic difference, and two things now with the lane: trace and coverage choose the inline tree for `let`, assignment and `if` values where normal and profile runs use the in-place evaluator (same results and counts; new), and a verified image could evaluate `Result[T]? ?? fallback` in place without its wrapper mode (older; not producible by the compiler). Verified by the parent: both oracles on both routes, cache off, cold and warm; the native sweep on both routes (only `run-argv.xsh` fails, environmentally). Earlier state: The repair round proved the `?` escape defect (ten cases leaked the cleanup context and dispatched `get` twice on the default route) and fixed it, kept ranges scheduled, and found the generic `??` case not reproducible (pinned by a parity test); 2,711 native tests passed and no measured row rose more than +0.08%. The rebase has to reconcile its escape fix with lane 64's three-way inline outcome, which solves the same problem on master. Earlier state: The Gemini review (`.work/evidence/review-lane58-gemini.md`) found the registry classification, the verifier's independent derivation of the in-place marks, the depth bound and receiver handling sound, and four defects: a `?` that escapes inside an in-place expression is reported to its caller as a declined fast route, so the expression runs two or three times and a `ctx` label stays on later cleanup reports (older than the lane, widened by it); `??` on an optional `Result` in an inferred generic function ignores the wrapper mode in place and returns the fallback instead of the present `Err` (the bare form is wrong on master too); an in-place range evaluates its end before validating its start; in-place prefixes are evaluated again when a later sibling is scheduled. The author proves each with a failing test and fixes the first three now; the fourth is lane 64's preflight, checked again when lane 58 rebases over lanes 41R and 64. The registry classifies each method overload once and the verifier marks a call in place only when every overload of the name is synchronous native value work: keyed sort -19% to -20%, Laputa catalog -1.10%, world plan -5.56%. Three Codex review runs were stopped by the provider's content filter; a fourth, narrowed to evaluator semantics, is running, and the image and verifier-rule part goes to Gemini after its quota resets.
-8. **Lane 59, `sort` key restructuring (Terra): landed on local master.** Each key computed once, key options resolved in the plan, field boundaries shared across keys: keyed check -67% to -70%, plain check -20%, keyed merge -43%, two-line sort +0.45%; fixes a failure on valid UTF-8 input with a numeric key.
-9. **Native lanes:** 52 landed on local master (the plain JSON route no longer attempts a fast expression that cannot complete: `json-*` -15% to -17%); 54 landed (XSH-247: a stage value polled during shutdown now unwinds instead of panicking); 53 is done (XSH-242, XSH-245) and being rebased over the concurrent cache fix by a Sol lane; 55 (XSH-248 to XSH-250) and lane 40's fixes are still building.
-
-9. (continued) **Lane 55, module boundary values (native Opus): landed on local master (eight commits through `1c6a45858`); XSH-248, XSH-249 and XSH-250 closed.** The repair round proved review findings 1, 3 and 4 with failing tests and fixed them: the checker refuses a type pattern that binds an unrequired module, a pattern-bound module is proven only from a proven source, a pattern condition holds only where it captures, and a loaded module gets byte arguments without having to read `args`. Finding 2's self-proving cycle is fixed; its unchecked-fact claim did not reproduce. A curried callable returned across a module boundary is still rejected at build time (XSH-266). The rebase needed one change: the verifier's field view now carries an interned name (lane 63). Verified by the parent on the rebased head: both oracles off, cold and warm; the native sweep (only `run-argv.xsh` fails, environmentally) and the module files cold and warm. Earlier state: The Gemini review (`.work/evidence/review-lane55-gemini.md`) found no regression for programs accepted before, and that the new verifier rules accept IR the checker would not produce: a type pattern naming a module contract proves a module slot without `require`; the capture rule trusts unverified checked types on block, match, capture and retry subjects and lets a slot take part in proving itself; a slot can be read in an arm that did not capture it. It also found XSH-250 fixed only for a loaded module that reads `args`. Each is to be proved by a failing test first; a rule that cannot be made sound is removed and its ticket restored. XSH-250: a loaded module reads `args` as `List[Bytes]` under a byte entry. XSH-248 and XSH-249 add verifier rules: a module slot bound only by match-arm captures on `require` is proven, and a dynamic call's result is accepted when it equals the return type of the callee's proven contract or of a non-optional callable export of a derived module receiver. New tests fail on the base; both Laputa oracles identical. Leftovers filed as XSH-271 and XSH-272.
-9a. **Lane 64, effect replay (a fast record route repeated an effectful method; Sol): landed on local master (`0508484b3`, `3e19b6156`, `9df0286cd`).** The integration round reproduced the one review finding against it after the rebase (default route at the 32-machine limit where forced frames print `0`) and fixed it: the inline proof admits a scalar child only when its plan can complete, and no inline child opens a second machine. All 72 rows stay under +0.5% against the binding repair (`abs-branch-a` -18.8%, `abs-stage-b` -23.3%, `abs-pipeline-b` -17.1%, Laputa catalog -0.51%, world plan -2.05%). On master the parent ran both oracles off, cold and warm, 136 focused native tests and its replay and scalar probes on both routes. The Gemini delta review of the memo and the last fix (`.work/evidence/review-lane64b-gemini.md`) found both commits sound; its four findings are older than the lane (generic `??` in place, owned by lane 58's repair; `trim` observation and the call-depth boundary, in XSH-273; trace and coverage switching routes, XSH-234). With eligibility memoized per verified instruction no row is above +0.14% against its base and most improved (`json-*` -2.8% to -3.4%, `abs-branch-a` -13.3%, `abs-pipeline-b` -16.9%, Laputa catalog -0.53%, world plan -2.11%). History: The fix decides before evaluating any child whether an inline route can finish; its 56 default-against-frames comparisons pass. Measured by the parent against its base it costs `json-*` +8.3% to +10.1%, `abs-branch-a` +19.8%, `core-traversal` up to +6.0%, `directory-*` +3.5% and about +1.5% on most abstraction rows (`.work/evidence/lane64-pairs.txt`), because it replaced lane 52's per-site memo with a walk on every execution. The follow-up computes the answer once per site; target no row above +0.5%. A review by Astra is running. Original defect: A defect on master, found by the lane 49R review and reproduced on the campaign base: `{a: q.push(2), b: [n for n in [1]]}` pushes twice, because the speculative record route runs the method, meets a field it cannot evaluate and restarts on frames. The lane audits every "try fast, restart" site and makes abandonment after an effect impossible.
-
-9b. **Lane 65, scalar route arguments (three scalar route defects found in review; Astra): done, on master in `277ee4faf`, `2b5933c57`, `8ec29b81d`.** Arguments now bind by parameter slot, forwarded calls share one argument capacity (16), and inline `if` conditions accept `Status`; no measured row moved more than +0.1%. The parent reran its own reproductions on the candidate, on both routes. Defects on master found by the review of lane 64 (`.work/evidence/review-lane64-astra.md`) and reproduced on the campaign base: a `pure` function with two string or two callable parameters reads the wrong one on the scalar route (`label(" first ", " second ")` returns `second`; `apply_first(inc, dec, 8)` returns 7), a forwarded call with nine arguments panics the interpreter, and an `if` on a `Status` expression fails. Forced frames are right in each case. The lane adds a generated differential test over scalar plan shapes. The same review's lower-severity differences (lost traceback frame, eager coverage hits, unobserved `trim`, a value block that keeps a resource past its scope) are XSH-273, and its one finding against lane 64 itself (an admitted record whose scalar child declines opens an extra frame machine) goes into lane 64's next round.
-
-9c. **Lane 68, module contract and producer verification (native Opus, three review rounds): landed on local master (15 commits through `fd379412b`).** `.require` now instantiates a generalized export at its contract, keeps the schema requirement of callable, nested and validated exports, and refuses a contract parameter the export cannot accept (a contract change, recorded in SPEC 4.9). The verifier proves a module guarded out of an optional variable and a curried callable returned across a module, refuses a driver declaration on a root binding slot, and gives an empty pipeline stage its own slot declaration so it cannot share a producer key with a match arm. Parent verification at the rebased head: whole lib suite (3,297 passed), both-route sweeps, oracles byte-identical off, cold and warm, lint clean, 72 instruction rows within ±0.05%. The third review's remaining findings were not regressions against master and are tickets: XSH-283 to XSH-294 (six are P2: XSH-283, XSH-285, XSH-288, XSH-289, XSH-290, XSH-291 cover forgeries through unions, module-typed parameters, driver-step locals, stream exports, the same-program scalar route and `Int` returned as `UInt`).
-9d. **Lane 78, module contract soundness (XSH-285, XSH-289, XSH-291; native Opus): landed on local master (five commits through `0c24f46fc`).** Three holes where a module contract gave the program a value at a type the module does not provide, each with a test that fails on the base (`tests/xsh/module-contract-types.xsh`, both routes; cache off, cold and warm for the loaded form) and each a contract change (`!`): `require` and the checker refuse an `Int` return where the contract promises `UInt`, at any depth, keeping record width subtyping; a statically imported module bound to a module type, and a module-typed parameter or return inside a contract, are held to the signature rule `.require` applies (parameter names, defaults, rest markers; a wider contract parameter only where the call checks the argument), which is now one function in `src/sema/types.rs`; a `Stream[T]` value export is compared with the contract's item type, and a live stream with no item contract is refused. SPEC 4.9 states the three rules. Laputa (616 files) and `core` (960) check with no diagnostics and both oracles are byte-identical; instructions are flat. Parent verification: library suite 3,303, cache tests 22, native sweep clean on both routes, `tests/xsh/stdlib` 1,175, lint 0. Found on the way: XSH-299 (a loaded module's stream export passes `require` but cannot be consumed) and XSH-300 (the static mismatch note does not say what differs). Still open from lane 68's review: XSH-283, XSH-288, XSH-290.
-9e. **Lane 81, verifier slot protection and refused valid programs (XSH-288, XSH-284, XSH-294, XSH-276; native Opus): landed on local master (four commits through `3d12067f3`).** XSH-288 reproduced as a forged-image hole: in a top-level block an empty `each` stage could take an active local's slot and still verify (the `for` and `match` forms were refused already, for an unrelated reason). Driver steps now run the active-slot overwrite checks functions run, counting only a visible lexical declaration as active; `driver_step_local_writers_cannot_overwrite_an_active_local_slot` pins `for`, `match`, `each` and `tee`. Three valid programs the verifier refused at build now build, each with a native test that fails on the base (both routes) and a forged-store test of the neighbouring forgery: `guard let m = raw.require(A)` on an `Any` source, empty guarded `match` arms and empty observer stages, and a stream producer that delegates to a loaded module's stream export (cache off, cold and warm). Parent verification: library suite 3,310, fuzz soundness 18, cache tests 22, native sweep clean on both routes, oracles identical in all cache modes, catalog +0.03%, plan +0.03%, lint 0. Left open: the typed-callable containment through records and optionals refused a valid program when tried (XSH-303), and two older guards lost the only tests that reached them because the new check refuses those forgeries first (XSH-304).
-
-9f. **Lane 84, a second close signal during a network wait (XSH-263; native Opus): landed on local master (`413fc39e9`).** On the base 29 to 40 of 40 runs hung when a second SIGTERM arrived 0.2 ms to 10 ms after the first during a stalled HTTPS or HTTP download: the escalation branch of the signal service returns success, and the network wait loops stopped only on an error. The single and batch wait loops now ask `blocking_wait_abort` after servicing signals, and the module call propagates the abort instead of wrapping it as a result. Test: `net_wait_on_a_stalled_https_body_exits_three_after_a_close_signal_pair`; the lane's driver is kept in `.work/evidence/lane84/repro/`.
-
-9g. **Lane 85, test reliability (XSH-279, XSH-280, XSH-295, XSH-296; native Sonnet): landed on local master (four commits through `c19568ef8`).** Two were product defects. A process spawn could fail with `Text file busy` when a sibling thread forked while the script's writer was open, since the forked child holds the writable descriptor until it execs: 1 failure in 1,200 runs of `tests/xsh/run.xsh` on the base, twice; spawn now retries only that error, at most 20 times over a bounded backoff, on both spawn routes, with a deterministic test per route. `lint.prefer-implicit-message` vanished when the source also had redundant parentheses, because the rule's finalizer ran only when the checker reported no error; it now ignores that spelling-only diagnostic. The root-lane scratch kept its parent's setgid bit under a numeric mode (now a symbolic mode; the same pattern in the gate is XSH-312), and the Laputa corpus invariance test now resolves imports through this checkout's `core`.
-
-9h. **Lane 91, module contracts under one rule (XSH-283, 286, 287, 292, 299, 300, 302 and 315 closed; native Opus, four rounds, reviewed three times): landed on local master (24 commits through `5fe852ec9`).** A union member keeps its schema requirement and the verifier refuses a member schema outside its union or at a position its union does not have (XSH-283); an optional contract entry no longer fits a required one (XSH-286, breaking); forwarded namespaces, generalized exports in nested modules and imported callables in collections satisfy `.require`, and a value callable is held to the callable export rule (XSH-287, two of XSH-293's three cases); a contract entry and an export agree on a retained schema by content where both name one, and where only the contract names one the ground rule alone applies, so an export may take a wider parameter and return a narrower value (XSH-292; the first review found the lane's first form refused both); static `let m: C = mod` uses the comparison `.require` uses and says what differs (XSH-300); `.require` on a loaded module refuses a value entry that holds a stream, in a field, item, map value, tag payload, either `Result` arm or error payload (XSH-299, breaking); SPEC 5.3 states that a binding keeps its own inferred type (XSH-302); a schema application is expanded once per annotation, so the nested phantom program checks in 0.01 s at n = 30 where the base ran 40 minutes without finishing (XSH-315). Round four removed the cost the fixes had added (a component set the verifier's strict order made redundant, reason strings built for every candidate, a position walk on schemas with no union member, one identity check per function instead of per module tail). Parent verification against `4b3a975b5`: lib 3,377, cache integration 54 on both routes, cli 79, fuzz 18, native sweeps and both oracle sweeps 0 failures, lint 0; catalog off -0.00%, plan off -0.02%, warm catalog +0.12%, warm plan +0.04%, static hit +0.04%, dynamic hit +0.14%, no row of 72 outside -1% to +0.3% (`core-sort-*` -0.4%); evidence in `.work/evidence/lane91/`. Open and ticketed: the static check covers only `let m: C = ident` (XSH-326), static value callables disagree with `.require` (XSH-327), a call chained on `.require(C)?` fails to build (XSH-328), and XSH-329 to XSH-335; XSH-293 keeps its second case; XSH-301 and XSH-303 were not started.
-
-9i. **Lane 94, five host-boundary tickets (XSH-259, 232, 261, 257 and 316 closed; native Sonnet, three rounds): landed on local master (nine commits through `505fa50b6`).** `fs.children` skips an entry that left the directory between `readdir` and its own lookup and names the entry in any other error (XSH-259). `Path.exists` follows symbolic links like `test -e` and takes `follow_symlinks: false` to test the entry itself (XSH-232, breaking: a dangling link and a link loop are now false by default). Every atomic writer stages under one name form, `.NAME.RANDOM.tmp`, from one builder, with NAME shortened when the full name would pass 255 bytes (XSH-261; `fs.install`, `fs.root_install_file`, the compression writer and `linux.depmod` moved too; `net.download` keeps its own form, XSH-347). The parent found by hand that the first form of this made an atomic write to a 244-byte name fail where master succeeded; the shortening is the fix, and a 255-byte destination now works for the rooted writer and `temp_sibling`, where master fails. `xsh --version` and `-V` exist and print the source revision a build was given through `XSH_SOURCE_REVISION` (the release workflow sets it to the commit; `cargo dev dist` forwards it; no build script reads git, so an ordinary build does not recompile per commit; one revision built twice is byte-identical) (XSH-257). A command group's usage listing is built only when it is shown, with padding capped at 24 bytes (XSH-316). Parent verification of round two against `5fe852ec9`: lib 3,392, cache integration 54 on both routes, cli 79, fuzz 18, native and oracle sweeps 0 failures, lint 0, both oracles byte-identical, no row of 72 outside -1% to +0.3%; the round-three fix was checked by hand and by its native test (`.work/evidence/lane94/`). **Consumers must migrate when they take this runtime:** Laputa has 89 `.exists()` calls in 47 package proofs that test paths under a rootfs, where a link with an absolute target now reads false on the host, plus `packages/llvm-toolchain/PKGBUILD.xsh:551`, `pm/build.xsh:78` and the removal assertions in `tests/pm/`; usr changes at `tools/sync/sync_archive_tools.xsh:215`, `sync_library.xsh:55` and `sync_node.xsh:998`. Each is `follow_symlinks: false` where the entry is meant; the full list is in `.work/evidence/lane94/tickets.json` and goes into the LAP and USR tickets of items 21 and 22 at the pin. Open: XSH-347 to XSH-350.
-
-9j. **Lane 96, five host-boundary and test tickets (XSH-224, 237, 227, 348 and 339 closed; native Sonnet, one round): landed on local master (five commits through `1c4b516e2`).** With `fail_status` set, `net.request` and `net.upload` return a final non-2xx status before the body is collected, so `max_body_bytes` no longer replaces the status error with `net-body-limit` (XSH-224). `net.request`, `net.request_many` and `net.start` take `truncate_body: Bool = false`: an over-limit body is cut at the limit with status and headers kept, and every response carries `truncated` (XSH-237, breaking: a typed `NetResponse` literal must name the new field). `Path.read_prefix(count)` reads at most `count` bytes with the follow rules of `read_bytes` (XSH-227; `FsRoot` keeps `read_result` for bounded rooted reads). `FsRoot.exists(path, follow_symlinks: Bool = true)` tests the entry itself with `false` and keeps a refused link as an error with `true` (XSH-348). The process-group test waits for its child's exec through a FIFO line instead of racing it (XSH-339). XSH-345 did not reproduce in 80 concurrent runs and stays open; XSH-336 waits for lane 93's progress wait. Parent verification against `505fa50b6`, all 72 rows (`.work/evidence/lane96/`): lib 3,395, `xsh-net` 37, net integration 41, `cli::` 79, soundness 18, both sweeps and the oracle sweep cold and warm with no failure, both oracles byte-identical off, cold and warm on both routes, Laputa within -0.10% to +0.01%, no row above +0.3%. Not reviewed separately (no trust-boundary code); the parent read the filesystem diff. Follow-ups: XSH-352 (`FsRoot.exists` blocks on a FIFO with no writer, base too) and XSH-353 (`net.download` and `net.upload` cannot truncate).
-
-9k. **Lane 93, signals during preparation and cleanup (XSH-320, 254, 255 and 252 closed; native Opus, three rounds, reviewed three times): landed on local master (19 commits through `35e8f588e`).** Any INT or TERM recorded during preparation ends the run with status 3 at the next checkpoint (parse, module load, check, lowering, verification, cache decode), since no hook can be armed before its `on` statement runs; a scope's outcome is decided once before its cleanup; after a decided success a signal does not cancel the run, defers run under the cancellation-cleanup rules, and one gate (`waits_outlive_primary`) decides which waits a handled signal ends (the first ends none in a hook or cleanup, a second escalates); cleanup `run` forms return their real results; a hook that exits nonzero or fails after a decided success turns the run into a failure from that point; process signals reach the thread that runs the script; `fs.copy_file` on a FIFO is cancelable; the storm test fails on lost progress rather than wall time (XSH-255). XSH-320's premise was wrong: no signal was lost (bash starts background jobs with SIGINT ignored and xsh keeps an inherited ignore). Parent verification: lib, storm and process tests on both routes, both sweeps, Laputa within +0.05%. Follow-ups XSH-354 to XSH-361 and XSH-364 to XSH-367.
-
-9l. **Lane 95, one contract comparison for static modules and `.require` (XSH-326, 327, 330, 331, 333 and 334 closed; native Opus, three rounds, reviewed three times): landed on local master (16 commits through `ac9792a47`).** A statically imported module meets a contract type exactly where `.require` of the same module at the same contract would, in every form a value takes a contract type: argument, return, list, record, generic call (resolved against the constraints so far), a callable held in a value export, an `if`/`match`/list join with a contract value, an unannotated export at its checked type, and contract to contract (the first contract's written entries stand for a module's declarations, so parameter widening and an `Any` parameter apply). A type or `error` declaration named as a builtin error family is refused (breaking). Module diagnostics name the module and contract and the first difference. Parent verification on the rebased head: lib 3,410, cache and module integration 56 on each route, `cli::` 79, soundness 18, sweeps off on both routes and cold and warm with the oracle with no failure, lint 0, Laputa byte-identical; the lane measured no row above +0.3%. The third review found two forms master also accepts (XSH-376: a join of two static modules keeps only the first one's identity; XSH-377: an unannotated export through a list or join) and a SPEC wording gap (XSH-378); XSH-293, 328 and the `.require` route difference (XSH-370) remain.
-
-9m. **Lane 98, test and gate tooling (XSH-351, 267, 236, 344 and 343 closed; native Sonnet): landed on local master (five commits through `7f8a697fd`).** The xshi parity goldens no longer hold an external program's diagnostic (the container's `cat` words it differently from the recording host); `formal/` and `.github/workflows/` have gate owners (`test-formal-connected`, `verification/workflows` with `dev/check_workflows.py`); the shared module fact-row cache test replays against a grown arena; `dev/route_differential.py` is the maintained seeded generator that compares the default route with forced frames, with and without coverage, and a committed test runs it at seeds 0 to 7. XSH-350 (`xshi -V` run only under the feature) stays open: printing it from the stub would add a product dependency. Follow-ups XSH-368 and XSH-369 (three parity scenarios that fail under load).
-
-9n. **Lane 97, checker soundness (XSH-253, 223, 318 and 260 closed; native Opus, one review round): landed (ten commits through `0e333cc02`).** Every stream pull in a `Result[T, E]` function outside a `try` must fit `E` (pipeline input, `zip`, a `flat-map` stream whose producer can fail, the `Stream.collect()` receiver, archive stream arguments), and loop, comprehension and `yield @` sources keep the full `?` rule; a module's error families never enter the importer's names, and a module loaded with `module.load` gives its families its own namespace; a generic function passed to `utils.cache` directly, through an alias, a record field, a list element or a destructured binding is refused at check time; in a loop or condition head a `{` right after an empty `()` stage call is the body. Three of these are contract changes, marked `!` in their commits. The review found a `flat-map` over an infallible stream wrongly refused and three storage forms of a generic `utils.cache` argument still reaching run time; the fix round fixed both and pinned the two behaviour changes with tests. Parent verification on the rebased head: lib 3,411, cache and module-resolution integration 56 on each route, `cli::` 80, soundness 18, both Laputa oracles unchanged on both routes, the native sweep on both routes with no failure, lint 0 findings, every commit compiles. Left open: XSH-381 (an inferred pipeline input is not held to the pull rule; it needs a new iteration policy through the stored encoding and the verifier), XSH-382, 383, 384, and XSH-380 (a panic on `.collect()` of an inferred stream parameter, older than this lane).
-
-Wave 2, after lane 40 lands (shared cache files; rebase lanes 57 and 60 first):
-
-10. **Cache receipt and occupied-cache miss: landed (lane 73, through `1d03a5aed`; XSH-238 and XSH-239 closed).** `XSH_PREPARED_CACHE_RECEIPT` names an absolute file to which a run appends one JSON line: the requested policy, the entry lookup and store outcome, and per-outcome counts for `module.load` images, separating a bound-tail hit from one whose checker ran. `closure_rows.py` and `worker_dag.py` request it for every measured launch and reject a sample whose receipt contradicts its label. A miss with 0, 100 and 1,000 unrelated entries costs 1,274.18M, 1,274.53M and 1,277.67M user instructions (+0.27% at 1,000 entries, two `fstatat` calls per entry) and 1,278.98M at the size limit with one eviction, so the scan stays as it is (`.work/evidence/lane57-73/xsh239-measure.out`).
-11. **Decode hardening (XSH-243, XSH-244, XSH-314 closed; lane 82, native Opus, three rounds): landed on local master (20 commits through `1951d91fe`).** A warm entry's stored command line is accepted only if it agrees with the `cli main` statements of the parsed entry and with the verified procedures it names; every command it can dispatch to must carry the runtime parameter validation a script `main` carries; the stored `form` and the group-entry rule pass the checker's own checks, which now have one owner in `sema::cli_entry`; a decoded CLI plan is rebuilt from its descriptor through the fresh-build normalizer and the plan codec is deleted; a generic contract that quantifies nothing is refused, a scheme contract never counts as a ground signature, a generic `main` is never run automatically, and `utils.cache` refuses a generic callable value; a stored `Path` is decoded through its constructor. Two Gemini reviews drove rounds two and three. The first found six defects in round one. The second found that a forged entry image could bind a list with wrong element types into a verified `List[Int]` parameter of a `cli main <sub>` entry, because the verifier required runtime validation only for a procedure named `main`; that is the fix above. **Decode bound, as ruled in round three:** an image costs no more to decode than a fresh build of a source of the same size. The earlier bound, work linear in image bytes, made the lane add a shared regex budget that refused honest images with several large patterns; the budget is gone and each stored pattern compiles once under the limit a fresh build uses. Payload nesting is bounded at 256, type-name parsing no longer recurses, and two fresh-build costs the review met on the way are fixed (aliases share one parsed command, option names merge in linear time). **Language change (`f90e2f2f4`, `fix(parser)!`):** a record destructuring target now counts against the 128-level nesting limit and reports `parse.nesting-depth`; before, a target 200,000 levels deep ended the process with a segmentation fault and one past 255 levels could never be stored. The SPEC lists destructuring targets among the counted constructs. Parent verification of round three: lib 3,362, cache tests on both routes, both native sweeps, both oracles identical in off, cold and warm on both routes; catalog +0.03% cache off and +0.12% warm, world plan +0.09% and +0.06%. The third Gemini pass was cut off by its quota and runs as an audit after the landing. Open: XSH-270 (a forged positional path literal passes when the call result is not demanded; same cause as XSH-313), XSH-316 (group usage padding), XSH-317 (a regex constant compiles once per use on decode), XSH-318 (a generic function passed to `utils.cache` as a value checks and fails when called). The audit of the last round (Opus reviewer, forged images run against the binary) confirmed that no forged image can put a wrong-typed command-line value into a slot of a dispatched `cli main`, and found two defects, fixed in `4b3a975b5`: a path stored as a set or map key decoded without the NUL check (a forged key was a hit), and a `const` regex used N times was compiled N times on decode (an honest 235-byte program: 0.03 s and 60 MB cold, 1.29 s and 1.3 GB warm; now 0.02 s and 54 MB). XSH-317 closed. The architecture text now says which CLI form rules a hit runs again (spelling and type; not positional order, a `List`'s option form or the `min` bound's type, which change parsing but never a parameter's type).
-12. **Transition journey and XSH-246: landed (lane 83, native Sonnet; `c0a1ac69b`, `d17ca91b0`; XSH-246 closed).** Every cached-run comparison now asserts the run receipt, the CLI cases use a fixture that really projects, and resealed images reach the verifier, installation and the CLI index. The journey covers a same-length edit with a restored timestamp, a nearer import candidate through unreadable and removed states, a dynamic plugin through edits and build errors under a warm entry, and six concurrent writers with one killed plus a read-only directory. 51 cache tests on both routes (parent's run). A `selected-cli` run prepares twice and its receipt reports only the second (XSH-311).
-13. **Unit images (lane 89, native Opus, four rounds, reviewed four times): landed on local master (seven commits through `eaf717902`); lane 99 (`perf/lane99-any-links`) continues with links through `Any`.** Each module image carries its import closure, pruned per importer, so a process that loads many plugins decodes, verifies and derives the interface of the same imported functions once per importer. Measured on lane 87's build with per-phase counters (warm, all hits): the 64-plugin fixture holds 12,638 functions in images of which 2,654 are unique, and repeats are 54.4% of the hit's instructions and 80% of its image bytes; the Laputa catalog holds 1,466 of which 400 are unique (`make.xsh` in 31 images, `util.xsh` in 41), repeats are 27.5% of the warm catalog and 12.1% of the warm plan, and 52% of the image bytes. Verification is about 4,400 instructions per row. Design chosen: a unit is one source module lowered once with its own rows and pools, identified by the content of its source and of its imports' identities; an importer stores an import table (unit identity and the contract it assumes for each member it uses) instead of copies; the verifier proves each unit once against the contracts it assumes of its imports, and each importer's assumptions are compared with what the shared verified unit provides; the process keeps one decoded, verified unit per identity. The alternative, one image with a process table of verified sections, keeps every duplicate byte and rebuilds the same boundaries inside one store. Rulings for the implementation: dynamic loads first, static programs keep whole-program lowering; a unit is built once per process whether decoded or built fresh, so cache-off rows must gain too; module instance and initialization semantics do not change (a unit shares code and verified facts, never state the language does not already share); imports whose used members are generic stay inlined for now; a cross-unit call resolves its callee once at link. Acceptance: the 64-plugin row and the Laputa catalog in every cache mode, cache bytes, no RSS regression on the Laputa oracles (XSH-305). Follow-up found on the way: XSH-319 (interface binding spends as much on per-function lookups as on derivation). **Landed result** (parent verification on the rebased head against `505fa50b6`, all 72 rows, `.work/evidence/lane89/`): the 64-plugin dynamic hit falls from 3,968M to 1,665M instructions (-58%) and from 151.0 to 109.2 MiB peak RSS; the static hit is unchanged (275.6M to 275.4M); Laputa catalog -0.27% off and -1.02% warm, world plan -0.18% off and -0.47% warm; no row above +0.3% and none below -1%; both oracles byte-identical off, cold and warm on both routes; lib 3,407, cache and module-resolution integration 55 on each route, `cli::` 79, soundness 18, the native sweep and the oracle sweep cold and warm with no failure. A stateless import of a dynamic load is one shared unit per process, linked by an import table whose assumed contracts (retained schemas included, by the content rule of item 9h) are compared with the unit's exports when the link is installed; a unit decoded from an image is held to its parsed source, a unit built in this process takes its contracts from the checker that checked it, and a unit is obtained only for an import the importer links. Named arguments link; enum constructors, function values and exports that take or return `Any` keep their import inlined (20 Laputa edges into `pm/make.xsh`, lane 99's target). The fourth review reran every forged-unit and forged-link fixture (all refused and rebuilt, nothing stateful shared) and found nothing to fix before landing; it found that a linked call's arguments are checked only at run time while an inlined call gets the verifier's argument proof, which a verifier defect on master makes visible (an honest literal of a bounded type inside a union parameter is refused when inlined and accepted when linked). Lane 99 takes both first.
-
-13a. **Lane 99, unit links through `Any` (native Opus, two rounds, one review): landed (five commits through `4c13c11ff`); XSH-305 closed.** Exports that take or return `Any` now link like any other: every cross-program call already makes a crossing value independent of its program, positions that are not `Any` keep the content-identity schema rule, and installation still requires an exact kind, signature and schema match, so an `Any` result reaches the importer only as `Any`. All 126 called Laputa import edges now link (20 into `pm/make.xsh` were copied before). Two verifier fixes came first: an in-range literal, negated or not, is accepted for a bounded member of a union or an optional, and a call through a link has its arguments proved against the link contract; any link row now demands that proof, so a forged importer with no other demand is refused too (the review forged one by editing one literal byte). Measured (`instructions:u`, interleaved, against `09654a611`): Laputa catalog -14.2% off, -14.7% cold, -24.6% warm; world plan -10.7%, -11.2%, -10.8%; 64-plugin +0.19% to +0.32%; dynamic closure hit +0.30%; static closure hit +0.73%, which comes from the bounded-literal fix through code layout and not from work (parent ruling: accepted for a correctness fix, tracked as XSH-392). Parent verification on the rebased head: lib 3,415, cache and module-resolution integration 56 on each route, `cli::` 80, soundness 18, both Laputa oracles unchanged on both routes, the native sweep on both routes with no failure, lint 0 findings, every commit compiles. Follow-ups: XSH-385 to XSH-393.
-14. **Closure rows and worker DAG on the integrated tree: done (`f97034525` against the pre-stack master `8041e2f60`; user instructions, receipts agree with every label; `.work/evidence/item14/`).** Static closure: off 1,222.8M to 1,222.1M, miss +0.13%, hit 430.0M to 278.6M (-35.2%), edited +0.39%, cache 2.23 MB to 2.25 MB. 64-plugin closure: off 7,645.9M to 7,679.1M (+0.43%), miss +0.74%, hit 4,876.2M to 4,724.2M (-3.1%), edited 8,184.4M to 6,962.3M (-14.9%), cache after a miss 26.9 MB to 27.5 MB and after an edit 53.2 MB to 41.1 MB; peak RSS is bimodal on both sides (about 165 and 200 MiB) with no visible difference. Worker DAG (16 workers): source preparation flat, empty shared cache -13.4% at one job and -9.3% at four, prepared hit 2,338.5M to 1,989.3M (-14.9%), mixed application -14.8%, edited import -13.4%, application hit 11.34M to 11.69M (+3.1%, the entry parse of XSH-310), cache 358 KiB to 379 KiB. The 64-plugin hit still costs 61% of a cache-off run: every plugin's closure has a schema-typed signature, so no tail installs (XSH-308), and each image carries its own copy of the import closure. That is item 13's target.
-
-Wave 3 (lanes 41R, 64 and 58 have landed; lane 49R is parked and its goal moved into item 17, slice (a)):
-
-15. **Idle signal hooks (lane 75, native Opus): landed on local master (`9dc9d3456`, `30b4da622`, `6cb41a7d6`).** SPEC 12.2 gives a hook the bindings captured when it is armed, and the code already runs it against that copy, so an armed hook never needed live publication: the hook term is gone from `indexed_root_publication_pending`, `scalar_fast_path_ready` and `stream_pull_observes_bindings`, and nothing was added. Hooked abstraction rows cost 21% to 92% fewer instructions and now equal their unhooked cost; a hooked plain `sort` -2.7%; 16,000 hooked top-level appends 9,099M to 57.5M; unhooked rows and both oracles unchanged (parent: no harness row above +0.3%, both oracles off, cold and warm on both routes, the hook tests 25 times per route, 3,289 lib tests). Delivery latency in a 50M-iteration loop is unchanged (0.12 to 0.15 ms). A hook's writes stay in its copy; that is pinned by a test and not stated in the SPEC (XSH-281). The deadline, process-handle, live-stream and network-job exclusions remain (XSH-240, XSH-274). Earlier plan: `indexed_root_publication_pending` is true whenever a hook is registered, which keeps hooked loops off the fast routes (8.8% of keyed `sort`, 17.9% of plain). Acceptance includes a growth test that fails today: `on USR1 [] {}` followed by a top-level `var xs: List[Int] = []` and `for i in range(SIZE) { xs += [i] }` must allocate linearly, as `check_publication_growth` in `tests/xsh/top-level-binding-publication-scaling.xsh` measures the other forms (an armed hook still copies the list prefix on each append).
-16. **Growing list arguments and record-list publication (XSH-277; lane 77, native Opus): landed on local master (five commits through `c255b177c`); XSH-277 closed.** An append to a list that a holder remembers by identity records the old list as its prefix, so a parameter check that already accepted that prefix checks only the appended items; any other write, or a list built elsewhere, is checked in full. The remembered-inert test on long shared lists now covers records, maps, tags and nested lists of plain values. A verifier-proven argument type was not built: ground programs carry no producer proof, and a binding's static type cannot prove a value inert because records accept extra fields (`test_a_record_list_keeps_a_resource_in_a_wider_record`). `total += count(xs); xs += [i]` at 8,000 items: 5,824M to 132M instructions (record lists 21,526M to 160M); reassigning a record holding 4,096 records 200 times: 113M to 34M in a procedure, 345M to 41M at top level. Parent verification: whole lib suite, both-route sweeps (one known flake, XSH-279), oracles byte-identical, lint clean, 72 rows within -0.09% to +0.12%. The retain probes' peak RSS moved only with the binary's page-cache state (a fresh copy of the base binary shows the same +2 MB; allocator peaks are identical), so that probe compares allocator peaks from now on. **Top-level map accumulation (XSH-225 remainder; lane 72, native Opus): landed on local master (`3eaafc8c9`, `6327463e8`).** A top-level `table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments such as `state.seen[k] = v` and `items[i] = v` copied the whole container on every write, because the slot and the published binding shared one payload and the write found it shared. The write now goes through the binding store under exclusive access, as list appends do, with no new value form or instruction. Set `add` was quadratic inside procedures too, because the receiver was never consumed; it is linear now. Parent pairs against the driver-step master: two 8,000-entry top-level loops (`.set` and index assignment) 19,398M to 174M instructions; catalog -0.09%, plan -0.05%; both oracles identical on both routes with the cache off, cold and warm; the new test file ran 60 times on each route without a failure (the lane saw one unexplained `a scoped thread panicked` in 19 runs, which did not recur). Lane numbers at 8,000: `.set` 9,717M to 104M, index assignment 9,713M to 75M, set `add` 2,605M to 99M, a mixed body (trim, helper call, `match`, both write forms, membership and `get`) 10,112M to 485M. Still copying on each write: a map spread `table = {...table, [k]: v}` (by its semantics, in procedures too), containers that hold callables, and growth under trace or inside a context scope. **Shared list payloads and list argument revalidation (lane 71, native Opus): landed on local master (`dc5bfb68d`, `b69dccb57`).** Field reads, index reads, spreads and nested list fields already shared their payload after the binding repair; what still grew with the list was reassigning a binding that holds one, which walked every item twice. Both walks now skip plain values, and a shared list of plain values or an accepted list argument is remembered by a weak identity. Parent pairs against merged master: reassigning a record that holds 4,096 items, 100.3M to 21.6M instructions (-78%); a typed list argument of 4,096 items, 168.3M to 23.1M (-86%); catalog +0.01%; the lane's 72 harness rows moved -0.11% to +0.03%. A list that changes between calls and lists of records are XSH-277. Microprograms are in `.work/evidence/lane71/micro`.
-17. **Evaluator core, from lane 61's anatomy (Astra, read-only; report and per-symbol ledger in `.work/evidence/lane61/`).** On lane 58's binary an empty range loop costs 1,588 instructions per iteration in a procedure with no row decoded, no value cloned and nothing allocated: the cost is scheduling and scope ownership (two frame steps, signal service, stream pull, block push, resource release). `x = x + i` costs 3,335, an assigned procedure call 11,178, a captured callable 19,465, and a field read 3,329 at position 0 against 9,649 at position 40. Slices in landing order, each on the integrated head of lanes 41R, 49R and 58 because all but the last rewrite `explicit_run.rs`: (a) immediate statements and loop bodies that advance without pushing a statement record (empty loop to 1,100-1,320, addition to 2,430-2,830), admitted only for bounded, scope-transparent work; (b) rows decoded once at verification and addressed by instruction ID; (c) counted range and list cursors; (d) one typed call entry (XSH-191: procedure call to 6,200-8,700, captured callable to 10,500-14,500; report helper and direct forms in absolute terms under the live contexts of XSH-240); (e) verified field projection. The anatomy's estimate for real programs is modest: slice (a) is worth 1.2-2.3% of the Laputa world plan and 2.2-4.5% of a plain sort, slice (b) 0.8-1.4% and 1.1-1.9%; the world plan spends 7.3% in SHA-256 and most of the rest in preparation, so the cache lanes of waves 1 and 2 stay first for Laputa.
-    - **Lane 63, record field lookup by interned name (Sol, finished by a native Opus lane): landed on local master (nine commits through `c1b44a0f2`).** Against master a field read at position 40 costs 66% fewer instructions in a procedure and at top level, position 0 costs 7.5% fewer, `record-return-b` 6.1% fewer, the Laputa world plan 0.35% fewer. Of the second review's three findings, the abort on a returned record and the stale key after a reload did not reproduce on the combined tree (the binding repair re-keys such records at each boundary; pinned by `tests/xsh/record-symbol-boundaries.xsh`, both routes, cache off, cold and warm, through 300 reloads); the wrong owner in `par-map` workers did, as a process abort, and is fixed, as is the same abort for a module's exported `let` record, which the rebase exposed. The ownership assertion is gone (lane 70, native Opus; `2a57ac370`, `91d4e5ff8`): a record that carries another program's names is keyed by spelling instead of aborting the process, a name whose slot was recycled gets a key no field can spell, and twelve boundary tests (collections, callables, streams, queues, `par-map`, unwinding, reloads) found no further missed boundary on either route with the cache off, cold and warm. Instructions are flat (within 0.004% on both oracles). The type-carried owner stays open in XSH-265; the hunt also found XSH-276. The lane's Lean change also repairs master's formal tree, whose `driver_program_cycle_is_rejected` certificate named a symbol ID that the two new preloaded symbols had shifted. Verified by the parent on master: oracles off, cold and warm; 385 native files, of which only `run-argv.xsh` fails, as it does on master on this host's BusyBox shell. Earlier state: Round two fixed the symbol-owner accounting, the foreign-owner race, the Lean reader and the verifier tests, and moved the map-backed spelling lookup to once per program: procedure field 40 -66%, field 0 -7.6%, top-level reads -0.9% (were +3.5%), `record-return-b` -4.3%. The Gemini delta review (`.work/evidence/review-lane63b-gemini.md`) found those sound and three defects where a vector-backed record crosses a program boundary: the new ownership assertion can abort the process when a module function returns a record with a field the parent never names (new); `par-map` workers and direct dynamic calls enter the root program's symbol owner instead of the executing one (older); a returned record keeps no owner, so after a reload a read can match a reused slot (older). The lane writes each as a test on the rebased head, where the binding repair changed what crosses, and fixes what reproduces; no assertion may be reachable from XSH. Earlier state: The spread between positions 0 and 40 in a procedure fell from 6,320 to 200 instructions per read (position 40: -65%); Laputa catalog -0.12%, world plan -0.43%; top-level reads cost +3.5% because a map-backed read now resolves the spelling each time. The review (`.work/evidence/review-lane63-astra.md`) found a symbol-owner accounting defect new in the commit (a shape can register a vacant symbol slot and later release another owner's spelling, so a lookup can match a spelling the record does not hold), an older race in foreign-owner interning, a field operand read from the wrong table in the connected Lean reader, and verifier tests that now write string IDs into symbol words. Round two fixes those and the top-level cost. It lands after lane 41R, whose key ownership at program boundaries it relies on.
-    - **Lane 92 slice 1, decoded driver operands (native Opus, reviewed once): landed on local master (`b9d52645b`, `a5418cc3b`).** When the verifier derives a driver row it also decodes the row's in-place operand into a bounded tree of nodes (integer arithmetic and comparison, field reads, list index, byte and text methods, string predicates, `Binary` over plain values, parameters and literals), so the driver no longer decodes IR bytes on every iteration. Per iteration `add` 1,534 to 1,081, `if` 2,919 to 1,894, `let` 1,384 to 928. Against the reconciled master: abs-inline-a -33.0%, abs-bindings-a -33.4%, abs-boolean-a -34.9%, stream-count-n -2.1%, abs-branch-a unchanged (XSH-340: an if-expression with value-block arms is not admitted); in the parent verification on `505fa50b6` Laputa off -0.22%/-0.17%, warm -0.47%/-0.22%, 17 of 72 rows below -1% and none above +0.3%. The review ran 5,704 generated programs on both routes and master with no difference and found one hardening gap: a forged image can make the decode exponential before verification refuses it (XSH-362, P2), plus test coverage (XSH-363). XSH-337 closed: the extra peak RSS was file-backed code pages, not heap. Slices 2 (the statements still handed to frames) and 3 (XSH-191, the call entry) remain.
-    - **Lane 90, the loop bodies real programs write (native Opus, three rounds, reviewed twice): landed on local master (ten commits through `a8af81e72`).** Returns, lazy `and`/`or` conditions, path `let`s and assigned procedure calls (`Call` rows) run on the driver, and a statement the driver cannot run is handed to frames alone instead of leaving its whole body there: its block's driver run ends with a block record whose row cursor lets frames run that one statement and resume the driver at the next row, and a pending call keeps its row so frames evaluate only the operand. No statement is replayed. The verifier admits a body when every row is bounded and scope-transparent, and leaves a loop body made only of `Frames` rows on frames (a body that runs nothing in place can only pay for entering the driver; this removed +1.8% to +2.3% on the JSON rows that the first two rounds had added). On lane 88's counter, Laputa list-loop iterations that ran wholly on frames went from 4,891 of 4,891 to 2,316 that hand one statement off on the catalog, and from 16,513 of 18,173 to 11,161 on the plan (round two's counter). Parent verification against `5fe852ec9`: lib 3,379, cache integration 54 on both routes, cli 79, fuzz 18, native sweeps on both routes and both oracle sweeps 0 failures, lint 0; catalog off -0.91%, plan off -1.13%, warm catalog -2.20%, warm plan -1.59%; 37 of 72 rows below -1% (the abstraction `-b` and limit rows -37% to -54%, stream rows -9%, directory rows -2.6%) and none above +0.3%; static hit +0.20%, dynamic hit +0.15%. Both reviews found no route difference (3,404 generated programs identical on the driver, forced frames and master in the second; generators kept in `.work/evidence/lane90/route-differential/`, XSH-344). A regression the lane's own 13-row measurement hid (JSON +2.3%, `core-awk-large` +0.85%, hit rows +0.5%) was found by the parent's 72-row run and removed in round three: the frame route's helpers had lost their inlining, and one decode now derives a statement's row and its call fallback. Open and ticketed: 2 to 5 MiB more peak RSS from the first slice that the row table does not explain (XSH-337), a residual +0.1% to +0.25% on verifier-heavy rows attributed to placement (XSH-338), the lost `abs-branch-a` gain (XSH-340), XSH-341 to XSH-345. Lane 92 takes what remains: decoded integer operands (about 380 of the 1,535 instructions of `x = x + i`) and the plan's hand-offs by kind, Assign 6,985, If 5,463 (conditions that are calls), Let 5,140, AssignPath 3,410, For 742.
-    - **Lane 88, list loops and counted ranges on the driver (native Opus): landed on local master (four commits through `623ebd33e`; XSH-297 closed).** A `for` over a list or a record target whose body is admitted now runs its body on the driver (the rows existed; the loop statement never dispatched to them), and a `for` over `range` whose bounds are immediate operands counts in the loop's own work record instead of building and pulling a stream, from a table the verifier derives from the views it checked. Per iteration in a procedure: empty range loop 936 to 438 instructions, `total += x` over a list 2,906 to 1,436, `x = x + i` 2,031 to 1,534, an `if` body 3,418 to 2,921, a string `match` 2,514 to 2,017. Rows: `abs-inline-a` -19.6%, `abs-boolean-a` -17.3%, `abs-bindings-b` -15.9%, `abs-bindings-a` -11.7%, `abs-pipeline-a` -11.5%, `abs-record-return-a` -7.9%, no row above +0.2%. The two undemanded forged images of XSH-297 were reproduced as route differences and now fail alike (a `!singleton` guard, and the operator span on the cold error path of a right-operand read). Parent verification stacked on lane 82: lib 3,365, both sweeps, oracles identical in all modes. **Laputa does not move:** against the pre-82 base the catalog is +0.11% cache off and +0.26% warm (lane 82 accounts for +0.03% and +0.12%; the rest is the verifier recording range candidates) and the world plan -0.04% and -0.09%. The lane's counter shows why: 4,891 of 4,891 catalog list-loop iterations and 16,513 of 18,173 on the plan still run on frames because their bodies are not admitted (`return`, assignment of a call, lazy `and`/`or`, `let v = expr?`, guard forms; sites `pm/recipe.xsh:161`, `pm/policy.xsh:66`, `pm/fingerprint.xsh:123`, `pm/util.xsh:374`). Nothing was deleted from the frame fast paths: a counter over the native suite shows every one is still reached outside loop bodies (642,136 entries to `assign_slot_in_place`), since rows exist only inside loops. The Gemini review of the range table is queued behind its quota. **Lane 90 (native Opus) is next:** rows for `return`, guards and lazy operands by Laputa weight, then a call as a resumable statement operand, then XSH-191 on that entry.
-    - **Lane 86, driver rows, second round (native Opus; reviewed by Gemini): landed on local master (four commits through `93fe37e29`).** Rows are derived only inside loop bodies, in walk order with no sort or search, arm keys refer to the verified string pool, and the first install moves the proof instead of cloning it (XSH-298 closed): catalog -0.12%, world plan -0.11%, `core-wc-small` -0.23%, back to within +0.03% of the pre-rows level. A `let` whose slot type is plain data (scalars, strings, bytes and lists, sets, optionals, maps and records of them) now runs on the driver: a plain `let` body 8,074 to 5,492 instructions per iteration, `abs-bindings-a` -32.2%, `abs-record-return-a` -22.9%, no row above +0.04%. Parent verification on the integrated head: lib 3,339, both native sweeps, coverage parity 399 of 399, both oracles identical; catalog -0.14% cache off and -0.22% warm, world plan -0.11% and -0.10%. The review found honest programs equivalent on both routes and three forged-image debts outside the cache trust boundary: the two XSH-297 images are refused only when the slot is demanded (the ticket stays open with the undemanded variants; the runtime guard is the first slice of lane 88), and slot type facts of ground functions are not checked against their writers (XSH-313). The lane's fallback counter set the next slices: every loop body that still runs on frames in the Laputa catalog and plan is the body of `for x in LIST` (4,891 and 17,852 iterations), which never enters the driver, and in the fixtures 4.2M of 5.4M frame iterations assign a direct pure call, which needs slice (d). Slices 4 and 5 of its brief were not attempted. **Lane 88 (native Opus) takes them:** list loops on the driver, range and list cursors, then deletion of the frame fast paths the rows made unreachable.
-    - **Scalar callable route parameter checks (parent; XSH-290 closed): landed on local master (`d2b31fd1c`).** A pure function reached as a callable value ran its scalar plan on the arguments as given, and a plan reads only what its body uses. A used module required under a contract that widens a parameter therefore accepted a record with too few fields, or a value of another type the body ignores, where frames raise a type error (reproduced from the lane 68 review: `1 7` against `type-error`). The route now applies the header's parameter checks before the plan and leaves a refused call to frames. All 72 rows within 0.02%, both oracles identical and unchanged in cost (`.work/evidence/xsh290/`).
-    - **Lane 76, slice (b), driver rows decoded once at verification (native Opus; reviewed by Gemini): landed on local master (four commits through `5f3e9c436`).** The verifier derives an owned row for each statement of an admitted block (`let`, assignment, list sum, `if`, string and tag `match`, `break`, `continue`), and the driver dispatches on those rows instead of reopening instructions; admission refuses operands that carry a scheme-callable contract, so the hand-off that replayed conditions on frames is deleted (XSH-278 closed). Per iteration in a procedure: empty range loop 1,070 to 973 instructions, `x = x + i` 2,545 to 2,111, an `if` body 26% fewer, a string `match` 62.6% fewer. Over the 72 rows against `344c09682`: `abs-pipeline-a` -25.7%, `abs-boolean-a` -25.4%, `abs-bindings-b` -23.1%, `abs-inline-a` -14.1%, the limit rows -5%, worst row `core-wc-small` +0.28%; Laputa catalog +0.22%, world plan +0.15% (rows are rebuilt at every verification; XSH-298). The review (`.work/evidence/review-lane76-gemini.md`) asked for changes: its `??` finding did not reproduce (probe in `.work/evidence/lane76/`, identical on both routes on master and the lane); its second was real and is fixed with a forged-store test (`5f3e9c436`: unreferenced blocks could repeat an admitted block's statements and make the verifier build a table far larger than the image; a statement now has rows in one block and table sizes are checked); the two forged-image route differences that predate the lane are XSH-297. Parent verification: library suite 3,303, CLI 77, lint 0, oracles identical off, cold and warm on both routes, native sweep clean on both routes. Next on the driver: integer operand trees, lazy `&&` and `||`, pattern `match`, then deleting the frame fast paths the rows make unreachable; then slices (c), (d), (e).
-    - **Stored-form span constructor (parent): landed on local master (`b3fe0021e`).** A verified location rebuilt its span through `Span::new`, whose three assertions hold for any 32-bit pair and which had stopped being inlined into the decode paths; `Span::from_start_len` takes the stored form. Abstraction rows -0.5% to -4.8%, stream, JSON and directory rows -0.2%, no row above +0.01%; catalog -0.04%, world plan -0.18% (`.work/evidence/span-inline/`).
-    - **Lane 67, slice (a) step 1, the immediate statement driver (two native Opus lanes): landed on local master (nine commits through `23b6081bc`).** Admitted `for`-stream and `while` bodies of scalar `let`, assignment, `if`, `break` and `continue` run without a statement record or a block scope: empty loop 1,590 to 1,073 instructions per iteration (-32.5%), `x = x + i` 3,330 to 2,530 (-24%), `if` -27%, `while` -31%; the parent's mixed `if`/`else` and `while` loop fell 30% (2,380M to 1,663M). Cost: non-admitted rows +0.3% to +0.7%, Laputa catalog +0.19% and world plan +0.18% against merged master, inside the keep rule. Parent verification on the rebased tree: both oracles on both routes off, cold and warm, the native sweep on both routes (one process test failed once and passed on eight reruns, XSH-279), 89 Rust tests, the inventory check. The Gemini review (`.work/evidence/review-lane67-gemini.md`) found the driver sound for source programs and described three differences only a crafted image could reach. The unbounded `if` nesting reproduced and is fixed (a body nested deeper than the height limit stays on frames). The other two, a multi-branch `if` hand-off that would evaluate earlier conditions twice and an immediate `let` under `env` or `cd` recording the enclosing scope, did not reproduce: the verifier refused each forgery tried, those refusals are tests, and the untried shape is XSH-278. The six deadline and signal tests that never enter the driver are named `test_frames_only_…`, and a Rust test counts statement scopes per route so the driver cannot silently stop being used. **Lane 67c (native Opus): landed on local master (`33643bc83`, `294fa2c5e`).** Unchecked slot assignments (`x += i`, `s = s + "a"`) run on the driver through the frame route's own fast arm, now one shared helper: `x += i` 3,069 to 2,328 instructions per iteration (-24%); parent pairs `abs-pipeline-a` -23.2%, `abs-bindings-b` -19.4%, Laputa and all other non-abstraction rows within 0.1%. The XSH-278 variable-read forgery is refused by the verifier and pinned. Cost: 24 other abstraction rows rose 0.6% to 0.95%, the same 4.8M instructions on each, about 24 per driver iteration; adding a statement kind taxes the others because the driver re-derives each statement on every visit. The lane's string/tag `match` gained 33% on its target, cost other admitted rows 1.7% to 2.6%, and was reverted (`.work/evidence/lane67c/`). Generic `let` waits on a verifier-derived value-type fact. **Next, lane 76 (native Opus, in progress on `perf/lane76-driver-rows`): slice (b) for the driver.** The verifier builds owned rows per admitted block that the driver executes without a tag load, cursor or row decode; the 24 rows must return to their earlier cost; admission rejects operands that can answer `Pending` and the hand-off is deleted (XSH-278); then the reverted `match` is retried as the test of the structure, then lazy operands, pattern `match` and deleting displaced fast arms. The remaining live contexts (XSH-240, XSH-274) come after that.
-18. **Observer route fidelity (XSH-234; lane 74, native Opus): trace landed (`cb09e12f6`, `344c09682`) and coverage landed on local master for the main routes (lane 79, three commits through `8041e2f60`).** Coverage counts gather in a per-evaluator handle and merge into the shared collector, the immediate driver, inline `if`, value-block and `try` expressions, straight-line scalar plans and pipeline scalars emit the events frames emit, and the scalar route no longer records hits ahead of execution (the coverage item of XSH-273). A covered run of the compute fixture costs 1.21x a plain run, down from 3.06x; the Laputa catalog 1.26x, down from 1.275x. Parity with forced frames: 434 of 434 files in the lane's sweep and 53 of 53 in the parent's independent check (25,609 events). Plain runs over the 72 rows: most abstraction rows -1.6% to -2.3% (the coverage test left `scalar_fast_path_ready`), worst `abs-pipeline-b` +0.27%. Parent verification: library suite 3,312 after the rebase, CLI 78, fuzz soundness 18, native sweep clean on both routes, lint 0. Remaining fallbacks under coverage are in XSH-234 (regex pattern `if`, the stream fast-pattern loop, branching scalar plans, pipeline value blocks). Profile already switched no route (since `721048842`; 37 `profile_bench` cases unchanged). `xsht trace` now takes the same scalar, immediate, pipeline-burst and stream routes as a plain run: calls inside scalar plans are recorded with markers and replayed as `pure.enter`/`pure.exit` or `method.call`/`method.result`, and events from a plan whose result is not kept are discarded. Trace/plain instructions fell from 1.88 to 1.00 on the compute loop, 2.08 to 1.00 on `branch-a` and 12.7 to 1.00 on `pipeline-b`. Scalar plans now also report the methods they compile (`Int.bit_or`, `bit_and`, `bit_xor`, `Str.trim`), which neither profile nor trace reported before; the counts match the frame route, so four rows whose traces had been missing events got more expensive (+11% to +162%) while staying at about 0.6x the frame route. Parent verification: whole lib suite, 77 `xsht` cli tests, both-route sweeps, oracles byte-identical, lint clean, 72 plain rows within -0.24% to +0.10%, and identical trace event sequences on the default and frame routes for 29 scripts. **Next (after lane 76):** coverage still disables the immediate driver, scalar plans, inline expressions and coverage-flagged pipeline scalars (2.25x plain on the compute loop); the design is in XSH-234.
-19. **Verified execution boundary (XSH-235):** provenance as a type invariant.
-20. **`Bytes.find` and `Bytes.split` (lane 69, native Opus): landed on local master (six commits through `cd41c1812`).** Byte scanning was still material after lane 58: 30% to 65% of the time in `cut`, `join`, `comm`, `uniq` and keyed `sort` with a separator went to per-byte script loops. The two methods return what `Str.find` and `Str.split` return on any bytes (one-byte needles use `memchr`, longer ones `memmem`; split pieces are views, with retention tests), and the five commands use them: `cut -d` -56% to -72%, `join -t` -47% to -52%, `comm` -39% to -43%, `uniq` -36% to -56%, separated keyed `sort` -8% to -29% (lane's pairs, old core scripts against new on one binary); frozen core rows and both Laputa oracles flat. `cut` keeps its character walk where a multibyte character can contain the delimiter byte (GB18030, non-ASCII delimiters). Not adopted: `tac` (backward overlapping scan), `split`, `xargs` and the whitespace-field loops. Verified by the parent: both oracles on both routes, cache off, cold and warm; the native sweep and 24 core test files for the five commands on both routes.
-
-Wave 4, consumers:
-
-21. **usr:** USR-172's launcher stamp landed (usr `26674863`: a stamped launch costs 4.5M instructions against 5,263M for the full check of a 55 MB runtime; macOS unverified). The fingerprint migration to `hash.digest_stream` is filed as USR-173 and waits for a pinned runtime with the call. **Blocked on a release (2026-12-06).** usr pins XSH by release tag (`release-<revision>`, built by the manually dispatched `Release` workflow); the newest, `release-5cafd2c0b`, predates `487ddec75`, so it has neither `hash.digest_stream` nor `FsRoot.read_chunks`. `origin/master` carries both since `a7c0f6b0b`. Dispatching a release is a publication the campaign was not authorized to make: it needs the owner, on `origin/master` at or after `a7c0f6b0b`. Then the usr sync portfolio of item 6 (XSH-228).
-22. **Laputa:** the `FsRoot.read_chunks` adoption is filed as LAP-117 and waits for the same pin; the checkout stays read-only.
-
-Wave 5, shipping window (item 7, supplement 5): stop every lane so the host is quiet; build shipping products for the campaign baseline `f7cfd9b05`, the predecessor and the current head; run the complete rows on Linux musl and native macOS arm64 with the oracles; record absolute wall, CPU, memory, preparation state and disposition per row; recheck `abs-record-return-b`; revert any slice that does not hold; then update the scoreboard and close the campaign items that are done.
-
-**Decisions taken while unattended.**
-
-- **Signal rulings (2026-12-07, lane 93).** Any INT or TERM during preparation exits 3 (the hook scan was deleted); a scope's outcome is decided once before cleanup; after a decided success a signal does not cancel the run and defers run under the cancellation-cleanup rules with one wait gate; a hook ending nonzero after a decided success fails the run from that point and `exit 0` keeps success; cleanup `run` forms return real results.
-- **`NetResponse` gains `truncated` (2026-12-07, lane 96).** XSH-237 asked for the headers of a response whose body passes the limit. The parent chose an opt-in `truncate_body` argument and a `truncated: Bool` field on every response over a second response type, so one record shape describes every response; the cost is that a typed `NetResponse` literal written out in full must add `truncated: false` (five test files in this repository did). `FsRoot.exists` keeps a link the root refuses to follow as an error under the default, because a refusal is information and not absence.
-- **`Path.exists` follows links (2026-12-07, lane 94).** XSH-232 offered two fixes; the parent took the `test -e` meaning as the default, as POSIX, Python and Rust have it, and added `follow_symlinks: false` so consumers keep the entry meaning with one argument. It is a breaking change with the footer; Laputa and usr migrate at their next pin (item 9i lists the sites).
-- **Module contract rulings (2026-12-06, lane 91).** A contract entry and an export agree on a retained schema by content where both name one; where only the contract names one, the ground rule alone applies (a parameter admits everything the contract's does, a return is no wider). XSH-286 (an optional entry does not fit a required one) and XSH-299 (a loaded module's value entry that holds a stream is refused at `.require`; no stream hand-off between evaluators) are breaking fixes and carry the footer. XSH-302 is intended behavior and the SPEC now says so: an expected type reaches only a constructor in the position that has it.
-- **Cache hits keep full verification (2026-12-05); reversed 2026-12-14 by [XSH-483](rfc/XSH-483-proof-carrying-prepared-images.md).** The evaluator's unchecked accesses (`payload_unchecked`, `verified_string`, `verified_span`, block and instruction ids) rely on the verifier, so a trusted sealed image would turn an encoder bug, a build-identity collision or a shared home directory into undefined behavior. The 2026-12-05 order was cheaper verification, parse-free hits, check-free module hits and unit images, with a revisit only if verification still dominated and then only as a split. It still dominates (60-80% of warm-hit CPU above an empty script), so entry hits take the split: a linear structural verifier that covers every unchecked access runs on every hit, and the semantic proof the first hit derives from the decoded bytes is persisted beside the image and trusted under the owner-only cache directory. Module and unit images keep full verification until XSH-483's later stages.
-- **The bounded hashing interface landed (2026-12-05, `487ddec75`).** XSH-241's measurement showed scratch equal to the input, peak RSS growing with file size and 1.65 to 2.12 times the native instructions, so `hash.digest_stream` and `FsRoot.read_chunks` were added; no consumer-specific fingerprint call.
-- **`sort -c`/`-m` bulk routes landed in a helper process (2026-12-05).** The in-process form cost +7.0% on every sort; the helper costs +0.33% and its second option parser hands anything unusual back.
-- **USR-172: implement the launcher stamp.** Keep the full digest check when the runtime is staged; on launch compare one stat line with a stamp.
-
-Landed and awaiting gate or push: lane 28 (XSH-234, profiling keeps the ordinary routes; `abs-record-return-b` reads +0.84% in the verification build from a lost inline of `lowered_record_field_value`), lane 45 (cache policy at each harness launch), lane 44 (XSH-231), lane 47 (closure and plugin rows: static off 1,212M, miss 1,352M, hit 460M; dynamic off 7,774M, miss 7,928M, hit 6,944M), lane 48 (worker DAG and pinned-launch sentinel: primed hit 44.9% under cache off, four jobs on an empty cache 16% over from concurrent misses, the usr launcher about 2,800 times direct execution on BusyBox, USR-172), lane 51 (`sort -c`/`-m` bulk routes: 84% to 99% fewer instructions on 4,096-line inputs), lane 50 (bounded hashing). macOS arm64 qualified the prepared cache (hit 299M, off 624M, cold 716M instructions).
-
-**Operational supplement (2026-12-05).** The question: does the shipping runtime make short commands, incremental operations and filesystem-heavy automation faster while doing the same work and failing the same way? Generated fixtures only; no fleet checkout, network, daemon or production home. Land in this order:
-
-1. **Evidence repairs.** Every measured XSH launch in `dev/performance/` applies its row's cache policy at the launch call, with a regression test for an unset and an arbitrary absolute `XSH_PREPARED_CACHE` (lane 45). A receipt of the actual cache result (XSH-238); rows whose receipt disagrees with their label are rejected. usr's timed sync validators check complete work against an independent fixture oracle: exact link paths and destinations, launcher bytes, ownership receipts, the full plan inventory, with counterexample tests (usr lane `bench-oracles`). Keep raw per-sample wall, CPU and memory with pair IDs, effective cache state, executable digests, revisions, profile, target and host readiness; interleave and balance baseline/candidate order. State RSS scope; never sum independent peaks.
-2. **Focused qualification.** (a) Short-command closure: one entry and 40 modules (8 leaves, 16 intermediates importing two leaves, 16 commands importing two intermediates), emitting one exact JSON record; rows for source preparation, empty miss, proven hit and edited dependency (an edit that changes output; comment-only as an extra control). Dynamic variant: 64 `module.load` plugins sharing a static closure, every record validated. (b) Transition journey added to `tests/runtime/prepared_cache.rs` where missing: same-length edit with restored timestamp; nearer import candidate added, removed or unreadable; plugin edit and an uncalled-function build error caught at load time while the entry image stays warm; concurrent same-key misses with one interrupted writer; unwritable cache. (c) A 16-task DAG (L0–L7, P0–P3, Q0–Q1, F, independent I), each executed task a fresh XSH worker sharing the generated closure, jobs 1 and 4, rows: cache off; initially empty shared cache; primed hit; all outputs current (0 workers); L0, P0, Q0, F missing (4 workers); edited import. Oracle: outputs, receipts, worker count, dependency order, observed concurrency; an untimed barrier control proves overlap and concurrent misses; an untimed failed-leaf control. (d) Occupied-cache miss (XSH-239). (e) A warm pinned-launcher sentinel that checks length and SHA-256 before `exec`, beside direct execution. Native macOS arm64 and Linux musl separately; record a missing platform as unqualified.
-3. **Structural acceptance.** XSH-225's mixed inventory and XSH-240's operational contexts judge the binding, call and pipeline slices already under way.
-4. **Fingerprinting and confined hashing (XSH-241).** Measure first; change the API only if the cost is material after preparation reuse.
-5. **Final shipping window** (item 7 above): baseline, predecessor and current product with application sources fixed; per row the absolute wall and CPU distribution, paired change and uncertainty, memory scope, actual preparation state, oracle result, identities and disposition (improved, regressed, inconclusive, unsupported). Report miss and edit cost and disk occupancy beside hit gains; a portfolio average may not hide a short-command regression. Durability rows state their crash ordering first and compare equal guarantees.
-
-Parked lanes (branches only; each worktree retired):
-
-- `perf/neon-s4a-lazy-module` (`6d6975aa5`): lazy per-function module preparation, catalog -18.6%, world plan -12.5%, rejected as designed under D5. Reuse only for an exact load-time check that reports identical failures.
-- `perf/lane31-shared-module-units` (`231a397c1`): reuses lowered imported function units across `module.load` programs, catalog -1.5% instructions, but peak RSS +3.8% catalog and +4.8% world plan and most tests unrun on the final code. Retry after halving the cached unit (sparse per-expression arrays) and evicting never-reused import sets; measure against a same-parent build with transparent huge pages off.
-- `perf/lane35-reachable-imports` (`264681bf8`): per-loaded-module import reachability facts, catalog -1.06%, world plan -0.72%, change gate passed on its base. Retry after an independent review of its cache identity (source id, statement range, pinned source buffer), integrated and re-measured.
-- `perf/lane21-profiler`: call-site cache under 1%; retry only with XSH-234.
-- Rejected: a hand-copied list of registry record names (1.04% on tiny `wc`); retry only if `xsh-registry` exports its name list. A gitignore cache needs the `laputa-ignore` fork (about -1% world plan).
-
-**Post-stabilization closeout (2026-12-04).** The dynamic import cache revalidates import resolution (`c05754ced`, XSH-213); par-map workers hand dynamic module ownership back to the parent (`78c4e12ea`, XSH-211); assertions on dynamic procedure results build (`997020dec`, XSH-208); nullable compound list writes verify against the declared contract (`fd53e6cab`, XSH-209); XSH-207's procedure guard and forwarded-call cases are covered with no implementation gap (`5e31119e3`). XSH-198 has a recorded design and needs a macOS host. The measured stabilized distribution is XSH `ae9c0c31f4c6bb02a31f8cc1cf58c8aaac578176`; its exact products and post-stabilization baseline are recorded in [Testing](TESTING.md#post-stabilization-shipping-baseline-2026-12-04). The performance campaign remains paused; resume at the [next performance checkpoint](#next-performance-checkpoint) with repeated module preparation on top of the repaired cache identity.
-
-- Master incorporates the six-trace Lean/Rust differential and capture-route proofs, initializer observation, profile comparability and benchmark acceptance. Both affected Lean modules passed fresh kernel replay. Inventory passed with 11 of 77 universal obligations closed. Three real warm M1 pairs checked both fetch phases with complete reports and zero workload failures. These runs qualify fidelity only.
-- The signal/net-job failures recorded at `728bc60b0` do not reproduce in focused verification-profile integration controls on the integrated tree. The schema-procedure native control passes.
-- The closeout repair commits fix the schema ownership expectation, borrowed contract-path allocation, empty-block-pipe parser/grammar drift and structural callable schema identity across module boundaries. The generated grammar reference is synchronized in `2c5a23e28`.
-- Frozen Asterinas qualification used XSH `07ff456b9`, kernel `a3fa9d45`, two vCPUs and 4 GiB. Of 10,653 selected IDs, completed batches 1–7, 9–14 and 20–21 reconcile to 7,319 passed, 233 skipped and 29 failed. Batches 8 and 15–19 (3,072 IDs) lack final reconciled results. Batch 17 stopped during bounded cancellation of `test_uu_rm_rm_recursive_very_deep_hierarchy`. Preserve partial disk events and original failures. Resume incomplete batches on fresh disks using the original selection from the December pause at `1e39a054f`. Current-pin qualification is separate.
-- Broader proof expansion stays paused.
-
-- `parked/winddown/20261202/{schema-review,xsh-207-owner-prototype,xsh-207-retained-schema}` preserve an earlier review revision and two superseded experiments. Compare with the accepted pure implementation only if a retained-schema case regresses. Branches `parked/archive-boundary-proof` and `parked/stuf148-parity` hold separate archive/codec and STUF-148 edits for those workstreams. The uncommitted December 3–4 experiments are each committed on their own branch (`perf/*-dec03`, `perf/*-dec04`, `fix/*-dec04`, `experiment/zstd-window-hint-dec04`, `perf/plan3-*`); compare one with master only when its item is next.
-- Earlier branches `roadmap/control-memory` and `roadmap/xsh-198` retain a failed Lean module split and a rejected Darwin fork experiment. Revisit only for a justified split or an async-signal-safe launch design. `lane/{b2,g2c-verify,s9-origins,typed-tail,g1-lower,mg2}` and `parked/winddown/20261128/*` retain earlier performance hypotheses; require the current baseline or relevant verifier proof before reuse.
-- Earlier scope-specific qualification and review work remains on `camp/*`, `campaign/full-inference-*`, `mac/*`, `macos2/uu`, `parked/winddown/20261113/*`, `parked/winddown/source-*`, `feat/fsroot-exec`, `fix/gate-correctness-once`, `integrate`, `integrate-xsh-147`, the other `lane/*`, `perf/*`, `proof/connected-machine-safety`, `qualify/connected-machine`, `refactor/drop-linux-interfaces` and `review/*`. Compare their scoped changes with master when the owning campaign reaches that item.
+- On origin: `camp/*`, `campaign/full-inference-*`, `parked/winddown/20261113/*`,
+  `parked/winddown/source-*`, `feat/fsroot-exec`, `fix/gate-correctness-once`,
+  `proof/connected-machine-safety`, `qualify/connected-machine`, `refactor/drop-linux-interfaces` and
+  `review/*`.
+- Recorded earlier but on neither origin nor the fleet host on 2026-12-23:
+  `parked/winddown/20261202/*` (superseded XSH-207 experiments; needed only if a retained-schema case
+  regresses), `parked/archive-boundary-proof`, `parked/stuf148-parity`, `roadmap/control-memory` (a
+  failed Lean module split), `mac/*`, `macos2/uu`, `lane/{b2,g2c-verify,s9-origins,typed-tail,g1-lower,mg2}`,
+  `parked/winddown/20261128/*` and the December 3–4 experiments (`perf/*-dec03`, `perf/*-dec04`,
+  `fix/*-dec04`, `experiment/zstd-window-hint-dec04`, `perf/plan3-*`). `perf/bun-product-dec04` is
+  on origin.
 
 ## Charter
 
@@ -305,19 +311,29 @@ Parked lanes (branches only; each worktree retired):
 **Promotion (2026-12-19):** the owner switched the Linux release C library
 to Crabc, and stock musl stays the fallback (`XSH_LIBC=musl`). [Matched run 50409147603](https://github.com/joshuarli/crabc/actions/runs/50409147603)
 tested XSH `2941d0c8`, Crabc `727c97e7d` and Forge `4aafc513` with the
-shipping allocator and no LLVM fallback on native x86-64 and AArch64. Under
-the owner's skip rulings ([crabc #58](https://github.com/joshuarli/crabc/pull/58)),
-both providers had identical outcomes across 17,780 test IDs and no failures
+shipping allocator and strict no-LLVM-fallback codegen on native x86-64 and
+AArch64. The first judgment was NO-GO under the December 18 skip ruling; the
+owner re-judged the same run under the December 19 classes, after which both
+providers had identical outcomes across 17,780 test IDs and no failures
 ([evidence](https://github.com/joshuarli/crabc/blob/main/docs/evidence/xsh-promotion-2941d0c8.md)).
-The release links a Crabc revision with the CRAB-42 fix. RELENG.md lists
-each way the shipped build differs from the qualified one and whether the
-run covers it ([C library](RELENG.md#c-library)).
+This is native qualification, not qualification of the production release's
+exact Crabc archive, codegen or linker. `dev/crabc.lock` pins Crabc release
+`d783a6435c41f0878d7556039c93f2fdb12867ba` for both Linux x86-64 and AArch64;
+the shipped Rust release uses LLVM and links through `dev/crabc-linker.sh`,
+whereas the matched run used Crabc `727c97e7d`, Forge `4aafc513` without LLVM
+fallback, and Crabc's own linker wrapper. Native macOS keeps its native ABI.
+The [adoption recipe](forge-adoption.md) and [release comparison](RELENG.md#c-library)
+list the exact pins and remaining differences.
+
+**P0: maximize fleet dogfooding.** Keep qualified Linux Crabc and strict Forge
+on real consumer workloads, with Buildlib owning the pinned build environment.
+The release-shaped consumer gate and native runtime production gate remain
+first-priority work; route shared runtime defects to Crabc and codegen defects
+to Forge. A green native comparison does not close the guest or exact-production
+artifact gaps below.
 
 Open follow-ups:
 
-- Publish the Crabc release of the sealed static product ([crabc #59](https://github.com/joshuarli/crabc/pull/59))
-  and point `dev/crabc.lock` at its assets. Until then the lock names the
-  expected release, and Crabc release builds fail at download.
 - Finish the joint guest gate. Run 50409147603 could not provision the x86-64
   reflink guest, and the ARM reflink case passed only outside a guest.
 
@@ -580,6 +596,26 @@ integration evidence pass, leave default behavior and the allocator work
 alone. No new release gate. Expand next into the biggest remaining Rust
 policy or black-box test family, based on what the first integration shows.
 
+## Campaign: Git from XSH
+
+**Goal (owner, 2026-12-23).** One typed Git library for XSH programs, run on the
+git executable, in place of the wrappers that Stuff and usr each keep.
+
+**G0, approved.** `stdlib/git.xsh`, shipped in the binary and imported with
+`use stdlib.git`. It uses plumbing commands and stable machine formats only and
+holds only operations with a caller that moved to it. Done when an XSH release
+contains it, Stuff and usr have moved their pins, and their wrappers are deleted.
+usr's reads of untrusted repositories (`host_git.xsh`) move to `git.untrusted`.
+
+**G1, an experiment.** Read-only objects and refs in XSH itself. It starts only
+after G0's consumers have moved. It continues only if it removes a measured cost
+or a subprocess a program must avoid, and it needs a differential test against
+the fleet's own Git build.
+
+**G2 to G6 are not approved work.** Index parsing, transport, commit creation,
+porcelain commands, a `gh` replacement and a Git engine in Rust are all out of
+scope until the owner says otherwise.
+
 ## Campaign: Python to XSH
 
 ### Goal and state
@@ -599,18 +635,11 @@ Parked start: branch `port/dev-python-1` (`5df4cff16`) holds an unverified first
 Port by default. Keep a file only when Python is the subject or the oracle, and record each kept file and its reason in this section when its slice runs:
 
 - `bench/consolidation/python/*` and the Python side of `bench/codemode` are comparison baselines for "XSH versus Python". They stay, and only their drivers (`run.py`, `prepare.py`, `fixtures.py`, the harness) port. Confirm against `bench/codemode/README.md` before touching the harness, since it is an active experiment (Status: SX clean-room authoring).
-- `core/tests/fixtures/http-tls/server.py` needs a TLS server. It is not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407).
 - `core/tests/fixtures/util-linux/*` and `core/tests/data/lslocks-*.py` hold SysV IPC objects, POSIX/OFD locks, non-dumpable processes and terminals for `lsipc`, `lslocks` and the contexts tests. Port each one whose syscall XSH exposes. For the rest, file the missing host boundary as a ticket instead of keeping a permanent exception.
-- Kept by P4 until XSH has the host boundary that its ticket names. Each file goes when its ticket is fixed. Decided 2026-12-14: none of these boundaries is added only to port a test fixture, because the core stays small ([Design](DESIGN.md)). Each port waits until a product or core command needs the boundary:
-  - `core/tests/fixtures/http-tls/server.py`: not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407). Only the server is left; `core/tests/support/http_tls.xsh` probes it with `net.request`.
-  - `core/tests/fixtures/util-linux/locks/keeper.py`: POSIX and OFD record locks, leases, and a blocking wait whose kernel record is observed before it is granted (XSH-402).
-  - `core/tests/data/lslocks-nondumpable.py`: wraps the lock keeper and clears the dumpable flag (XSH-402, XSH-403).
-  - `core/tests/fixtures/util-linux/ipc/keeper.py`, `core/tests/fixtures/util-linux/waiters/keeper.py` and `core/tests/fixtures/util-linux/contexts/identity_ipc.py`: create and use System V and POSIX IPC objects (XSH-404).
-  - `core/tests/fixtures/util-linux/races/owner_disappearance.py`: stops `lslocks` with ptrace after it reads the holder's `/proc/locks` row. This one is a permanent exception: a ptrace binding has no consumer outside this test, so XSH-405 is closed.
-  - `core/tests/support/syslog_sender.py`: now only the `rights` scenario, which sends `SCM_RIGHTS` descriptors (XSH-406). `core/tests/support/syslog_sender.xsh` sends the other scenarios.
+- Done 2026-12-24 (XSH-403): the lock, IPC, semaphore-waiter and unprivileged-IPC keepers and the ptrace observer of `core/tests/fixtures/util-linux` are Linux modes of `xsh-test-helper` (`tests/helpers`). A compiled test program needs no public binding, so the test fixtures no longer wait for one.
 - Kept by P7d, because Python is the subject or the oracle: `dev/performance/core_reference.py` (the standard-library Python rows that `core_bench` compares XSH against), `dev/performance/fingerprint_oracle.py` (the independent `python3 -I` fingerprint oracle, run as a measured row) and `dev/performance/oracle_mutants/service_oracle.py` (a verbatim excerpt of Laputa's Python service oracle that `matrix.py` compares with its source).
 
-- `support/kmod/*` and `tests/kmod/*` run inside `Dockerfile.test`'s build stage before XSH exists. Port them last, using a prebuilt pinned XSH in the image, or keep them with that reason.
+- Deleted 2026-12-24 (XSH-403): `support/kmod/*` and `tests/kmod/*`, with the signature reader that they patched into the test image's kmod. No test used it, so the image builds kmod 34.2 unpatched and without OpenSSL; `core/modinfo.xsh` has its own reader.
 
 ### Shrink before porting
 
@@ -627,14 +656,14 @@ Port only what still earns its keep. Every slice starts by deleting, and P0 runs
 
   A rough scan on 2026-12-12 found these candidates, to verify one by one:
   - **No reference outside Python:** `bench/codemode/probes/*_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py`, `dev/reference/locale_metadata.py`, `scripts/ir-layout.py`, `support/kmod/generate-oid-table.py`, `tools/test-execution-report.py`, and `bench/consolidation/python/{directory,spawn,startup}.py`. The last three may be loaded by a directory glob.
-  - **Referenced only from docs:** the compression backend, gzip-level and report drivers in `dev/performance/compression/` (P7d ported two to XSH and retired the gzip-level driver), `experiments/millipede-arith/profile.py`, `formal/scripts/check-fresh.py` (XSH-149 names it), and `tools/copied-product-smoke.py`.
+  - **Referenced only from docs:** the compression backend, gzip-level and report drivers in `dev/performance/compression/` (P7d ported two to XSH and retired the gzip-level driver), `experiments/millipede-arith/profile.py`, `formal/scripts/check-fresh.py`, and `tools/copied-product-smoke.py`.
 
   Repeat the scan for `dev/performance/**` harness by harness against the open roadmap items. Many served closed measurements whose numbers are already in this roadmap or `TESTING.md`.
 
   **P0 result (2026-12-12).** The import and reference graph was built from the roots above. String references inside Python count as edges, so a driver that names another file by path keeps it. Deleted, each unreachable with no open item: `bench/codemode/probes/{reset,resume,separation,usage}_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py` with `tooling-runner.xsh`, which only `tooling.py` ran, `core/tests/fixtures/timeout/fork_signal.py`, `scripts/ir-layout.py`, `tools/test-execution-report.py`, and `experiments/millipede-arith/profile.py`, whose timings the experiment's README records. Kept, each for its slice:
-  - `dev/reference/locale_metadata.py` and `support/kmod/generate-oid-table.py` generate committed data (`src/modules/locale/data.json`, `support/kmod/oid-table.inc`). They are the only way to reproduce it, so P9 ports them.
+  - `dev/reference/locale_metadata.py` generates committed data (`src/modules/locale/data.json`). It is the only way to reproduce it, so P9 ports it. `support/kmod/generate-oid-table.py`, kept then for the same reason, went with the kmod patch (XSH-403).
   - `bench/consolidation/python/*` are the Python baselines. They stay Python on purpose: they are the Python arm of a cross-language benchmark, so Python is the subject of the measurement. The harness that loads them by directory is XSH (P8 result).
-  - `formal/scripts/check-fresh.py` (named by XSH-149) copies `check-sandbox.py` into its workspace; `formal/tests/test_check_fresh.py` covers both (P6).
+  - `formal/scripts/check-fresh.py` copies `check-sandbox.py` into its workspace; `formal/tests/test_check_fresh.py` covers both (P6).
   - `tools/copied-product-smoke.py` with its test is the copied-product check that `TESTING.md` documents (P9).
   - `showcase/tests/jq-score.py` is the jq conformance scoreboard (P9).
   - The `bench/codemode` task fixtures are loaded by `harness_xsh/tasks.xsh` and judged through `fixture_host.py` from each task directory; see "P8 codemode result".
@@ -663,12 +692,12 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 | P1 | Release and CI glue: `dev/release_*`, `dev/test_release_runner_*`, `dev/route_differential.py`, `dev/ci_container.py`, `dev/check_workflows.py`, `dev/gate_source.py`, `dev/unlock_cargo_lock.py` with their tests, including `dev/performance/test_gate_source.py` | 15 / 1,798; done, all deleted | Release steps become `cargo dev release` subcommands; `release_archive.py` needs deterministic tar.xz (uid/gid/mtime 0, mode 0755) and SHA-256 from XSH or core commands. The host half of `ci_container.py` is the first user of the `sh` bootstrap. Verify with a real `release.yml` dispatch, since the Darwin leg runs only there. |
 | P2 | Repository contract checks: `dev/checks/*`, `core/tests/origins/*` | 7 / 845; done, 7 deleted | Done 2026-12-12. `dev/tests/test-repository-contracts.xsh` calls `dev/checks/{applets,exclusions,inventory,origins}.xsh` directly; `dev/tests/test-repository-checks.xsh` holds what the Python unit tests pinned. Python and XSH agreed on the tree, with and without a uutils checkout at the pin, and on 21 mutations of it: each pair passed or failed together, with the same messages. `inventory.json` is now written with sorted keys and names its new generator; its content is unchanged. Changes under `core/tests/origins/` select both tests. No file kept. |
 | P3 | Test data generators: `core/tests/data/{awk,sed,patch,checksum}/*` | 7 / 4,616; done, 7 ported | Generated outputs are committed; the port must regenerate byte-identical files (`git diff --exit-code` after regeneration). Done: each table is now a `cases.xsh` module beside its generator, and `checksum/generate.xsh`, `awk/regenerate.xsh -- generate --reuse`, `groups` and `check-groups` regenerate the committed files byte for byte. The porting host could not build the oracle image, so the port was first compared with the old Python generators under a host stand-in for `dev/reference/oracle.sh`; the inputs (`cases.jsonl`, `fixtures/`, `in/`, `args`, `stdin`) matched the committed files. On 2026-12-12 the `xsh-oracle` image was built (Alpine edge: GNU sed 4.10, GNU patch 2.8.1). `sed/regenerate.xsh -- oracle` rewrote `cases.jsonl`, `fixtures/` and `expected.txt` byte for byte. `patch/generate.xsh` and the old `generate.py` from master, run against that same image, wrote the same results apart from `in.links.tsv` and the wall-clock mtimes of five `set-time`/`set-utc` cases; both differ from the committed results in 26 cases: the eight `ed-*` cases, because patch 2.8.1 runs `ed` so that `ed.awk` gets no file operand, and the mode, unreadable and set-time cases, whose `chmod` and `touch` setup did not take effect under that host's Docker. The committed patch results stay as they are; regenerating them needs an `ed.awk` that accepts patch 2.8's invocation and a Docker host that keeps the setup modes and times. A fresh awk oracle run was not repeated. The awk `check` and sed `xsh` modes went, as the native tests cover them, and the patch generator now writes `in.links.tsv` as the committed tree does. |
-| P4 | Test fixtures: `core/tests/fixtures/*`, `core/tests/support/syslog_sender.py`, `core/tests/data/l*.py` | 16 / 1,924; done, 8 ported, 8 kept | Done 2026-12-12; see "P4 result". The eight kept files wait on host boundaries XSH-402 to XSH-407, and `syslog_sender.py` and `http-tls/server.py` lost the parts that XSH now does. |
+| P4 | Test fixtures: `core/tests/fixtures/*`, `core/tests/support/syslog_sender.py`, `core/tests/data/l*.py` | 16 / 1,924; done, 9 ported, 7 kept | Done 2026-12-12; see "P4 result". The kept files have been ported since: XSH-403 and XSH-407 are done. `syslog_sender.py` went once `linux.sendto` could send descriptors. |
 | P5 | util-linux release tooling: `dev/util-linux/*` | 13 / 8,830; done, 11 deleted (8,058 lines), 2 kept for P7 | `dev/util-linux/check.py` is a gate lane (`dev/gate_lane.xsh`). Done 2026-12-12: `dev/util-linux/check.xsh` over `dev/util_linux.xsh` and `dev/leases.xsh`; see "P5 result". |
 | P6 | Formal inventory: `formal/scripts/*`, `formal/tests/*` | 5 / 5,348; done | `check-inventory.py` parses `xsh-lean.md` and `formal/coverage.json` and is the inventory's verification owner. Keep its output and exit codes identical, and compare old and new on the current tree before deleting. **Result (2026-12-12).** `formal/scripts/check-inventory.xsh` with its library `inventory.xsh`, `check-fresh.xsh` with `fresh.xsh`, and `check-sandbox.xsh` with `sandbox.xsh` replace the three scripts; `formal/tests/scripts/` holds their native tests, which the Formal gate runs. Before the Python was deleted, both inventory checkers ran on the current tree and on 175 broken copies of the coverage record and the source tree: output, stderr and exit status matched except where Python crashed with a traceback or worded a JSON syntax error in its own parser's words. `check-fresh` matched on fake Lake and bubblewrap commands; no real Lean run was possible on the porting host. The checker takes about 12 s where Python took 7 s. Gaps: XSH-424, XSH-425, XSH-426, XSH-427, XSH-396. |
 | P7 | Performance harnesses: `dev/performance/**` | 2 kept of 36 / 9,841 after P7a–e | Done 2026-12-14; see "P7e result". The CLI entries live under `dev/performance/cli/`, gate reconciliation uses `results.xsh`, `cargo dev test-health` uses `rank.xsh`, and each harness has native gate cases. Kept with reasons: `core_reference.py` and `oracle_mutants/service_oracle.py` (XSH-474). |
 | P8 | Bench drivers: `bench/consolidation`, `bench/stdlib-port`, the `bench/codemode` harness and task fixtures | 53 / 8,893 | Baselines stay (see above). Done for `bench/consolidation` and `bench/stdlib-port`, see "P8 result (consolidation and stdlib-port)", and for the `bench/codemode` harness, see "P8 codemode result". |
-| P9 | Remainder: `tools/`, `scripts/`, `showcase/tests/jq-score.py`, `experiments/`, `dev/campaign`, `dev/reference`, `dev/verify/aeneas/mutate.py`, `support/kmod`, `tests/kmod` | 12 / 1,326 | `scripts/setup-dev` installs `python3`; drop it here. |
+| P9 | Remainder: `tools/`, `scripts/`, `showcase/tests/jq-score.py`, `experiments/`, `dev/campaign`, `dev/reference`, `dev/verify/aeneas/mutate.py`, and `support/kmod` and `tests/kmod` (deleted, XSH-403) | 12 / 1,326 | `scripts/setup-dev` installs `python3`; drop it here. |
 | P10 | Remove the interpreter | — | Remove `cpython` from `.github/tools.lock.json` and the `buildlib/setup` `tools: cpython` inputs, and drop `python3` from `scripts/setup-dev`. Remove the Python notes in `TESTING.md` (native macOS section) and `DEVELOPMENT.md`. Acceptance: `git ls-files '*.py'` lists only the kept files named in this section, and CI, Lint and a Release dispatch pass. |
 
 XSH gaps found while porting (a missing stdlib operation, a checker or lint defect) get fixed in XSH or filed in `TODO.md` with a minimal reproduction. A Python workaround is never an acceptable substitute. Add reusable lessons to the [Python porting guide](python-porting-guide.md).
@@ -695,6 +724,37 @@ The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, in
 | Routine self-profiling on the fixed portfolio | Median overhead ≤5%, with each workload reported | Lower overhead with useful attribution |
 
 Publish direct XSH, direct Python, XSH-hosted AWK and the named native AWK separately for the same record aggregation. Keep the original AWK row and its oracle. The ordinary JSON metadata row stays primary. Interpret the small hash case as an overhead control. With one 64 MiB file and fifteen 256 KiB files, the largest indivisible file bounds ideal compute-only speedup at 1.059×. Compare balanced scaling with native and independent-process controls before changing the scheduler.
+
+#### Runtime substrate campaign (2026-12-26)
+
+The lab studies LAB-9/LAB-10/LAB-11 (`joshuarli/lab` docs/research and `xld-perf/`) measured the xld runtime-fixture link in XSH and ranked generic substrate proposals: P0 non-copying aggregate reads and iteration, P1 dense typed arrays, P2 zero-copy byte views, positioned mutable byte builders and in-place integer writes, P3 allocation-free checked scalar reads, P4 symbol interning and borrowed map keys. Linker-specific intrinsics, PGO and interpreter-dispatch tuning are out of scope.
+
+**Landed.** PR #1669, merged to master at `2e7444b0a` (`perf(runtime): share lists built by comprehensions and literals`): lists of 16 or more items from list comprehensions, list literals and record-update replacements are frozen as copy-on-write shared lists at construction, matching existing record and list-element sharing. Paired xld runtime fixture (xld main `ab69a58`, aarch64 closure 1,309 objects / 36,718,024 B, base `d3eddeef4` vs the patch, alternating order, shared arm64 host): execution allocation bytes 47.69 → 15.88 GB (-66.7%), instrumented CPU 60.46 → 49.34 s (-18.4%, emit 26.76 → 18.94 s, -29.2%), user median 53,302 → 46,370 ms (-13.0%), wall median 55,588 → 51,442 ms (-7.5%), execution peak and RSS unchanged, all 12 outputs byte-identical, `compare.xsh` equivalent against mold, preparation unchanged. Added tests: `tests/xsh/shared-list-values.xsh` (threshold, aliasing, containers, observers, par-map, record-update replacement), Rust unit tests for the threshold and copy-on-write detachment, and the allocation ratchet `tests/runtime/collections.rs::comprehension_and_literal_list_reads_do_not_copy_rows` (unpatched master copies the row per read, 4.2 MB over 16 passes at 1024 sections; patched stays flat).
+
+**Landed, byte and path surface.** PR #1686, merged at `65cb98da1` (`feat(path): preserve raw filename bytes in spelling accessors`): `Path.name_bytes()`, `basename_bytes()`, `ext_bytes()`, `ext_bytes_or(fallback)`, `with_ext_bytes(ext)` and `FsEntry.name_bytes` are the raw-byte counterparts of the lossy text spelling views (`name`, `basename`, `ext`, `ext_or`, `with_ext`, `FsEntry.name`), sharing the same path helpers so both families agree on every UTF-8 path; the existing byte argv entry (`proc main(...argv: List[Bytes])`, `args: List[Bytes]`), `Path.parse_bytes`/`bytes` and byte-preserving path methods already cover xld's `pack-non-utf8` cases. `RuntimeOp::PathName`/`PathExt`/`PathWithExt` are reused, so no formal coverage or runtime-op change was needed. Tests: `tests/xsh/byte-paths.xsh` (non-UTF-8 spellings, text parity, separator/NUL rejection, generic and record bodies, `FsEntry.name_bytes`) plus Rust helper tests and the regenerated API surface fixture.
+
+**Landed, P0b iteration borrowing.** PR #1688, merged at `197d3da62` (`perf(runtime): borrow shared lists during list iteration`): `for` loops and list comprehensions iterate a shared list by index (`LoweredListItems::Owned(IntoIter)` / `Shared { items, position }`) instead of cloning it once through `lowered_list_items`; the pipeline/collect callers keep the owned vector. A 500,000-element comprehension list's `for` and comprehension walk now allocate and peak exactly like `len` alone: loop peak 32,783,804 → 16,784,924 B, allocation 32,791,596 → 16,791,540 B (debug build); on lab's 1,000,000-element probe `for` peak 65.56 → 33.56 MB. On the paired xld runtime fixture the win is small — execution allocation bytes 15.88 → 15.79 GB (-0.56%), timing within noise — because #1669 had already removed the row copies; its value is removing the 2× loop peak and providing the borrow-only iteration base that dense storage relies on. Ratchet: `tests/runtime/collections.rs::for_and_comprehension_iteration_borrow_shared_lists`.
+
+**Landed, P3 optional integer reads and method arguments.** PR #1689, merged at `863b874e7` (`feat(bytes): add allocation-free optional integer reads`): `bytes.read_le(data, width, offset = default)`, `bytes.read_be(...)` and `bytes.read_signed(data, offset, width, endian)` return `Int?` with the same width/endian/sign rules as `unpack_le`/`unpack_be`/`unpack_signed`, which now wrap shared helpers so the two families cannot disagree; failures return null. On the reduced kernel a `bytes.read_le` read is constant at 0 B / 0 allocations per read (15,996 B / 212 allocations at every N from 1000 to 4000, the fixed cost of the loop harness) while `bytes.unpack_le` costs 32 B / 1 allocation per read. Ratchet: `tests/runtime/collections.rs::optional_byte_reads_allocate_within_a_constant_of_an_empty_loop`. PR #1690, merged at `f59d274f3` (`perf(runtime): keep small method argument lists inline`): method dispatch accumulates arguments in one `MethodArgs = SmallVec<[LoweredValue; 4]>` (`MethodArgState` keeps it inside the boxed `MethodArgTail` so `FrameContinuation` stays ≤ 112 B and `FrameWork` ≤ 152 B); calls with up to four arguments allocate nothing (two-argument `data.slice(1, length: 4)` 64 B / 1 allocation → 0 / 0, one-argument `data.slice(1)` 32 B / 1 → 0 / 0), larger arities spill. Ratchet: `tests/runtime/collections.rs::method_call_arguments_allocate_within_a_constant_of_an_empty_loop`. `bytes.slice` already returns a borrowed byte view (0 B for bracket slices; the method-call form only paid the argument vector removed here).
+
+**Landed, P2 in-place copy-on-write byte writes.** PR #1691, merged at `12107b5fc` (`feat(bytes): add in-place copy-on-write byte writes`): `bytes.with_le(data, value, width, offset = default)`, `bytes.with_be(...)` and `bytes.with_bytes(data, offset, patch)` return `Bytes?` equal to `pack_*` + splice, null on invalid width/value/offset or a field past the end. `Bytes` values are `Arc<[u8]>`, so the write uses `Arc::make_mut`: an unshared buffer is patched in place and a shared one is cloned once, preserving value semantics; `BytesView` receivers are copied first. The indexed hand-over pass recognizes `slot = bytes.with_*(slot, ...) ?? slot` statements whose only reader is the owner and hands the slot value to the call, restoring it on a null failure in both the inline and frame routes (`tests/xsh/byte-with-writes.xsh` compares default and `XSH_INTERNAL_TEST_FORCE_FRAMES=1` runs). Allocation ratchet, 1 KiB buffer, N=500 vs 1500 (debug): in-place update 0.05 B and 0.001 allocations per iteration versus 2,884 B and 13 allocations for the `bytes.concat([data[0..at], bytes.pack_le(...), data[at+4..]])` rebuild — the pattern xld's relocation application uses. Registration: `RuntimeOp::BytesWithLe/Be/BytesWithBytes`, `formal/coverage.json` owner set, regenerated `formal/Xsh/IR/Raw/Exported*.lean` and `standard-api-surface.jsonl`; ratchet `tests/runtime/collections.rs::in_place_byte_writes_allocate_within_a_constant_of_an_empty_loop`.
+
+**Landed, P1 dense scalar lists.** PR #1693, merged at `96ab6516f` (`perf(runtime): store scalar list literals in dense storage`): `LoweredValue::DenseList(DenseList { Ints(Arc<Vec<i64>>), OptInts(Arc<DenseOptInts { values, present: Vec<u64> }>) })` at 8 B per `Int` and 8.125 B per `Int?` with a presence bitmap and threshold 16; `LoweredListBuilder` builds dense from comprehensions and list literals, degrades to an ordinary list on non-scalar/splice, reads are borrow-only (index, get/len/first/last, slice, equality, membership, iteration through P0b's `LoweredListItems::Dense`, JSON encode, pipeline flat_map, type checks, require schema, argument lists), and writes copy-on-write through `Arc::make_mut` (push/extend, element assignment, compound paths). The prepared image aliases dense lists to `List` for now (one materialization on a warm hit; round-trip covered by `dense_lists_encode_through_the_plain_list_image_alias` and the native prepared-cache test), with the tagged encoding and malformed rejection filed as XSH-717. Measured on master `12107b5fc` + the patch (macOS aarch64 verification profile, `xsht runtime-stats`): 1M `Int` list peak 33.57 → 8.40 MB (4.00×), allocation 33.57 → 8.40 MB (3.99×); 1M `Int?` 3.94× peak and allocation; 10k × 40 `Int?` rows peak 24.55 → 8.79 MB (2.79×), allocation 1.53×; `sum`/`for` over 1M 7.8× lower. Tests: `tests/xsh/dense-list-values.xsh` (aliasing/writes, equality and JSON round trip, require and patterns, slices/negative index/nested rows, prepared-cache cold miss → warm hit), the Rust ratchet `tests/runtime/collections.rs::scalar_list_comprehensions_use_dense_storage` over `tests/fixtures/runtime/dense-list-scalar-scaling.xsh` (asserts <10 B per element peak+allocation for the 1M lists and <32 B per cell peak for rows), the wildcard audit arms, `LoweredValue` size assertion (32 B), and full `cargo test -p xsh --lib` (3735 passed) and `xsht check` (2408 files). Next: `UInt`/`Float`/`Bool` dense variants, XSH-717's tagged image encoding, and P4 symbol interning and borrowed map keys.
+
+**Landed, dense scalar list images (XSH-717).** `LoweredValue::DenseList` is a tagged prepared-image value (`FullValueTag::DenseList = 20` with a `DenseListPayload`: kind word, element width in bytes, element count, elements, and for an optional list the presence bitmap word count and bitmap words), and prepared constants carry tags 15/16 with the same shape. Decode and the structural pass (`verify_dense_value`) refuse a width other than eight bytes, a kind other than 0/1, or a bitmap that is not `ceil(n/64)` words; `lower_prepared_literal` builds a `List` constant literal of 16 or more `Int`/`Int?` values dense through `lowered_constant_list`, while other lists and images written before the change (the plain `List` alias) still decode as `List`. Measured in `dense_constant_image_values_decode_into_the_dense_buffer` (20,000 cells, counting allocator): a 20,000-`Int` constant encodes to 160,009 B dense against 180,005 B plain (-11.1%) and decodes into 160,040 B against 720,040 B (4.5x less), and 500 x 40 `Int?` rows (one third null) encode to 170,505 B against 129,169 B (+32.0%, a plain list spends one byte on a null) and decode into 212,040 B against 678,472 B (3.2x less). Tests: `dense_lists_encode_as_tagged_dense_image_values`, `dense_image_values_refuse_a_foreign_width`, `dense_image_values_refuse_a_short_presence_bitmap`, `dense_list_constants_round_trip_through_the_prepared_constant_codec`, `dense_list_constants_refuse_a_foreign_width_or_short_presence_words`, `dense_value_rows_relate_their_presence_words_to_the_element_count`, `a_constant_list_is_dense_at_the_threshold_regardless_of_length`, `prepared_literal_list_constants_are_dense_at_the_threshold`, `dense_constant_image_values_decode_into_the_dense_buffer`, the native `test_dense_list_prepared_cache_round_trip` (a `const MAYBE: List[Int?]` added), regenerated `formal/Xsh/IR/Raw/Schema.lean` and `formal/coverage.json` (`formal/scripts/check-inventory.xsh` ok), and `cargo test -p xsh --lib` (3765 passed). Next: `UInt`/`Float`/`Bool` dense variants, and P4 symbol interning and borrowed map keys.
+
+**Landed, optional fallback inline expressions.** PR #1696 (`perf(runtime): inline optional fallback matches in expressions`): `value ?? fallback` on an optional lowers to the two-arm `null`/present match that the inline expression proof rejected, so `Ok(bytes.read_le(data, 8, at) ?? 0)` inside a Result-returning proc ran on frames and copied the `Bytes` receiver on every call; the proof and inline evaluator now admit the optional-fallback match (with arm-selection coverage). XLD field-reader shape, 4096-byte receiver, 5000 calls: `read_le(..) ?? 0` 13,666,793 B / 35,208 allocations (2733 B/call) → 587,425 B / 15,201 (117 B/call), below `unpack_le(..) ?? 0` at 747,057 B / 20,191; outputs identical. Ratchet: `tests/runtime/collections.rs::result_proc_optional_byte_reads_do_not_copy_the_receiver` over `tests/fixtures/runtime/optional-fallback-proc-read.xsh`, plus leaf-classification and forced-frames equivalence cases. `bytes.with_bytes` hand-over is in place for a direct proc-loop assignment, a proc match arm, a proc parameter and a helper proc that returns `bytes.with_bytes(data, ...) ?? data` (the parameter fallback hands the receiver over; helper fixture `byte-with-helper-scaling.xsh` ratchet `byte_writes_through_a_helper_proc_allocate_within_a_constant_of_an_empty_loop`). A top-level driver match arm and a `let`-then-`??` relay still copy the buffer (~4113 B/iter on a 4096-byte buffer); they stay open as follow-ups.
+
+**Landed, `for index, item in list` without enumerate records.** `for index, item in source` is sugar for `for {index: i, value: v} in source |> enumerate()`, and the `enumerate` stage built an `Arc<BTreeMap>` `{index, value}` record per item: the loop that XLD's indexed-write repro measured cost 974 B / 6.02 allocations per iteration, none of it the indexed write itself (dense list element writes allocate nothing). The frame driver now binds such a loop's index and value targets directly: when the loop target destructures exactly `index` and `value` and the pipeline's last stage is `enumerate`, the stage is dropped and the loop counts the index into the target slots itself (`IndexedSerialPipeline` pipeline helper `indexed_for_enumerate_input`, `FrameWork::ForPipeline` `PipelineLoopBinding::Counted`). Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`): XLD `dev/perf-frame-repro.xsh indexed-write 20000` 974.4 B / 6.02 allocations per iteration → 38.9 B / 0.04; a bare `for index, length in lengths` over a 300-item list 973.4 B / 6.01 → 37.9 B / 0.03; over `range(300)` 944.5 B / 6.05 → 9.0 B / 0.07. Outputs unchanged; `tests/xsh/for-index.xsh` (10 tests), XLD `tests/xsh/substrate_semantics_test.xsh` (5 tests). Ratchet: `tests/runtime/collections.rs::for_index_loops_allocate_within_a_constant_of_plain_loops` over `tests/fixtures/runtime/for-index-scaling.xsh` (indexed loop within 128 B / 0.25 allocations per item of a plain loop, and > 256 B / 1 allocation per item below a destructured `enumerate` record). Remaining: the loop body still runs on frames because the proof does not admit the `ForRecord` statement, so the counted loop keeps the 37.9 B / 0.03 per-item frame cost of a `for` over a pipeline.
+
+
+**Landed, enum values on the immediate driver.** The checker's proof kept `Type::Tag` out of `holds_plain_data`, so an enum-typed `let` or `if` expression was never admitted to the in-place driver and the whole loop body fell to frames; each enum value also boxed a `LoweredTagValue` and allocated an `Arc<str>` variant name per construction. Four changes: (1) `holds_plain_data` / `holds_scoped_value` consult the declared variant layouts (`declared_pattern_variants`, now populated for every declared tag variant, not only those a pattern binds) so an enum whose every declared variant holds plain data counts as plain data; (2) `ExprTag` joins the in-place class, with `ImmediateNode::Tag` (proof format 2) decoded, verified and evaluated by the driver, and `eval_indexed_expr` evaluating `ExprViewKind::Tag` in place; (3) a single-value block whose `StmtValue` the checker conservatively marked as transferring a resource is admitted when the value's type is plain data (`gives_single_value`, `single_value_block_tail`, cached per statement), so `if i % 2 == 0 { A } else { B }` is an immediate `let`; (4) `LoweredValue::Tag` holds `Arc<LoweredTagValue>`, sharing the value on clone instead of deep-copying the box. Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`, per iteration, 20,000 or 2,000 iterations): XLD `dev/perf-frame-repro.xsh` `enum-match-bool` 2,369.1 B / 11.01 allocations → 169.0 B / 3.01; `enum-match-payload` 193.2 B / 3.01 → 137.3 B / 2.01; `match-or-inline` 153.1 B / 3.01 → 169.1 B / 3.01; a loop binding `let e = if i % 2 == 0 { A } else { B }` and comparing it 2,216.5 B / 10.01 → 168.0 B / 3.00 (13.2× bytes, 3.3× allocations); either shape through a pure match helper 2,368.0 B / 11.00 → 168.0 B / 3.00 (14.1×). Outputs identical; `tests/xsh/enum-value-expressions.xsh` (3 tests) and XLD `tests/xsh/substrate_semantics_test.xsh` pass. Ratchet: `tests/runtime/collections.rs::enum_value_expressions_stay_on_the_immediate_driver` over `tests/fixtures/runtime/enum-value-scaling.xsh` (within 256 B / 4 allocations per iteration of the integer control). Follow-up on the same lane (the next entry) admits lazy `and`/`or` in place, which also removes the `match e { A => x == 1 or x == 2, B => false }` frame cost. A fieldless enum variant is now interned (one shared `Arc<LoweredTagValue>` per variant name, `unit_tag_value`): after the leaf-call fast path above, `enum-match-bool` and `enum-match-or` cost 1.1 B / 0.01 allocations per iteration and `match-or-inline` 0.6 B / 0.01 (a payload variant still allocates its tag, 65.3 B / 1.01 for `enum-match-payload`).
+
+**Landed, lazy `and`/`or` expressions in place.** A lazy boolean in an expression value position (`let hit = if x == 1 or x == 2 { 1 } else { 0 }`, a match arm value such as XLD's `match e { A => x == 1 or x == 2, B => false }`) could not join the in-place expression tree: the proof forced every `ExprBinary` `and`/`or` to the `Scheduled` class with an unmarked height, so any enclosing `Operands` instruction lost its in-place mark and the whole loop ran on frames. `and`/`or` now keep the `ExprBinary` `Operands` class and carry a normal height, so an expression tree containing them is marked in place when its operands are; the in-place evaluator and the inline tree evaluator short-circuit them with the frame route's coverage outcomes (both operand outcomes pre-counted, each evaluated operand's decision recorded). The statement-operand path still uses the driver's lazy rows unchanged. Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`, per iteration): XLD `dev/perf-frame-repro.xsh enum-match-or` 2,009.2 B / 6.01 allocations → 169.1 B / 3.01, `match-or-inline` 153.1 B / 3.01 → 96.6 B / 2.01; `let hit = if x == 1 or x == 2 { 1 } else { 0 }` in a loop 160 B / 2.00 → 0 B / 0; a helper whose match arm is an `or` called per iteration 2,981.3 B / 12.00 → 168.0 B / 3.00 (17.7×). Outputs identical; `tests/xsh/coverage-decisions.xsh` (11 tests, including a new in-place vs `--force-frames` report parity test for lazy booleans) and related coverage/boolean/in-place error parity tests pass. Ratchet: `tests/runtime/collections.rs::lazy_boolean_expressions_stay_on_the_in_place_driver` over `tests/fixtures/runtime/lazy-boolean-scaling.xsh`.
+
+**Landed, leaf calls on the fast expression path.** `try_eval_fast_expr` treated a call to a leaf function as a frame operation (`InlineExpr::runs_on_frames`), so an operand that was a leaf call — an `if` condition such as `if f(i)` where `f` has an early return or an `if`/`match` body — returned pending and pushed a boxed continuation (~72 B and one allocation per call) even though `eval_inline_child` already had the direct `eval_leaf_operand` path for a leaf call inside an expression tree. `try_eval_fast_expr` now takes that path under the same gates as the frame route's `leaf_row` (no active leaf, no coverage, no scheme callables, fast path ready). Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`, per iteration, XLD `dev/perf-frame-repro.xsh`): `early-return` 73.1 B / 1.01 allocations -> 1.1 B / 0.01; `enum-match-bool` 169.0 / 3.01 -> 97.0 / 2.01; `enum-match-or` 169.1 / 3.01 -> 97.1 / 2.01; `enum-match-payload` 137.3 / 2.01 -> 65.3 / 1.01; `binary-control`, `push-int` and `map-insert` unchanged. `tests/xsh/coverage-decisions.xsh` (11 tests, including the in-place vs `--force-frames` report parity test) and `tests/xsh/{boolean-guards,in-place-error-parity,enum-value-expressions,lazy-boolean-expressions,for-index}.xsh` pass; `cargo test -p xsh --lib` passes. Remaining on this lane: a helper call inside a match arm (`match e { A => g(x), B => false }`) still runs on frames at 2,008.9 B / 6.01 allocations per iteration, because a direct pure call in an expression value position stays `Scheduled` (no in-place height, so the enclosing value block and match are unmarked and the row is `Frames`).
+
+Reduced-kernel baselines on the current tree, `xsht runtime-stats`, 78,053 symbols, 311,448 relocations, 5,716 loaded sections (6,827,608 B) and 241,766 loaded relocations: parse symbols 129.7 MB / 1.95M allocations, parse relocations 361.7 MB / 6.10M, emit load 279.6 MB / 4.74M, emit relocation 477.5 MB / 6.63M; a single `bytes.unpack_le` read allocates 32 B (88 B through a helper, 176 B through a helper returning `Result`) on the verification build while `bytes.read_le` returns `Int?` at 0 B, and method calls with up to four arguments no longer allocate their argument vector. Data generator and kernels: `lab/xld-perf/repro/`.
 
 #### December 4 planning winddown
 
@@ -746,8 +806,8 @@ and speed separately from correctness; no new runner or full-system gate.
 Start only after the [Linux allocator cutover](#bun-derived-allocator-experiment).
 Refresh the shipping baseline on the replacement allocator, then run the
 [redesign preflight](#performance-redesign-preflight) before integrating invasive
-changes. Run [shipping binary-size attribution](#reduce-shipping-code-size)
-alongside this checkpoint; keep shipping settings speed-optimized.
+changes. Keep shipping settings speed-optimized; the
+[binary-size work](#reduce-shipping-code-size) remains secondary.
 
 1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. [Dynamic import resolution](#dynamic-import-cache-identity) is now revalidated before reuse; re-attribute preparation on that tree first, since lookup now replays candidate searches and rereads regular sources. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
 2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
@@ -763,11 +823,60 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 #### Reduce shipping code size
 
-Start after the Linux allocator cutover, alongside the next performance
-checkpoint. Keep the
+**Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, also in
+Laputa, and XSH-639 holds what is left to remove. The
+rest of this section is separate from the next
+performance checkpoint. It has no size target.
+
+**Done on 2026-12-26: folding and unwind tables.** Safe folding saves 0.41 MB of x86-64 `xsh`, and leaving out
+the unwind tables, which nothing read, 1.46 MB: 5.7% together
+([settings](RELENG.md#profiles)). Folding without the address rule would save another 0.09 MB and is
+not worth its risk. Graviola at `opt-level=s` would save 0.25 MB, less than a TLS measurement is worth.
+
+Candidates, best first. The byte estimates are from the
+[2026-10-29 investigation](RELENG.md#size-investigation-2026-10-29) and have not been refreshed.
+
+| Candidate | Expected on `xsh` |
+| --- | --- |
+| `#[optimize(size)]` on code that rarely runs: help text, diagnostics, setup | Unknown. All of XSH at `opt-level=s` saved 18.4% for 5 to 15% more CPU; this aims for part of the saving without the CPU cost |
+| Fewer `BTreeMap` types on cold paths: one shared `u32` map with the values beside it, or sorted vectors where a map is small or never changes | Up to 1.5 MB, but spread over 972 types: the largest group, the checker's maps by `Span`, is 0.16 MB and would save about 0.1 MB |
+| Table-driven host-call errors | 0.2 to 0.4 MB |
+| What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
+
+**The standard library's small algorithms (2026-12-24, `7be068933`).** Shipped by the owner's decision. Two `dist` builds of `xsh` for
+x86-64 musl that differ only in `-Zbuild-std-features=optimize_for_size`: 33,210,440 bytes against
+30,996,552. Sorting code falls from 2.25 to 0.24 MB, and nearly all of the saving is there, because every
+sorted type otherwise carries its own copy of the large stable sort. Output was identical in every
+workload. Instructions are the medians of 7 alternating runs, 3 for the cold ones and 5 for the last
+four rows; the host was busy, and times varied more between runs than between the builds.
+
+| Workload | Instructions |
+| --- | --- |
+| Empty script; `pm --help`; `core/sort` of 200 lines | +0.5% |
+| `core/sort`, `wc` and `uniq` of 200,000 lines | -0.1% to +0.03% |
+| Laputa `pm repo plan --all`, warm; cold | +1.1%; +2.3% |
+| `pm --help`, cold | +4.7%, which is 0.6 million |
+| Building 200,000 integers and `f"k{x}"` texts | +3.4%, from the smaller number formatting |
+| 20 sorts of 200,000 integers, that building included | -5.6% |
+| 20 sorts of 200,000 texts, that building included | -9.5% |
+
+A separate test of 48 key types at the same flags gives the code for each extra type: standard `BTreeMap`
+6.6 KB, `bbtree` 0.2.2 7.1 KB, a shared `u32` map with a vector 1.1 KB; the standard stable sort 7.0 KB,
+the same with `optimize_for_size` 0.8 KB, one shared index sort 0.9 KB. In that test the small sort was
+about 26% faster at 100 items and 22% slower at 20,000. `bbtree` is rejected: it is no smaller or faster
+here and brings its proof crates along. A shared index sort, or a name-keyed sort helper, would add nothing to the flag.
+
+`#[optimize]` is stable since Rust 1.101, and the pinned nightly accepts it without a
+feature gate. On that nightly a summing loop compiled to 43 instructions at `-O2` and
+10 with `#[optimize(size)]`. The opposite does not follow: at `-Os`, the same loop
+with `#[optimize(speed)]` was 11 instructions and not unrolled. So mark cold functions
+in the speed-optimized build, rather than hot ones in a size-optimized build. Use a
+Cargo profile override where a whole crate is cold.
+
+Keep the
 speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
-do not add a size-first build, lower the optimization level for size, or
-remove supported features, verification, or diagnostics to hit a size target.
+the standard library's small algorithms are the one exception. Do not add a
+size-first build, lower the optimization level for size, or remove supported features, verification, or diagnostics to hit a size target.
 
 The [post-cutover Linux x86-64 baseline](RELENG.md#post-cutover-linux-x86-64-size-baseline)
 includes a production linker map matched to both baseline `.text` hashes
@@ -780,12 +889,8 @@ has 31,393,232 bytes in stripped `xsh`, of which 27,711,916 are `.text`;
 `xsh` added 491,184 bytes, 446,073 in `.text`. These are unpacked artifact
 sizes, not source attribution or performance measurements.
 
-1. **Refresh the size map.** Measure the stripped `dist` artifact and
-   attribute sections and symbol owners using a source- and flag-matched
-   unstripped twin. Recheck the [earlier generic-instantiation audit](RELENG.md#size-investigation-2026-10-29).
-   In one separate link experiment, try mold's safe identical-code folding
-   and record what actually folds; do not enable aggressive address folding.
-   Treat LLVM's earlier no-gain merge-functions test separately.
+1. **Refresh the size map** as code changes: sum the symbols of an unstripped `dist` twin with the same
+   source and flags ([last totals](RELENG.md#where-the-size-goes)).
 2. **Generate less cold code first.** Pick one measured large duplicate
    family: name-keyed sort, checker maps over symbol IDs, iterator adapters,
    or repeated cold error construction. Share the non-hot body while keeping
@@ -1365,6 +1470,42 @@ The December directive supersedes these November approval and cache restrictions
   field-name cliffs. Replace one only with a general mechanism that keeps the
   win within 5%.
 
+### Rejected approaches, December 5 to 8
+
+Percentages are verification-build instruction counts from that campaign. The slices themselves are in
+Git; the record is Status at `059e43450`.
+
+- **One liveness budget charged on every route** (`ac8edbe71`). It fixed the missed polls but cost up to
+  2.3% on rows without a deadline, hook or owned child, and 0.68% on the world plan. Adding polls site
+  by site before that kept missing sites. `bc8517449` later kept the fast routes under a deadline.
+- **One cache image with a process table of verified sections**, instead of linked units. It keeps every
+  duplicate byte and rebuilds the unit boundaries inside one store.
+- **Reusing lowered imports without linking** (`231a397c1`): catalog -1.5%, but peak memory up 3.8% on
+  the catalog and 4.8% on the world plan. Retry after halving the cached unit and evicting import sets
+  that are never reused, against a same-parent build with transparent huge pages off.
+- **Import reachability per loaded module** (`264681bf8`): catalog -1.06%, world plan -0.72%, not landed.
+  Retry after an independent review of its cache identity (source id, statement range, pinned source
+  buffer), measured again on the integrated tree.
+- **Indexing the prepared cache for misses.** A miss beside 1,000 unrelated entries costs 0.27% more, so
+  the directory scan stays.
+- **A shared route for statement values evaluated in place**: 0.5% to 0.75% on six abstraction rows.
+- **Running a loop body made only of `Frames` rows on the statement driver.** Such a body can only pay for
+  entering the driver; it added 1.8% to 2.3% to the JSON rows.
+- **Deleting the frame fast paths that statement rows replaced.** The native suite still reached every one
+  outside loop bodies.
+- **Skipping list argument checks on a verifier-proven type.** Ground programs carry no producer proof,
+  and records accept extra fields, so a binding's static type cannot prove a value inert.
+- **`sort -c` and `sort -m` bulk routes in the main process** cost 7% on every sort. The helper process
+  costs 0.33%.
+- **A fingerprint call for one consumer.** `hash.digest_stream` with `FsRoot.read_chunks` serves them all
+  without a scratch copy.
+- **`Bytes.find` and `Bytes.split` in `tac`, `split`, `xargs` and the whitespace-field loops** were not
+  adopted: `tac` scans backward with overlap. `cut` keeps its character walk where a multibyte character
+  can contain the delimiter byte.
+- **A profiler call-site cache** gains under 1%; retry only if a covered suite starts to forward calls. **A hand-copied list of registry
+  record names** gains 1.04% on tiny `wc`; retry only if `xsh-registry` exports its names. **A gitignore
+  cache** needs the `laputa-ignore` fork for about 1% of the world plan.
+
 ### Historical baseline and remaining work
 
 M1 profiled a warm Laputa source fetch with `python3 -B -m dev.performance.m1 --laputa-root ../laputa`, with identical summaries and progress, a complete profile and eight overlapping workers. The recorded five-pair medians were 2.80 s plain and 3.15 s profiled. B1a accounted for all 18 matrix rows, but only tooling-check had a timed baseline; the other rows were correctness-only or inconclusive. See [performance baseline](TESTING.md#performance-baseline) for qualification and reproduction.
@@ -1448,6 +1589,10 @@ Whole-core expansion is paused again as of 2026-12-02. The accepted inventory at
 ### Decisions, baseline and acceptance
 
 The kept [semantic-soundness plan](../xsh-lean.md) contains the decisions, baseline, sequence G0–G10, connected milestone, acceptance commands and proof limits. It remains at its original path because the inventory checker and its tests parse it. Its status and links to the former campaign and roadmap are historical; this roadmap is the resume point. Resume broad work only when campaign priority changes. The L2 item in **Sequence** covers obligations needed by performance work.
+
+### Deferred pilot: one contract, two byte searches
+
+Owner decision, 2026-12-24: deferred until XSH is stable. The question is whether one Lean contract can let an implementation be replaced without a change to its users. Byte search is the candidate, because the fleet already has two: `find_bytes` in [`text_bytes.rs`](../src/runtime/text_bytes.rs) uses the `memchr` crate, and Crabc has its own `memmem`. [`Search.lean`](../formal/Xsh/Strings/Search.lean) defines `findByteOffset` and proves that it returns the first match, but nothing links it to either implementation. The pilot holds both to that contract with one shared corpus, exchanges one, and stops if the contract finds nothing that the two test suites miss. No package resolver, new language feature or proof of machine code belongs to it.
 
 ### Needs environment, execution boundary and non-goals
 
@@ -1617,9 +1762,13 @@ ordinary XSH libraries over narrow host operations.
 Compile XSH ahead of time into specialized native code, so that expressive
 XSH runs close to handwritten loops and fleet policy and algorithms can stay in
 XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
-as a major architectural research priority. It starts after the
-[stabilization phase](#status) meets its acceptance. Nothing here is measured
-yet: the attainable speedup and the right code generator are unproven.
+as a major architectural research priority. The [baseline](#baseline) measures
+how much time native code could remove from real programs. How much of that a compiler
+would reach is measured for [two functions](#native-lex). On 2026-12-25 the owner approved
+translating verified IR to Rust and compiling it with
+Forge when a program is built or released. The interpreter gets no compiler: no JIT, and no embedded
+Cranelift or LLVM. [The first native program](#the-first-native-program) is the current step.
+[Replacing the production frontend](#xsh-in-xsh) has separate prerequisites.
 
 XSH already has most of a compiler frontend: parser, checker (types, effects,
 inference, overload resolution) and a verified indexed IR with layouts,
@@ -1630,29 +1779,28 @@ directly. Several interpreter optimizations (scalar fast paths, static call
 binding, specialized collection operations) are hand-written versions of what a
 compiler does systematically.
 
+**No profile-guided optimization (owner, 2026-12-25)** in any shipped build, and no tuning for it, until
+native compilation has landed. It would hide structural costs and make builds harder to compare.
+Profiling, counting instructions and ordinary compiler optimization stay in use.
+
 ### Prerequisites from stabilization
 
 The stabilization tickets are compiler groundwork, not chores before it:
 
 | Ticket | What it establishes for a native backend |
 | --- | --- |
-| XSH-225: quadratic collection growth | A canonical value and storage model |
-| XSH-273: execution routes disagree | Backend-independent observable semantics |
-| XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
-| XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
 | XSH-376: module identity loss | Sound static linking and specialization |
 | XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
 | XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |
 
-XSH-273 shows the risk: routes already disagree on tracebacks, resource
-lifetimes, method observations and call-depth limits, and a further backend
-would multiply that. Judge the XSH-225 redesign by whether it removes the
-quadratic behavior and also by whether its storage model suits native
-compilation. The interpreter and the compiler may use different physical
+Execution routes have disagreed on method observations and call-depth limits,
+and a further backend would multiply that risk; `tests/xsh/effect-replay.xsh`
+compares the default route with forced frames. The binding store owns every script variable, so
+compiled code has one place to read and write it. The interpreter and the
+compiler may use different physical
 representations, but they must agree on value identity, mutation, aliasing,
-ownership and publication. Do not run another campaign of interpreter-only fast
-paths around the current slot and binding split.
+ownership and publication.
 
 Keep investing in typed intermediate representations, canonical storage, static
 callable identities, accurate semantic summaries, allocation elimination and
@@ -1662,7 +1810,7 @@ and fast-path exceptions, which native inlining solves more generally. XSH-191's
 1.25× helper-to-inline target stands, but meet it with reusable work. The
 interpreter stays fast; it no longer has to reach near-native speed by itself.
 
-When stabilization work touches the relevant code, record what the effect
+When work touches the relevant code, record what the effect
 system does not express. An empty effect bound does not imply purity: `print`
 and `eprint` stay observable without an effect. Note failure, divergence,
 allocation, output, cancellation, resource release and mutation in internal
@@ -1671,8 +1819,10 @@ summaries as they come up, without new syntax or a separate effect redesign.
 ### Two separate costs
 
 [XSH-483](rfc/XSH-483-proof-carrying-prepared-images.md) found decoding and
-verification to be roughly 80–100% of the excess CPU of some warm Buildlib
-invocations over an empty script. That is a preparation cost. Native code
+verification to be roughly 80–100% of the excess CPU of two warm Buildlib
+invocations over an empty script. Those two did no work. On the
+[baseline](#baseline) build the share is 74% for them, and 31% and 47% for
+Buildlib invocations that do some. That is a preparation cost. Native code
 removes it only if the product skips repeated parsing, checking, lowering and
 verification. Treat preparation elimination and native execution as separate
 objectives, each with its own measurement. Amdahl's law bounds the gain: when a
@@ -1683,6 +1833,355 @@ Expected benefit by workload: high for Buildlib dependency resolution, Laputa
 package planning, XSHT linting and AST processing, and repomod transformations;
 very high for pure collection-heavy computation; moderate for coreutils
 orchestration; low for compression, cryptography and network- or disk-bound work.
+The baseline does not support this for Buildlib planning, and for Laputa planning
+only in part.
+
+### Baseline
+
+Measured on 2026-12-25 on a shared 32-thread Ryzen 9 9950X (load 6 to 34), with the static
+`dist` build of `36d6927d6`: `xsh` SHA-256 `49a81ef7…bede349`, `xsht` `a493e19a…7a4d876`.
+The programs are real and ran without a network, except where noted. Totals are medians of user
+instructions of the shipped `xsh` and its children, in millions: seven interleaved rounds, five
+for Stuff. They vary by less than 0.2%; CPU time varies by up to 35%, so shares use instructions.
+
+| Workload | Warm total | Preparation, warm | XSH code | Native library, host, children | If XSH code were free, warm / cold | If preparation were free, warm / cold | CPU ms, warm / cold | Peak MiB, warm / cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stuff: render the dashboard of one repository | 114,998 | 1% | 86% | 13% | 7.2× / 4.3× | 1.01× / 1.13× | 11,459 / 13,804 | 239 / 662 |
+| Stuff: 72 repomod rules on Laputa | 125,015 | 0% | 60% | 39% | 2.5× / 2.3× | 1.00× / 1.07× | 9,893 / 11,185 | 57 / 248 |
+| XSH: Rust scanner of `dev/source_metrics.xsh` on `crates/xsh-fs` | 10,004 | 0% | 94% | 6% | 17× / 11× | 1.00× / 1.04× | 1,162 / 1,185 | 24 / 38 |
+| Laputa: `pm repo plan --all` | 2,896 | 18% | 51% | 32% | 2.0× / 1.4× | 1.2× / 2.1× | 492 / 892 | 45 / 58 |
+| Freight: plan Crabc | 1,383 | 2% | 32% | 66% | 1.5× / 1.3× | 1.02× / 1.3× | 175 / 253 | 66 / 66 |
+| usr: `policy.xsh generate --check` | 822 | 6% | 87% | 7% | 7.7× / 1.8× | 1.07× / 2.1× | 94 / 219 | 21 / 62 |
+| Laputa: `bench/catalog.xsh` | 726 | 53% | 43% | 4% | 1.8× / 1.2× | 2.1× / 6.9× | 132 / 499 | 41 / 54 |
+| Buildlib: `tools cached mold` | 37 | 31% | 41% | 27% | 1.7× / 1.1× | 1.4× / 5.8× | 6 / 28 | 15 / 28 |
+| Buildlib: plan Stuff's `lint` task | 17 | 58% | 34% | 8% | 1.5× / 1.05× | 2.4× / 17× | 5 / 25 | 15 / 28 |
+| Empty script | 2 | | | | | | 1 / 2 | 7 / 12 |
+
+The "free" columns are upper limits. Cold means an empty prepared cache.
+
+Preparation is a run of the same program that exits before its first statement; execution is the
+rest. Laputa also loads 125 recipe modules while it runs, and there the profile supplies the split.
+The profile divides execution into XSH functions and native calls, by wall time without waits. It
+adds up to 90–120% of the uninstrumented execution CPU, but to 69% for Freight and 135–155% for the
+Buildlib runs, so those rows are rough. XSH code includes pulling from native streams such as
+`fs.walk` and the profiler's own cost, so its share is an upper limit too.
+
+**What follows.**
+
+- Native code helps most in the dashboard, the policy generator and the Rust scanner. A dashboard of
+  the whole fleet took 10 minutes of CPU. `dev/ratchets.xsh check` runs the scanner; XSH-558
+  measured it at 1,285 billion instructions.
+- It would not help Buildlib, which executes for 1 to 3 ms, or Freight, where `rustc` is 59%. The
+  repomod rules gain at most 2.5×: regular expressions are about a third of them, 31% in `Regex.find`
+  alone. Fewer patterns per line would help there without a compiler.
+- Buildlib and `bench/catalog.xsh` gain more from cheaper preparation, and so does every cold run of
+  Laputa's planner and usr's generator. A cold `repomod` prepares for 2.1 s, a warm one for 0.1 s.
+- On this build the prepared cache declined some programs, which then always started cold. A relative
+  entry could reach one module as `lib/a.xsh` and `./lib/a.xsh`, which counted as a conflict; Laputa's
+  Makefile starts `pm.xsh` that way. An import of `stdlib.git` declined when an identical copy of the
+  library was on the search path, as in this checkout. Both are fixed after the baseline.
+- The cost is in calls and data, not arithmetic. The integer call plan ran 2,207 of the 9 million
+  function calls. The dashboard makes 7.6 million calls at about 13,000 instructions each, mostly
+  short helpers that read a key from an `Any` map and check its type. Passing a map (3,600), reading
+  a key (5,000) and requiring a `Str` (2,300) cost nearly the same at 10 and 100,000 entries. Only
+  `require(Map[Any])` grew with the map; doing that in one pass afterwards saved the dashboard 1.7%. No
+  function of the interpreter takes over 7% of the run. The scanner loops over a list
+  of characters: `List.get`, `Str` comparison, small calls. The profile does not separate closures.
+- Allocation is unlikely to be the main cost: the four heaviest users of XSH code allocate once per
+  2,100 to 3,500 instructions (41 million times in the dashboard).
+
+**Recommended first program:** `lex` of `dev/source_metrics.xsh`, 160 lines that the ratchet gate
+runs today. The XSH lexer has yet to be written in XSH and suits step 4 better.
+
+| | `lex` in `source_metrics.xsh` | XSH lexer |
+| --- | --- | --- |
+| Input | the Rust files in `src` and `crates` | the tracked `.xsh` files, 24.6 MB |
+| Oracle | the interpreter on the same source, `dev/tests/test-ratchets.xsh` | the Rust lexer and the Lean corpus |
+| Needs | one file read, one write, loops, direct calls, `Str`, lists, records, one `Map[Int, Int]`, `collect`, typed errors with `?` | the same, probably also enums and nested modes |
+
+Proposed end: stop if the native `lex` gives the same tokens and errors but does not run in a fifth
+of the interpreter's instructions: a smaller gain there would leave less than 3.2× for the dashboard,
+and cheaper calls in the interpreter (XSH-558) would be the better investment. Stop too if it needs a
+second implementation of strings, lists or maps.
+
+**Facts for the choice of a backend**, which is still open: calls into the runtime for strings, lists,
+maps, records and `Any` checks have to be cheap from the first slice on. Compile time comes on top of
+a cold preparation of 0.02 to 2.1 s. Laputa loads modules at run time, so native code has to call
+prepared modules or compile them.
+
+**Limits.** Freight cannot plan XSH yet (it refuses `registry` in a manifest), so its row plans its
+Crabc fixture. `repomod lint` asks GitHub for the repository's visibility, so a small program calls
+the same rules. `bench/catalog.xsh` ends with status 3: its expected list is out of date. The usr row
+leaves out the shell launcher.
+
+**To reproduce**, copy Laputa `4c19df1a` with its `vmlib` and `.out/seed/x86_64` to `$LAPUTA`, and
+`xsh/` and `xsht-config.ini` of Stuff `a8cd4c7c` to `$SOURCES`. The other variables name checkouts of
+Buildlib `a0f9d54`, Stuff, usr `026fb9f4`, Freight `e983a37` and a second Laputa.
+
+```sh
+REPOMOD_CATALOG=$STUFF/fleet/catalog.toml $XSH dev/performance/native_baseline.xsh -- $XSH \
+  $PWD/dev/performance/native_baseline.json $SCRATCH $SCRATCH/baseline.json --runs 7 \
+  --root laputa=$LAPUTA --root linted=$LAPUTA_CHECKOUT --root buildlib=$BUILDLIB --root stuff=$STUFF \
+  --root sources=$SOURCES --root usr=$USR --root freight=$FREIGHT --root tools=$HOME/.cache/laputa-tools \
+  --root toolchain=$HOME/.rustup/toolchains/nightly-2026-11-09-x86_64-unknown-linux-musl
+```
+
+With the entries and arguments of that JSON file, `xsht profile --quiet --json` gives the split,
+`xsht runtime-stats --json` the allocations, `XSH_PREPARED_CACHE_RECEIPT` the decode and verification
+time, and `perf record -e instructions:u -c 2000003` with `perf report --sort comm` the children.
+
+### Native `lex`
+
+The recommended first program passed on 2026-12-25. `lex` of `dev/source_metrics.xsh`, which is
+`lex_scalars` there now, runs as native code on Linux x86-64, translated from its verified IR to Rust by
+`experiments/native-lex`. No product contains that code: it sits behind the `native-lex` Cargo feature,
+which is off by default. The results equal the interpreter's on every Rust file in `src` and `crates`
+and on texts that reach every error of `lex`, spans included.
+
+| `lex` on `crates/xsh-fs/src`, `release` profile | Interpreter | Native |
+| --- | ---: | ---: |
+| User instructions, millions | 6,757 | 253 |
+| Time, ms, on a busy host | 742 | 33 |
+| Peak memory of the process, MiB | 46 | 46 |
+
+- Native code used 3.7% of the interpreter's instructions; the limit was 20%. It uses the evaluator's
+  own strings, lists, records and maps, no unsafe code, and keeps checked arithmetic, bounds checks and
+  the signal check of every loop.
+- About 94% of those instructions are in the runtime: copying and dropping values, list appends,
+  records, allocation and the map. Faster machine code would gain little. Fewer copies would gain more.
+- The translator unboxes integers and booleans and knows record layouts, because the verified program
+  carries those types.
+
+**Second program: work that is mostly in the runtime.** `parse_repository` reads the dependency
+inventories of the dashboard, the largest workload of the baseline: decoded JSON, a `require` for every
+field, `?`, records, optionals and comprehensions. It passed as well.
+
+| Instructions, millions, `verification` profile | Interpreter | Native | Share |
+| --- | ---: | ---: | ---: |
+| 5.7 MB inventory, Linux x86-64 | 5,050 | 346 | 6.8% |
+| 1.7 MB inventory, Linux x86-64 | 1,030 | 72 | 7.0% |
+| `lex` in the same build, Linux x86-64 | 6,819 | 265 | 3.9% |
+| 5.7 MB inventory, arm64 macOS | 5,138 | 385 | 7.5% |
+| 1.7 MB inventory, arm64 macOS | 1,043 | 80 | 7.7% |
+| `lex` in the same build, arm64 macOS | 3,968 | 184 | 4.6% |
+
+- 44% of the native samples are inside `require`, mostly turning each decoded JSON object into a map
+  before a few keys are read from it. Dropping values takes 8% and building records 8%.
+- A faster runtime helps native code most. When `require` of an object became cheaper on master, native
+  code went from 11.4% to 7.5% of the interpreter.
+- Copies do not dominate. Borrowing loop items and lists, and moving a value at its last use, saves 2.5% of
+  the instructions here and 3% in `lex`.
+- Both hosts were busy, so instructions are compared and not time. On Linux they are medians of five
+  interleaved runs that differ by less than 0.01%. The profile and the effect of copies were measured on
+  the Mac.
+
+**Correctness.** `experiments/native-lex/programs.xsh` writes random programs from the accepted
+constructs. Two sets of ten seeds gave 1,200 programs on Linux: 1,150 were translated and agreed with the
+interpreter on 32,200 inputs, half of which end in an error, and 50 were refused by name. The second set
+adds `ends_with` and a `match` on null. One seed of the first set caught seven of nine errors planted in
+the generated code. It missed a swapped operand order and `ends_with` in place of `starts_with`;
+`cases.xsh` now checks both. Twenty later seeds, whose programs also pass errors through several calls,
+compared tracebacks as well: 1,152 of 1,200 programs were translated and agreed on 32,256 inputs, 17,186 of
+which end in an error. Six errors planted in the recorded frames and spans were all caught. A `UInt`
+parameter, result or field, a module-level `var` and recursion are refused.
+
+**Build cost of a runnable program.** The runtime is built once, without LTO, which takes about 11 minutes
+of CPU. Each program is then a small crate linked to it. For `lex` on x86-64:
+
+| Program compiled with | Instructions to compile and link, billions | CPU, s, on a busy host | `lex`, millions |
+| --- | ---: | ---: | ---: |
+| LLVM, `-O2` | 31.0 | 8.8 | 283 |
+| Forge, `-O2`, runtime included | 9.3 | 5.5 | 297 |
+| LLVM, `-O0` | 10.6 | 2.9 | 749 |
+
+With thin LTO the same program takes 23.5 minutes of CPU, because the release library holds only bitcode.
+It then needs 253 million instructions, 11% fewer than without LTO. Cranelift 0.128 compiles code of the
+same shape in about 20 ms on arm64: the same branches, runtime calls and drops, without linking. The speed
+of its output is not measured. It cannot inline the runtime's small operations, and the `-O0` row shows
+what that costs.
+
+**Code generator.** Recommended: keep generating Rust and compile it with Forge, for programs that are
+compiled when they are built or released. It needs no unsafe code and no new dependency, `Drop` cleans up
+on every error path, and it gives a static musl binary. Its price is a Rust toolchain, a prebuilt runtime
+library and seconds of compile time. Revisit Cranelift when a machine without that toolchain has to
+compile XSH, or when seconds are too slow. Cranelift would need stable layouts for the evaluator's
+values, unsafe code where compiled code meets the runtime, and our own cleanup on errors; its size in
+`xsh` is not measured. Bun wrote its own instruction selection and register allocation,
+which this campaign rules out for now.
+
+**Interruption and observability.** Every native loop checks for signals and deadlines, as the interpreter
+does. The comparison stops an endless loop of each engine with a deadline and with a signal, and both
+report the same error. A failing native run also reports the interpreter's traceback. Nothing else about a
+running program is visible in native code yet:
+
+| Today | In native code | What it should do |
+| --- | --- | --- |
+| `xsht test --cov` | counts nothing | Keep interpreting. Coverage never runs native code. |
+| `xsht trace` | shows no calls | Keep interpreting. Effects in the runtime still appear. |
+| `xsht profile` | shows no calls | Keep interpreting, and use `perf` with symbol names for native code. |
+
+**Tracebacks.** They have the interpreter's frames, spans and text. A `?` or a statement that propagates an
+error records its span, and each call the error leaves then adds a frame. This happens on the error path
+alone. Against the build before it, `lex` needs 0.09% more instructions and the two inventories 0.16% and
+0.14% fewer: medians of five interleaved runs, on Linux x86-64. Handling an error drops its record, as in
+the interpreter.
+
+CI does not build the feature. After a change to the evaluator or the verified IR,
+`cargo check --features native-lex --bin native-lex` shows whether it still compiles. Once built,
+`native-lex compare` without files fails when a committed translation is out of date.
+
+To reproduce, build with `cargo build --profile verification --features native-lex --bin native-lex`. Then
+`native-lex compare FILE..` checks results against the interpreter for Rust files and JSON inventories.
+`native-lex run ENGINE COUNT FILE..` under `perf stat` measures one engine; subtract a run with count 0.
+`native-lex translate MODULE FUNCTION` prints the Rust or names the construct it refuses. For random
+programs, write `xsh experiments/native-lex/programs.xsh -- SEED COUNT` to a file, put the output of
+`native-lex translate-cases FILE` in `generated_cases.rs`, rebuild, and run `native-lex compare-cases FILE`.
+
+### The first native program
+
+One command builds a program: `cargo dev native PROGRAM.xsh [--out FILE]`. The first one is
+`experiments/native-lex/inventory.xsh`, which reads a dependency inventory of the dashboard. No product
+contains native code, and no consumer runs it by default.
+
+**Build.**
+
+1. The builder prepares the program with the code `xsh` runs: the same loader, checker, lowering and full
+   verifier. It keeps the prepared image, which is what the prepared cache stores, and the sources.
+2. It translates every function of that image that it covers to Rust and writes the Rust, the image and
+   the sources to one directory.
+3. Cargo compiles that directory with Forge into one static executable, which links the runtime of this
+   checkout.
+
+The build runs where the program is built or released, on a machine that has the Rust toolchain and an
+XSH checkout. A machine that runs the program needs neither.
+
+**The program is interpreted, except for what is compiled.** The executable starts like `xsh`: the same
+signal handlers, stack, output buffering and driver. It takes the image from itself instead of from the
+prepared cache and verifies it in full. When the interpreter calls a function that has native code, the
+native code runs in place of the body, and then the call returns as any other call does.
+
+**One XSH revision.** The generated Rust uses private types of the runtime, so it compiles only against the
+checkout that wrote it, and image, Rust and runtime end up in one file. Nothing is looked up at run time, so
+nothing can be out of date. The image names each native function by its index, and the start checks the name
+that belongs to it.
+
+**What the translator refuses is interpreted.** A function is native only if the translator covers it and
+every function it calls. The build prints each other function with the construct that stopped it. It fails
+when it can compile none.
+
+**What stays equal, and how.**
+
+| | How it stays equal |
+| --- | --- |
+| Effects | A function that performs an effect is refused, so the interpreter performs all of them, in order |
+| Limits | Recursion is refused. A native function is interpreted when the calls below it could pass the limit on open calls |
+| Cancellation, deadlines, signals | Every native loop checks for them, as the interpreter's loops do. While one is pending, a call is interpreted. The error can name the loop where the interpreter names the call around it |
+| Tracebacks | The call is on the interpreter's call stack, and the native frames below it are added when an error propagates |
+| Coverage, trace, profile | They run `xsh`, which has no native code |
+
+**Rejected.**
+
+- A loadable unit: it needs a dynamic loader in a static binary, a stable interface and unsafe code.
+- Native code beside the prepared cache: it needs the Rust toolchain wherever a script runs.
+- A crate of its own for each program: a second lock file, and Cargo already rebuilds one binary target.
+- Native `main`: it gains nothing while the calls below it are native, and it needs every effect.
+- Native code that calls back into the interpreter for a refused function: useful later, not needed here.
+- Trusting the embedded image without verifying it: this program doesn't need it. The Git hook below does.
+
+**The second program: startup instead of throughput.** After the inventory, the owner approved the fleet's
+Git hook, `tools/owned-git-hook/hook.xsh` in usr, which runs on every commit. Compiling its functions would
+not make it noticeably faster. With nothing staged it took 10.8 ms on a busy x86-64 host on 2026-12-25, with the pinned
+release and a warm prepared cache (medians of 41 interleaved runs):
+
+| Part | ms | What native code changes |
+| --- | ---: | --- |
+| The two `git` commands it runs | 5.4 | Nothing |
+| The shell launcher that finds the pinned `xsh` | 2.8 | Nothing, unless Git runs the executable directly |
+| `xsh`: process and runtime start | 1.1 | Nothing |
+| `xsh`: the rest, of which 1.1 is decoding and checking the image | 1.5 | The few statements that run are a small part of it |
+
+As designed for the inventory, an executable would be slower than today's warm start: the full verifier takes
+the `xsh` process from 7.3 to 22.0 million instructions and adds 2.6 ms. It would still beat a cold start, 60.4
+million, and it would never be cold. So the hook needs two more steps:
+
+1. The build embeds the proof that the prepared cache stores beside an image, and the start checks it instead
+   of running the full verifier. That matches the warm start.
+2. The start decodes only what the interpreter runs. With `main` native too, that is nothing, and at most about
+   1.5 ms of the 10.8 goes away.
+
+Running the executable without the launcher could save more, up to 2.8 ms, and so could one `git` command fewer.
+Neither needs native code. Those numbers decide whether the hook is worth compiling.
+
+**Results on 2026-12-26.** Both programs give output identical to `xsh`. The interpreter is the shipped build with a
+warm prepared cache, on the x86-64 host:
+
+| Program | Interpreted | Native | |
+| --- | ---: | ---: | ---: |
+| Inventory, 18 files, 3.2 MB, whole run | 0.36 s | 0.036 s | 10 times faster |
+| Inventory, one small file | 3.8 ms | 3.6 ms | Same |
+| Inventory, no input | 2.1 ms | 3.3 ms | Slower: the start verifies the image in full |
+| XTS scanner, 463,300 tokens, whole run | 7.0 s | 0.15 s | 47 times faster |
+
+The inventory run peaks at 30 MB of memory instead of 25 MB. After the runtime is built, a changed program builds
+in about 3 s.
+
+The scanner is XTS's own source at commit `7f12fb2`, unmodified: every scanner function compiles, and all 2,776
+rows of XTS's scanner oracle match. A small program calls it on 190 files.
+
+**A record is handed over, not copied.** The scanner passes one record of 48 fields from call to call, and each
+function copies it to change the copy. The first native version took 0.40 s, and four fifths of that was copying
+this record and dropping the copies. The rule that removed most of it: a function whose body says `var own = param` takes the record
+itself, after reading the fields of `param` that it needs later. A caller whose last use of a record is that call
+moves it. The caller cannot see the difference, because it never reads the record again. What still costs most
+is the first write after a copy that this rule doesn't cover. Typed native record layouts, PR #1663, would make each remaining copy
+cheaper instead of removing it, so they wait until a profile asks for them.
+
+**The first program to ship: `dev/ratchets.xsh check`.** It was approved from this table, on the conditions
+below it:
+
+| Program, x86-64, pinned release | User instructions, billions | What limits a gain |
+| --- | ---: | --- |
+| `dev/ratchets.xsh check`, before the fix below | 1,355 | 94% runs in XSH code; the translator covers 67% |
+| repomod lint of xsh, Laputa and Stuff | 1,353, 464 and 415 | Repeated scans in the lint's own source come first |
+| Dashboard render of one repository | 11 | Already short |
+| XTS on its external corpus | 8.4 | 98% runs in XSH code, 44% of it in recursive functions |
+| XTS check | 0.24 | Already short |
+| Current dependency inventory of Stuff | 0.51 | Already about 60 ms |
+
+1. Wasteful source is fixed first, and the fixed source is the interpreted baseline. One pass is done:
+   `lex` now splits a file with one regex, and `lex_scalars`, the old lexer, reads what the regex does not cover
+   and reports every lexical error. The check went from 1,353 to 541 billion user instructions, 181 to 76 s of CPU, with the same report.
+   Seven files of `src` still need `lex_scalars`.
+2. The gate's total decides: native build and run against the interpreted run, for a cold build and for a
+   rerun with unchanged source. Under twice as fast, stop and report instead of widening the translator.
+   Building the runtime takes about 11 minutes of CPU and the interpreted check now 76 s, so a build
+   that compiles the runtime loses. The runtime has to come prebuilt.
+3. A stale binary never judges new source. The binary's key is the hash of the program's sources and of the
+   revision of its builder and runtime. That runtime is pinned: `src` changes in most pull requests, and a key over
+   the checkout would make every build cold.
+4. Output, exit status and error text are identical on the real tree and on a planted failure of each kind of
+   ratchet.
+5. The translator gains four more constructs for it: indexing a map by integer, constant records, paths with
+   interpolation, and the optional joins and pipelines of small functions.
+
+**How it fits the interpreter.**
+
+- The table of native functions belongs to the loaded program, so the workers of a parallel map share it. An
+  entry has the function's index and name, the depth of the calls below it and whether it can fail.
+- The interpreter enters native code in `push_resolved_target` of `explicit_run.rs`, before it tries a leaf call.
+  It does so only when no signal, deadline or coverage needs the slower path, the calls fit the limit
+  on open calls, and the function captures nothing.
+- The interpreter keeps the traceback of a caught error until the next call. Native code has to record
+  one where it catches an error, and only functions that catch need to follow their calls for that.
+- The program that starts the image prepares it with every entry lowered and refuses a program that loads
+  modules at run time.
+
+**Next.**
+
+1. The four constructs for `dev/ratchets.xsh check`, and the prebuilt runtime that its second condition needs.
+2. The proof beside the embedded image, so that a small input is not slower than `xsh`.
+3. The rest of XTS. It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000
+   open calls, and a native stack reserved for that depth.
 
 ### Sequence
 
@@ -1692,11 +2191,11 @@ every pure expression. This exposes runtime-integration and deployment mistakes
 while they are cheap.
 
 1. **Stabilize XSH:** canonical storage, route equivalence, verifier
-   integrity, liveness and consumer correctness ([Status](#status)).
+   integrity, liveness and consumer correctness. [Done](#status) on 2026-12-25.
 2. **Baseline:** measure preparation, execution, allocation and host-operation
-   costs separately on real consumer workloads.
-3. **Minimal native vertical slice:** typed SSA, scalar computation, direct
-   calls, one host operation, checked failure with cleanup, and an executable.
+   costs separately on real consumer workloads. [Done](#baseline) on 2026-12-25.
+3. **Minimal native vertical slice:** one real program as an executable that behaves like the
+   interpreter: [the first native program](#the-first-native-program).
 4. **Qualify on fleet workloads:** interpreter parity, generated code quality,
    startup, throughput, memory and binary size.
 5. **Expand optimization:** generics, native layouts, escape analysis,
@@ -1704,10 +2203,16 @@ while they are cheap.
 6. **Expand deployment:** complex resources, dynamic modules, standalone
    binaries and runtime trimming.
 
+A lexer for XSH, written in XSH, is the preferred workload for the step 4
+qualification and a candidate for the step 3 slice (owner, 2026-12-22). It is small, does scalar byte work and direct calls, and needs one
+host operation to read a file. The Rust lexer and the corpus that already
+compares it with `formal/Xsh/Syntax/Grammar/Lexer.lean` check its output. It is a test program
+for the backend and does not replace the Rust lexer; see
+[XSH in XSH](#xsh-in-xsh) for what would have to hold first.
+
 Target Linux x86-64 and AArch64 first, with the interpreter as the reference
-backend. Evaluate Cranelift, generated Rust and Bun's AOT architecture before
-choosing a backend. Generated Rust can serve as an early feasibility oracle and
-a Forge workload without becoming the production backend. Do not write an
+backend. The owner chose generated Rust compiled with Forge, as the [native `lex`](#native-lex)
+experiment recommends. Do not write an
 assembler, register allocator or optimizer from scratch before the semantics and
 representation model have shown the gains.
 
@@ -1742,6 +2247,9 @@ These come from the campaign but are language design, each needing its own RFC:
   consumes-resource and observes-identity, which decide whether reordering,
   elimination, fusion, parallelization and allocation placement are legal.
   `xsh-registry` and the Lean effect definitions are the starting point.
+  Language-level effect handlers were
+  [rejected](DESIGN.md#leave-these-out)
+  for lack of a consumer. The IR should not rule them out.
 - **Capabilities, not only effects.** An effect says what kind of operation code
   may perform; a capability says which authority it holds. Move toward code
   whose authority comes from the resources passed to it (`FsRoot`, `FsLock`,
@@ -1752,7 +2260,10 @@ These come from the campaign but are language design, each needing its own RFC:
   containers, projections and several indirect control-flow cases. Investigate
   inferred uniqueness, escape analysis and light affine resource semantics to
   move instead of copy, allocate on the stack, reuse storage and drop redundant
-  checks. Do not add a Rust-style borrow checker to ordinary XSH.
+  checks. Do not add a Rust-style borrow checker to ordinary XSH. Include
+  in-place reuse in the style of Koka's Perceus and FBIP work: an update to a
+  collection that has one owner mutates its storage instead of copying it,
+  with no observable difference. The binding store allows this.
 
 ### Principles
 
@@ -1760,7 +2271,9 @@ Source files stay directly executable. High-level code need not cost more at
 run time. Types, effects and ownership are inferred where possible. Host
 interactions and resource access stay legible. Optimization preserves the
 executable language contracts. Deployed executables do not need the full
-compiler.
+compiler. A feature that adds syntax ships only after `bench/codemode`
+measures it against the frozen baseline, and features the compiler infers
+without new syntax are preferred.
 
 ### Execution modes
 
@@ -1775,6 +2288,230 @@ exactly the same language:
 | Cached native | Repeated execution of stable scripts |
 | Standalone AOT | Deployment, system utilities, services and performance-critical programs |
 
+## Campaign: shared filesystem engine (approved 2026-12-19)
+
+### Goal and state
+
+Closed on 2026-12-20; the donor revision is ish `ea84f3e`. The goal was to make one Rust filesystem
+engine own traversal, metadata observation and deletion, with `xshi`, `fdu`, `fs.scan`,
+`Path.remove()` and usr's `sweep` as thin consumers, and policy, orchestration and terminal UI in
+XSH.
+
+| Component | At approval | Direction |
+|---|---|---|
+| `fs.scan` | sequential native traversal, one record per entry | done: the engine's index, returned as one list |
+| `fs.walk` | general streaming traversal | stays: it streams lazily and needs the `ignore` crate's gitignore rules, so the engine would replace nothing |
+| `Path.remove()` | sequential descriptor-relative deletion | done: the shared deletion engine |
+| `core/lib/fdu_scan.xsh` | builds a tree in XSH from records | done: converts the nodes of `fs.scan` |
+| `core/lib/fdu_delete.xsh` | deletion planning in XSH | stays: the plan skips single entries, which tree removal does not |
+| `crates/xshi/src/interactive/rmrf.rs` | separate scan and retirement | stays while it is journaled, since the shared remover cannot resume after a crash |
+
+The donor is ish: its compact tree arena, bulk metadata enumeration (`getattrlistbulk` on macOS,
+`getdents64` with selective metadata on Linux), parallel scanner and deletion paths.
+
+### Slices
+
+FS-0 to FS-2 form an early end-to-end slice and do not wait for `xshi` parity.
+
+| ID | Priority | Work | Prerequisites | Acceptance |
+|---|---|---|---|---|
+| FS-0 | done | Profile `sweep` by phase on the owner's Mac. | none | [Recorded below](#fs-0-profile) |
+| FS-1 | done | Port the scanner, pruned discovery and the deletion mechanism into `crates/xsh-fs`. | FS-0 | [Recorded below](#fs-1-deletion) |
+| FS-2 | done | Add a native tree predicate that stops at the first violation without building paths, records or an index. Move `sweep` validation and removal onto the engine. | FS-1 | `sweep` targets below, with its eligibility and staged-removal guarantees unchanged. [A full run is recorded below](#full-sweep) |
+| FS-3 | done | Refresh `xshi` parity from `c30a151` to `90ba1f58d3fd`. Every Linux scenario matches a live ish; [the record](rfc/xshi-ish-catchup.md#resumption-on-2026-12-20) lists what differs. | none | `cargo test -p xshi --test parity` with `XSHI_PARITY_ISH_BIN` |
+| FS-4 | done | Hold a scanned tree in the engine behind `FsTree`, and plan and delete there. | FS-1 | [Recorded below](#fs-4-fdu): peak memory within 1.25× of ish on a million entries |
+
+Consumers may stream, test or index, but share one traversal engine.
+
+### FS-0 profile
+
+Measured on 2026-12-19 on the owner's M1 Max Mac with usr's `sweep` at `6c6f0a83`, four jobs and
+warm caches. Discovery, validation, `lsof` and Git checks ran read-only on the real home directory.
+Deletion and `git gc` ran on disposable copies. CPU includes child processes.
+
+| Phase | Wall | CPU | Work |
+|---|---:|---:|---|
+| Discovery | 8–10 s, 16 s on the first run | 32–35 s | `fd` visits 4.29 million entries and is nearly the whole phase |
+| Git checks | 19–22 s | 56–64 s | 658 markers, 626 accepted; several `git` processes each at about 10 ms |
+| `lsof` | 0.4–0.8 s per batch | 0.4–0.5 s | one batch per four eligible caches |
+| Cache validation, 7-day cutoff | 0.06 s | not separable | 166 caches, 2 eligible |
+| Cache validation, no age limit | 1.4–2.2 s | about 3–5 s | 11 caches, 72,021 entries |
+| Deletion of one 13,344-entry, 803 MB cache | 1.15–1.27 s | 0.9 s | `Path.remove()`; ish's fast engine took 0.79–0.91 s and `rm -rf` 1.16–1.73 s |
+| `git gc` on a clone | 0.07–0.25 s, 1.1–1.3 s for a 254 MB clone | similar | runs for every accepted repository |
+
+A preview at the default cutoff spends about two thirds of its time on Git checks and one third on
+discovery. At the clone rate, `git gc` over 626 repositories would add at least 10 s; that is an
+estimate, since the profile did not collect real repositories. Package-cache cleaning was not
+measured.
+
+What follows for FS-2:
+
+1. A faster engine alone could not make `sweep` twice as fast here, so the Git checks came first. usr
+   `567de64a` shares them between repositories. A preview fell from 28–40 s to about 12 s with
+   identical output over three paired runs. The time for a full run with `git gc` is still unmeasured.
+2. Discovery is now about three quarters of a preview and the filesystem work that matters. Eight `fd` threads were no faster than four and
+   used 1.5 times the CPU, so the gain has to come from cheaper enumeration.
+3. The native tree predicate and deletion matter after a long gap between sweeps, not on a routine
+   run.
+
+### FS-2 predicate
+
+`fs.tree_is_stale` covers owner, mount, modification and change times, rejected names and entry kinds.
+It is discovery with a `stat` per entry, two workers per tree. Against `sweep`'s XSH version, warm, on
+the M1 Max with APFS on 2026-12-19, with the same answers:
+
+| Tree | Entries | XSH version | `fs.tree_is_stale` |
+|---|---:|---:|---:|
+| `node_modules` | 36,045 | 592–601 ms | 90 ms |
+| `node_modules` | 13,344 | 231–232 ms | 35–36 ms |
+| Cargo `target` | 8,914 | 191–193 ms | 37–39 ms |
+| `node_modules` | 4,195 | 60–61 ms | 8 ms |
+
+### FS-4 `fdu`
+
+`fs.scan` returns an `FsTree`: one immutable value that holds the engine's index, 64 bytes and a name
+per entry. A script reads it through batched queries (`summary`, `nodes`, `children`, `ancestors`,
+`removal`) that return only the rows it asks for. `fs.remove_scanned` deletes chosen entries with two
+workers and returns the updated tree, which shares unchanged chunks with the old one. `FsTree` is a
+type of its own, like `Digest`, not a general native-object mechanism.
+
+On 2026-12-20 on the M1 Max, APFS, a tree of 1,001,010 entries, peak footprint / resident memory:
+
+| Operation | XSH | ish | Footprint ratio |
+|---|---:|---:|---:|
+| Delete everything through the browser | 175 / 197 MB, 84.8 s | 141 / 150 MB, 88.9 s | 1.24 |
+| `fdu --summary` | 110 / 131 MB, 2.4–2.7 s | 3 MB, 2.3 s | – |
+
+ish's summary streams and keeps no tree. An XSH applet starts at about 35 MB, and the node list in
+XSH values cost about 2.3 KB per entry. After a browser scan macOS reports 115 MB for XSH and 61 MB
+for ish, but it leaves out the pages that `realloc` moved: the same arrays allocated up front take
+106 MB in ish. On Linux musl (ARM64 VM, XFS), the browser with 1,001,001 entries peaks at 120 and
+126 MB for XSH and 108 and 101 MB for ish, 1.18 times as much.
+
+### FS-1 deletion
+
+`Path.remove()` and temporary-directory cleanup remove trees with two workers (one on [XFS](#xfs)), through open
+directories, in inode order and without `fsync`. Trees under a few hundred entries stay on the calling
+thread. Measured on 2026-12-19 on the M1 Max, APFS, 30,000 entries, on a busy host:
+
+| Tree | Engine / `rm -rf`, wall | `Path.remove()` before | After |
+|---|---:|---:|---:|
+| Flat | 0.66× | 2.61 s | 1.82 s |
+| Wide | 0.69× | 1.82 s | 1.34 s |
+| Mixed | 0.75× | not measured | 1.63 s |
+| Deep | 0.58× | 2.40 s | 1.44 s |
+
+The pinned ish took 1.58, 1.39, 1.86 and 1.52 s, so XSH is 15% slower on the flat tree and faster on
+the others. On ext4 the engine took 0.45–0.64× the time of `rm -rf`, but that host was running out of
+PIDs, so remeasure before relying on it. Reproduce with
+`cargo run --release -p xsh-fs --example remove_bench SHAPE ENTRIES ROUNDS`.
+
+### XFS
+
+Qualified on 2026-12-20 with static musl builds in a disposable ARM64 Alpine VM, never on a shared
+host:
+
+- The `fs` and `path` stdlib tests pass: 208 as root, and 143 of the `fs` tests as an ordinary user.
+- `fs.discover` returns what `fd` returns, in 4–12 ms against 12–15 ms. `fs.tree_is_stale` gives the
+  right answers.
+- `xfs_repair -n` finds nothing after the deletions.
+
+Two bugs were found and fixed. `fs.copy_file` with `sparse: "never"` kept the holes, because XFS
+shares extents. Deletion took up to 3.5 times as long as `rm -rf`, because two threads that unlink on
+XFS wait for each other in the kernel; the engine now uses one worker there. Time relative to
+`rm -rf`, 40,000 entries on an in-memory disk, median of 8 alternating rounds:
+
+| Tree | Two workers | One worker |
+|---|---:|---:|
+| Wide | 1.67× | 0.87× |
+| Flat | 3.50× | 0.93× |
+| Mixed | 3.30× | 0.97× |
+
+In a container whose overlay sits on XFS, the engine sees overlayfs and still uses two.
+
+### Full `sweep`
+
+Timed on 2026-12-20 on the M1 Max on disposable copies of a fixture: 30 repositories to collect, 90
+stale caches, 221,000 files, and npm, uv and Go caches. The host was busy, with loads up to 40.
+
+| `sweep` | Runs | Wall |
+|---|---:|---|
+| Before the engine | 6 | 43–87 s, median 63 s |
+| With the engine | 6 | 39–65 s, median 54 s |
+
+Deleting the caches takes 19–48 s of a run and dominates it. Git GC takes 4–11 s for 30 repositories,
+and npm and uv together 3–10 s. Nested worker concurrency did not show up as a cost. `lsof` runs once
+per four caches; usr #254 cuts it from 0.39 to 0.28 s. A preview of the owner's home went from 34.0 to
+14.1 s, so the 2× target is met for a preview and not for a full run.
+
+### `xshi` on macOS
+
+Done 2026-12-20: `cp`, `mv`, `rsync` and `rmrf` use the same journaled engine as on Linux, and all
+373 macOS parity scenarios match ish. Retiring ish there needs the owner's decision. One gap remains
+on both systems: ish's newest `rmrf` journals a batch in one `.group` record, which `xshi` does not
+read. It refuses that directory and keeps every file until ish recovers it.
+
+`xshi -c` refuses control flow and functions, which `ish -c` accepts through its POSIX engine. That
+is deliberate: `xshi` does not get a second shell evaluator.
+
+### Targets
+
+| Workload | Target |
+|---|---|
+| Metadata traversal | match or beat the pinned ish scanner |
+| Pruned discovery | beat `fd` on equivalent discovery workloads, with no greater CPU cost |
+| Stale-tree validation | at least 3× faster than `sweep` at FS-0 |
+| Recursive deletion | beat native `rm -rf` on representative development trees |
+| `sweep` end to end | at least 2× faster on representative home-directory fixtures |
+| `xshi` `fdu` | match the pinned ish in behavior and throughput |
+
+### `fd` retirement gate (owner direction, 2026-12-19)
+
+Native pruned discovery is the first FS-1 deliverable. It beats `fd` on APFS and ext4:
+
+| Home directory, `sweep`'s rules, 4 workers | Entries | Matches | Wall, XSH / `fd` | CPU, XSH / `fd` | Peak memory, XSH / `fd` |
+|---|---:|---:|---:|---:|---:|
+| M1 Max, APFS | 4.10 million | 836 | 9.09 / 10.46 s | 32.5 / 37.7 s | 3 / 25 MB |
+| Ryzen 9950X, ext4, static musl | 7.52 million | 1,652 | 0.92 / 2.67 s | 3.6 / 10.6 s | 1 / 109 MB |
+
+These are medians of five alternating rounds on 2026-12-19 with warm caches, on hosts that were also
+running other work. The results were byte-identical. Reproduce the XSH side with
+`cargo run --release -p xsh-fs --example discover_bench PATH 4 cost`. The 1.5× goal is met on ext4 but
+not on APFS, where about three quarters of the time is the kernel opening 502,000 directories at
+about 30 µs each; bulk attribute listing, inode order, more workers and `searchfs` were all slower
+or no better. [XFS](#xfs) is measured separately; do that only in a disposable VM, because
+benchmarks on a test XFS mount exhausted a shared host's PIDs. Through the public `fs.discover`, with
+process startup included, the same APFS home took 7.61 against 8.84 s, 30.0 against 34.8 s of CPU and
+22 against 31 MB.
+
+**Owner decision, 2026-12-19: managed `fd` stays installed.** First-party callers still move to
+`fs.discover`. The gate below applies if removal is reconsidered.
+
+Once XSH beats `fd`, retire the
+external `fd` dependency rather than keep two traversal engines. Qualify the exact
+options and semantics used by `sweep` first: roots, pruning, ignore/hidden policy,
+name/type matching, symlinks, mount boundaries, raw filenames and errors. Compare
+identical result sets and equivalent work on native APFS and Linux musl (XFS and
+ext4), with wall time, total CPU, peak memory and visited-entry counts. The real
+4.29-million-entry home-directory discovery fixture is the primary macOS gate.
+Target at least 1.5× faster wall time and no greater CPU than `fd`, as a stretch
+beyond the required measured win. Do not force index materialization for discovery.
+
+Consume the qualified native discovery in usr immediately; audit other first-party
+fleet `fd` callers and migrate them incrementally. Remove managed `fd` installation
+and lock entries only after all required callers and supported hosts qualify; do not
+reimplement unused `fd` features or remove a user's independently installed tools.
+
+### Boundaries
+
+The donor's measurements show that parent `fsync` costs nothing measurable on APFS but makes fast
+deletion take 1.6–18× as long as `rm` on ext4, against 0.51–0.73× without it. On 2026-12-19 the owner
+accepted non-durable unlink for fast deletion on Linux, matching `rm`. macOS keeps the sync. See the
+[donor evidence](https://github.com/joshuarli/ish/blob/master/docs/fdu-apfs-handoff.md#lean-fast-deletion-2026-12-19).
+
+FS-2 follows the order that FS-0 found. The owner prefers `xshi` to
+become the successor to ish; retiring ish needs a separate decision.
+
 ## Later
 
 - XSH-66: remaining inference comparison drift; see [inference evidence](PERFORMANCE-INFERENCE.md#campaign-close).
@@ -1782,3 +2519,41 @@ exactly the same language:
 - LAP-52: owner-deferred platform work.
 - LAP-87, LAP-88: complete the aarch64 musl and zlib security proofs where the host can run them.
 - LAP-16: physical sound and wireless hardware enablement remains out of scope.
+
+### XSH in XSH
+
+An XSH frontend (lexer, parser, checker and lowering) written in XSH, compiled by
+XSH's own native backend. The owner wants the idea kept but not started until nearly
+everything it stands on has matured (2026-12-22). These prerequisites apply to
+production replacement. [Lab self-hosting research](https://github.com/joshuarli/lab/blob/master/docs/roadmap.md#breakthrough-research)
+continues independently.
+
+The appeal is a demanding consumer with strong oracles, and a language that carries its
+own implementation. Rust would keep the runtime, the Lean definitions would stay
+independent, and the language would gain nothing that exists only to make a compiler
+convenient.
+
+Why not now:
+
+- Interpreted XSH is too slow for it. A minimal lexer without f-strings, command syntax or
+  diagnostics read `core/lib/awk.xsh` (229,444 bytes, 53,883 tokens) in 106 to 120 ms on an
+  Apple M5 Max, about 2 MB/s. In a hosted Linux arm64 Lint run the Rust frontend read,
+  lexed, parsed and resolved imports for 2,276 files in 1.80 s of thread time. The hosts and
+  inputs differ, so this only shows a gap of several times.
+- The frontend still changes daily, so a second implementation would chase it.
+- The runtime is larger than the frontend and stays in Rust, so the port would not remove
+  the Rust toolchain from the build.
+- [XTS](https://github.com/laputa-systems/xts) already is a compiler written in XSH and finds
+  the same deficiencies.
+
+Revisit its viability when all of these hold:
+
+1. The [stabilization phase](#status) has ended.
+2. [Native compilation](#campaign-native-compilation) is qualified on fleet workloads.
+3. The natively compiled XSH lexer agrees with the Rust lexer on the whole corpus at a speed
+   close enough to replace it.
+4. The grammar and checker have settled enough for a port to finish.
+5. The port would delete its Rust counterpart, component by component, rather than leave two
+   to maintain.
+
+Then start with the lexer and parser alone, and decide on the checker from that result.

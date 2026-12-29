@@ -12,6 +12,7 @@ exclude = ["crates/xsh-codec"]
 members = [
     "crates/xsh-allocator",
     "crates/xsh-archive",
+    "crates/xsh-fs",
     "crates/xsh-fuzz",
     "crates/xsh-net",
     "crates/graviola-cpu",
@@ -25,44 +26,6 @@ members = [
 [workspace.package]
 version = "0.0.1"
 
-[workspace.lints.clippy]
-nursery = { level = "allow", priority = -2 }
-pedantic = { level = "allow", priority = -2 }
-complexity = { level = "deny", priority = -2 }
-correctness = { level = "deny", priority = -2 }
-perf = { level = "deny", priority = -2 }
-restriction = { level = "allow", priority = -2 }
-suspicious = { level = "deny", priority = -2 }
-cargo = { level = "deny", priority = -1 }
-style = { level = "deny", priority = -1 }
-blanket_clippy_restriction_lints = { level = "allow", priority = 0 }
-wildcard_imports = { level = "deny", priority = 0 }
-disallowed_types = { level = "deny", priority = 1 }
-single_call_fn = { level = "allow", priority = 1 }
-multiple_crate_versions = { level = "allow", priority = 1 }
-result_large_err = { level = "allow", priority = 1 }
-too_many_arguments = { level = "allow", priority = 1 }
-type_complexity = { level = "allow", priority = 1 }
-
-[lints.clippy]
-nursery = { level = "allow", priority = -2 }
-pedantic = { level = "allow", priority = -2 }
-complexity = { level = "deny", priority = -2 }
-correctness = { level = "deny", priority = -2 }
-perf = { level = "deny", priority = -2 }
-restriction = { level = "allow", priority = -2 }
-suspicious = { level = "deny", priority = -2 }
-cargo = { level = "deny", priority = -1 }
-style = { level = "deny", priority = -1 }
-blanket_clippy_restriction_lints = { level = "allow", priority = 0 }
-wildcard_imports = { level = "deny", priority = 0 }
-disallowed_types = { level = "deny", priority = 1 }
-single_call_fn = { level = "allow", priority = 1 }
-multiple_crate_versions = { level = "allow", priority = 1 }
-result_large_err = { level = "allow", priority = 1 }
-too_many_arguments = { level = "allow", priority = 1 }
-type_complexity = { level = "allow", priority = 1 }
-
 [lib]
 name = "xsh"
 path = "src/lib.rs"
@@ -71,7 +34,9 @@ doctest = false
 [features]
 default = ["allocator-bun", "native-tests", "net", "ssh", "tools"]
 allocator-bun = ["dep:xsh-allocator"]
+crabc-idle = []
 benchmark = []
+native-lex = []
 native-tests = ["xsh-registry/native-tests"]
 net = [
     "dep:xsh-net",
@@ -90,7 +55,7 @@ directories = "6.0.0"
 fastrand = "=2.4.1"
 bstr = { version = "1", default-features = false, features = ["std", "unicode"] }
 diffy = { version = "0.5.0", default-features = false, features = ["std"] }
-graviola = "=0.4.5"
+graviola = { package = "laputa-graviola", version = "=0.4.5" }
 graviola-cpu = { path = "crates/graviola-cpu" }
 ignore = { package = "laputa-ignore", version = "=0.4.33", registry = "mycrates" }
 md-5 = "0.11"
@@ -104,15 +69,18 @@ deser-ini = { package = "laputa-deser-ini", version = "=0.10.3", registry = "myc
 deser-csv = { package = "laputa-deser-csv", version = "=0.10.3", registry = "mycrates" }
 deser-value = { package = "laputa-deser-value", version = "=0.10.3", registry = "mycrates" }
 regex-lite = "0.1.9"
+fz = { package = "laputa-fz", version = "=0.1.0", registry = "mycrates" }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "hooks"] }
 indexmap = "2.14.0"
 rustc-hash = "2.1.3"
 rustix = { package = "laputa-rustix", version = "1.1.7", registry = "mycrates", features = [
-    "event", "fs", "linux_5_11", "mount", "net", "param", "pipe", "process", "pty", "stdio",
+    "event", "fs", "linux_5_11", "mm", "mount", "net", "param", "pipe", "process", "pty", "rand", "stdio",
     "system", "termios", "thread", "time", "try_close",
 ] }
 sha1 = "0.11"
 sha2 = "0.11"
+pbkdf2 = { version = "0.13", default-features = false }
+digest = { version = "0.11", default-features = false, features = ["mac"] }
 sha3 = { version = "0.12.0", default-features = false, features = ["alloc"] }
 shake = "0.1.0"
 sm3 = { version = "0.5.0", default-features = false, features = ["alloc"] }
@@ -123,6 +91,7 @@ unicode-width = "=0.2.2"
 xsh-net = { path = "crates/xsh-net", optional = true }
 oxish-client = { path = "crates/oxish-client", optional = true }
 xsh-archive = { path = "crates/xsh-archive" }
+xsh-fs = { path = "crates/xsh-fs" }
 xsh-registry = { path = "crates/xsh-registry" }
 xsh-root = { path = "crates/xsh-root" }
 
@@ -131,14 +100,14 @@ async-io = "2"
 bytes = "1"
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
 futures-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
-laputa-h2-futures-lite = { version = "=0.4.20-beta.2", default-features = false }
+laputa-h2-futures-lite = { version = "=0.4.20-beta.3", default-features = false }
 laputa-ptytest = "0.5"
 http = "1"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "2", features = ["full", "visit"] }
 walkdir = "2"
 rustls = { version = "0.23.41", default-features = false, features = ["std", "tls12"] }
-rustls-graviola = "0.4.0"
+rustls-graviola = { package = "laputa-rustls-graviola", version = "=0.4.0" }
 zeroize = "1"
 
 [build-dependencies]
@@ -150,6 +119,20 @@ xsh-allocator = { path = "crates/xsh-allocator", optional = true }
 [[bin]]
 name = "xsh"
 path = "src/entrypoints/xsh_main.rs"
+test = false
+
+[[bin]]
+# The native compilation experiment; no product enables its feature.
+name = "native-lex"
+path = "experiments/native-lex/main.rs"
+required-features = ["native-lex"]
+test = false
+
+[[bin]]
+# The executable of one XSH program, which `cargo dev native` builds.
+name = "native-program"
+path = "experiments/native-lex/program.rs"
+required-features = ["native-lex"]
 test = false
 
 [[bin]]
@@ -182,6 +165,15 @@ path = "tests/core_compat_boundaries.rs"
 # Owns PTYs, privileges, shared offsets and exact applet process boundaries.
 name = "core_compat_extra"
 path = "tests/core_compat_extra.rs"
+
+[[test]]
+# The shell runs from the `xsh` program, so its process tests need that binary.
+name = "xshi_cli"
+path = "crates/xshi/tests/cli.rs"
+
+[[test]]
+name = "xshi_parity"
+path = "crates/xshi/tests/parity.rs"
 
 [[test]]
 name = "linux_priv"
@@ -221,7 +213,7 @@ codegen-units = 1
 strip = true
 
 [patch.crates-io]
-graviola = { path = "crates/oxish-client/vendor/graviola" }
+laputa-graviola = { path = "crates/oxish-client/vendor/graviola" }
 regex-lite = { path = "third_party/regex-lite" }
 
 laputa-deser-core = { version = "=0.10.3", registry = "mycrates" }
@@ -229,7 +221,7 @@ laputa-deser-derive = { version = "=0.10.3", registry = "mycrates" }
 laputa-deser-json = { version = "=0.10.3", registry = "mycrates" }
 laputa-deser-value = { version = "=0.10.3", registry = "mycrates" }
 laputa-globset = { version = "=0.4.20", registry = "mycrates" }
-laputa-async-executor = { version = "=0.3.0", registry = "mycrates" }
-laputa-async-io = { version = "=0.3.0", registry = "mycrates" }
-laputa-async-net = { version = "=0.3.0", registry = "mycrates" }
-laputa-futures-lite = { version = "=0.3.0", registry = "mycrates" }
+laputa-async-executor = { version = "=0.4.0", registry = "mycrates" }
+laputa-async-io = { version = "=0.4.0", registry = "mycrates" }
+laputa-async-net = { version = "=0.4.0", registry = "mycrates" }
+laputa-futures-lite = { version = "=0.4.0", registry = "mycrates" }

@@ -79,3 +79,55 @@ main(@args)
   )?
   assert result.stdout == "xy 2\n", result.stdout
 }
+
+test test_function_bodies_leave_through_defer_from_every_depth { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""proc step(n: Int) [io] -> Result[Int] {
+  defer { print f"defer {n}" }
+  if n == 1 {
+    return Ok(10)
+  }
+  for index in range(3) {
+    if index == n {
+      return Ok(index * 100)
+    }
+  }
+  while n > 5 {
+    fail f"too big: {n}"
+  }
+  Ok(n)
+}
+proc main() [io] {
+  for n in [1, 2, 4, 6] {
+    match step(n) {
+      Ok(value) => { print f"ok {value}" }
+      Err(problem) => { print f"err {problem.message}" }
+    }
+  }
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "defer 1\nok 10\ndefer 2\nok 200\ndefer 4\nok 4\ndefer 6\nerr too big: 6\n", result.stdout
+}
+
+test test_held_callables_keep_their_own_parameter_contracts { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""proc inc(n: Int) -> Int { n + 1 }
+proc label(n: Str) -> Int { n.byte_len() }
+proc main() [io, error] {
+  let first = inc
+  let second = label
+  for round in range(3) {
+    print f"{first(round)} {second("abc")}"
+  }
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "1 3\n2 3\n3 3\n", result.stdout
+}

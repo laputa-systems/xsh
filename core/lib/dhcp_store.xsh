@@ -1,5 +1,5 @@
 ##! The persisted lease record of one interface: a versioned JSON document that
-##! holds the lease the client last held and the addresses and routes it owns.
+##! holds the lease the client last held and the addresses, routes and MTU it owns.
 ##! A record is a claim, never a fact. Every field is read through a strict
 ##! schema, and a remembered lease is revalidated against the current boot,
 ##! interface index and hardware address before it seeds anything; even then it
@@ -8,8 +8,9 @@ use dhcp_machine as machine
 use dhcp_net as network
 use dhcp_wire as wire
 
-## The version of the document layout this library reads and writes.
-export const RECORD_VERSION = 2
+## The version of the document layout this library writes. It also reads the
+## version before the MTU was recorded, so an upgrade keeps the lease it finds.
+export const RECORD_VERSION = 3
 ## The largest record the loader reads, in bytes.
 export const MAX_RECORD_BYTES = 65536
 
@@ -18,6 +19,9 @@ const MAX_ROUTES = 8
 const MAX_CLASSLESS = wire.MAX_CLASSLESS_ROUTES
 const MAX_DNS = 8
 const MAX_DOMAIN_BYTES = 253
+const VERSION_WITHOUT_MTU = 2
+const MAX_LEASE_MTU = 65535
+const MAX_LINK_MTU = 4294967295
 
 ## Everything a restart needs to recognize its own state.
 export type LeaseRecord = {
@@ -58,13 +62,16 @@ type LeaseJson = {
   rebind_at: Int?,
   expire_at: Int?,
   timers: Str,
+  mtu: Int?,
 }
 
 type AddressJson = {address: Str, prefix: Int, broadcast: Str}
 
 type RouteJson = {destination: Str, prefix: Int, gateway: Str, table: Int, tos: Int, priority: Int, protocol: Int}
 
-type OwnedJson = {ifindex: Int, addresses: List[AddressJson], routes: List[RouteJson]}
+type MtuJson = {original: Int, applied: List[Int]}
+
+type OwnedJson = {ifindex: Int, addresses: List[AddressJson], routes: List[RouteJson], mtu: MtuJson?}
 
 type RecordJson = {
   version: Int,
@@ -127,6 +134,7 @@ pure lease_json(lease: machine.Lease) -> LeaseJson {
     rebind_at: lease.rebind_at,
     expire_at: lease.expire_at,
     timers: timer_name(lease.timers),
+    mtu: lease.mtu,
   )
 }
 
@@ -167,6 +175,7 @@ pure owned_json(owned: network.Owned) -> OwnedJson {
       )
       for item in owned.routes
     ],
+    mtu: if let claim = owned.mtu { MtuJson(...claim) } else { null },
   )
 }
 
@@ -224,6 +233,9 @@ pure lease_of(item: LeaseJson) -> Result[machine.Lease, StoreReject] {
   guard let rule = timer_rule(item.timers) else { fail .Value("timers") }
   fail .Value("lease_secs") when item.lease_secs < 0 or item.lease_secs > wire.INFINITE_LEASE
   fail .Value("domain") when (item.domain ?? "").byte_len() > MAX_DOMAIN_BYTES
+  if let mtu = item.mtu {
+    fail .Value("mtu") when mtu < machine.MIN_LINK_MTU or mtu > MAX_LEASE_MTU
+  }
   Ok(
     machine.Lease(
       address: address_of(item.address, "address")?,
@@ -240,8 +252,19 @@ pure lease_of(item: LeaseJson) -> Result[machine.Lease, StoreReject] {
       rebind_at: item.rebind_at,
       expire_at: item.expire_at,
       timers: rule,
+      mtu: item.mtu,
     ),
   )
+}
+
+pure claim_of(item: MtuJson?) -> Result[network.MtuClaim?, StoreReject] {
+  guard let claim = item else { return Ok(null) }
+  fail .Value("owned mtu") when claim.applied.is_empty() or claim.applied.len() > network.MAX_OWNED
+  fail .Value("owned mtu") when claim.original < 0 or claim.original > MAX_LINK_MTU
+  for mtu in claim.applied {
+    fail .Value("owned mtu") when mtu < machine.MIN_LINK_MTU or mtu > MAX_LEASE_MTU
+  }
+  Ok(network.MtuClaim(...claim))
 }
 
 pure owned_of(item: OwnedJson) -> Result[network.Owned, StoreReject] {
@@ -265,7 +288,7 @@ pure owned_of(item: OwnedJson) -> Result[network.Owned, StoreReject] {
       ),
     ]
   }
-  Ok({ifindex: item.ifindex, addresses: addresses, routes: routes})
+  Ok({ifindex: item.ifindex, addresses: addresses, routes: routes, mtu: claim_of(item.mtu)?})
 }
 
 ## True for a name that is safe as an interface name and as a file name.
@@ -277,7 +300,20 @@ export pure interface_name_ok(name: Str) -> Bool {
   true
 }
 
-## Reads a record document strictly: bounded size, a known version, every
+proc set_field(source: Any, path: List[Any], value: Any) [error] -> Result[Any, StoreReject] {
+  fail .Unknown() when json.get(source, path) is Ok(_)
+  json.set(source, path, value) ?? { |failure| fail .Schema(failure.message) }
+}
+
+proc with_mtu(source: Any) [error] -> Result[Any, StoreReject] {
+  let owned = set_field(source, ["owned", "mtu"], null)?
+  let lease = json.get(owned, ["lease"]) ?? { |_| fail .Schema("lease") }
+  let whole = if lease == null { owned } else { set_field(owned, ["lease", "mtu"], null)? }
+  json.set(whole, ["version"], RECORD_VERSION) ?? { |failure| fail .Schema(failure.message) }
+}
+
+## Reads a record document strictly: bounded size, a known version (one from
+## before the MTU was recorded is read as owning and leasing none), every
 ## field of the schema and no field outside it, addresses that parse as
 ## dotted quads, and bounded lists. Anything else is a typed rejection.
 export proc decode(text: Str) [error] -> Result[LeaseRecord, StoreReject] {
@@ -285,8 +321,9 @@ export proc decode(text: Str) [error] -> Result[LeaseRecord, StoreReject] {
   let parsed = json.decode(text) ?? { |failure| fail .NotJson(failure.message) }
   let version = json.get(parsed, ["version"]) ?? { |_| fail .Schema("version") }
   let found = version.require(Int) ?? { |_| fail .Schema("version") }
-  fail .Version(found) when found != RECORD_VERSION
-  let item = parsed.require(RecordJson) ?? { |failure| fail .Schema(failure.message) }
+  fail .Version(found) when found != RECORD_VERSION and found != VERSION_WITHOUT_MTU
+  let current = if found == VERSION_WITHOUT_MTU { with_mtu(parsed)? } else { parsed }
+  let item = current.require(RecordJson) ?? { |failure| fail .Schema(failure.message) }
   fail .Value("name") unless interface_name_ok(item.name)
   guard let mac = hex_to_bytes(item.mac) else { fail .Value("mac") }
   guard let client_id = hex_to_bytes(item.client_id) else { fail .Value("client_id") }
@@ -306,7 +343,7 @@ export proc decode(text: Str) [error] -> Result[LeaseRecord, StoreReject] {
     reconcile: item.reconcile,
   )
   let rebuilt = json.encode(document(record)) ?? { |failure| fail .Schema(failure.message) }
-  let received = json.encode(parsed) ?? { |failure| fail .Schema(failure.message) }
+  let received = json.encode(current) ?? { |failure| fail .Schema(failure.message) }
   fail .Unknown() when rebuilt != received
   Ok(record)
 }

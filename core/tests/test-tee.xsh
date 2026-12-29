@@ -1,3 +1,5 @@
+use support.uu
+
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
 
 # Runs core/tee.xsh by its real path inside `root`, capturing both streams.
@@ -19,6 +21,63 @@ test test_tee_copies_stdin_to_stdout_and_every_file { |ctx|
   assert fp"{root}/one".read_bytes()? == b"hello\0\xff\n"
   assert fp"{root}/two".read_bytes()? == b"hello\0\xff\n"
   assert fp"{root}/-".read_bytes()? == b"hello\0\xff\n", "- is a file name for tee"
+}
+
+proc raw_output_names_supported(scene: uu.Scene) -> Result[Bool] {
+  let probe = uu.at_bytes(scene, b"raw-probe\xff")?
+  if let Err(failure) = probe.write(b"") {
+    # EILSEQ and ENOTSUP for the respective kernels.
+    let unsupported = if system.uname()?.sysname == "Darwin" { [92, 45] } else { [84, 95] }
+    assert (failure.errno ?? 0) in unsupported, failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return Ok(false)
+  }
+  probe.remove()
+  Ok(true)
+}
+
+test test_tee_preserves_raw_output_operands { |ctx|
+  let scene = uu.scene(ctx)?
+  return unless raw_output_names_supported(scene)
+  let left = b"a\xff"
+  let right = b"a\xfe"
+  let dash = b"-file\xff"
+  let payload = b"first\0\xff\n"
+  let copied = uu.invoke_paths(
+    scene, "tee", [b"--" as Path, left as Path, right as Path, dash as Path], stdin: payload,
+  )?
+  uu.succeeds(copied)
+  uu.stdout_only_bytes(copied, payload)
+  assert uu.at_bytes(scene, left)?.read_bytes()? == payload
+  assert uu.at_bytes(scene, right)?.read_bytes()? == payload
+  assert uu.at_bytes(scene, dash)?.read_bytes()? == payload
+
+  let appended = uu.invoke_paths(scene, "tee", [b"-a" as Path, left as Path], stdin: b"last\n")?
+  uu.succeeds(appended)
+  uu.stdout_only_bytes(appended, b"last\n")
+  assert uu.at_bytes(scene, left)?.read_bytes()? == b"first\0\xff\nlast\n"
+  assert uu.at_bytes(scene, right)?.read_bytes()? == payload
+}
+
+test test_tee_reports_raw_path_errors_and_copies_to_remaining_outputs { |ctx|
+  let scene = uu.scene(ctx)?
+  return unless raw_output_names_supported(scene)
+  let directory = b"dir\xff"
+  let kept = b"kept\xfe"
+  let late = b"late\xfe"
+  uu.at_bytes(scene, directory)?.mkdir()
+  let copied = uu.invoke_paths(scene, "tee", [directory as Path, kept as Path], stdin: b"data")?
+  uu.fails_with_code(copied, 1)
+  uu.stdout_is_bytes(copied, b"data")
+  uu.stderr_is(copied, "tee: 'dir'$'\\377': Is a directory\n")
+  assert uu.at_bytes(scene, kept)?.read_bytes()? == b"data"
+
+  let refused = uu.invoke_paths(
+    scene, "tee", [b"--output-error=exit" as Path, directory as Path, late as Path], stdin: b"data",
+  )?
+  uu.fails_with_code(refused, 1)
+  uu.stderr_only(refused, "tee: 'dir'$'\\377': Is a directory\n")
+  assert ! uu.at_bytes(scene, late)?.exists()?
 }
 
 test test_tee_truncates_by_default_and_appends_with_a { |ctx|
@@ -79,6 +138,13 @@ test test_tee_output_error_values_use_argmatch { |ctx|
 
   let ambiguous = tee_run(ctx, root, ["--output-error=w"], b"")?
   assert "ambiguous argument 'w'" in ambiguous.stderr
+}
+
+test test_tee_quotes_invalid_raw_output_error_mode { |ctx|
+  let scene = uu.scene(ctx)?
+  let invalid = uu.invoke_paths(scene, "tee", [b"--output-error=warn\xff" as Path], stdin: b"data")?
+  uu.fails_with_code(invalid, 1)
+  uu.stderr_only(invalid, "tee: invalid argument 'warn\\377' for '--output-error'\nValid arguments are:\n  - 'warn'\n  - 'warn-nopipe'\n  - 'exit'\n  - 'exit-nopipe'\nTry 'tee --help' for more information.\n")
 }
 
 test test_tee_rejects_ignore_interrupts_explicitly { |ctx|

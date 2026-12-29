@@ -14,6 +14,7 @@ pub(crate) enum Materialization<T, I> {
     Keep,
     Callable { relationship: SchemeCallableId, instance: Box<I> },
     Record(BTreeMap<Name, ValueMaterialization<T, I>>),
+    Module(BTreeMap<Name, ValueMaterialization<T, I>>),
     List(Box<ValueMaterialization<T, I>>),
     MapValues(Box<ValueMaterialization<T, I>>),
     Optional(Box<ValueMaterialization<T, I>>),
@@ -30,6 +31,12 @@ pub(crate) enum InstantiationEvidence<T, I> {
 pub(crate) enum MaterializationMapError<E> {
     TypeDepth,
     Mapping(E),
+}
+
+impl<T, I> InstantiationEvidence<T, I> {
+    pub(crate) fn is_module(&self) -> bool {
+        matches!(self, Self::Value(plan) if matches!(plan.shape, Materialization::Module(_)))
+    }
 }
 
 impl<T, I> ValueMaterialization<T, I> {
@@ -59,6 +66,9 @@ impl<T, I> ValueMaterialization<T, I> {
                 Materialization::Callable { relationship, instance: Box::new(instance) }
             }
             Materialization::Record(fields) => Materialization::Record(fields.iter().map(|(&name, field)| {
+                Ok((name, field.try_map_at_depth(context, map_type, map_instance, depth + 1)?))
+            }).collect::<Result<_, MaterializationMapError<E>>>()?),
+            Materialization::Module(fields) => Materialization::Module(fields.iter().map(|(&name, field)| {
                 Ok((name, field.try_map_at_depth(context, map_type, map_instance, depth + 1)?))
             }).collect::<Result<_, MaterializationMapError<E>>>()?),
             Materialization::List(item) => Materialization::List(Box::new(item.try_map_at_depth(context, map_type, map_instance, depth + 1)?)),
@@ -105,7 +115,7 @@ impl<'a, T, I> Iterator for MaterializationNodes<'a, T, I> {
         let node = self.pending.pop()?;
         match &node.shape {
             Materialization::Keep | Materialization::Callable { .. } => {}
-            Materialization::Record(fields) => self.pending.extend(fields.values().rev()),
+            Materialization::Record(fields) | Materialization::Module(fields) => self.pending.extend(fields.values().rev()),
             Materialization::List(item) | Materialization::MapValues(item) | Materialization::Optional(item) => self.pending.push(item),
             Materialization::Result { ok, error } => { self.pending.push(error); self.pending.push(ok); }
         }
@@ -138,7 +148,7 @@ impl ValueMaterialization<super::schemes::SchemeType, super::schemes::CallInstan
             match &node.shape {
                 Materialization::Keep => {}
                 Materialization::Callable { instance, .. } => bytes += instance.retained_bytes(),
-                Materialization::Record(fields) => {
+                Materialization::Record(fields) | Materialization::Module(fields) => {
                     bytes += fields.len() * size_of::<(Name, Self)>();
                     pending.extend(fields.values());
                 }

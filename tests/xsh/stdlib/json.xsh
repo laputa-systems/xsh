@@ -716,3 +716,34 @@ test test_json_ascii_escapes_keys_without_reescaping_backslashes {
   let data = json.decode(r"""{"é":"\\u1234\n\u007f🦀"}""")?
   assert json.encode(data, ensure_ascii: true)? == r"""{"\u00e9":"\\u1234\n\u007f\ud83e\udd80"}"""
 }
+
+test test_json_write_lines_of_a_typed_list_as_the_last_call { |ctx|
+  let root = test.temp_dir(ctx, name: "json-typed-lines")?
+  let env = {XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""type Row = {name: Str}
+proc block(file: Path) [fs, error] {
+  tempdir work {
+    let records: List[Row] = [{name: "a"}, {name: "b"}]
+    json.write_lines(file, records)?
+  }
+}
+proc result(file: Path, rows: List[Int]) [fs, error] -> Result[Unit] { json.write_lines(file, rows) }
+let file = Path(args[0])
+block(file)
+print (file.read_text()?)
+result(file, [1, 2])?
+print (file.read_text()?)
+""", status: 0, args: [f"{root}/rows.jsonl"], env:)?
+  assert output.stdout == r"""{"name":"a"}
+{"name":"b"}
+
+1
+2
+
+""", output.stdout
+  let refused = test.expect(ctx, r"""type Row = {name: Str}
+proc save(row: Row) [fs, error] -> Result[Unit] { json.write_lines(p"/dev/null", row) }
+save({name: "a"})?
+""", status: 2, env:, stderr: ["[check."])?
+  assert refused.stdout == "", refused.stdout
+}

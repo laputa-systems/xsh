@@ -71,12 +71,10 @@ pub fn cancellation_output() -> Option<CliOutput> {
     })
 }
 
-#[allow(clippy::single_call_fn)]
 fn cancellation_status(signal: i32) -> u8 {
     (128 + signal).clamp(1, 255) as u8
 }
 
-#[allow(clippy::single_call_fn)]
 fn cancellation_signal_name(signal: i32) -> String {
     match signal {
         libc::SIGINT => "SIGINT".to_string(),
@@ -94,8 +92,10 @@ mod fmt;
 mod grep;
 mod highlight;
 mod lint;
+mod module_graph;
 mod refactor;
 mod profile;
+mod surface;
 mod syntax_tree;
 mod timing;
 mod trace;
@@ -115,14 +115,17 @@ pub use files::{
 };
 pub(crate) use files::{
     ConfigCache, DiscoveryFor, collect_xsh_files, discover_scripts, is_path_excluded,
-    nearest_config_for_file,
+    nearest_config_for_file, repository_root,
 };
 pub use fmt::format_files;
 pub use grep::grep_scripts;
 pub use highlight::highlight_script;
 pub use lint::{lint_files, lint_files_timed};
+pub(crate) use lint::lint_files_selected_timed;
+pub use module_graph::module_graph;
 pub use refactor::refactor_scripts;
 pub use profile::{ProfileOptions, profile_script};
+pub use surface::surface_command;
 pub use syntax_tree::ast_script;
 pub(crate) use syntax_tree::query_syntax;
 pub use timing::StageTimings;

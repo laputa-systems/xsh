@@ -259,3 +259,32 @@ let _ = [1, 2] |> par-map(jobs: 2) { |item| let _ = erased.call()?; item }
   assert !traced.status.ok
   assert "par-map-captured-write" in traced.stderr, traced.stderr
 }
+
+pure same(value) { value }
+
+pure call_each(items) {
+  items |> par-map(jobs: 2) { |item| same(item) }
+}
+
+pure try_each(items) {
+  items |> par-map(jobs: 2) { |item|
+    let kept = item
+    try { same(kept) }
+  }
+}
+
+proc queue_each(value) {
+  var kept = [value]
+  for item in [1, 2].to_queue() |> par-map(jobs: 1) { |_| same(value) } {
+    kept += [item]
+  }
+
+  Ok(kept)
+}
+
+test test_par_map_workers_keep_the_type_bindings_of_a_generic_function {
+  assert call_each(["a", "b"]) == ["a", "b"]
+  assert call_each([1, 2]) == [1, 2]
+  assert try_each(["a", "b"]) == [Ok("a"), Ok("b")]
+  assert queue_each("a")? == ["a", "a", "a"]
+}

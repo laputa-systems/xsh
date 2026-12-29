@@ -281,6 +281,42 @@ beta""".find("z") == null
   test.error_kind(result.context("wrapped", "extra"), "TestBaseError.Base")
 }
 
+pure shifted_word(value: Int, count: Int) -> Int {
+  value.word_shr(count)
+}
+
+test test_int_words {
+  let high = -9223372036854775807 - 1
+  let ones = -1
+  assert high.word_and(ones) == high
+  assert high.word_or(1) == high + 1
+  assert ones.word_xor(high) == 9223372036854775807
+  assert ones.word_shl(63) == high
+  assert high.word_shl(1) == 0
+  assert shifted_word(high, 0) == high
+  assert shifted_word(high, 63) == 1
+  assert high.word_sar(63) == -1
+  assert (-3).word_sar(1) == -2
+  let byte: UInt = 255
+  assert byte.word_shl(56).word_shr(56) == 255
+  for shift in range(64) {
+    let bit = 1.word_shl(shift)
+    assert shifted_word(bit, shift) == 1
+    assert bit.word_xor(bit) == 0
+  }
+}
+
+test test_int_word_counts_are_checked { |ctx|
+  for method in ["word_shl", "word_shr", "word_sar"] {
+    for count in [-1, 64, 4294967296] {
+      let code = f"pure shift(x: Int, n: Int) -> Int {{ x.{method}(n) }}"
+      let result = test.run_script(ctx, f"{code}\nassert shift(1, {count}) == 1\n")?
+      assert ! result.success
+      assert "integer-bitset" in result.stderr
+    }
+  }
+}
+
 test test_int_bitset_methods { |ctx|
   let mode = 0o754
   assert mode.bit_and(0o070) == 0o050

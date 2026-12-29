@@ -504,7 +504,7 @@ theorem keyBefore_total : ∀ left right : MapKey,
   | .string left, .string right, before, after => by
     have same := lexBefore_total _ _ before after
     have chars := map_injective_of (f := Char.toNat) (fun a b equal => Char.ext (UInt32.toNat_inj.mp equal)) _ _ same
-    rw [String.data_injective chars]
+    rw [String.toList_injective chars]
   | .integer left, .integer right, before, after => by
     simp only [keyBefore, decide_eq_false_iff_not] at before after
     have : left.val = right.val := by omega

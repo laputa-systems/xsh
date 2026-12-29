@@ -190,17 +190,20 @@ fn has_repository_marker(directory: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-fn inside_repository(root: &Path) -> Result<bool, String> {
-    let absolute = root.canonicalize().map_err(|error| format!("{}: {error}", root.display()))?;
-    for directory in absolute.ancestors() {
-        if has_repository_marker(directory)? {
-            return Ok(true);
+/// The root of the repository that holds `directory`, if one does.
+pub(crate) fn repository_root(directory: &Path) -> Result<Option<PathBuf>, String> {
+    let directory = if directory.as_os_str().is_empty() { Path::new(".") } else { directory };
+    let absolute = directory
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    for ancestor in absolute.ancestors() {
+        if has_repository_marker(ancestor)? {
+            return Ok(Some(ancestor.to_path_buf()));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
-#[allow(clippy::single_call_fn)]
 fn collect_xsh_files_parallel(root: &Path) -> Result<Vec<PathBuf>, String> {
     let workers = thread::available_parallelism()
         .map(|count| count.get())
@@ -210,7 +213,7 @@ fn collect_xsh_files_parallel(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut results = Vec::new();
     while let Some(root) = roots.pop() {
         check_cancellation()?;
-        let require_git = inside_repository(&root)?;
+        let require_git = repository_root(&root)?.is_some();
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut builder = ignore::WalkBuilder::new(&root);
         builder
@@ -347,6 +350,8 @@ pub struct LintConfig {
     pub prefer_set: bool,
     /// On only when `prefer-text-pattern = true`.
     pub prefer_text_pattern: bool,
+    /// On only when `enum-test-chain = true`.
+    pub enum_test_chain: bool,
     pub runless_except: Vec<String>,
 }
 
@@ -361,6 +366,7 @@ impl Default for LintConfig {
             prefer_inferred_proc_returns: false,
             prefer_set: false,
             prefer_text_pattern: false,
+            enum_test_chain: false,
             runless_except: Vec::new(),
         }
     }
@@ -542,6 +548,8 @@ fn parse_lint_ini(fields: &xsh::execution::value::RecordMap) -> Result<LintConfi
             .is_some_and(|value| value == "true"),
         prefer_text_pattern: take_ini_string(&mut remaining, "prefer-text-pattern")
             .is_some_and(|value| value == "true"),
+        enum_test_chain: take_ini_string(&mut remaining, "enum-test-chain")
+            .is_some_and(|value| value == "true"),
         runless_except: take_ini_string_list(&mut remaining, "runless-except")
             .unwrap_or_default(),
     };
@@ -707,7 +715,6 @@ fn ini_string_list(fields: &xsh::execution::value::RecordMap, key: &str) -> Opti
     Some(value.split('\n').map(|s| s.to_string()).collect())
 }
 
-#[allow(clippy::single_call_fn)]
 fn glob_matches(pattern: &str, path: &str) -> bool {
     let pat: Vec<&str> = pattern.split('/').collect();
     let path: Vec<&str> = path.split('/').collect();
@@ -1294,6 +1301,7 @@ mod tests {
             ("prefer-inferred-proc-returns", false),
             ("prefer-set", false),
             ("prefer-text-pattern", false),
+            ("enum-test-chain", false),
             ("prefer-inferred-private-effects", true),
             ("prefer-env-string", true),
             ("prefer-item-shorthand", true),

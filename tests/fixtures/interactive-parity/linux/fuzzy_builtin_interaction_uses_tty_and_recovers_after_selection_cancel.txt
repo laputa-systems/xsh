@@ -1,0 +1,180 @@
+== frame pipeline cursor=1,2
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz > selected
+|>
+|alpha
+|beta
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@2 fg=default bg=default bold=0 dim=0 italic=0 underline=0 inverse=1 alpha
+== frame input cursor=3,2
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz > selected
+|
+|testuser@<HOST> ~ $ fz < candidates > selected
+|>
+|alpha
+|beta
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=default bg=default bold=0 dim=0 italic=0 underline=0 inverse=1 alpha
+== frame substitution cursor=5,2
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz > selected
+|
+|testuser@<HOST> ~ $ fz < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz)" > selected
+|>
+|alpha
+|beta
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz)"
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@6 fg=default bg=default bold=0 dim=0 italic=0 underline=0 inverse=1 alpha
+== frame piped_on cursor=7,2
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz > selected
+|
+|testuser@<HOST> ~ $ fz < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz)" > selected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz | fz -e beta > selected
+|>
+|alpha
+|beta
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz)"
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@8 fg=default bg=default bold=0 dim=0 italic=0 underline=0 inverse=1 alpha
+== frame multi cursor=9,2
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz > selected
+|
+|testuser@<HOST> ~ $ fz < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz)" > selected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz | fz -e beta > selected
+|
+|testuser@<HOST> ~ $ fz --multi < candidates > selected
+|>
+|[2/2] [0 selected]
+|[ ] alpha
+|[ ] beta
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz)"
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+== frame cancelled cursor=10,20
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz > selected
+|
+|testuser@<HOST> ~ $ fz < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz)" > selected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz | fz -e beta > selected
+|
+|testuser@<HOST> ~ $ fz --multi < candidates > selected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz)"
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@6 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@6 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== effect pipeline
+|beta
+== effect input
+|beta
+== effect substitution
+|<beta>
+== effect piped_on
+|beta
+== effect cancelled

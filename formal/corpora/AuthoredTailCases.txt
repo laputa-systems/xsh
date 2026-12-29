@@ -1,0 +1,253 @@
+# case, checker errors
+
+direct-result	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { leaf(flag) }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+direct-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { 7 }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+return-result	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { return leaf(flag) }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+return-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { return 7 }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+block-result	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { { leaf(flag) } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+block-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { { 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+nested-block-result	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { { { leaf(flag) } } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+nested-block-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { { { 7 } } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+if-branches-result	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { if flag { leaf(flag) } else { leaf(flag) } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+if-branches-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { if flag { 7 } else { 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+match-branches-result	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { match flag { true => leaf(flag), false => leaf(flag) } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+match-branches-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { match flag { true => 7, false => 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+if-mixed	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { if flag { leaf(false) } else { 7 } }
+assert examine(true) is Err(_)
+assert examine(false) == Ok(7)
+
+match-mixed	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { match flag { true => leaf(false), false => 7 } }
+assert examine(true) is Err(_)
+assert examine(false) == Ok(7)
+
+direct-nested-raw	check.type-mismatch
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { leaf(flag) }
+
+block-nested-raw	check.type-mismatch
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { { leaf(flag) } }
+
+direct-nested-explicit-ok	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { Ok(leaf(flag)) }
+assert examine(true) == Ok(Ok(7))
+assert examine(false) is Ok(Err(_))
+
+block-nested-explicit-ok	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { { Ok(leaf(flag)) } }
+assert examine(true) == Ok(Ok(7))
+assert examine(false) is Ok(Err(_))
+
+try-raw-result	check.type-mismatch,check.type-mismatch
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { try { leaf(flag) } }
+
+try-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { try { 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+try-question	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { try { leaf(flag)? } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+try-nested-data	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { try { leaf(flag) } }
+assert examine(true) == Ok(Ok(7))
+assert examine(false) is Ok(Err(_))
+
+cd-raw-result	check.type-mismatch,check.type-mismatch
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { cd (p"/") { leaf(flag) } }
+
+cd-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { cd (p"/") { 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+cd-question	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { cd (p"/") { leaf(flag)? } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+cd-nested-data	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { cd (p"/") { leaf(flag) } }
+assert examine(true) == Ok(Ok(7))
+assert examine(false) is Ok(Err(_))
+
+env-raw-result	check.type-mismatch,check.type-mismatch
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { env ({XSH_TEST_TAIL: "value"}) { leaf(flag) } }
+
+env-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { env ({XSH_TEST_TAIL: "value"}) { 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+env-question	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { env ({XSH_TEST_TAIL: "value"}) { leaf(flag)? } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+env-nested-data	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { env ({XSH_TEST_TAIL: "value"}) { leaf(flag) } }
+assert examine(true) == Ok(Ok(7))
+assert examine(false) is Ok(Err(_))
+
+tempdir-raw-result	check.type-mismatch,check.type-mismatch
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { tempdir root { leaf(flag) } }
+
+tempdir-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { tempdir root { 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+tempdir-question	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { tempdir root { leaf(flag)? } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+tempdir-nested-data	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { tempdir root { leaf(flag) } }
+assert examine(true) == Ok(Ok(7))
+assert examine(false) is Ok(Err(_))
+
+within-raw-result	check.type-mismatch,check.type-mismatch
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { within 1s { leaf(flag) } }
+
+within-plain	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { within 1s { 7 } }
+assert examine(true) == Ok(7)
+assert examine(false) == Ok(7)
+
+within-question	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Int] { within 1s { leaf(flag)? } }
+assert examine(true) == Ok(7)
+assert examine(false) is Err(_)
+
+within-nested-data	-
+error TailError = Bad(message: Str)
+pure leaf(flag: Bool) -> Result[Int] { if flag { Ok(7) } else { Err(TailError.Bad("bad")) } }
+proc examine(flag: Bool) -> Result[Result[Int]] { within 1s { leaf(flag) } }
+assert examine(true) == Ok(Ok(7))
+assert examine(false) is Ok(Err(_))

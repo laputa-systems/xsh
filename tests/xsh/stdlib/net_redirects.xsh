@@ -124,14 +124,17 @@ proc start_server(ctx: TestContext) [fs, process, time, error] -> Result[Server?
 }
 
 proc start_script(ctx: TestContext, source: Str) [fs, process, time, error] -> Result[Server?] {
-  let probe = try run.text perl -e "print 1"
-  guard probe is Ok(_) else { return Ok(null) }
+  let found = process.which("perl")
+  return Ok(null) when found is Err(is NotFound)
+  let perl = found?
+  let probe = run.text $perl -e "print 1"
+  assert probe == "1", "the Perl fixture probe must print 1"
 
   let root = test.temp_dir(ctx, name: "net-server")?
   let script = fp"{root}/server.pl"
   let port_file = fp"{root}/port"
   script.write(source)
-  let handle = spawn run perl $script $port_file ?
+  let handle = spawn run $perl $script $port_file ?
   let started = time.now()
   while !port_file.exists() {
     if time.now() - started > 5000 {

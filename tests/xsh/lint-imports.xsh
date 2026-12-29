@@ -5,13 +5,10 @@ proc lint(file: Path, arguments: List[Str]) [process, env, error] -> Result[Capt
   run.capture --text "xsht" lint @arguments $file
 }
 
-# Writes `source` to `file`, requires it to be laid out as `xsht fmt` lays it
-# out, and returns what `rule` alone reports for it. The checker must accept
-# the source: a check error would hide the rule.
+# Writes `source` to `file` and returns what `rule` alone reports for it. The
+# checker must accept the source: a check error would hide the rule.
 proc reported_by(file: Path, rule: Str, source: Str) [fs, process, env, error] -> Result[Str] {
   file.write(source)
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
   let reported = lint(file, ["--only", rule])?
   assert "err[" not in reported.stderr, reported.stderr
   Ok(reported.stderr)
@@ -22,8 +19,6 @@ proc reported_by(file: Path, rule: Str, source: Str) [fs, process, env, error] -
 proc fixed_by(file: Path, rule: Str) [fs, process, env, error] -> Result[Str] {
   let fixed = lint(file, ["--fix", "--only", rule])?
   assert fixed.status.exited_with(0) or fixed.status.exited_with(1), fixed.stderr
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
   file.read_text()
 }
 

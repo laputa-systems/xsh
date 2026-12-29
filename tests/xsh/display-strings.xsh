@@ -224,6 +224,28 @@ print $rev $joined $called $braces
   assert candidate.read_text()? == source
 }
 
+test test_missing_f_prefix_lint_sees_names_reached_through_a_module { |ctx|
+  let dir = test.temp_dir(ctx, name: "missing-f-module")?
+  fp"{dir}/lib".mkdir()
+  fp"{dir}/lib/pins.xsh".write("##! Pins.\n\n## The day.\nexport const DAY = \"2026-12-24\"\n")
+  let candidate = fp"{dir}/main.xsh"
+  candidate.write(r"""use lib.pins
+use lib.pins as versions
+
+let url = "https://example.invalid/{pins.DAY}/x"
+let joined = p"/srv/{versions.DAY}/x"
+let bare = "{pins}"
+let unknown = "{other.DAY}"
+print $url $joined $bare $unknown ${pins.DAY} ${versions.DAY}
+""")
+  let linted = run.capture --text "xsht" lint --only lint.missing-f-prefix $candidate
+  let report = linted.stdout + linted.stderr
+  assert report.split("[lint.missing-f-prefix]").len() == 3, report
+  assert "f\"https://example.invalid/{pins.DAY}/x\"" in report, report
+  assert "fp\"/srv/{versions.DAY}/x\"" in report, report
+  assert "`pins` is an imported module" in report, report
+}
+
 enum DisplayLevel: Str { Low = "low", High = "" }
 enum DisplayPlain { Quiet, Loud }
 

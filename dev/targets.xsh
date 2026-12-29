@@ -1,18 +1,27 @@
 ##! Closed target policy for XSH's development lifecycle.
 ## Keep architecture, toolchain, Docker, and verification properties here.
-## Product binaries that belong in every distribution.
+## The names that every distribution installs.
 export const products = ["xsh", "xsht", "xshi"]
+
+## The products that Cargo builds and that a release publishes as single files. `xsh`
+## is also the interactive shell when it is started as `xshi`, so a distribution
+## holds that name as a link.
+export const programs = ["xsh", "xsht"]
 
 ## Targets whose products make up a release, in the order release metadata lists them.
 export const release_triples = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
 
 ## Cargo features used by release-like distribution builds. The shipped
-## `xsh` and `xshi` never enable native-test seams; `xsht` is the only
-## product that needs them and is built in a separate invocation.
+## `xsh` never enables native-test seams; `xsht` is the only product that
+## needs them and is built in a separate invocation.
 export const distribution_features = "xsh/net xsh/ssh xsh/tools xsh/allocator-bun"
 
 ## Cargo features for the separately built distribution test tool.
 export const distribution_test_features = "xsht/native-tests,xsht/allocator-bun"
+
+## Shipped products rebuild the standard library with its small algorithms. A sort then adds about 0.8 KB
+## for each sorted type instead of 7 KB; docs/roadmap.md has the size and speed measurements.
+export const build_std_flags = "-Z build-std=std -Z build-std-features=optimize_for_size"
 
 ## All properties used by build, container, and verification policy.
 export type Target = {
@@ -58,6 +67,21 @@ export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=
 ## prepared-program cache. `sha1` is the one style GNU ld, lld, and mold all
 ## accept; lld rejects `sha256`.
 export const build_id_link_argument = "--build-id=sha1"
+
+## The linker argument that keeps one copy of functions with identical code in
+## every Linux distribution product. `safe` leaves alone each function whose
+## address the compiler marked as significant.
+export const fold_link_argument = "--icf=safe"
+
+# A Linux distribution product aborts on a panic, and its allocator follows frame
+# pointers for a backtrace, so nothing reads tables that describe the frames.
+const no_unwind_rustflag = "-Cforce-unwind-tables=no"
+const no_unwind_cflags = "-fno-asynchronous-unwind-tables -fno-unwind-tables"
+
+## The variable that selects the portable x86-64 build when it is `1`.
+export const portable_variable = "XSH_PORTABLE"
+
+const portable_cflags = ["-march=x86-64"]
 
 const linux_test_rustflags = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
 
@@ -138,12 +162,12 @@ export pure resolve(triple: Str) -> Result[Target, Error] {
       elf_machine: "AArch64",
       cpu_rustflags: [
         "-C",
-        "target-cpu=neoverse-n2",
+        "target-cpu=generic",
         "-C",
-        "target-feature=-sve,-sve2",
+        "target-feature=+aes,+sha2",
       ],
       cpu_cflags: [
-        "-mcpu=neoverse-n2+nosve+nosve2",
+        "-march=armv8-a+crypto",
       ],
       static_musl: true,
     }
@@ -166,6 +190,20 @@ export pure resolve(triple: Str) -> Result[Target, Error] {
     }
     else => Err(TargetError.Unsupported(target: triple))
   }
+}
+
+## The x86-64 Linux target built for every x86-64 processor instead of x86-64-v3.
+export pure portable(target: Target) -> Result[Target, Error] {
+  guard target.id == X86_64LinuxMusl else {
+    return Err(TargetError.Unsupported(target: f"portable {target.triple}"))
+  }
+
+  {...target, cpu_rustflags: ["-C", "target-cpu=x86-64"], cpu_cflags: portable_cflags}
+}
+
+## Reports whether `portable` selected this target's processor flags.
+export pure is_portable(target: Target) -> Bool {
+  target.cpu_cflags == portable_cflags
 }
 
 ## Reports whether a target can execute directly on a classified host.
@@ -197,6 +235,7 @@ export pure target_rustflags(target: Target, inherited: Str) -> Str {
 
   if target.static_musl {
     flags += [
+      no_unwind_rustflag,
       "-C",
       "target-feature=+crt-static",
       "-C",
@@ -205,6 +244,8 @@ export pure target_rustflags(target: Target, inherited: Str) -> Str {
       "link-arg=--defsym=__isoc23_strtol=strtol",
       "-C",
       f"link-arg={build_id_link_argument}",
+      "-C",
+      f"link-arg={fold_link_argument}",
     ]
   }
 
@@ -228,18 +269,17 @@ export pure darwin_rustflags(target: Target, inherited: Str) -> Str {
 
 ## Produces target-specific Cargo environment overrides without mutating the parent environment.
 export pure distribution_env(
-  triple: Str,
+  target: Target,
   inherited_rustflags: Str,
   inherited_cflags: Str,
   deployment_target: Str,
 ) -> Result[Record, Error] {
-  let target = resolve(triple)?
-
   if target.os == "linux" and target.arch == "x86_64" {
     return {
       CFLAGS_x86_64_unknown_linux_musl: ([
         inherited_cflags.trim(),
         target.cpu_cflags.join(" "),
+        no_unwind_cflags,
       ]
         |> where . != ""
         |> collect()).join(" "),
@@ -255,6 +295,7 @@ export pure distribution_env(
       CFLAGS_aarch64_unknown_linux_musl: ([
         inherited_cflags.trim(),
         target.cpu_cflags.join(" "),
+        no_unwind_cflags,
       ]
         |> where . != ""
         |> collect()).join(" "),
@@ -278,7 +319,7 @@ export pure distribution_env(
     }
   }
 
-  Err(TargetError.Unsupported(target: triple))
+  Err(TargetError.Unsupported(target: target.triple))
 }
 
 ## Reports whether selected tagged target and host policies can execute directly.
@@ -336,6 +377,7 @@ export pure mold_driver_rustflags(flags: Str) -> Str {
   flags.replace("link-arg=--defsym=__isoc23_sscanf=sscanf", with: "link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf")
     .replace("link-arg=--defsym=__isoc23_strtol=strtol", with: "link-arg=-Wl,--defsym=__isoc23_strtol=strtol")
     .replace(f"link-arg={build_id_link_argument}", with: f"link-arg=-Wl,{build_id_link_argument}")
+    .replace(f"link-arg={fold_link_argument}", with: f"link-arg=-Wl,{fold_link_argument}")
 }
 
 ## Produces the static-link flags needed by Linux container test builds.

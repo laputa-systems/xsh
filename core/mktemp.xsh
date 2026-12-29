@@ -63,6 +63,12 @@ pure directory_option(argv: List[Bytes], initial: Bytes) -> Bytes {
   directory
 }
 
+pure directory_prefix(directory: Bytes) -> Bytes {
+  var end = directory.len()
+  while end > 0 and directory.byte_at(end - 1) == 47 { end -= 1 }
+  if end == 0 { directory } else { bytes.concat([directory[0..end], b"/"]) }
+}
+
 pure contains_separator(value: Bytes) -> Bool {
   for index in range(value.len()) { return true when value.byte_at(index) == 47 }
   false
@@ -134,7 +140,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   if opts.legacy and has_tmpdir { directory = default_dir }
   if use_dir and directory.is_empty() { directory = if default_dir.is_empty() { b"/tmp" } else { default_dir } }
   if use_dir and pattern.starts_with(b"/") { gnu.error(f"invalid template, {gnu.quote_bytes(pattern)}; with --tmpdir, it may not be absolute"); exit 1 }
-  let path_prefix = if use_dir { bytes.concat([directory, b"/"]) } else { b"" }
+  let path_prefix = if use_dir { directory_prefix(directory) } else { b"" }
   let prefix = bytes.concat([path_prefix, pattern[0..start]])
   let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
   for _ in range(256) {

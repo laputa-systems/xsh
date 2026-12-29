@@ -45,12 +45,6 @@ pub(super) fn non_expression_binding_uses(
 
 /// Record checked local uses as the ordinary expression descent reaches them.
 pub(super) fn record_binding_use(linter: &mut super::Linter<'_>, expr: ExprId) {
-    if !linter
-        .rule_selection
-        .accepts(Some(DiagnosticCode::LintRedundantClose))
-    {
-        return;
-    }
     let Some(checked) = linter.checked_output.as_deref() else {
         return;
     };
@@ -60,6 +54,9 @@ pub(super) fn record_binding_use(linter: &mut super::Linter<'_>, expr: ExprId) {
             .entry(binding_id)
             .or_default()
             .insert(expr);
+    }
+    if !linter.rule_selection.enabled(DiagnosticCode::LintRedundantClose) {
+        return;
     }
     let ArenaExprKind::Call { callee, .. } = linter.arena.expr(expr).kind else {
         return;
@@ -183,7 +180,6 @@ fn check_has_errors_in_source(
 ) -> bool {
     checked.diagnostics.iter().any(|diagnostic| {
         diagnostic.severity == Severity::Error
-            && diagnostic.code != Some(DiagnosticCode::CheckRedundantParens)
             && (diagnostic.labels.is_empty()
                 || diagnostic
                     .labels
@@ -407,10 +403,12 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = xsh::frontend::check::Checker::check_arena(&parsed.arena, source);
-        assert!(checked.diagnostics.iter().any(|diagnostic| {
-            diagnostic.severity == xsh::diagnostic::Severity::Error
-                && diagnostic.code != Some(DiagnosticCode::CheckRedundantParens)
-        }));
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == xsh::diagnostic::Severity::Error)
+        );
         let linted = Linter::lint(
             &parsed.arena,
             source,

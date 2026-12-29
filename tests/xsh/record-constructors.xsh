@@ -489,3 +489,112 @@ print holder.callback(4)
   let after = test.expect(ctx, fixed, status: 0)?
   assert after.stdout == before.stdout
 }
+
+test test_record_constructors_type_an_empty_set_field_wherever_the_record_goes { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""type Row = {name: Str, items: List[Str], seen: Set[Str]}
+pure named() -> Result[Row] { Ok(Row(name: "n", items: [], seen: set.empty())) }
+pure positional() -> Result[Row] { Ok(Row("p", [], set.empty())) }
+pure tail() -> Row { Row(name: "t", items: ["a"], seen: set.empty()) }
+pure size(row: Row) -> Int { row.seen.len() + row.items.len() }
+print f"{named()?.seen.len()} {positional()?.seen.len()} {size(tail())} {size(Row(name: "x", items: [], seen: set.empty()))}"
+""",
+    status: 0,
+  )?
+  assert result.stdout == "0 0 1 0\n", result.stdout
+}
+
+test test_optional_record_constructor_types_an_empty_set_field { |ctx|
+  # A Result constructor in the script would already retain producer contexts.
+  let result = test.expect(
+    ctx,
+    r"""type Row = {name: Str, seen: Set[Str]}
+pure named() -> Row? { Row(name: "n", seen: set.empty()) }
+pure positional() -> Row? { Row("p", set.empty()) }
+pure absent() -> Row? { null }
+print f"{named()?.name ?? "missing"} {named()?.seen?.len() ?? -1} {positional()?.name ?? "missing"} {positional()?.seen?.len() ?? -1} {absent()?.name ?? "missing"}"
+""",
+    status: 0,
+  )?
+  assert result.stdout == "n 0 p 0 missing\n", result.stdout
+}
+
+test test_optional_record_empty_set_preserves_order_and_default { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""type Row = {a: Int, seen: Set[Str], b: Str, fallback: Bool = true}
+proc mark_int(label: Str, value: Int) [io] -> Int {
+  print $label
+  return value
+}
+proc mark_str(label: Str, value: Str) [io] -> Str {
+  print $label
+  return value
+}
+proc named() [io] -> Row? {
+  return Row(b: mark_str("named b", "b"), seen: set.empty(), a: mark_int("named a", 1))
+}
+proc positional() [io] -> Row? {
+  return Row(mark_int("positional a", 2), set.empty(), mark_str("positional b", "p"))
+}
+proc main() [io] {
+  let n = named()
+  print f"{n?.a ?? -1} {n?.b ?? "missing"} {n?.seen?.len() ?? -1} {n?.fallback ?? false}"
+  let p = positional()
+  print f"{p?.a ?? -1} {p?.b ?? "missing"} {p?.seen?.len() ?? -1} {p?.fallback ?? false}"
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "named b\nnamed a\n1 b 0 true\npositional a\npositional b\n2 p 0 true\n", result.stdout
+}
+
+test test_record_constructors_keep_source_order_and_fresh_fields_on_every_pass { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""type Mixed = {a: Int, b: Str, c: List[Int], d: Map[Int] = {}, e: Int = 7}
+proc number(label: Str, value: Int) [io] -> Int {
+  print $label
+  return value
+}
+proc text(value: Str) [io] -> Str {
+  print "text"
+  return value
+}
+proc main() [io] {
+  for round in range(2) {
+    let mixed = Mixed(c: [number("c", round)], a: number("a", round), d: {k: number("d", round)}, b: text("x"))
+    print f"{mixed.a} {mixed.b} {mixed.c[0]} {mixed.d["k"]} {mixed.e}"
+  }
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "c\na\nd\ntext\n0 x 0 0 7\nc\na\nd\ntext\n1 x 1 1 7\n", result.stdout
+}
+
+test test_record_constructors_build_tags_and_default_maps_afresh { |ctx|
+  let result = test.expect(
+    ctx,
+    r"""enum Shade { Plain, Dyed(Int) }
+type Card = {name: Str, shade: Shade, marks: Map[Int] = {}, notes: List[Str] = []}
+proc main() [io] {
+  for round in range(2) {
+    var card = Card(name: f"card {round}", shade: Dyed(round + 1))
+    card.marks["seen"] = round
+    let plain = Card(name: "plain", shade: Plain)
+    match card.shade {
+      Dyed(depth) => { print f"{card.name} {depth} {card.marks.len()} {plain.marks.len()}" }
+      Plain => { print "plain" }
+    }
+  }
+}
+main()
+""",
+    status: 0,
+  )?
+  assert result.stdout == "card 0 1 1 0\ncard 1 2 1 0\n", result.stdout
+}

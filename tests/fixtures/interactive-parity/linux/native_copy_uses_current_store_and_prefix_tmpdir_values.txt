@@ -8,7 +8,7 @@
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 TMPDIR=missing
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
 @5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame refused_status cursor=8,20
 |testuser@<HOST> ~ $ set TMPDIR scratch
@@ -23,7 +23,7 @@
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 TMPDIR=missing
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
 @5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -45,7 +45,7 @@
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 TMPDIR=missing
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
 @5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

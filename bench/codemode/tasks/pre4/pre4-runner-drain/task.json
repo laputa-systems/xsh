@@ -1,0 +1,90 @@
+{
+  "id": "pre4-runner-drain",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "bounded-polling",
+    "partial-failure"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Drain a CI runner. The program takes exactly one argument, `RUNNER`, the runner's name. Any other number of arguments is a usage error: print a message to standard error, print nothing to standard output, make no service call, change nothing, and exit with status 2.\n\nMake one service call at a time, never overlapping calls, and never repeat a call that changes the service.\n\n1. Stop new jobs on the runner with `runner_pause` (`svc.runnerPause` in TypeScript), passing `RUNNER` as `runner`. If this call fails with any kind, stop immediately: make no further calls and finish with the failure result described below, with `polls` 0, `cancelled` empty, `removed` false, and `stopped` equal to `{\"stage\": \"pause\", \"job\": null, \"kind\": KIND}`.\n2. Poll the runner's jobs with `jobs_list` (`svc.jobsList` in TypeScript), passing `RUNNER` as `runner`, at most 4 times. Each result lists the jobs currently on the runner, each `{id, state}` where `state` is `running`, `queued` or `finished`. After each poll, stop polling when no job in that result has state `running`. Otherwise, if fewer than 4 polls have been made, poll again. If the 4-poll budget is used up while a job is still `running`, stop polling and continue to the next step; using up the budget is not a failure. If a `jobs_list` call fails with any kind, stop immediately: make no further calls and finish with `polls` equal to the number of `jobs_list` calls made so far (counting the failed call), `cancelled` as filled so far, `removed` false, and `stopped` equal to `{\"stage\": \"list\", \"job\": null, \"kind\": KIND}`.\n3. Take the jobs from the last successful poll result. Cancel every job in it whose state is `running` or `queued`, ignoring jobs whose state is `finished`, in ascending byte order of job id. Cancel one job at a time with `jobs_cancel` (`svc.jobsCancel` in TypeScript), passing the job's id as `job`. When a cancellation succeeds, append that job's id to `cancelled`. If a cancellation fails with any kind, stop immediately: do not cancel the remaining jobs, do not remove the runner, and finish with `stopped` equal to `{\"stage\": \"cancel\", \"job\": JOB_ID, \"kind\": KIND}`.\n4. After all cancellations succeed (or when there were no jobs to cancel), remove the runner with `runner_remove` (`svc.runnerRemove` in TypeScript), passing `RUNNER` as `runner`. Set `removed` to true when this call succeeds. If it fails with any kind, finish with `removed` false and `stopped` equal to `{\"stage\": \"remove\", \"job\": null, \"kind\": KIND}`.\n\nPrint one line to standard output: a JSON object with exactly these fields. `polls` is the number of `jobs_list` calls made, counting a failed call. `cancelled` is the list of job ids whose cancellation succeeded, in the order they were cancelled. `removed` is true when `runner_remove` succeeded and false otherwise. `stopped` is null when every call succeeded, and otherwise an object `{\"stage\": STAGE, \"job\": JOB_ID_OR_NULL, \"kind\": KIND}` where `STAGE` is `pause`, `list`, `cancel` or `remove`, `JOB_ID_OR_NULL` is the job id for a failed cancellation and null otherwise, and `KIND` is the failure kind's name. Print nothing else to standard output and nothing to standard error. Change no files. Exit with status 0 when `stopped` is null, and with status 5 otherwise.",
+  "variants": [
+    "public",
+    "budget",
+    "queued",
+    "stop-cancel",
+    "stop-pause",
+    "usage",
+    "list-error",
+    "remove-error"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Runner": {
+      "type": "{runner: Str, state: Str}",
+      "doc": "A runner and its state."
+    },
+    "Job": {
+      "type": "{id: Str, state: Str}",
+      "doc": "One job on a runner; state is running, queued or finished."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "runner.pause",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "runner": "Str"
+      },
+      "output": "Runner",
+      "description": "Stops new jobs from starting on a runner."
+    },
+    {
+      "id": "jobs.list",
+      "effect": "read",
+      "input": {
+        "runner": "Str"
+      },
+      "output": "List[Job]",
+      "description": "Lists the jobs currently on a runner."
+    },
+    {
+      "id": "jobs.cancel",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "job": "Str"
+      },
+      "output": "Job",
+      "description": "Cancels one job."
+    },
+    {
+      "id": "runner.remove",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "runner": "Str"
+      },
+      "output": "Runner",
+      "description": "Removes a drained runner."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:json.encode",
+    "language:core.results",
+    "language:core.slicing",
+    "language:stream.sort",
+    "method:List.is_empty",
+    "method:Str.split",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

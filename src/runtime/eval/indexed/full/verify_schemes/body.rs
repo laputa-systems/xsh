@@ -669,7 +669,6 @@ fn iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &Scheme
                     Some(error.clone())
                 }
                 crate::sema::schemes::IterationPolicy::IterableInfallible | crate::sema::schemes::IterationPolicy::PipelineInfallible => None,
-                crate::sema::schemes::IterationPolicy::PipelineTransport => return Err(IrVerifyError::new("generic iteration has only a pipeline transport contract")),
             };
             Ok((iteration.item, None, propagated))
         }
@@ -696,16 +695,19 @@ fn iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &Scheme
     }
 }
 
-fn pipeline_iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &SchemeType, instruction: usize, budget: &mut SchemeInstantiationBudget) -> Result<(SchemeType, Option<super::producers::StreamProducer>), IrVerifyError> {
-    let contract = iteration_contract(store, source, scheme_scope, budget)?;
-    if !contract.policy.is_pipeline() { return Err(IrVerifyError::new("generic pipeline source has no pipeline contract")); }
-    let stream = match BodyTypeRef::Scheme(source).unvalidated() {
-        BodyTypeRef::Scheme(SchemeType::Stream(_)) | BodyTypeRef::Ground(Type::Stream(_)) => Some(super::producers::StreamProducer::Value(instruction)),
-        BodyTypeRef::Scheme(SchemeType::Result(ok, _)) if matches!(BodyTypeRef::Scheme(ok).unvalidated(), BodyTypeRef::Scheme(SchemeType::Stream(_)) | BodyTypeRef::Ground(Type::Stream(_))) => Some(super::producers::StreamProducer::ResultSuccess(instruction)),
-        BodyTypeRef::Ground(Type::Result(ok, _)) if matches!(ok.unvalidated(), Type::Stream(_)) => Some(super::producers::StreamProducer::ResultSuccess(instruction)),
-        _ => None,
+fn pipeline_iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &SchemeType, instruction: usize, boundary: &PropagationBoundary, budget: &mut SchemeInstantiationBudget) -> Result<(SchemeType, Option<super::producers::StreamProducer>, Option<SchemeType>), IrVerifyError> {
+    let direct = match BodyTypeRef::Scheme(source).unvalidated() {
+        BodyTypeRef::Scheme(SchemeType::Result(ok, _)) => BodyTypeRef::Scheme(ok).unvalidated(),
+        BodyTypeRef::Ground(Type::Result(ok, _)) => BodyTypeRef::Ground(ok).unvalidated(),
+        direct => direct,
     };
-    Ok((contract.item, stream))
+    let pipeline = match direct {
+        BodyTypeRef::Scheme(SchemeType::List(_) | SchemeType::Set(_) | SchemeType::Stream(_)) | BodyTypeRef::Ground(Type::List(_) | Type::Set(_) | Type::Stream(_)) => true,
+        BodyTypeRef::Scheme(direct @ SchemeType::Parameter(_)) => iteration_contract(store, direct, scheme_scope, budget)?.policy.is_pipeline(),
+        _ => false,
+    };
+    if !pipeline { return Err(IrVerifyError::new("generic pipeline source has no pipeline contract")); }
+    iteration_item(store, scheme_scope, source, instruction, boundary, budget)
 }
 
 fn direct_iteration_item(source: &SchemeType, stream_source: super::producers::StreamProducer, budget: &mut SchemeInstantiationBudget) -> Result<(SchemeType, Option<super::producers::StreamProducer>), IrVerifyError> {
@@ -1113,7 +1115,7 @@ pub(super) fn verify_body(
                     let can_complete = match decoder.expression_view(instruction)? {
                         schema::ExprView::ListPipeline { input, mut stages, .. } => {
                             let prefix = producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?;
-                            let mut query = super::super::IndexedCardinalityQuery::with_prefix(decoder, prefix);
+                            let mut query = super::super::IndexedCardinalityQuery::with_prefix(decoder, Some(prefix));
                             let completes = super::super::indexed_pipeline_can_complete_with_query(decoder, input.raw(), &mut stages, &mut query)?;
                             budget.charge(query.memo.len())?;
                             completes
@@ -1137,10 +1139,15 @@ pub(super) fn verify_body(
                         let first = stages.next_with_id().transpose()?;
                         stages.resume(position)?;
                         let adapter = first.is_some_and(|stage| matches!(stage.view, super::super::StageView::TextLines | super::super::StageView::BytesChunks { .. } | super::super::StageView::JsonLines));
-                        let (item, stream) = if adapter {
+                        let (item, stream, propagated_error) = if adapter {
                             budget.charge_scheme_clone(&source)?;
-                            (source.clone(), None)
-                        } else { pipeline_iteration_item(store, scheme_scope, &source, input.raw() as usize, budget)? };
+                            (source.clone(), None, None)
+                        } else { pipeline_iteration_item(store, scheme_scope, &source, input.raw() as usize, propagation_boundary(&scope, &scopes), budget)? };
+                        if completion_group.is_some() && scope.error_boundary.is_none()
+                            && let Some(error) = propagated_error
+                        {
+                            push_completion_contribution(&mut completion_contributions, crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError, &error, budget)?;
+                        }
                         let mut item = Some(item);
                         let mut terminal = None;
                         let mut stage_ids = Vec::new();
@@ -1172,6 +1179,11 @@ pub(super) fn verify_body(
                                         None
                                     } else { Some(expression_type(types, value.raw() as usize, budget)?) };
                                     if item.as_ref().is_some_and(|item| matches!(BodyTypeRef::Scheme(item).unvalidated(), BodyTypeRef::Ground(Type::Unit))) { return Err(IrVerifyError::new("generic map callback has no value result")); }
+                                    if matches!(stage.view, super::super::StageView::ParMap { settle: true, .. })
+                                        && item.as_ref().is_some_and(|item| !matches!(item, SchemeType::Result(..) | SchemeType::Ground(Type::Result(..))))
+                                    {
+                                        return Err(IrVerifyError::new("settled par-map item is not a Result"));
+                                    }
                                     pending.push(Obligation::Expression(value.raw() as usize, inner));
                                 }
                                 super::super::StageView::GroupBy { slot, key }
@@ -1343,8 +1355,13 @@ pub(super) fn verify_body(
                                 }
                                 super::super::StageView::Zip { other } => {
                                     let source = expression_type(types, other.raw() as usize, budget)?;
-                                    let (right, stream) = pipeline_iteration_item(store, scheme_scope, &source, other.raw() as usize, budget)?;
-                                    if let Some(stream) = stream { stream_iterations.push((stream, PropagationBoundary::PipelineTransport { owner: decoder.owner, instruction })); }
+                                    let (right, stream, propagated_error) = pipeline_iteration_item(store, scheme_scope, &source, other.raw() as usize, propagation_boundary(&scope, &scopes), budget)?;
+                                    if completion_group.is_some() && scope.error_boundary.is_none()
+                                        && let Some(error) = propagated_error
+                                    {
+                                        push_completion_contribution(&mut completion_contributions, crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError, &error, budget)?;
+                                    }
+                                    if let Some(stream) = stream { budget.charge(1)?; stream_iterations.push((stream, propagation_boundary(&scope, &scopes).clone())); }
                                     budget.charge(3)?;
                                     item = Some(SchemeType::Record { fields: BTreeMap::from([(Name::intern("left"), pipeline_item_value(&item)?.clone()), (Name::intern("right"), right)]), tail: SchemeRowTail::Closed });
                                     pending.push(Obligation::Expression(other.raw() as usize, scope));
@@ -1416,7 +1433,7 @@ pub(super) fn verify_body(
                             let mut cardinality = super::super::IndexedCardinalityQuery::new(decoder);
                             let pulls = super::super::indexed_pipeline_downstream_pulls(decoder, &stage_ids, &mut cardinality)?;
                             budget.charge(cardinality.memo.len() + stage_ids.len())?;
-                            if !pulls[0].never { stream_iterations.push((stream, PropagationBoundary::PipelineTransport { owner: decoder.owner, instruction })); }
+                            if !pulls[0].never { stream_iterations.push((stream, propagation_boundary(&scope, &scopes).clone())); }
                         }
                         pending.push(Obligation::Expression(input.raw() as usize, scope));
                     }
@@ -1561,7 +1578,7 @@ pub(super) fn verify_body(
                         if let Some(validation) = BodyTypeRef::Scheme(&claimed).validation()
                             && Some(validation) != mapped_validation
                         { return Err(IrVerifyError::new("generic comprehension cannot establish its claimed validation")); }
-                        if !body_type_matches(&expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
+                        if !body_assignment_matches(store, decoder.owner, scheme_scope, &expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
                         pending.push(Obligation::Expression(value.raw() as usize, inner));
                     }
                     schema::ExprView::MapComp { key, value, qualifiers, .. } => {
@@ -1575,14 +1592,14 @@ pub(super) fn verify_body(
                         let item = item.materialize(budget)?;
                         let (inner, _) = comprehension_scope(store, types, scheme_scope, qualifiers, &scope, &mut scopes, slot_count, &mut writers, &mut pending, &mut stream_iterations, completion_group, &mut completion_contributions, budget)?;
                         if !body_type_matches(&expression_type(types, key.raw() as usize, budget)?, &expected_key, budget)? { return Err(IrVerifyError::new("generic comprehension key disagrees with its map domain")); }
-                        if !body_type_matches(&expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
+                        if !body_assignment_matches(store, decoder.owner, scheme_scope, &expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
                         pending.push(Obligation::Expression(value.raw() as usize, inner));
                         pending.push(Obligation::Expression(key.raw() as usize, inner));
                     }
                     schema::ExprView::Loop { body, .. } => {
                         if !visited.insert(instruction) { return Err(IrVerifyError::new("generic expression is shared or cyclic")); }
-                        if analysis.loop_unit_exits.as_ref().is_some_and(|exits| exits.contains(&instruction)) && !body_type_matches(&SchemeType::Ground(Type::Unit), &claimed, budget)? { return Err(IrVerifyError::new("generic value loop has a bare exit incompatible with its result")); }
-                        for value in analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).into_iter().flatten() {
+                        if analysis.loop_unit_exits.contains(&instruction) && !body_type_matches(&SchemeType::Ground(Type::Unit), &claimed, budget)? { return Err(IrVerifyError::new("generic value loop has a bare exit incompatible with its result")); }
+                        for value in analysis.loop_values.get(&instruction).into_iter().flatten() {
                             if !body_type_matches(&expression_type(types, *value, budget)?, &claimed, budget)? { return Err(IrVerifyError::new("generic value loop break disagrees with its result")); }
                         }
                         let statements = body.map(|statement| statement.map(|statement| statement.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
@@ -2098,6 +2115,13 @@ pub(super) fn verify_body(
                         inner.loop_depth += 1;
                         nested.push(Obligation::Block { statements: statements.into(), position: 0, scope: inner, value: None });
                     }
+                    schema::StmtView::PatternWhile { condition, body, captures, .. } => {
+                        let mut inner = pattern_condition_scope(store, scheme_scope, decoder, condition.raw() as usize, captures, types, &scope, &mut scopes, slot_count, &mut writers, &mut pending, &mut visited, &mut expression_scopes, budget)?;
+                        inner.loop_depth += 1;
+                        let statements = body.map(|statement| statement.map(|statement| statement.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
+                        budget.charge(statements.len())?;
+                        nested.push(Obligation::Block { statements: statements.into(), position: 0, scope: inner, value: None });
+                    }
                     schema::StmtView::Loop { body } => {
                         let statements = body.map(|statement| statement.map(|statement| statement.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
                         budget.charge(statements.len())?;
@@ -2150,7 +2174,7 @@ pub(super) fn verify_body(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{FullSchemeBodyFactKind, FullSchemeId, FullSchemeTypeTag, GroundProducerIndex, IR_NONE, IrBlockId, SchemeTypeId, decoder_for_function, effects, verify_function_schemes};
+    use super::super::{FullSchemeBodyFactKind, FullSchemeId, FullSchemeTypeTag, IR_NONE, IrBlockId, SchemeTypeId, decoder_for_function, effects, verify_function_schemes};
     use crate::runtime::eval::indexed::full::decode::ValueCheckView;
     use super::*;
     use super::super::super::{FullBuilder, FullProgram, FullVerifier};
@@ -2585,7 +2609,6 @@ pure make() -> Map[List[Int]] {
     fn resource_scope_return_authenticates_cold_release_arguments() {
         let mut program = prepare("proc choose(root: FsRoot, decoy: Bool) [fs] -> Int { let ignored = with held = root { return 1 } }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -2609,7 +2632,6 @@ pure make() -> Map[List[Int]] {
     fn managed_release_authenticates_cold_purpose_and_handover() {
         let mut program = prepare("var saved = false\nproc choose(root: FsRoot, decoy: Bool) [fs] -> Int { let observed = saved; defer { let kept = 1 }; let ignored = with held = root { if decoy { return 1 } }; 2 }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -2663,7 +2685,6 @@ pure make() -> Map[List[Int]] {
     fn diverging_resource_scope_authenticates_its_non_completion() {
         let mut program = prepare("proc choose(root: FsRoot, decoy: Bool) [fs] -> Int { let ignored = with held = root { return 1 } }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         let decoder = decoder_for_function(&program.store, 0).unwrap();
@@ -2778,7 +2799,6 @@ proc driver() [env, error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -2831,7 +2851,6 @@ proc driver() [error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -2884,7 +2903,6 @@ driver()?
         let source = source.replace("lock: FsLock", "lock: FsLock, decoy: Bool");
         let mut program = prepare(&format!("{source}\nproc foreign_failure(lock: FsLock) [fs, error] -> Result[Unit] {{ with held = lock {{ fail \"foreign\" }} }}\n"));
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -2985,7 +3003,6 @@ driver()?
         use super::super::super::{ExecutableOwner, FullCallableContract, FullCheckedExprPurpose, IrFunctionId};
         let mut program = prepare("proc spin() { let spare: Any = true; loop { let attempt = retry [0ms] { assert false }; break } }\nproc empty() [] {}\npure broad_error() -> Error { error.failure(\"spare\") }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -3133,7 +3150,6 @@ pure nested(wrong: Unit) -> Result[Unit] {
     fn fresh_result_context_written_returns_reject_wrong_method_when_cold() {
         let mut program = prepare("error Failure = Rejected(message: Str)\npure expected_failure() -> Result[Int, Error] { let spare = \"trim\"; Err(Failure.Rejected(\"failure\")).context(\"stage\") }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -3211,7 +3227,6 @@ proc choose(stored: Record, erased: Any, numbers: List[Int]) -> Result[List[Str]
     Ok(values(rows))
 }
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -3267,7 +3282,6 @@ pure choose(erased: Any) -> Result[Unit, Error] {
 let observed = choose("data")
 assert observed != Ok()
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -4235,6 +4249,251 @@ pure ordered(files: List[File], other: File) -> List[File] {
         reject(wrong_argument, "returned operand");
     }
 
+    fn refusal(forged: &mut FullProgram) -> String {
+        forged.store.in_place.take();
+        FullVerifier::verify(forged).unwrap_err().message.to_string()
+    }
+
+    fn param_type_node(program: &FullProgram, scheme: FullSchemeId, position: usize) -> SchemeTypeId {
+        let params = program.store.scheme(scheme).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        program.store.scheme_params[params.start + position].ty
+    }
+
+    #[test]
+    fn nested_guard_outputs_bind_only_their_checked_branch_types() {
+        let program = prepare("pure left(name, other) { if let found = name { if let o = other { f\"left {found} {o}\" } else { f\"left {found}\" } } else { \"none\" } }\nassert left(\"a\", 5) == \"left a 5\"");
+        let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "left").unwrap();
+        let FullCallableContract::Scheme(id) = program.store.functions[owner].contract else { panic!("left has a scheme") };
+        let guards = program.store.scheme(id).unwrap().guards.bounds(program.store.scheme_guards.len()).unwrap();
+        let (outer, inner) = (guards.start, guards.start + 1);
+        assert_eq!(program.store.scheme_guards[inner].parent, program.store.scheme_guards[outer].id);
+        let output = program.store.scheme_guards[inner].output.unwrap();
+        let outward = program.store.scheme_types[output.outward.index()];
+        let view = program.store.scheme_types[program.store.scheme_guards[inner].view.index()];
+        assert_eq!((outward.tag, view.tag), (FullSchemeTypeTag::Parameter, FullSchemeTypeTag::Parameter));
+        let argument = |binder| program.store.call_type_arguments.iter().position(|argument| argument.binder == binder).unwrap();
+        let mut result = program.clone();
+        let (joined, selected) = (argument(outward.first), argument(view.first));
+        result.store.call_type_arguments[joined].ty = program.store.call_type_arguments[selected].ty;
+        result.store.call_type_arguments[selected].ty = program.store.call_type_arguments[joined].ty;
+        assert_eq!(refusal(&mut result), "guard output disagrees with its actual selected branch types");
+        let mut circular = program.clone();
+        let changed = circular.store.scheme_guards[inner].output.as_mut().unwrap();
+        (changed.present, changed.outward) = (output.outward, output.present);
+        assert_eq!(refusal(&mut circular), "guarded output has no matching parent body type");
+    }
+
+    #[test]
+    fn a_nested_guard_output_is_no_evidence_for_a_binder_of_its_branches() {
+        let program = prepare("pure left(name, other) { if let found = name { if let o = other { f\"left {found} {o}\" } else { f\"left {found}\" } } else { \"none\" } }\nassert left(\"a\", 5) == \"left a 5\"");
+        let output = program.store.scheme_guards.iter().filter(|guard| guard.parent != super::super::super::IR_NONE).find_map(|guard| guard.output).unwrap();
+        let binder = program.store.scheme_types[output.outward.index()].first as usize;
+        let determined = |output| {
+            let mut evidence = super::super::SchemeBinderEvidence::default();
+            super::super::guards::extend_nested_output_evidence(&program.store, output, &mut evidence, &mut SchemeInstantiationBudget::new(&program.store)).unwrap();
+            evidence.types.contains(&binder)
+        };
+        assert!(determined(output));
+        for circular in [super::super::super::guard_schemes::FullGuardOutput { present: output.outward, ..output }, super::super::super::guard_schemes::FullGuardOutput { absent: output.outward, ..output }] {
+            assert!(!determined(circular));
+        }
+    }
+
+    #[test]
+    fn an_exiting_error_handler_keeps_its_result_relationship() {
+        let program = prepare("pure choose(outcome, other) { let selected = outcome ?? { |_| return other }; let _ = selected; other }");
+        let (owner, _) = generic_owner(&program);
+        let mut relationship = program.clone();
+        let handler = &mut relationship.store.wrapper_handlers[0];
+        (handler.handler, handler.error) = (handler.error, handler.handler);
+        assert_eq!(refusal(&mut relationship), "wrapper handler error or fallback disagrees with its relationship");
+        let returned = program.store.function_instruction_range(owner).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::StmtReturn).unwrap();
+        let mut completes = program.clone();
+        completes.store.tags[returned] = FullTag::StmtValue;
+        assert_eq!(refusal(&mut completes), "generic block value disagrees with its contract");
+    }
+
+    #[test]
+    fn an_optional_comprehension_item_needs_its_assignment_relationship() {
+        for source in [
+            "pure targets(users, wrong: Int) { let targets: List[Str?] = [name for name in users]; targets }",
+            "pure targets(users, wrong: Int) { let targets: Map[Int, Str?] = {[1]: name for name in users}; targets }",
+        ] {
+            let program = prepare(source);
+            let (_, scheme_id) = generic_owner(&program);
+            let wrong = program.store.scheme_types[param_type_node(&program, scheme_id, 1).index()];
+            assert_eq!(wrong.tag, FullSchemeTypeTag::Ground);
+            let arguments = program.store.scheme_applications.iter().filter_map(|application| match application {
+                super::super::super::schemes::FullSchemeApplication::KnownArguments { arguments, .. } => Some(arguments.start as usize),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert!(!arguments.is_empty());
+            let mut forged = program.clone();
+            for argument in arguments {
+                let node = program.store.scheme_application_arguments[argument].ty;
+                forged.store.scheme_types[node.index()] = wrong;
+            }
+            assert_eq!(refusal(&mut forged), "generic comprehension value disagrees with its item domain");
+        }
+    }
+
+    #[test]
+    fn pattern_loop_captures_stay_in_the_body_of_a_matching_condition() {
+        let program = prepare("proc latest(outcome, first) [] { var value = first; while let Ok(found) = outcome { value = found; break }; value }");
+        let (owner, _) = generic_owner(&program);
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let captured = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.statement_view(instruction) {
+            Ok(schema::StmtView::PatternWhile { mut captures, .. }) => Some(captures.next().unwrap().unwrap()),
+            _ => None,
+        }).unwrap();
+        let tail = program.store.function_instruction_range(owner).unwrap().filter(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Param(slot)) if slot != captured)).last().unwrap();
+        let mut escaped = program.clone();
+        let words = escaped.store.data[tail].range().bounds(escaped.store.extra.len()).unwrap();
+        escaped.store.extra[words.start] = captured as u32;
+        assert_eq!(refusal(&mut escaped), "generic body reads an uninitialized slot");
+
+        let program = prepare("pure held(item, other) { while let some = item { return some }; other }");
+        let (owner, _) = generic_owner(&program);
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let arms = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+            Ok(schema::ExprView::MatchExpr { arms, .. }) => Some(arms.map(|arm| arm.unwrap().2.raw() as usize).collect::<Vec<_>>()),
+            _ => None,
+        }).unwrap();
+        assert_eq!(arms.len(), 3);
+        let mut accepts_null = program.clone();
+        accepts_null.store.data.swap(arms[0], arms[1]);
+        accepts_null.store.tags.swap(arms[0], arms[1]);
+        assert_eq!(refusal(&mut accepts_null), "pattern condition holds on an arm that does not capture its slots");
+    }
+
+    #[test]
+    fn an_empty_record_branch_authenticates_the_joined_type() {
+        let program = prepare("pure same(flag: Bool, value, marker) { let _ = marker; if flag { value } else { {} } }");
+        let (_, scheme_id) = generic_owner(&program);
+        let marker = param_type_node(&program, scheme_id, 2);
+        let scheme = program.store.scheme(scheme_id).unwrap();
+        let params = scheme.params.bounds(program.store.scheme_params.len()).unwrap().start;
+        let mut input = program.clone();
+        input.store.scheme_params[params + 1].ty = marker;
+        input.store.scheme_params[params + 2].ty = program.store.scheme_params[params + 1].ty;
+        assert_eq!(refusal(&mut input), "generic body expression disagrees with its checked type");
+    }
+
+    /// The program with two types in each other's place in every contract and fact.
+    fn exchange_types(program: &FullProgram, left: SchemeTypeId, right: SchemeTypeId) -> FullProgram {
+        let (left, right) = (program.store.scheme_types[left.index()], program.store.scheme_types[right.index()]);
+        let mut forged = program.clone();
+        for row in &mut forged.store.scheme_types {
+            if (row.tag, row.first) == (left.tag, left.first) { *row = right; }
+            else if (row.tag, row.first) == (right.tag, right.first) { *row = left; }
+        }
+        forged
+    }
+
+    /// The program with the two operands selected by `read` in each other's place.
+    fn exchange_operands(
+        program: &FullProgram,
+        owner: usize,
+        read: impl Fn(&super::super::super::FullDecoder<'_>) -> Option<[u32; 2]>,
+    ) -> FullProgram {
+        let [left, right] = read(&decoder_for_function(&program.store, owner).unwrap()).unwrap();
+        let words = |value| (0..program.store.extra.len()).filter(move |&word| program.store.extra[word] == value);
+        words(left).flat_map(|left| words(right).map(move |right| (left, right))).find_map(|(first, second)| {
+            let mut forged = program.clone();
+            forged.store.extra.swap(first, second);
+            let exchanged = read(&decoder_for_function(&forged.store, owner).unwrap()) == Some([right, left]);
+            exchanged.then_some(forged)
+        }).expect("each operand is stored in one word")
+    }
+
+    #[test]
+    fn an_environment_assignment_needs_a_value_with_an_env_conversion() {
+        let program = prepare("proc store(value, n: Int) [env] { let _ = value; e\"XSH_GAP\" = n }");
+        let (_, scheme) = generic_owner(&program);
+        let mut forged = exchange_types(&program, param_type_node(&program, scheme, 0), param_type_node(&program, scheme, 1));
+        assert_eq!(refusal(&mut forged), "generic environment assignment value has no Env conversion");
+    }
+
+    #[test]
+    fn a_declared_variant_payload_authenticates_its_field_type() {
+        let program = prepare("enum Choice { Text(Str) }\npure make(value, text: Str) { let _ = value; Text(text) }");
+        let (_, scheme) = generic_owner(&program);
+        let mut payload = exchange_types(&program, param_type_node(&program, scheme, 0), param_type_node(&program, scheme, 1));
+        assert_eq!(refusal(&mut payload), "generic tag payload disagrees with its declared field type");
+
+        let program = prepare("enum Choice { Note(Str?) }\npure make(value, wrong: Int) { let _ = wrong; Note(value) }");
+        let (_, scheme) = generic_owner(&program);
+        let wrong = program.store.scheme_types[param_type_node(&program, scheme, 1).index()];
+        let argument = program.store.scheme_applications.iter().find_map(|application| match application {
+            super::super::super::schemes::FullSchemeApplication::KnownArguments { arguments, .. } => Some(arguments.start as usize),
+            _ => None,
+        }).unwrap();
+        let mut optional = program.clone();
+        optional.store.scheme_types[program.store.scheme_application_arguments[argument].ty.index()] = wrong;
+        assert_eq!(refusal(&mut optional), "generic tag payload disagrees with its declared field type");
+
+        let program = prepare("enum Choice { Count(UInt, Int) }\npure make(value, n: Int) { let _ = value; Count(n, n) }");
+        let (owner, _) = generic_owner(&program);
+        let mut unchecked = exchange_operands(&program, owner, |decoder| {
+            program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::Tag { mut fields, .. }) => Some([fields.next()?.ok()?.raw(), fields.next()?.ok()?.raw()]),
+                _ => None,
+            })
+        });
+        assert_eq!(refusal(&mut unchecked), "generic tag payload disagrees with its declared field type");
+    }
+
+    #[test]
+    fn a_returned_unit_result_parameter_keeps_its_declared_type() {
+        let program = prepare("proc inspect(tag, closed) -> Result[Unit] { closed }");
+        let (_, scheme) = generic_owner(&program);
+        let params = program.store.scheme(scheme).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        let mut forged = program.clone();
+        forged.store.scheme_params[params.start].ty = param_type_node(&program, scheme, 1);
+        forged.store.scheme_params[params.start + 1].ty = param_type_node(&program, scheme, 0);
+        assert_eq!(refusal(&mut forged), "generic body expression disagrees with its checked type");
+    }
+
+    #[test]
+    fn a_compacted_cancel_argument_belongs_to_the_slot_of_its_plan() {
+        let program = prepare("proc stop(child, tag) { let _ = tag; child.cancel(kill_after: 0ms) }");
+        let (&call, plan) = program.store.registered_calls.iter().next().unwrap();
+        assert_eq!(*plan.argument_slots, [1]);
+        for (slots, message) in [
+            (&[0][..], "generic host method disagrees with its selected registry signature"),
+            (&[0, 1], "generic host method arguments disagree with its plan"),
+            (&[], "generic host method arguments disagree with its plan"),
+            (&[2], "generic host method arguments disagree with its plan"),
+        ] {
+            let mut forged = program.clone();
+            Arc::make_mut(forged.store.registered_calls.get_mut(&call).unwrap()).argument_slots = Arc::from(slots);
+            assert_eq!(refusal(&mut forged), message, "{slots:?}");
+        }
+        let method = crate::modules::api_spec().method_overloads(crate::modules::MethodReceiver::ProcessHandle, "read_stdout").unwrap();
+        let mut other = program.clone();
+        Arc::make_mut(other.store.registered_calls.get_mut(&call).unwrap()).signature = &method[0].sig;
+        assert_eq!(refusal(&mut other), "generic host method disagrees with its selected registry signature");
+    }
+
+    #[test]
+    fn a_local_callable_argument_authenticates_its_parameter() {
+        let program = prepare("pure pad(v: Int, text: Str) -> Str { f\"{v}{text}\" }\npure go(tag, v: Int, text: Str) { let show: pure(v: Int, text: Str) -> Str = pad; let _ = tag; show(v, text) }");
+        let (owner, _) = generic_owner(&program);
+        let mut forged = exchange_operands(&program, owner, |decoder| {
+            program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::TypedCall { args, .. }) => {
+                    let mut values = args.map(|argument| match argument {
+                        Ok(super::super::super::decode::CallArgView::Single(value)) => Some(value.raw()),
+                        _ => None,
+                    });
+                    Some([values.next()??, values.next()??])
+                }
+                _ => None,
+            })
+        });
+        assert_eq!(refusal(&mut forged), "generic typed argument disagrees with its actual parameter");
+    }
+
     #[test]
     fn generic_pattern_fallback_authenticates_its_assignment_relationship() {
         prepare("type Row = {current: Str?, label: Str?}\npure update(row: Row, marker) -> Row { let _ = marker; if let current = row.current { {...row, label: current} } else { {...row, label: null} } }");
@@ -4550,7 +4809,7 @@ pure ordered(files: List[File], other: File) -> List[File] {
 
     #[test]
     fn union_record_literal_fields_require_actual_children_sources_and_owners() {
-        let program = prepare("type Word = Union[Str, Path]\ntype Task = {tool: Str, args: List[Word]}\nproc foreign(root: Path) [] { let _ = root }\nproc build(root: Path, raw: List[Any], bad: Int, words: List[Word]) [process, error] {\n  let _ = raw\n  let _ = bad\n  let task = Task(tool: \"make\", args: [\"-C\", root, @words])\n  for word in task.args {\n    if word is Path { print f\"in {word}\"; continue }\n    print f\"word {word}\"\n  }\n}\nbuild(p\".\", [\"spare\"], 7, [\"all\"])\n");
+        let program = prepare("type Word = Union[Str, Path]\ntype Task = {tool: Str, args: List[Word], tag: Int}\nproc foreign(root: Path) [] { let _ = root }\nproc build(root: Path, raw: List[Any], bad: Int, words: List[Word]) [process, error] {\n  let _ = raw\n  let _ = bad\n  let task = Task(tool: \"make\", args: [\"-C\", root, @words], ...{tag: 1})\n  for word in task.args {\n    if word is Path { print f\"in {word}\"; continue }\n    print f\"word {word}\"\n  }\n}\nbuild(p\".\", [\"spare\"], 7, [\"all\"])\n");
         let _symbols = program.symbol_owner().enter();
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "build").unwrap();
         let foreign = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "foreign").unwrap();
@@ -4988,6 +5247,7 @@ let parent_absolute: Path = parent_transform(p"/a/b", 7)
 
     #[test]
     fn generic_record_get_authenticates_projection_and_registry() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         use super::super::super::schemes::FullSchemeBodyFactValue;
         let program = prepare("type Info = {arch: Str, count: Int}\npure choose(row: Info, marker, wrong: Str) -> Result[Str] { let _ = marker; let _ = wrong; let _ = row.get(\"count\"); row.get(\"arch\")? }\nlet result = choose({arch: \"arm\", count: 4}, 1, \"wrong\")");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "choose").unwrap();
@@ -5509,6 +5769,7 @@ proc check_completions() -> Result[Bool] {
 
     #[test]
     fn proc_completion_sources_cannot_claim_an_application_return() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("type TextRow = {name: Str}\nproc projected(value) [error] { value?.name }\nproc relay(value) { projected(value) }\nproc relay_explicit(first, second, value, flag: Bool) [error] { let _ = value?.name; if flag { return first(value) }; second(value) }\nproc authored(row, selected: Bool) [error] { let _ = row?.name; if selected { return Ok(\"done\") }; return Err(\"failed\") }\nproc construct(value) { Ok({name: value}) }\nproc selected_forward(marker, value) [error] { let _ = marker?.name; projected(construct(value)) }\nproc mixed(value) [error] { let _ = value?.name; projected(value) }\nproc mixed_sources(left, right) [error] { let _ = left?.name; projected(right) }\nproc mixed_reverse(left, right) [error] { let _ = right?.name; projected(left) }\nproc mixed_explicit_result(left, right) [error] { let _ = left?.name; return right }");
         assert_eq!(std::mem::size_of::<super::super::super::schemes::FullWrapperContribution>(), 8);
         let owner = program.store.functions.iter().enumerate().find(|(_, function)| program.store.string(function.name).unwrap() == "relay_explicit").map(|(owner, _)| owner).unwrap();
@@ -5762,6 +6023,7 @@ proc check_completions() -> Result[Bool] {
 
     #[test]
     fn optional_guard_refinement_requires_the_actual_immutable_source() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(marker, source: Int?, other: Int?) -> Int? { let _ = marker; let _ = other; guard let number = source else { return null }; source }");
         let (owner, _) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6078,6 +6340,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn mutable_optional_guard_cannot_refine_a_foreign_lexical_source() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(marker, value: Int?, other: Int?, flag: Bool) -> Int? { let _ = marker; var source = value; if flag { var foreign = other; guard let selected = foreign else { return null }; let _ = selected }; guard let selected = source else { return null }; source }");
         let (owner, _) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6211,7 +6474,7 @@ test verify_completion_cleanup {
         let mut escaped = program.clone();
         let payload = escaped.store.data[assignment].range().bounds(escaped.store.extra.len()).unwrap();
         escaped.store.extra[payload.start] = mutables[1] as u32;
-        assert_eq!(FullVerifier::verify(&escaped).unwrap_err().message, "generic assignment does not target a mutable declaration");
+        assert_eq!(FullVerifier::verify(&escaped).unwrap_err().message, "ground producer use has no visible lexical declaration");
     }
 
     #[test]
@@ -6242,21 +6505,19 @@ test verify_completion_cleanup {
     }
 
     #[test]
-    fn ordinary_generic_body_loops_preserve_owned_reachable_exits_without_producer_demand() {
+    fn ordinary_generic_body_loops_preserve_owned_reachable_exits() {
         for definition in [
             "pure keep(value) { let result = loop { break value }; result }",
             "pure keep(value) { let result = loop { let inner = loop { break 1 }; let _ = inner; break value }; result }",
             "pure keep(value) { let result = loop { break value; break }; result }",
         ] {
-            let program = prepare(definition);
-            assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Absent);
+            FullVerifier::verify(&prepare(definition)).unwrap();
         }
     }
     #[test]
     fn generic_known_tag_predicates_authenticate_physical_families() {
         let mut program = prepare("enum Block {\nPara(Str),\nStop,\n}\nenum Other {\nOtherPara(Str),\nOtherStop,\n}\npure selected(value: Block, marker) -> Bool { let _ = marker; value is Para(_) }\npure other(value: Other, marker) -> Bool { let _ = marker; value is OtherPara(_) }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -6432,7 +6693,6 @@ test verify_completion_cleanup {
     #[test]
     fn ordinary_generic_body_bare_loop_exits_cannot_claim_an_unrelated_binder() {
         let program = prepare("pure keep(value) { let ignored = loop { break }; value }");
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Absent);
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let range = program.store.function_instruction_range(owner).unwrap();
@@ -6526,6 +6786,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_aggregate_binary_cannot_invent_unsigned_items() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, unsigned: List[UInt], signed: List[Int]) { let _ = unsigned + unsigned; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6569,6 +6830,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_aggregate_bounds_authenticate_the_actual_operand() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         for operation in ["[value][index]", "[value][index..]"] {
             let program = prepare(&format!("pure keep(value, index: Int, wrong: Str) {{ {operation} }}"));
             let (owner, scheme) = generic_owner(&program);
@@ -6644,6 +6906,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_guarded_results_authenticate_the_owner_error_family() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("error First = Missing\nerror Second = Missing\npure keep(value, items: Result[List[Int], First], wrong: Result[List[Int], Second]) -> Result[Int, First] { let _ = value; let _ = wrong; Ok(items?[0]) }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6675,6 +6938,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_guarded_receivers_follow_the_actual_nullable_producer() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, items: List[Int]?, wrong: List[Str]?) { let _ = wrong; let _ = items?[0]; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6737,6 +7001,7 @@ test verify_completion_cleanup {
 
     #[test]
     fn ordinary_generic_guarded_key_requirements_preserve_the_owner_error_family() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("error First = Missing\npure keep(marker, items: Map[UInt, Int]?, key: UInt, wrong: Int) -> Result[Int, First] { let _ = marker; let _ = wrong; let _ = items?.get(key); Ok(7) }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -6923,6 +7188,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_construction_interpolation_requires_the_actual_display_domain() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         for prefix in ["f", "fp"] {
             let program = prepare(&format!("pure keep(value, text: Str, wrong: Regex) {{ let _ = {prefix}\"{{text}}\"; value }}"));
             let (owner, scheme) = generic_owner(&program);
@@ -6941,6 +7207,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_construction_splices_preserve_the_actual_payload_domain() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         prepare("pure keep(value, items: NonEmpty[Int]) { let _ = [@items]; value }");
         let program = prepare("pure keep(value, items: List[Int], wrong: List[Str]) { let _ = [@items, 1]; value }");
         let (owner, scheme) = generic_owner(&program);
@@ -7227,6 +7494,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_operators_logical_contracts_reject_conflicting_operands_and_results() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, flag: Bool, wrong: Int) { let _ = flag and flag; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -7437,6 +7705,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
 
     #[test]
     fn generic_operators_membership_and_sets_preserve_actual_domains() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure keep(value, other) { let _ = value in [value]; value }");
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -7540,7 +7809,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
         let mut changed = program.clone();
         let words = changed.store.data[assignment].range().bounds(changed.store.extra.len()).unwrap();
         changed.store.extra[words.start] = locals[0] as u32;
-        assert_eq!(FullVerifier::verify(&changed).unwrap_err().message, "generic assignment does not target a mutable declaration");
+        assert_eq!(FullVerifier::verify(&changed).unwrap_err().message, "ground producer use has no visible lexical declaration");
     }
 
     #[test]
@@ -7857,6 +8126,16 @@ pure label(name) -> Str {
         let contributions = capture.contributions.bounds(program.store.wrapper_contributions.len()).unwrap();
         let mut changed = program.clone();
         changed.store.wrapper_contributions.swap(contributions.start, contributions.start + 1);
+        assert_eq!(FullVerifier::verify(&changed).unwrap_err().message, "capture contributions disagree with its actual body");
+    }
+
+    #[test]
+    fn wrapper_capture_takes_the_errors_of_a_comprehension_in_the_order_it_runs() {
+        let program = prepare("error First = A\nerror Second = B\nproc first() -> Result[Int, First] { Ok(1) }\nproc second() -> Result[Int, Second] { Ok(1) }\nproc captured(value) { try { let _ = value?; [first()? for n in [second()?]].len() } }");
+        let capture = program.store.wrapper_captures.iter().find(|capture| capture.contributions.len == 3).unwrap();
+        let contributions = capture.contributions.bounds(program.store.wrapper_contributions.len()).unwrap();
+        let mut changed = program.clone();
+        changed.store.wrapper_contributions.swap(contributions.end - 2, contributions.end - 1);
         assert_eq!(FullVerifier::verify(&changed).unwrap_err().message, "capture contributions disagree with its actual body");
     }
 
@@ -8294,6 +8573,75 @@ proc main(...argv: List[Str]) [error] -> Result[Unit] {
     }
 
     #[test]
+    fn cache_callback_registry_erasure_needs_the_exact_operand_and_owner() {
+        use super::super::{operations::cache_callback_registry_argument, scoped_expression_type};
+        use crate::modules::RuntimeOp;
+        let program = prepare(r#"
+proc cached(callback, other) -> Int {
+    let _ = other
+    utils.cache(callback, [1]).require(Int)?
+}
+pure plain(value) { value }
+pure scaled(value) { -value }
+pure bump(value: Int) -> Int { value + 1 }
+assert cached(bump, "other") == 2
+assert plain(7) == 7
+assert scaled(7) == -7
+"#);
+        let store = &program.store;
+        let scopes = verify_function_schemes(store, &mut effects::EffectCoverage::new(store)).unwrap();
+        let mut budget = SchemeInstantiationBudget::new(store);
+        let find = |name| {
+            let owner = store.functions.iter().position(|function| store.string(function.name).unwrap() == name).unwrap();
+            let FullCallableContract::Scheme(id) = store.functions[owner].contract else {
+                panic!("{name} keeps its checked scheme");
+            };
+            (owner, id)
+        };
+        let (owner, id) = find("cached");
+        let decoder = decoder_for_function(store, owner).unwrap();
+        let instruction = store.function_instruction_range(owner).unwrap().find(|&instruction| {
+            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::ModuleCall { op: RuntimeOp::UtilsCache, .. }))
+        }).unwrap();
+        let schema::ExprView::ModuleCall { mut args, .. } = decoder.expression_view(instruction).unwrap() else {
+            unreachable!();
+        };
+        let producer = args.next().unwrap().unwrap().unwrap().raw();
+        let actual = scoped_expression_type(store, &decoder, producer, &scopes, &mut budget).unwrap().unwrap();
+        let scope = scopes[id.index()].as_ref().unwrap().at_instruction(instruction).unwrap();
+        assert!(matches!(actual, SchemeType::Parameter(_)));
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 0, &actual, &mut budget).unwrap(), Some(SchemeType::Ground(Type::Any)));
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 1, &actual, &mut budget).unwrap(), None);
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::JsonEncode, 0, &actual, &mut budget).unwrap(), None);
+        assert_eq!(cache_callback_registry_argument(store, &scope, RuntimeOp::UtilsCache, 0, &SchemeType::Ground(Type::Int), &mut budget).unwrap(), None);
+
+        let parameters = bounded(store.scheme(id).unwrap().params, &store.scheme_params, "cache wrapper parameters").unwrap();
+        let unrelated = decode_scheme_type(store, &scope, parameters[1].ty, &mut budget, 0).unwrap();
+        assert!(matches!(unrelated, SchemeType::Parameter(_)));
+        assert_ne!(unrelated, actual);
+        let refuse = |scope: &SchemeScope, operand: &SchemeType, budget: &mut SchemeInstantiationBudget| {
+            let error = cache_callback_registry_argument(store, scope, RuntimeOp::UtilsCache, 0, operand, budget).unwrap_err();
+            assert_eq!(error.message, "generic utils.cache callback lacks its scoped invocation predicate");
+        };
+        refuse(&scope, &unrelated, &mut budget);
+
+        // Both scopes are decoded from real, unmodified source. The same
+        // program's callback predicate must not become visible to either.
+        for name in ["plain", "scaled"] {
+            let (peer_owner, peer_id) = find(name);
+            let peer_scope = scopes[peer_id.index()].as_ref().unwrap();
+            let parameters = bounded(store.scheme(peer_id).unwrap().params, &store.scheme_params, "peer parameters").unwrap();
+            let peer = decode_scheme_type(store, peer_scope, parameters[0].ty, &mut budget, 0).unwrap();
+            assert!(matches!(peer, SchemeType::Parameter(_)));
+            assert_eq!(peer_scope.operations.len, if name == "plain" { 0 } else { 1 });
+            refuse(peer_scope, &peer, &mut budget);
+            let peer_decoder = decoder_for_function(store, peer_owner).unwrap();
+            let error = scoped_expression_type(store, &peer_decoder, producer, &scopes, &mut budget).unwrap_err();
+            assert_eq!(error.message, "scoped expression belongs to another executable owner");
+        }
+    }
+
+    #[test]
     fn generic_ordering_predicates_require_their_scoped_domain() {
         use crate::sema::sealed_operation::{SealedOperationSignature, TypeDomain};
         use crate::sema::schemes::SealedOperationBinding;
@@ -8345,7 +8693,7 @@ proc main(...argv: List[Str]) [error] -> Result[Unit] {
         let parameters = scheme.type_parameters.bounds(program.store.scheme_type_parameters.len()).unwrap();
         let parameter = program.store.scheme_type_parameters[parameters.clone()].iter().position(|parameter| parameter.iteration_item != IR_NONE).unwrap() + parameters.start;
         use crate::runtime::eval::indexed::full::schemes::FullIterationPolicy;
-        for policy in [FullIterationPolicy::IterableInfallible as u8, FullIterationPolicy::PipelinePropagates as u8, u8::MAX] {
+        for policy in [FullIterationPolicy::IterableInfallible as u8, FullIterationPolicy::IterablePropagates as u8, FullIterationPolicy::PipelineInfallible as u8, 4, u8::MAX] {
             let mut changed = program.clone();
             changed.store.scheme_type_parameters[parameter].iteration_policy = policy;
             assert!(FullVerifier::verify(&changed).is_err(), "policy {policy}");
@@ -8445,7 +8793,6 @@ proc selected(raw: Result[Str, Str], other: Result[Int, Str], bad: Int) -> Str {
         let assignment = range.clone().find(|instruction| matches!(decoder.statement_view(*instruction), Ok(schema::StmtView::AssignInt { .. }))).unwrap();
         let foreign_decoder = decoder_for_function(&program.store, foreign).unwrap();
         let foreign_source = program.store.function_instruction_range(foreign).unwrap().find(|instruction| matches!(foreign_decoder.expression_view(*instruction), Ok(schema::ExprView::Param(0)))).unwrap();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         let cold = || {
             let mut changed = program.clone();
             changed.store.in_place.take();
@@ -8525,7 +8872,6 @@ pure selected(rows: List[Int], other: List[Str], selected: Bool, wrong: Int, wro
         }
         let foreign_decoder = decoder_for_function(&program.store, foreign).unwrap();
         let foreign_source = program.store.function_instruction_range(foreign).unwrap().find(|instruction| matches!(foreign_decoder.expression_view(*instruction), Ok(schema::ExprView::Param(0)))).unwrap();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         for uncached in [false, true] {
             let mut original = program.clone();
             if uncached { original.store.in_place.take(); }
@@ -8935,6 +9281,7 @@ pure selected(rows: List[Int], other: List[Str], selected: Bool, wrong: Int, wro
 
     #[test]
     fn generic_arguments_actual_payloads_must_fit_the_selected_scheme() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure head(value, ...items: List[Int]) { let _ = items; value }\npure call(value, other) { let _ = other; head(value, 1, 2) }");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "call").unwrap();
         let FullCallableContract::Scheme(scheme) = program.store.functions[owner].contract else { panic!("the caller retains its independent payload binders") };
@@ -8949,6 +9296,7 @@ pure selected(rows: List[Int], other: List[Str], selected: Bool, wrong: Int, wro
 
     #[test]
     fn generic_arguments_actual_splices_must_fit_the_rest_domain() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare("pure head(value, ...items: List[Int]) { let _ = items; value }\npure call(value, items: List[Int], wrong: List[Str]) { let _ = wrong; head(value, @items) }");
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "call").unwrap();
         let FullCallableContract::Scheme(scheme) = program.store.functions[owner].contract else { panic!("the caller retains its actual rest domains") };
@@ -9213,7 +9561,6 @@ proc driver() [error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -9275,7 +9622,6 @@ proc driver() [error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -9384,6 +9730,7 @@ pure label(opts) -> Str {
 
     #[test]
     fn a_whole_record_read_after_a_write_cannot_claim_the_narrowed_record() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = prepare(r#"
 pure label(opts) -> Str {
   var entry = {flag: "--mount", file: opts.mnt}
@@ -9502,7 +9849,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -9594,7 +9940,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -9652,7 +9997,6 @@ proc observe() -> Result[Unit] {
 observe()?
 "#);
         use super::super::super::guard_schemes::{FullGuardBinding, FullGuardCallTarget};
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10192,7 +10536,7 @@ observe()?
         rejects_component_tamper(&iteration, "iteration policy", "generic call does not retain its iteration relationship", |forged, _, t| {
             let binders = forged.store.scheme_guards[t].type_parameters.bounds(forged.store.scheme_type_parameters.len()).unwrap();
             let item = binders.clone().find(|index| forged.store.scheme_type_parameters[*index].iteration_item != IR_NONE).unwrap();
-            forged.store.scheme_type_parameters[item].iteration_policy = 2;
+            forged.store.scheme_type_parameters[item].iteration_policy = 3;
         });
         rejects_component_tamper(&iteration, "map key", COMPONENT_SLOT, |forged, _, t| {
             let binders = forged.store.scheme_guards[t].type_parameters.bounds(forged.store.scheme_type_parameters.len()).unwrap();
@@ -10277,7 +10621,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10339,7 +10682,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10414,7 +10756,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10449,9 +10790,9 @@ observe()?
 
     #[test]
     fn guarded_opaque_records_preserve_typed_fields_and_reject_opaque_refinement() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime/guarded-opaque-records.xsh")).unwrap();
         let mut program = prepare(&source);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10480,6 +10821,7 @@ observe()?
 
     #[test]
     fn generic_record_field_guards_reject_refinement_after_a_source_write() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let program = guarded_record_fixture();
         let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "written_record_guard").unwrap();
         let decoder = decoder_for_function(&program.store, owner).unwrap();
@@ -10506,7 +10848,84 @@ observe()?
 
 
     #[test]
+    fn a_record_read_left_in_its_field_cannot_claim_the_type_of_another_moment() {
+        let mut program = guarded_record_fixture();
+        program.store.in_place.take();
+        program.store.checked_expr_types.retain(|fact| fact.is_contract());
+        FullVerifier::verify(&program).unwrap();
+        for name in ["written_record_guard", "stale_record_guard", "stale_block_record_guard"] {
+            let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == name).unwrap();
+            let decoder = decoder_for_function(&program.store, owner).unwrap();
+            let reads = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::Field { base, name, .. }) if name == "flush" => match decoder.expression_view(base.raw() as usize) {
+                    Ok(schema::ExprView::Param(slot)) => Some((base.raw(), slot)),
+                    _ => panic!("the field reads its record in place"),
+                },
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(reads.len(), 2);
+            assert_eq!(reads[0].1, reads[1].1, "both fields read the written variable itself");
+            let facts = [reads[0].0, reads[1].0].map(|read| program.store.scheme_body_facts.iter().position(|fact| {
+                fact.function.index() == owner && fact.instruction == read && fact.kind() == FullSchemeBodyFactKind::Expression
+            }).unwrap());
+            let values = facts.map(|fact| program.store.scheme_body_facts[fact].value);
+            assert_ne!(values[0], values[1]);
+            for (forged_fact, claimed) in [(facts[0], values[1]), (facts[1], values[0])] {
+                let mut forged = program.clone();
+                forged.store.scheme_body_facts[forged_fact].value = claimed;
+                assert!(FullVerifier::verify(&forged).is_err(), "{name}");
+            }
+            let mut swapped = program.clone();
+            swapped.store.scheme_body_facts[facts[0]].value = values[1];
+            swapped.store.scheme_body_facts[facts[1]].value = values[0];
+            assert!(FullVerifier::verify(&swapped).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_operand_left_in_place_cannot_read_a_binding_of_another_type() {
+        let mut program = prepare(r#"
+pure mixed(marker, count: Int, label: Str, items: List[Int]) {
+  let _ = marker
+  let sum = count + items[count] + 1
+  let named = label + f"{count}"
+  let held = count in items and label != "x"
+  [sum, items.len() + count]
+}
+proc driver() [error] -> Result[Unit, Error] {
+    assert mixed(null, 1, "a", [2, 3]) == [5, 3]
+    assert mixed("m", 0, "x", [2, 3]) == [3, 2]
+    Ok()
+}
+"#);
+        program.store.in_place.take();
+        FullVerifier::verify(&program).unwrap();
+        let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "mixed").unwrap();
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let range = program.store.function_instruction_range(owner).unwrap();
+        let declared = range.clone().filter_map(|instruction| match decoder.statement_view(instruction) {
+            Ok(schema::StmtView::Let { value, .. }) => Some(value.raw() as usize),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let reads = range.filter(|instruction| !declared.contains(instruction)).filter_map(|instruction| match decoder.expression_view(instruction) {
+            Ok(schema::ExprView::Param(slot)) if (1..4).contains(&slot) => Some((instruction, slot)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert!(reads.len() >= 9, "operands read their parameters in place: {reads:?}");
+        for (read, slot) in reads {
+            let word = program.store.data[read].lhs as usize;
+            assert_eq!(program.store.extra[word] as usize, slot);
+            for other in (1..4).filter(|other| *other != slot) {
+                let mut forged = program.clone();
+                forged.store.extra[word] = other as u32;
+                assert!(FullVerifier::verify(&forged).is_err(), "read {read} of parameter {slot} accepted parameter {other}");
+            }
+        }
+    }
+
+    #[test]
     fn generic_record_field_guards_reject_stale_precondition_aliases() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let mut program = guarded_record_fixture();
         program.store.in_place.take();
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -10577,6 +10996,7 @@ observe()?
 
     #[test]
     fn generic_record_guard_continuations_authenticate_handler_scope_and_divergence() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let mut program = record_continuation_fixture();
         program.store.in_place.take();
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -10622,6 +11042,7 @@ observe()?
 
     #[test]
     fn generic_record_guard_continuations_reject_written_and_stale_sources() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let mut program = record_continuation_fixture();
         program.store.in_place.take();
         program.store.checked_expr_types.retain(|fact| fact.is_contract());
@@ -10738,7 +11159,6 @@ pure nested(rows: List[Entry]) -> Bool {
 }
 "#;
         let mut program = prepare(source);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10799,7 +11219,6 @@ pure nested(rows: List[Entry]) -> Bool {
         let mut program = prepare(r#"pure nonempty(marker, values: NonEmpty[Path]) { let _ = values; marker }
 pure probe(values: List[Path]) -> Int { let spare = values; nonempty(7, [p"/head", @values]) }
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10841,7 +11260,6 @@ pure other(value: Set[Str]) -> Set[Str] { value }
 assert allowed("file", set.from(["link"]), set.from([1, 2]), "erased")
 assert "file" in merged(KINDS, set.from(["link"]))
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10959,6 +11377,7 @@ mod structured_pipeline_tests {
 
     #[test]
     fn generic_noncompletion_requires_actual_callbacks_cardinality_and_owners() {
+        let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         use super::super::super::schemes::FullSchemeBodyFactValue as Fact;
         for (input, callback_write) in [("[1]", ""), ("[@[1], @other]", ""), ("[1]", "written = other;")] {
             let declaration = if callback_write.is_empty() { "pure" } else { "proc" };
@@ -10976,7 +11395,6 @@ mod structured_pipeline_tests {
 pure foreign(marker) -> Int {{ let ignored = [1] |> map {{ |item| return 2 }}; let _ = marker; 0 }}
 "#);
             let mut program = prepare(&source);
-            assert_eq!(super::super::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
             program.store.in_place.take();
             assert!(program.store.in_place.get().is_none());
             FullVerifier::verify(&program).unwrap();
@@ -11078,7 +11496,6 @@ pure foreign(marker) -> Int {{ let ignored = [1] |> map {{ |item| return 2 }}; l
         use super::super::super::schemes::FullSchemeBodyFactValue as Fact;
         let source = "pure authored(value, flag: Bool) { let x: Any = [value] |> map { |item| return item }; let spare: Bool = flag; let _ = x; let _ = spare; value }\n";
         let mut program = prepare(source);
-        assert_eq!(super::super::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();

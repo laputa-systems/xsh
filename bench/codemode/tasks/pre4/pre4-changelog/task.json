@@ -1,0 +1,41 @@
+{
+  "id": "pre4-changelog",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "text-parsing",
+    "text-transformation",
+    "small-reusable-script"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Turn conventional commit subjects into a grouped changelog section. The program takes no arguments; if it receives any argument, that is a usage error: print a message to standard error, print nothing to standard output, and exit with status 2.\n\n`/work/commits.txt` is text that always exists. Split it at line feeds, trim spaces and tabs from both ends of each line, and ignore an empty line. Every other line is a subject, handled in file order.\n\nA subject parses when it matches one of these forms exactly: `TYPE: DESCRIPTION`, `TYPE!: DESCRIPTION`, `TYPE(SCOPE): DESCRIPTION`, or `TYPE(SCOPE)!: DESCRIPTION`. A single space follows the colon and `DESCRIPTION` is the entire remaining text, which must not be empty. `TYPE` is one or more ASCII lowercase letters. `SCOPE`, when present, is one or more ASCII letters or digits or one of `-`, `_`, `/`, `.`. The `!` immediately after `TYPE` or `)` marks the commit breaking. Every other subject does not parse.\n\nA parsed commit's `TYPE` must be one of `feat`, `fix`, `perf`, `docs`, `refactor`, `chore`, `test`, `build`, `ci`, `style`, `revert`; a subject with any other type does not parse.\n\nFor each subject that does not parse, print to standard error one line `unparsed: SUBJECT` in file order, where `SUBJECT` is the trimmed line as it appeared. Print nothing else to standard error.\n\nGroup parsed commits into sections. A breaking commit goes only into the `Breaking Changes` section. Any other commit goes into the section for its type: `feat` to `Features`, `fix` to `Fixes`, `perf` to `Performance`, `docs` to `Documentation`, and every other allowed type to `Other`. Entries keep their input order within a section.\n\nPrint nonempty sections to standard output in this order: `Breaking Changes`, `Features`, `Fixes`, `Performance`, `Documentation`, `Other`. Each section is a heading line `### NAME`, then one line per commit: `- DESCRIPTION` when the commit has no scope, or `- [SCOPE] DESCRIPTION` when it has a scope. Separate consecutive sections by one empty line (two line feeds between the last entry of one section and the heading of the next). End the output with one line feed after the last entry. If no commit parses, print nothing to standard output.\n\nExit with status 0 when every nonempty subject parsed (including when there are no subjects), and with status 4 when at least one subject did not parse. Change nothing on disk.",
+  "variants": [
+    "public",
+    "breaking",
+    "scopes",
+    "invalid",
+    "usage",
+    "empty",
+    "all-invalid"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Regex.captures",
+    "language:core.regex-literals",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "method:Path.read_text",
+    "language:core.membership",
+    "language:core.fallback",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

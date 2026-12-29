@@ -354,8 +354,9 @@ parity!(
     Fixture::new().executable("bin/nil", "#!/bin/sh\ncat >/dev/null\n"),
     |sh: &mut Live| {
         sh.line_until("sh -c 'kill -STOP $$' | ./bin/nil", "stopped:");
+        sh.wait_prompt();
         sh.frame("stopped");
-        sh.line_until("fg", "resuming:");
+        sh.line("fg");
         sh.frame("resumed");
         sh.keys_to_prompt(key::CTRL_C);
         sh.frame("after_interrupt");
@@ -452,7 +453,7 @@ fn stopped_pipeline_fixture(second: &str) -> Fixture {
         .executable("bin/nil", &format!("#!/bin/sh\n: > stage-ready\nexec {second}\n"))
         .executable(
             "bin/kill-owned-group",
-            "#!/bin/sh\ncase \"$1\" in CONT|KILL) ;; *) exit 2 ;; esac\ncase \"$2\" in -*) pgid=${2#-} ;; *) exit 2 ;; esac\ncase \"$pgid\" in ''|*[!0-9]*) exit 2 ;; esac\n[ \"$pgid\" -gt 1 ] || exit 2\nkill -s \"$1\" -- \"-$pgid\"\n",
+            "#!/bin/sh\ncase \"$1\" in CONT|KILL) ;; *) exit 2 ;; esac\ncase \"$2\" in -*) pgid=${2#-} ;; *) exit 2 ;; esac\ncase \"$pgid\" in ''|*[!0-9]*) exit 2 ;; esac\n[ \"$pgid\" -gt 1 ] || exit 2\nkill \"-$1\" \"-$pgid\"\n",
         )
 }
 
@@ -473,10 +474,27 @@ parity!(
         sh.line("echo still-$?");
         sh.frame("after_kill");
         sh.line("fg");
-        sh.wait_screen_contains("resuming:");
-        sh.frame("resumed");
+        sh.frame("reaped");
         sh.line("echo after-fg-$?");
         sh.frame("after_fg");
+    }
+);
+
+parity!(
+    fg_reaps_a_stopped_command_killed_from_outside,
+    Fixture::new().executable("bin/held", "#!/bin/sh\necho $$ > pid\necho ready\nread unused\n"),
+    |sh: &mut Live| {
+        sh.line_until("./bin/held", "ready");
+        sh.keys_to_prompt(key::CTRL_Z);
+        sh.line("kill -9 $(cat pid)");
+        sh.line("echo still-$?");
+        sh.line("c");
+        sh.line("fg");
+        sh.frame("reaped");
+        sh.line("echo after-fg-$?");
+        sh.frame("after_fg");
+        sh.line("fg");
+        sh.frame("no_job");
     }
 );
 

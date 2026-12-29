@@ -1,3 +1,5 @@
+use support.terminal
+
 pure normalize_df_mount(line: Str) -> Str {
   let fields = line.words()
   return fields.join(" ") when (fields.get(0) ?? "") == "Filesystem"
@@ -21,8 +23,7 @@ proc run_df_on_terminal(ctx: TestContext, args: List[Str]) [fs, process, net, er
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/df.xsh".display()].extend(args)
   let plan = process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", stdout, fp"{pty.name}")
   let status = process.run(plan)?
-  let stderr = unix.read_fd(pty.master, 8192)?.utf8()?
-  Ok({status: status.exit_code()?, stderr: stderr.replace("\r\n", with: "\n")})
+  Ok({status: status.exit_code()?, stderr: terminal.text_left(pty.master)?})
 }
 
 test test_df { |ctx|
@@ -268,15 +269,13 @@ test test_df_block_size_errors_point_into_terminal_arguments { |ctx|
 test test_df_operand_is_measured_when_mount_table_is_unreadable { |ctx|
   let probe = run.status unshare -rm true
   if ! probe.exited_with(0) { test.skip("user namespaces are unavailable"); return }
-  let root = test.temp_dir(ctx, name: "df-masked-proc")?
-  let helper = fp"{root}/mask-proc"
-  helper.write("#!/bin/sh\nmount -t tmpfs tmpfs /proc || exit 99\nexec \"$@\"\n", mode: 0o755)
-  let plain = run.capture --text unshare -rm ${helper} ${ctx.xsh_bin} fp"{ctx.core_dir}/df.xsh" -- .
+  let mask = "mount -t tmpfs tmpfs /proc || exit 99; exec \"$@\""
+  let plain = run.capture --text unshare -rm /bin/sh -c $mask mask-proc ${ctx.xsh_bin} fp"{ctx.core_dir}/df.xsh" -- .
   assert plain.status.exited_with(0), plain.stderr
   assert "cannot read table of mounted file systems" in plain.stderr, plain.stderr
   assert plain.stdout.lines().collect()[0].words()[0] == "Filesystem", plain.stdout
   for args in [["-a", "."], ["-l", "."], ["-t", "ext4", "."], ["-x", "tmpfs", "."]] {
-    let filtered = run.capture --text unshare -rm ${helper} ${ctx.xsh_bin} fp"{ctx.core_dir}/df.xsh" -- ${args}
+    let filtered = run.capture --text unshare -rm /bin/sh -c $mask mask-proc ${ctx.xsh_bin} fp"{ctx.core_dir}/df.xsh" -- ${args}
     assert filtered.status.exited_with(1), f"df {args.join(" ")}: {filtered.stdout}"
     assert "cannot read table of mounted file systems" in filtered.stderr, filtered.stderr
   }

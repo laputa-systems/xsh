@@ -1,0 +1,51 @@
+{
+  "id": "pre4-proc-summary",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "filesystem",
+    "input-failures"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Summarise a directory of process status files. The program takes exactly one argument, `DIR`, the path of the directory. Any other number of arguments is a usage error: print a message to standard error, print nothing to standard output, and exit with status 2. If `DIR` is not a readable directory, print a message to standard error, print nothing to standard output, and exit with status 2. Change nothing on disk.\n\nEvery entry directly inside `DIR` (not recursive) whose name is one or more ASCII decimal digits is a process entry. Every other entry is ignored, including directories, symbolic links, files and names with other characters. Each process entry is read as a process status file. It is usable only when all of the following hold:\n- it is a regular file (not a directory and not a symbolic link, even one whose target is a regular file);\n- its content is valid UTF-8 text;\n- its lines are separated by `\\n` (a last line after the final `\\n` counts when non-empty); every line is either ignored or read as a field: a line with no `:` is ignored, and a line whose text before its first `:` is not `Name`, `User` or `VmRSS` is ignored;\n- exactly one line has the key `Name`, exactly one has the key `User` and exactly one has the key `VmRSS` (a key that appears twice makes the entry unusable);\n- the value of a field is the text after its first `:` with leading and trailing whitespace removed;\n- the `Name` value and the `User` value are each non-empty;\n- the `VmRSS` value is one or more ASCII decimal digits, a single space and `kB` (for example `2048 kB`); its number is the value's size in kilobytes.\n\nA process entry that is not usable is skipped: it contributes to nothing and its entry name is added to `skipped`. A skipped entry is still a process entry; non-numeric entries are never listed in `skipped`.\n\nFor each usable process, its process id is the entry name, its name is the `Name` value, its user is the `User` value, and its size is the number in its `VmRSS` value. For each distinct user among usable processes, compute its number of usable processes and the sum of their sizes.\n\nPrint one line to standard output: a JSON object with three fields.\n- `skipped` is the list of entry names of skipped process entries, in ascending byte order.\n- `users` is a list of `{\"user\": USER, \"count\": N, \"size_kb\": TOTAL}`, one for each distinct user among usable processes, ordered by ascending byte order of `USER`.\n- `largest` is a list of `{\"pid\": PID, \"name\": NAME, \"size_kb\": SIZE}` for the usable processes ordered by decreasing `SIZE`, with equal sizes ordered by ascending byte order of `PID`; keep only the first 3 entries (or all of them when there are fewer than 3).\n\nPrint nothing to standard error and exit with status 0.",
+  "variants": [
+    "public",
+    "skips",
+    "ties",
+    "fields",
+    "empty",
+    "no-args",
+    "extra-args",
+    "missing-dir",
+    "file-dir"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Str.parse_int",
+    "method:Regex.matches",
+    "method:Map.get",
+    "method:Map.set",
+    "method:Map.keys",
+    "api:json.encode",
+    "language:core.regex-literals",
+    "language:core.membership",
+    "language:core.results",
+    "language:core.list-splicing",
+    "language:stream.sort",
+    "language:stream.sort-by",
+    "language:stream.take",
+    "language:stream.map",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

@@ -61,7 +61,7 @@ pub(crate) enum ConstantRecordOrigin<'a> {
 }
 
 impl ConstantRecord {
-    fn structural(fields: BTreeMap<Name, LiteralConstant>) -> Self { Self { fields, constructor: None } }
+    pub(super) fn structural(fields: BTreeMap<Name, LiteralConstant>) -> Self { Self { fields, constructor: None } }
 
     pub(crate) fn constructor_origin(&self) -> ConstantRecordOrigin<'_> {
         match &self.constructor {
@@ -417,7 +417,7 @@ impl LiteralConstant {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -1998,7 +1998,7 @@ impl RecordConstructors {
                     .copied()
                     .ok_or_else(|| {
                         SchemaTypeError::new(
-                            DiagnosticCode::CheckUnknownType,
+                            DiagnosticCode::CheckUnknownNamespace,
                             "unknown type namespace",
                         )
                     })?;
@@ -2061,14 +2061,14 @@ impl RecordConstructors {
                 let name = Name::from_symbol(Symbol::from_raw(data.lhs));
                 if let Some(ty) = bindings.get(&name) {
                     ty.clone()
-                } else if let Some(ty) = Type::builtin_from_name(&name.as_str())
-                    .or_else(|| standard_record_type(&name.as_str()))
-                {
+                } else if let Some(ty) = Type::builtin_from_name(&name.as_str()) {
                     ty
                 } else if let Some(ty) = self.error_types.get(&(namespace, name)) {
                     ty.clone()
                 } else if let Some(id) = self.definition(namespace, name) && !is_builtin_error_family(name) {
                     self.instantiate(arena, id, &[], active)?
+                } else if let Some(ty) = standard_record_type(&name.as_str()) {
+                    ty
                 } else if is_builtin_error_family(name) {
                     Type::ErrorFamily(name)
                 } else if xsh_registry::errors::ErrorFacet::from_name(&name.as_str()).is_some() {
@@ -2093,7 +2093,7 @@ impl RecordConstructors {
                     .copied()
                     .ok_or_else(|| {
                         SchemaTypeError::new(
-                            DiagnosticCode::CheckUnknownType,
+                            DiagnosticCode::CheckUnknownNamespace,
                             "unknown type namespace",
                         )
                     })?;
@@ -2881,6 +2881,54 @@ impl PreparedConstants {
         }
     }
 
+    /// The first two positional fields that a literal schema writes in another
+    /// order than the parser binds them, which is field-name order.
+    pub(crate) fn cli_misordered_positionals(
+        &self,
+        arena: &AstArena,
+        schema: ExprId,
+    ) -> Option<[(Name, crate::source::Span); 2]> {
+        let ArenaExprKind::Record(fields) =
+            arena.expr_kind(self.cli_descriptor_origin(arena, schema, 0))
+        else {
+            return None;
+        };
+        let mut previous: Option<(Name, crate::source::Span)> = None;
+        for field in arena.record_fields(fields) {
+            let ArenaRecordFieldKind::Named { name, value, .. } = field.kind else {
+                continue;
+            };
+            let descriptor = self.cli_descriptor_origin(arena, value, 0);
+            if !self.cli_descriptor_is_positional(arena, descriptor) {
+                continue;
+            }
+            let current = (name, arena.expr_span(descriptor));
+            if let Some(previous) = previous
+                && *name.as_str() < *previous.0.as_str()
+            {
+                return Some([previous, current]);
+            }
+            previous = Some(current);
+        }
+        None
+    }
+
+    fn cli_descriptor_is_positional(&self, arena: &AstArena, descriptor: ExprId) -> bool {
+        let ArenaExprKind::Record(fields) = arena.expr_kind(descriptor) else {
+            return false;
+        };
+        let written = |wanted: &str| {
+            arena.record_fields(fields).iter().find_map(|field| match field.kind {
+                ArenaRecordFieldKind::Named { name, value, .. } if name.as_str() == wanted => Some(value),
+                _ => None,
+            })
+        };
+        let known = |value| self.analyze_expression(arena, value);
+        let form = written("form").or_else(|| written("use")).and_then(known);
+        matches!(written("positional").and_then(known), Some(LiteralConstant::Bool(true)))
+            || matches!(form, Some(LiteralConstant::Str(form)) if crate::modules::cli::form_is_positional(&form))
+    }
+
     pub(crate) fn cli_descriptor_plan(
         &self,
         arena: &AstArena,
@@ -3408,7 +3456,14 @@ impl ConstantPreparation<'_> {
                 .annotation_expectation(&self.program.arena, ty, namespace)
                 .ok()
         });
+        // A referenced declaration must infer its own constructors before its
+        // value is checked. Only syntactically nested constructors share the
+        // caller's group (e.g. an empty field anchored by a later argument).
+        let caller_depth = std::mem::take(&mut self.constructor_group_depth);
+        let caller_pending = std::mem::take(&mut self.pending_constructors);
         let result = self.expression_with_schema(expr, namespace, expected.as_ref(), schema, depth + 1);
+        self.pending_constructors = caller_pending;
+        self.constructor_group_depth = caller_depth;
         self.active.remove(&id);
         let value = result?;
         if expected
@@ -4130,7 +4185,7 @@ impl ConstantPreparation<'_> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4548,6 +4603,7 @@ enum ValueClass {
     Text,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     List,
     Fields,
@@ -4561,6 +4617,8 @@ enum ValueClass {
     ProcessHandle,
     NetJob,
     FsRoot,
+    FsFile,
+    SharedMap,
     EnvPathList,
     Module,
     Tag(Name),
@@ -4568,6 +4626,8 @@ enum ValueClass {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
+    Http2Connection,
     SshSession,
     SqliteDb,
 }
@@ -4604,6 +4664,7 @@ fn value_classes(ty: &Type) -> Option<Vec<ValueClass>> {
         Type::Str | Type::Path => ValueClass::Text,
         Type::Bytes => ValueClass::Bytes,
         Type::Digest => ValueClass::Digest,
+        Type::FsTree => ValueClass::FsTree,
         Type::Regex => ValueClass::Regex,
         Type::List(_) => ValueClass::List,
         Type::Map(_, _) | Type::Record(_) | Type::ErasedRecord => ValueClass::Fields,
@@ -4621,10 +4682,14 @@ fn value_classes(ty: &Type) -> Option<Vec<ValueClass>> {
         Type::ProcessHandle => ValueClass::ProcessHandle,
         Type::NetJob => ValueClass::NetJob,
         Type::FsRoot => ValueClass::FsRoot,
+        Type::FsFile => ValueClass::FsFile,
+        Type::SharedMap => ValueClass::SharedMap,
         Type::FsLock => ValueClass::FsLock,
         Type::TcpListener => ValueClass::TcpListener,
         Type::TcpConnection => ValueClass::TcpConnection,
         Type::UdpSocket => ValueClass::UdpSocket,
+        Type::HttpStream => ValueClass::HttpStream,
+        Type::Http2Connection => ValueClass::Http2Connection,
         Type::SshSession => ValueClass::SshSession,
         Type::SqliteDb => ValueClass::SqliteDb,
         Type::EnvPathList => ValueClass::EnvPathList,

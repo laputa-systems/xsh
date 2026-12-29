@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     Checker, CoreCommand, Diagnostic, Effect, FixHint, Label, ModuleFnSig,
     Name, RunKind, Span, Type, UnaryOp, api_spec,
@@ -13,6 +11,8 @@ use crate::syntax::arena::{
     CommandStmtId, ExprId, RunFormId,
 };
 use crate::syntax::node::{CommandWordRefSegment, parse_command_word_reference};
+
+pub(super) const PURE_COMMAND_NOTE: &str = "declare the function with `proc` to run commands in it, or return the failure as a `Result` and print it in the caller";
 
 pub(super) fn command_ty_auto_propagates(ty: &Type) -> bool {
     ty.is_result_unit()
@@ -162,14 +162,7 @@ impl Checker {
             }
             Type::Record(_) | Type::Unknown => Type::Unknown,
             Type::Optional(inner) => self.optional_index_error(&inner, span),
-            _ => {
-                self.error(
-                    span,
-                    "indexing requires List or Record",
-                    DiagnosticCode::CheckIndexType,
-                );
-                Type::Unknown
-            }
+            other => self.unsupported_index_error(&other, span),
         }
     }
 
@@ -281,10 +274,11 @@ impl Checker {
             }
         }
         if self.boundary.in_pure {
-            self.error(
+            self.error_with_note(
                 span,
                 "commands are not allowed in pure functions",
                 DiagnosticCode::CheckPureCommand,
+                PURE_COMMAND_NOTE,
             );
         }
         let ty = self.check_command_arena(arena, source, &stmt.command, span);
@@ -406,10 +400,11 @@ impl Checker {
         }
         if self.procs.contains_key(&name) {
             if self.boundary.in_pure {
-                self.error(
+                self.error_with_note(
                     span,
                     "commands are not allowed in pure functions",
                     DiagnosticCode::CheckPureCommand,
+                    PURE_COMMAND_NOTE,
                 );
             }
             return self.check_proc_command_arena(
@@ -522,9 +517,14 @@ impl Checker {
         let mut diagnostic = Diagnostic::error(format!("value of type `{ty}` {failure}"))
             .with_code(code)
             .with_label(Label::primary(span, format!("this value is `{ty}`")));
-        if *ty == Type::Unit {
-            diagnostic = diagnostic
-                .with_note("this expression produces no value; run it as its own statement");
+        let note = match ty {
+            Type::Unit => Some("this expression produces no value; run it as its own statement"),
+            Type::Digest => Some("write the digest as text with `.hex()` or `.base64()`"),
+            Type::Status => Some("show `.ok`, or the code a shell reports with `.shell_code()?`"),
+            _ => None,
+        };
+        if let Some(note) = note {
+            diagnostic = diagnostic.with_note(note);
         }
         self.diagnostics.push(diagnostic);
     }

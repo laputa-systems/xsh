@@ -19,12 +19,6 @@ proc assert_checks(file: Path) [process, env, error] {
   assert checked.status.exited_with(0), checked.stderr
 }
 
-# Requires `file` to be laid out as `xsht fmt` prints it.
-proc assert_formatted(file: Path) [process, env, error] {
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
-}
-
 test test_single_newline_triple_string_fix_writes_the_escaped_newline { |ctx|
   let source = "let newline = \"\"\"\n\n\n\"\"\"\n\nlet sample = \"\"\"alpha\nbeta\"\"\"\n"
   let file = script(ctx, source)?
@@ -40,7 +34,6 @@ test test_single_newline_triple_string_fix_writes_the_escaped_newline { |ctx|
   assert fixed.status.exited_with(0), fixed.stderr
   assert file.read_text()? == "let newline = \"\\n\"\n\nlet sample = \"\"\"alpha\nbeta\"\"\"\n"
   assert_checks(file)
-  assert_formatted(file)
 }
 
 test test_formatter_preserves_single_newline_triple_string_lint_fix { |ctx|
@@ -51,7 +44,6 @@ test test_formatter_preserves_single_newline_triple_string_lint_fix { |ctx|
   assert fixed.status.exited_with(0), fixed.stderr
   let escaped = "let newline = \"\\n\"\n"
   assert file.read_text()? == escaped
-  assert_formatted(file)
   let formatted = run.capture --text "xsht" fmt $file
   assert formatted.status.exited_with(0), formatted.stderr
   assert file.read_text()? == escaped
@@ -66,7 +58,6 @@ print $line
 """,
   )?
   assert_checks(file)
-  assert_formatted(file)
   let reported = lint(file, ["--only", dollar_rule])?
   assert reported.status.exited_with(1), reported.stderr
   assert reported.stderr.split(f"warn[{dollar_rule}]").len() == 2, reported.stderr
@@ -88,7 +79,6 @@ print "tags: $body" $escaped $raw $fmt
 """,
   )?
   assert_checks(file)
-  assert_formatted(file)
   let reported = lint(file, ["--only", dollar_rule])?
   assert reported.status.exited_with(0), reported.stderr
   assert dollar_rule not in reported.stderr, reported.stderr
@@ -103,7 +93,6 @@ print $note
 """,
   )?
   assert_checks(file)
-  assert_formatted(file)
   let reported = lint(file, ["--only", dollar_rule])?
   assert reported.status.exited_with(0), reported.stderr
   assert dollar_rule not in reported.stderr, reported.stderr

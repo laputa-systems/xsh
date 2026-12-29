@@ -1,4 +1,5 @@
 ##! Cargo build and test steps, and the allocator preload their compiler runs under.
+use macos_linker
 use stage as stages
 use stage_contract as contract
 use targets as target_policy
@@ -217,10 +218,15 @@ export pure test_steps(spec: contract.CommandSpec, library: Path?, inherited: St
   ]
 }
 
-proc execute(step: Step) [process, env, error, io] -> Result[Unit, Error] {
+proc execute(step: Step) [fs, process, env, error, io] -> Result[Unit, Error] {
   let preload = step.preload
+  let mold_path = macos_linker.search_path(step.spec)?
 
-  if preload == null {
+  if let search_path = mold_path {
+    env ({PATH: search_path}) {
+      stages.execute(step.spec)
+    }
+  } else if preload == null {
     stages.execute(step.spec)
   } else {
     env ({LD_PRELOAD: preload}) {

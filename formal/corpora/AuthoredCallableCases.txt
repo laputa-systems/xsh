@@ -1,0 +1,188 @@
+# case, checker errors, exact message or -
+
+fixed-signature	-	-
+type Join = pure(left: Str, right: Str) -> Str
+
+rest	check.callable-type	a callable type cannot have a rest parameter (`...a`)
+type Bad = pure(...a: List[Int]) -> Int
+
+default	check.callable-type	parameter `a` of a callable type cannot have a default
+type Bad = pure(a: Int = 1) -> Int
+
+untyped-default	check.callable-type	parameter `a` of a callable type needs a type
+type Bad = pure(a = 1) -> Int
+
+duplicate	check.callable-type	a callable type names parameter `a` twice
+type Bad = pure(a: Int, a: Int) -> Int
+
+default-before-duplicate	check.callable-type	parameter `a` of a callable type cannot have a default
+type Bad = pure(a: Int, a: Int = 1) -> Int
+
+first-parameter	check.callable-type	parameter `a` of a callable type cannot have a default
+type Bad = pure(a: Int = 1, ...b: List[Int]) -> Int
+
+fit-source-default	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+
+fit-alias	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let alias = join
+let selected: Join = alias
+
+fit-dynamic	check.callable-mismatch	-
+type Join = pure(left: Str, right: Str) -> Str
+pure invoke(raw: Pure) -> Str { let selected: Join = raw; selected("a", "b") }
+
+fit-label	check.callable-mismatch	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(first: Str, right: Str) -> Str { first + right }
+let selected: Join = join
+
+fit-type	check.callable-mismatch	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Int, right: Str) -> Str { right }
+let selected: Join = join
+
+fit-return	check.callable-mismatch	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str) -> Int { 1 }
+let selected: Join = join
+
+fit-arity	check.callable-mismatch	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str) -> Str { left }
+let selected: Join = join
+
+fit-rest	check.callable-mismatch	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, ...right: List[Str]) -> Str { left }
+let selected: Join = join
+
+fit-proc-kind	check.callable-mismatch	-
+type Builder = proc(root: Path) [fs, error] -> Result[Unit]
+pure build(root: Path) -> Result[Unit] { Ok() }
+let selected: Builder = build
+
+fit-effect-subset	-	-
+type Builder = proc(root: Path) [fs, error] -> Result[Unit]
+proc build(root: Path) [fs] -> Result[Unit] { return }
+let selected: Builder = build
+
+fit-effect-wider	check.callable-mismatch	-
+type Builder = proc(root: Path) [fs, error] -> Result[Unit]
+proc build(root: Path) [fs, net, error] -> Result[Unit] { return }
+let selected: Builder = build
+
+alias-default	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected = join
+let observed = selected("a")
+assert observed == "a-b"
+
+alias-named-default	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected = join
+let observed = selected(left: "a")
+assert observed == "a-b"
+
+authored-no-default	check.arity	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected("a")
+let _ = observed
+
+authored-no-named-default	check.named-arg	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected(left: "a")
+let _ = observed
+
+authored-positional	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected("a", "c")
+assert observed == "a-c"
+
+authored-label-order	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected(right: "c", left: "a")
+assert observed == "a-c"
+
+authored-spread	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected(...{right: "c", left: "a"})
+assert observed == "a-c"
+
+authored-record-variable	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let fields = {right: "c", left: "a"}
+let observed = selected(...fields)
+assert observed == "a-c"
+
+authored-spread-mixed	-	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected("a", ...{right: "c"})
+assert observed == "a-c"
+
+authored-spread-unknown	check.named-arg	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected(...{left: "a", middle: "b", right: "c"})
+let _ = observed
+
+authored-spread-duplicate	check.named-arg	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let observed = selected("a", ...{left: "b", right: "c"})
+let _ = observed
+
+authored-splice	check.callable-mismatch	-
+type Join = pure(left: Str, right: Str) -> Str
+pure join(left: Str, right: Str = "b") -> Str { left + "-" + right }
+let selected: Join = join
+let fields = ["a", "c"]
+let observed = selected(@fields)
+let _ = observed
+
+charged-declared	-	-
+type Builder = proc(root: Path) [fs, error] -> Result[Unit]
+proc invoke(build: Builder, root: Path) [fs, error] -> Result[Unit] { build(root) }
+
+charged-wider-than-implementation	check.effect-violation	-
+type Builder = proc(root: Path) [fs, error] -> Result[Unit]
+proc build(root: Path) [fs] -> Result[Unit] { return }
+proc invoke(root: Path) [fs] -> Result[Unit] { let chosen: Builder = build; chosen(root) }
+
+charged-excluded	check.effect-violation	-
+type Builder = proc(root: Path) [fs, error] -> Result[Unit]
+proc invoke(build: Builder, root: Path) -> Result[Unit] { without fs { build(root)? }; return }
+
+open-unrestricted-caller	-	-
+type Open = proc(root: Path) -> Result[Unit]
+proc invoke(open: Open, root: Path) -> Result[Unit] { open(root) }
+
+open-empty-caller	check.effect-violation	-
+type Open = proc(root: Path) -> Result[Unit]
+proc invoke(open: Open, root: Path) [] -> Result[Unit] { open(root) }
+
+open-without	check.effect-violation	-
+type Open = proc(root: Path) -> Result[Unit]
+proc invoke(open: Open, root: Path) -> Result[Unit] { without fs { open(root)? }; return }

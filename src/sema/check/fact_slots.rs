@@ -14,6 +14,7 @@ impl SlotRows {
         let mut rows = Self::default();
         rows.by_expr.reserve(program.arena.expr_tags.len() - first_expr);
         for index in first_expr..program.arena.expr_tags.len() {
+            crate::runtime::process::preparation_checkpoint();
             let span = program.arena.expr_span(ExprId::from_index(index));
             let slot = prefix.and_then(|base| base.by_span.get(&span)).copied().unwrap_or_else(|| {
                 *rows.by_span.entry(span).or_insert_with(|| {
@@ -82,6 +83,7 @@ struct TypeId(u32);
 
 #[derive(Clone, Copy, Debug)]
 struct TypeFlags {
+    module: bool,
     inference: bool,
     deep: bool,
 }
@@ -89,7 +91,7 @@ struct TypeFlags {
 #[derive(Clone, Debug, Default)]
 struct TypeTable {
     entries: Vec<(super::Type, TypeFlags)>,
-    scalars: [Option<TypeId>; 22],
+    scalars: [Option<TypeId>; 23],
     by_hash: FxHashMap<u64, Vec<TypeId>>,
 }
 
@@ -108,12 +110,12 @@ impl TypeTable {
             super::Type::Regex => Some(12), super::Type::Path => Some(13), super::Type::ErasedRecord => Some(14),
             super::Type::DynamicModule => Some(15), super::Type::Status => Some(16), super::Type::EnvPathList => Some(17),
             super::Type::Error => Some(18), super::Type::ProcessError => Some(19), super::Type::Command => Some(20),
-            super::Type::Unit => Some(21),
+            super::Type::Unit => Some(21), super::Type::FsTree => Some(22),
             _ => None,
         };
         if let Some(index) = scalar {
             if let Some(id) = self.scalars[index] { return id; }
-            let flags = TypeFlags { inference: false, deep: false };
+            let flags = TypeFlags { module: false, inference: false, deep: false };
             let id = TypeId(u32::try_from(self.entries.len()).expect("type table overflow"));
             self.entries.push((ty, flags));
             self.scalars[index] = Some(id);
@@ -132,14 +134,44 @@ impl TypeTable {
         }
         ty.for_each_child(|child| std::mem::discriminant(child).hash(&mut hasher));
         let hash = hasher.finish();
-        if let Some(id) = self.by_hash.get(&hash).and_then(|ids| ids.iter().copied().find(|&id| self.get(id) == &ty)) { return id; }
+        if let Some(id) = self.by_hash.get(&hash).and_then(|ids| ids.iter().copied().find(|&id| {
+            let stored = self.get(id);
+            stored == &ty && (!self.flags(id).module || same_module_origins(stored, &ty))
+        })) { return id; }
         let summary = ty.summary();
-        let flags = TypeFlags { inference: summary.inference, deep: summary.walk_height > crate::sema::constraints::MAX_TYPE_DEPTH };
+        let flags = TypeFlags { module: summary.module, inference: summary.inference, deep: summary.walk_height > crate::sema::constraints::MAX_TYPE_DEPTH };
         let id = TypeId(u32::try_from(self.entries.len()).expect("type table overflow"));
         self.entries.push((ty, flags));
         self.by_hash.entry(hash).or_default().push(id);
         id
     }
+}
+
+/// The caller has compared the structural types. Fact pooling must also keep
+/// the origin of every module node: the checker still needs the import or
+/// declaration identity even though type equality and images don't use it.
+fn same_module_origins(left: &super::Type, right: &super::Type) -> bool {
+    use super::Type;
+    use crate::sema::types::Composite;
+    let mut left_nodes: smallvec::SmallVec<[&Type; 8]> = smallvec::smallvec![left];
+    let mut right_nodes: smallvec::SmallVec<[&Type; 8]> = smallvec::smallvec![right];
+    while let Some(left) = left_nodes.pop() {
+        let Some(right) = right_nodes.pop() else { return false; };
+        if std::ptr::eq(left, right) || !left.summary().module { continue; }
+        match (left, right) {
+            (Type::Module(a), Type::Module(b)) => {
+                if Composite::ptr_eq(a, b) { continue; }
+                if a.origin != b.origin { return false; }
+            }
+            (Type::Record(a), Type::Record(b)) if Composite::ptr_eq(a, b) => continue,
+            (Type::Callable(a), Type::Callable(b)) if Composite::ptr_eq(a, b) => continue,
+            _ => {}
+        }
+        left.for_each_child(|child| left_nodes.push(child));
+        right.for_each_child(|child| right_nodes.push(child));
+        if left_nodes.len() != right_nodes.len() { return false; }
+    }
+    right_nodes.is_empty()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -411,11 +443,54 @@ mod tests {
     }
 
     #[test]
+    fn structurally_equal_facts_keep_each_module_origin() {
+        use crate::sema::types::{ModuleOrigin, ModuleType, Type};
+        use crate::symbol::{Name, SymbolOwner};
+        SymbolOwner::new().with_current(|| {
+            let module = |origin| Type::Module(ModuleType::exact(Default::default()).with_origin(origin).into());
+            let first = ModuleOrigin::Static(Name::intern("first"));
+            let second = ModuleOrigin::Static(Name::intern("second"));
+            let contract = ModuleOrigin::Contract(crate::syntax::arena::TypeDefId::from_index(0));
+            let origins = [ModuleOrigin::Unknown, first.clone(), second.clone(), contract];
+            let mut table = TypeTable::default();
+            let mut plain = None;
+            let mut ids = Vec::new();
+            for origin in origins {
+                let value = module(origin.clone());
+                let previous = plain.get_or_insert_with(|| value.clone());
+                assert_eq!(*previous, value, "origin doesn't change language type equality");
+                let id = table.intern(value);
+                assert!(!ids.contains(&id));
+                assert!(matches!(table.get(id), Type::Module(module) if module.origin == origin));
+                assert_eq!(table.intern(module(origin.clone())), id);
+                let nested = Type::List(Box::new(module(origin.clone())));
+                let nested_id = table.intern(nested.clone());
+                assert!(!ids.contains(&nested_id));
+                assert!(matches!(table.get(nested_id), Type::List(item)
+                    if matches!(item.as_ref(), Type::Module(module) if module.origin == origin)));
+                assert_eq!(table.intern(nested), nested_id);
+                ids.extend([id, nested_id]);
+            }
+
+            // A bucket collision and even the set of origins are not enough
+            // to pool facts. Compare origins at the same positions.
+            let positioned = |left, right| Type::List(Box::new(Type::Record(
+                [(Name::intern("left"), module(left)), (Name::intern("right"), module(right))]
+                    .into_iter().collect::<std::collections::BTreeMap<_, _>>().into(),
+            )));
+            let first_left = positioned(first.clone(), second.clone());
+            let second_left = positioned(second, first);
+            assert_eq!(first_left, second_left);
+            assert_ne!(table.intern(first_left), table.intern(second_left));
+        });
+    }
+
+    #[test]
     fn scalar_ids_preserve_flags_and_shared_output_types() {
         use super::super::Type;
         let mut table = TypeTable::default();
         for ty in [Type::Any, Type::Unknown, Type::Invalid, Type::Null, Type::Bool, Type::Int, Type::UInt,
-            Type::Float, Type::Duration, Type::Str, Type::Bytes, Type::Digest, Type::Regex, Type::Path,
+            Type::Float, Type::Duration, Type::Str, Type::Bytes, Type::Digest, Type::FsTree, Type::Regex, Type::Path,
             Type::ErasedRecord, Type::DynamicModule, Type::Status, Type::EnvPathList, Type::Error,
             Type::ProcessError, Type::Command, Type::Unit] {
             let id = table.intern(ty.clone());

@@ -60,7 +60,7 @@ proc launch(words: List[Str]) [fs, error, process, env, io] {
         }
       }
       Err(failure) => {
-        let missing = (failure.errno ?? gnu.errno(failure)) == 2
+        let missing = gnu.errno(failure) == 2
         gnu.error(f"failed to run command {gnu.quote(command)}: {gnu.strerror(failure)}")
         exit if missing { 127 } else { 126 }
       }
@@ -74,7 +74,7 @@ proc launch(words: List[Str]) [fs, error, process, env, io] {
   if let Err(failure) = unix.exec(plan) {
     let reason = gnu.strerror(failure)
     gnu.error(f"failed to run command {gnu.quote(command)}: {reason}")
-    exit if (failure.errno ?? gnu.errno(failure)) == 2 { 127 } else { 126 }
+    exit if gnu.errno(failure) == 2 { 127 } else { 126 }
   }
 }
 

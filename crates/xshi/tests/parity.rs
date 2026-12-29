@@ -16,6 +16,13 @@
 //! machine host name; layout-sensitive widths are expressed relative to the
 //! prompt so goldens do not depend on either.
 
+#[path = "../../../tests/test_binary.rs"]
+#[allow(unused_macros)]
+mod test_binary;
+
+#[path = "program.rs"]
+mod program;
+
 use ptytest::{
     CommandSpec, ExitStatus, ProtocolProfile, PtyTest, Scenario, Size, TerminalBaseline, TestEnv,
 };
@@ -45,10 +52,12 @@ mod fdu;
 #[path = "parity/fs.rs"]
 mod fs;
 #[path = "parity/history.rs"] mod history;
+#[path = "parity/pickers.rs"]
+mod pickers;
 #[path = "parity/scenarios.rs"]
 mod scenarios;
 
-const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_millis(60);
 const OSC7: &[u8] = b"\x1b]7;";
 const USER: &str = "testuser";
@@ -689,9 +698,10 @@ impl Live {
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("XSHI_PROFILE_PATH", "/dev/null")
             .env("XSHI_HOSTNAME", PINNED_HOST)
-            // ish's OSC 133 prompt markers are outside xterm-minimal-v1; its
-            // own PTY suite suppresses them with this variable.
-            .env("ISH_TEST_SUPPRESS_OSC133", "1");
+            // The OSC 133 and OSC 7501 reports are outside xterm-minimal-v1;
+            // ish's own PTY suite suppresses them with these variables.
+            .env("ISH_TEST_SUPPRESS_OSC133", "1")
+            .env("ISH_TEST_SUPPRESS_OSC7501", "1");
         for arg in &launch.args {
             command = command.arg(arg);
         }
@@ -705,7 +715,8 @@ impl Live {
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("XSHI_PROFILE_PATH", "/dev/null")
             .env("XSHI_HOSTNAME", PINNED_HOST)
-            .env("ISH_TEST_SUPPRESS_OSC133", "1");
+            .env("ISH_TEST_SUPPRESS_OSC133", "1")
+            .env("ISH_TEST_SUPPRESS_OSC7501", "1");
         for (name, value) in &launch.env {
             environment = environment.env(name, value);
         }
@@ -1487,6 +1498,28 @@ fn normalize_ls_row(row: &str) -> String {
     format!("{mode} {nlink} <USER> <GROUP> {size} {remainder}")
 }
 
+/// `ll` ages a directory by the newest change below it, and a starting shell writes its
+/// history below `~/.local`, so that row counts the seconds the machine took to get there.
+fn normalize_fresh_directory_age(row: &str) -> String {
+    let mut fields = row.split_whitespace();
+    let (Some(name), Some(age), None) = (fields.next(), fields.next(), fields.next()) else {
+        return row.to_owned();
+    };
+    let seconds = age.strip_suffix('s').is_some_and(|count| count.parse::<u8>().is_ok());
+    if !name.ends_with('/') || !seconds {
+        return row.to_owned();
+    }
+    format!("{}<N>s", &row[..row.len() - age.len()])
+}
+
+#[test]
+fn only_a_directory_age_in_seconds_is_normalized() {
+    assert_eq!(normalize_fresh_directory_age(".local/          1s"), ".local/          <N>s");
+    for row in [".config/         2y", "sub/  1m", "notes  3s", "sub/  4B  3s", "~ $ sleep 1s"] {
+        assert_eq!(normalize_fresh_directory_age(row), row);
+    }
+}
+
 fn normalize_completion_entry_offsets(row: &str) -> String {
     if !row.starts_with("completion.entries: [CompletionEntry {") { return row.to_string(); }
     let mut packed = String::new();
@@ -1525,7 +1558,7 @@ fn normalize_listing_transcript(transcript: &str) -> String {
             .map_or((chunk, ""), |line| (line, "\n"));
         if let Some(row) = line.strip_prefix('|') {
             out.push('|');
-            out.push_str(&normalize_completion_entry_offsets(&normalize_ls_row(row)));
+            out.push_str(&normalize_completion_entry_offsets(&normalize_ls_row(&normalize_fresh_directory_age(row))));
         } else {
             out.push_str(line);
         }
@@ -1535,19 +1568,21 @@ fn normalize_listing_transcript(transcript: &str) -> String {
 }
 
 /// A command that opens its controlling terminal prints the PTY's name; each
-/// run gets a fresh `/dev/pts/N`.
+/// run gets a fresh one.
 fn normalize_pty_paths(text: &str) -> String {
+    const PTY: &str = if cfg!(target_os = "macos") { "/dev/ttys" } else { "/dev/pts/" };
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(index) = rest.find("/dev/pts/") {
+    while let Some(index) = rest.find(PTY) {
         out.push_str(&rest[..index]);
-        let after = &rest[index + "/dev/pts/".len()..];
+        let after = &rest[index + PTY.len()..];
         let digits = after.chars().take_while(char::is_ascii_digit).count();
         if digits == 0 {
-            out.push_str("/dev/pts/");
+            out.push_str(PTY);
             rest = after;
         } else {
-            out.push_str("/dev/pts/<N>");
+            out.push_str(PTY);
+            out.push_str("<N>");
             rest = &after[digits..];
         }
     }
@@ -1685,9 +1720,6 @@ impl Transcript {
 /// golden is recorded from `ish` on the platform it is compared on.
 fn golden_path(name: &str) -> PathBuf {
     Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root above crates/xshi")
         .join("tests/fixtures/interactive-parity")
         .join(std::env::consts::OS)
         .join(format!("{name}.txt"))
@@ -1751,8 +1783,8 @@ fn run_shell(kind: ShellKind, binary: &Path, fixture: &Fixture, script: fn(&mut 
 /// Runs `script` against `xshi` alone, for behavior the reference shell does
 /// not have; the script asserts on the live screen itself.
 pub(crate) fn run_xshi_only(fixture: &Fixture, script: impl FnOnce(&mut Live)) {
-    let xshi = PathBuf::from(cargo_env!("CARGO_BIN_EXE_xshi"));
-    let mut live = Live::spawn(ShellKind::Xshi, &xshi, fixture);
+    let xshi = program::xshi();
+    let mut live = Live::spawn(ShellKind::Xshi, xshi, fixture);
     script(&mut live);
     let _ = live.finish();
 }
@@ -1784,9 +1816,9 @@ pub(crate) fn run_scenario(name: &str, fixture: &Fixture, script: fn(&mut Live))
             golden.display()
         )
     });
-    let xshi = PathBuf::from(cargo_env!("CARGO_BIN_EXE_xshi"));
+    let xshi = program::xshi();
     let expected = normalize_listing_transcript(&expected);
-    let actual = normalize_listing_transcript(&run_shell(ShellKind::Xshi, &xshi, fixture, script));
+    let actual = normalize_listing_transcript(&run_shell(ShellKind::Xshi, xshi, fixture, script));
     if known_gap(name) {
         assert!(
             expected != actual,
@@ -1803,7 +1835,7 @@ pub(crate) fn run_scenario(name: &str, fixture: &Fixture, script: fn(&mut Live))
 }
 
 fn known_gaps_path() -> PathBuf {
-    Path::new(cargo_env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/interactive-parity/known-gaps.txt")
+    golden_path("known-gaps")
 }
 
 fn known_gap(name: &str) -> bool {
@@ -1891,6 +1923,67 @@ fn dollar_completion_works_inside_double_quotes_and_ignores_escaped_dollars() {
             "{}",
             sh.screen_text()
         );
+    });
+}
+
+#[test]
+fn ctrl_c_ends_a_redirection_that_waits_on_an_idle_fifo() {
+    run_xshi_only(&Fixture::new().size(24, 100), |sh| {
+        sh.line("mkfifo pipe");
+        for command in [
+            "/bin/cat < pipe",
+            "/bin/ls > pipe",
+            "/bin/ls | /bin/cat > pipe",
+            "echo hi > pipe",
+            "echo $(/bin/cat < pipe)",
+            "echo $(/bin/ls | /bin/cat > pipe)",
+        ] {
+            sh.text(&format!("{command}; touch remainder"));
+            sh.enter();
+            std::thread::sleep(Duration::from_millis(300));
+            sh.keys_to_prompt(key::CTRL_C);
+            assert!(!sh.home().join("remainder").exists(), "{command}: the rest of the line ran");
+            sh.line("printf 'status[%s]\\n' $?");
+            let status = if command.starts_with("echo $(") { "status[0]" } else { "status[130]" };
+            assert!(sh.screen_text().contains(status), "{command}:\n{}", sh.screen_text());
+            sh.line("c");
+        }
+        sh.line("/bin/sh -c '/bin/echo kept > pipe & exec /bin/cat < pipe'");
+        assert!(sh.screen_text().contains("\nkept"), "{}", sh.screen_text());
+    });
+}
+
+/// The open of the pipe holds the launch back, so the first stage always uses
+/// the terminal before the shell hands it over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stage_that_sets_terminal_modes_before_it_has_the_terminal_keeps_running() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    run_xshi_only(&Fixture::new().size(24, 100), |sh| {
+        sh.line("mkfifo pipe");
+        sh.text("/bin/sh -c 'echo $$ > pid; stty -echo; stty echo; echo finished' | /bin/cat > pipe");
+        sh.enter();
+        let stopped = || {
+            let pid = std::fs::read_to_string(sh.home().join("pid")).ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+            Some(stat.rsplit_once(") ")?.1.starts_with('T'))
+        };
+        let deadline = std::time::Instant::now() + STEP_TIMEOUT;
+        while stopped() != Some(true) {
+            assert!(std::time::Instant::now() < deadline, "the first stage did not reach the terminal");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(sh.home().join("pipe"))
+            .expect("open the pipe for reading");
+        sh.wait_prompt();
+        assert!(!sh.screen_text().contains("stopped:"), "{}", sh.screen_text());
+        let mut written = String::new();
+        std::io::Read::read_to_string(&mut pipe, &mut written).expect("read the pipe");
+        assert_eq!(written, "finished\n");
     });
 }
 

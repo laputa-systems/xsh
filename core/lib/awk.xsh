@@ -1205,7 +1205,12 @@ pure parse_format(format: Str, start: Int, values: List[Scalar], argument: Int) 
   spec.conversion = if code == "i" { "d" } else { code }
   Ok({format: spec, at: at + 1, argument: arg, literal: ""})
 }
-pure padding(char: Str, count: Int) -> Str { [char for _ in range(count)].join("") }
+pure padding(char: Str, count: Int) -> Str {
+  if count >= 0 {
+    if let Ok(repeated) = char.repeat(count) { return repeated }
+  }
+  [char for _ in range(count)].join("")
+}
 pure utf8_char(code: Int) -> Str {
   return "�" when code < 0 or code > 1114111 or (code >= 55296 and code <= 57343)
   var encoded = []

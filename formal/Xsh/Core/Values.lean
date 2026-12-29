@@ -13,6 +13,8 @@ inductive ReferenceKind where
   | networkJob
   | filesystemRoot
   | filesystemLock
+  | filesystemFile
+  | filesystemSharedMap
   | filesystemEntry
   | sshSession
   deriving DecidableEq
@@ -128,6 +130,8 @@ mutual
     | networkJob (reference : Reference Identity .networkJob)
     | filesystemRoot (reference : Reference Identity .filesystemRoot)
     | filesystemLock (reference : Reference Identity .filesystemLock)
+    | filesystemFile (reference : Reference Identity .filesystemFile)
+    | filesystemSharedMap (reference : Reference Identity .filesystemSharedMap)
     | sshSession (reference : Reference Identity .sshSession)
     | tagged (declaration : Declaration) (variant : String)
         (fields : List (Value Declaration Identity Source))

@@ -381,8 +381,7 @@ macro_rules! pattern_schema {
                 tag: FullPatternTag,
                 payload: FullPayload<'e>,
             ) -> Result<PatternView<'e>, IrVerifyError> {
-                payload.check_store(execution)?;
-                let context = DecodeContext::new(execution);
+                let context = DecodeContext::for_payload(execution, &payload);
                 let mut input = payload.cursor;
                 let view = match tag {
                     $(FullPatternTag::$variant => pattern_borrow_row!(
@@ -701,8 +700,7 @@ macro_rules! instruction_schema {
                     tag: FullTag,
                     payload: FullPayload<'e>,
                 ) -> Result<$view<'e>, IrVerifyError> {
-                    debug_assert!(payload.check_store(execution).is_ok());
-                    Self::decode_row(DecodeContext::new(execution), tag, payload.cursor)
+                    Self::decode_row(DecodeContext::for_payload(execution, &payload), tag, payload.cursor)
                 }
 
                 instruction_decoder_method!($view,
@@ -1020,7 +1018,7 @@ instruction_schema! {
             name: Arc<str>,
             fields: Vec<BuildExprId>,
             wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
-        } => ExprTag = 52 [0; Scheduled; FrameApply];
+        } => ExprTag = 52 [0; Operands; FrameApply];
         ListComp {
             value: BuildExprId,
             qualifiers: LoweredCompQualifiers,
@@ -1674,9 +1672,10 @@ mod tests {
             ExprOk
             ExprErr
             ExprTry
+            ExprTag
         "#;
         let names: Vec<_> = operands.split_whitespace().collect();
-        assert_eq!(names.len(), 58);
+        assert_eq!(names.len(), 59);
         for tag in INSTRUCTION_TAGS {
             let expected = if names.contains(&tag.name()) { InPlaceClass::Operands } else { InPlaceClass::Scheduled };
             assert_eq!(tag.in_place_class(), expected, "{}", tag.name());
@@ -1688,13 +1687,12 @@ mod tests {
             "ExprPathFrom",
             "ExprGlob",
             "ExprEmptyMap",
-            "ExprTag",
             "ExprTargetVariant",
             "ExprAbort",
             "ExprFail",
             "ExprError",
         ];
-        assert_eq!(scheduled_apply.len(), 10);
+        assert_eq!(scheduled_apply.len(), 9);
         for name in scheduled_apply {
             let tag = INSTRUCTION_TAGS
                 .iter()
@@ -2113,8 +2111,7 @@ macro_rules! driver_schema {
                 tag: FullDriverTag,
                 mut payload: FullPayload<'e>,
             ) -> Result<DriverPayloadView<'e>, IrVerifyError> {
-                debug_assert!(payload.check_store(execution).is_ok());
-                let context = DecodeContext::new(execution);
+                let context = DecodeContext::for_payload(execution, &payload);
                 let value = match tag {
                     $(
                         FullDriverTag::$variant => {

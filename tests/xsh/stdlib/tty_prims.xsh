@@ -118,14 +118,21 @@ test test_fd_info_reports_the_descriptor_kind_from_fstat { |ctx|
   file.write("x")
   let fifo = fp"{root}/pipe"
   fs.mkfifo(fifo, mode: 384)
+  let data_fd = unix.open_fd(file, nonblock: false)?
+  defer unix.close_fd(data_fd)
+  let dir_fd = unix.open_fd(root, nonblock: false, flags: ["directory"])?
+  defer unix.close_fd(dir_fd)
+  let pipe_fd = unix.open_fd(fifo, nonblock: true)?
+  defer unix.close_fd(pipe_fd)
+  let null_fd = unix.open_fd(fp"/dev/null", nonblock: false)?
+  defer unix.close_fd(null_fd)
   let opened = [
-    {fd: unix.open_fd(file, nonblock: false)?, kind: "file"},
-    {fd: unix.open_fd(root, nonblock: false, flags: ["directory"])?, kind: "dir"},
-    {fd: unix.open_fd(fifo, nonblock: true)?, kind: "fifo"},
-    {fd: unix.open_fd(fp"/dev/null", nonblock: false)?, kind: "char"},
+    {fd: data_fd, kind: "file"},
+    {fd: dir_fd, kind: "dir"},
+    {fd: pipe_fd, kind: "fifo"},
+    {fd: null_fd, kind: "char"},
   ]
   for entry in opened {
-    defer unix.close_fd(entry.fd)
     assert unix.fd_info(entry.fd)?.kind == entry.kind
   }
 }

@@ -20,6 +20,10 @@ export type ContainerForge = {root: Path, settings: List[Str]}
 const forge_mount = "/opt/forge-install"
 const forge_root = "/opt/forge"
 
+# rustc in the container uses the musl allocator, whose one lock its code generation threads share. The verification
+# build of xsh took 370 s with 8 jobs, 498 s with 16, and more than four times the CPU time with 32.
+const MAX_BUILD_JOBS = 8
+
 ## Docker could not identify the immutable image for gate execution.
 export error ImageError = InvalidIdentity(detail: Str) | Unavailable(raw_status: Int) | Cancelled(raw_status: Int)
 
@@ -133,11 +137,18 @@ export proc platform(ctx: context.Context) [env, error] -> Result[Str, Error] {
 }
 
 pure linux_test_operation(operation: Str) -> Bool {
-  operation in ["test-linux", "test-linux-ci", "test-linux-split", "test-linux-ci-split"]
+  operation in [
+    "test-linux",
+    "test-linux-ci",
+    "test-linux-split",
+    "test-linux-ci-split",
+    "test-linux-split-build",
+    "test-linux-ci-split-build",
+  ]
 }
 
 pure internal_target_dir(ctx: context.Context, operation: Str) -> Path {
-  if linux_test_operation(operation) {
+  if linux_test_operation(operation) and ctx.profile != "dist" {
     fp"{ctx.target_dir}/linux-test"
   } else {
     ctx.target_dir
@@ -255,7 +266,9 @@ pure container_command(ctx: context.Context, operation: Str, build_only: Bool, f
 pure interpreter_command(ctx: context.Context, operation: Str, build_only: Bool) -> List[Str] {
   if build_only {
     ["cargo", "build", "--quiet", "--profile", ctx.profile, "--target", ctx.target.triple, "-p", "xsh", "--bin", "xsh"]
-  } else if gate_operation(operation) or operation in ["test-linux-split", "test-linux-ci-split"] {
+  } else if operation in ["test-linux-split-build", "test-linux-ci-split-build"] {
+    [f"/work/dist-target/{ctx.target.triple}/dist/xsh", "dev/main.xsh", "--", "internal", operation]
+  } else if gate_operation(operation) or operation in ["test-linux-split", "test-linux-ci-split"] or (operation in ["test-linux", "test-linux-ci"] and ctx.profile == "dist") {
     [f"/work/target/{ctx.target.triple}/{ctx.profile}/xsh", "dev/main.xsh", "--", "internal", operation]
   } else {
     ["cargo", "run", "--quiet", "--target", ctx.target.triple, "-p", "xsh", "--bin", "xsh", "--", "dev/main.xsh", "--", "internal", operation]
@@ -281,7 +294,7 @@ export pure internal_argv(
   confinement: Confinement = Default,
   cidfile: Path? = null,
   build_only = false,
-  source_identity: List[Str] = [],
+  assignments: List[Str] = [],
   forge: ContainerForge? = null,
   libc_arguments: List[Str] = [],
 ) -> Result[List[Str], Error] {
@@ -349,6 +362,7 @@ export pure internal_argv(
     }
   }
   let target_environment = ["-e", f"{target_flags_variable}={target_rustflags}"]
+  let portable = if targets.is_portable(ctx.target) { ["-e", f"{targets.portable_variable}=1"] } else { [] }
   let target_dir = internal_target_dir(ctx, operation)
   let root_native = host_uid == 0 and linux_test_operation(operation)
   let test_uid = if root_native { 1000 } else { host_uid }
@@ -378,8 +392,11 @@ export pure internal_argv(
 
   # Temporary test fixtures need executable scripts and metadata-only device
   # nodes, so /tmp must allow execution while denying device access.
-  if operation == "test-linux" or operation == "test-linux-ci" or operation == "test-linux-split" or operation == "test-linux-ci-split" {
+  if linux_test_operation(operation) {
     argv += ["--tmpfs", "/tmp:rw,nodev,exec,mode=1777"]
+  }
+  if operation in ["test-linux-split-build", "test-linux-ci-split-build"] {
+    argv += ["-v", f"{ctx.target_dir}:/work/dist-target:ro"]
   }
 
   if let file = cidfile {
@@ -399,7 +416,7 @@ export pure internal_argv(
   if stress_repeat.trim() != "" {
     argv += ["-e", f"XSH_OS_STRESS_REPEAT={stress_repeat}"]
   }
-  for assignment in source_identity {
+  for assignment in assignments {
     argv += ["-e", assignment]
   }
 
@@ -430,6 +447,7 @@ export pure internal_argv(
     @forge_arguments,
     @libc_arguments,
     @target_environment,
+    @portable,
     @git_mount,
     @lease_mount,
     image,
@@ -438,12 +456,20 @@ export pure internal_argv(
   if build_only { argv } else { argv.extend(extra) }
 }
 
+proc build_jobs() [env, process, error] -> Result[List[Str], Error] {
+  let given = env.get_or("CARGO_BUILD_JOBS", "")?
+  return [f"CARGO_BUILD_JOBS={given}"] when given != ""
+  # Only Linux has an affinity. Elsewhere the container's own CPU count is the default.
+  let cpus = process.affinity() ?? []
+  if cpus.len() > MAX_BUILD_JOBS { [f"CARGO_BUILD_JOBS={MAX_BUILD_JOBS}"] } else { [] }
+}
+
 ## The container arguments that select a distribution build's C library: the
 ## provider, and for Crabc the pinned product mounted read-only.
 export proc dist_libc_arguments(ctx: context.Context) [fs, process, env, error, io] -> Result[List[Str], Error] {
   let provider = libc.dist_provider(ctx.target)?
   return [] when provider == null
-  return ["-e", f"{libc.variable}=musl"] when provider == libc.Musl
+  return ["-e", f"{libc.variable}=musl"] when provider == .Musl
   let product = libc.product_root(ctx.root, ctx.target.triple)?
   ["-v", f"{product}:{libc.container_root}:ro", "-e", f"{libc.variable}=crabc", "-e", f"{libc.product_variable}={libc.container_root}"]
 }
@@ -478,7 +504,7 @@ proc internal_command(
   let selected_platform = platform(ctx)?
   let identity = unix.id()?
   let stress_repeat = if operation == "test-linux" { env.get_or("XSH_OS_STRESS_REPEAT", "")? } else { "" }
-  let source_identity = if operation == "dist" { dist_source_identity()? } else { [] }
+  let assignments = build_jobs()? + (if operation == "dist" { dist_source_identity()? } else { [] })
   let libc_arguments = if operation == "dist" { dist_libc_arguments(ctx)? } else { [] }
   let available_link_tools = host_link_tools(ctx)?
   let forge = container_forge(ctx, dist: operation == "dist")?
@@ -509,7 +535,7 @@ proc internal_command(
     confinement:,
     cidfile:,
     build_only:,
-    source_identity:,
+    assignments:,
     forge:,
     libc_arguments:,
   )?

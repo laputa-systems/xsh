@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 #[path = "test_command.rs"]
 mod test_command;
 
@@ -8,6 +6,7 @@ use super::builtin;
 use super::config::{load_config, load_config_path, load_profile};
 use super::denv::{self, DenvCommand};
 use super::history::History;
+use super::input::InputReader;
 use super::repl::{self, ReadResult, Ui};
 use super::session::{
     InteractiveJob, InteractiveJobProcess, Session, set_env_bytes, stdio_is_tty,
@@ -39,7 +38,7 @@ use xsh::process::{
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
     ProcessStatus, ProcessStatusKind, RedirectionStream, SpawnManagedOptions, WaitMode,
     initialize_interactive_process_group, poll_managed, run_capture_with_policy,
-    run_pipeline_inherit_with_policy, spawn_managed, wait_managed,
+    open_redirection, run_pipeline_inherit_with_policy, spawn_managed_with_policy, wait_managed,
 };
 
 fn text_bytes(text: impl Into<String>) -> Vec<u8> {
@@ -191,13 +190,13 @@ pub fn run_with_options(options: RunOptions) -> i32 {
         -1
     };
     let mut ui = Ui::new(signal_fd);
+    let mut reader = InputReader::new(signal_fd);
     let mut line = String::new();
 
     loop {
         session.history.sync();
-        reap_interactive_job(&mut session, &mut stderr);
         let command = if options.require_tty {
-            match repl::read_line(&mut session, &mut ui) {
+            match repl::read_line(&mut session, &mut ui, &mut reader) {
                 ReadResult::Line(command) => command,
                 ReadResult::Empty => continue,
                 ReadResult::Exit => {
@@ -287,6 +286,7 @@ fn is_whole_line_builtin(name: &str) -> bool {
             | "denv"
             | "exit"
             | "fg"
+            | "pk"
             | "rmrf"
             | "xshi-dump"
             | "z"
@@ -294,6 +294,14 @@ fn is_whole_line_builtin(name: &str) -> bool {
             | "which"
             | "type"
     )
+}
+
+/// The text of one shell word, or `None` when it contains an expansion.
+pub(super) fn static_word(source: &str) -> Option<String> {
+    match lex_shell(source).ok()?.as_slice() {
+        [ShellToken::Word(word)] => static_word_text(word),
+        _ => None,
+    }
 }
 
 fn static_word_text(word: &ShellWord) -> Option<String> {
@@ -478,7 +486,7 @@ fn nested_command_refusal(words: &[ShellWord]) -> Option<String> {
         if matches!(name.as_str(), "-v" | "-V") {
             return None;
         }
-        if builtin::is_refused_builtin(&name) {
+        if builtin::is_refused_builtin(name) {
             return Some(format!("`{name}` is not supported"));
         }
         if is_whole_line_builtin(name) {
@@ -748,7 +756,7 @@ fn handle_submitted_line(
 fn is_intercepted_line(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or("");
     match first {
-        "alias" | "history" | "denv" | "fg" | "z" | "w" | "which" | "type" | "cd" | "rmrf" | "fdu" => {
+        "alias" | "history" | "denv" | "fg" | "z" | "w" | "which" | "type" | "cd" | "rmrf" | "fdu" | "pk" => {
             is_simple_word_line(line)
         }
         _ => false,
@@ -1538,7 +1546,7 @@ fn run_captured_pipeline(
         }
     };
 
-    let mut policy = InteractiveNoCancellation;
+    let mut policy = super::foreground::LaunchPolicy::install();
     let end = run_pipeline_inherit_with_policy(&invocations, &mut policy);
     let stdout = capture.finish();
     match end {
@@ -1554,6 +1562,7 @@ fn run_captured_pipeline(
                 policy_refused: false,
             })
         }
+        Err(error) if error.kind == "canceled" => interrupted_output(),
         Err(error) => CommandOutput {
             status: 1,
             stdout,
@@ -1573,7 +1582,11 @@ fn run_foreground_pipeline(
     let target = invocations
         .last()
         .map_or(&[][..], |invocation| invocation.target.as_slice());
-    let mut job = match ProcessGroup::spawn_pipeline_job(&invocations) {
+    let started = {
+        let mut policy = super::foreground::LaunchPolicy::install();
+        ProcessGroup::spawn_pipeline_job_with_policy(&invocations, &mut policy)
+    };
+    let mut job = match started {
         Ok(job) => job,
         Err(mut error) => return pipeline_start_error(session, &mut error),
     };
@@ -1662,6 +1675,9 @@ fn pipeline_stopped(outcomes: &[ChildWaitOutcome]) -> bool {
 
 fn pipeline_start_error(session: &Session, error: &mut RunError) -> CommandOutput {
     let Some(status) = error.status.take() else {
+        if error.kind == "canceled" {
+            return interrupted_output();
+        }
         return CommandOutput {
             status: 1,
             stdout: Vec::new(),
@@ -2313,28 +2329,19 @@ fn execute_fg_builtin(session: &mut Session, _args: &[String]) -> CommandOutput 
             policy_refused: false,
         };
     };
-    if let InteractiveJobProcess::Single(child) = &mut job.process {
-        match poll_managed(child) {
-            Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => {
-                let stderr = text_bytes(format!(
-                    "xshi: completed: {} (pid={}, {})\n",
-                    job.command,
-                    child.pid,
-                    process_status_label(&status)
-                ));
-                return status_command_output(status, stderr);
-            }
-            Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => {}
-            Err(error) => {
-                return CommandOutput {
-                    status: 1,
-                    stdout: Vec::new(),
-                    stderr: text_bytes(format!("xshi: fg: {}\n", error.message)),
-                    process_status: Some(ProcessStatus::exited(1)),
-                    history_source: None,
-                    policy_refused: false,
-                };
-            }
+    match completed_job_status(&mut job) {
+        Ok(Some(status)) => return status_command_output(status, Vec::new()),
+        Ok(None) => {}
+        Err(error) => {
+            session.job = Some(job);
+            return CommandOutput {
+                status: 1,
+                stdout: Vec::new(),
+                stderr: text_bytes(format!("xshi: fg: cannot inspect job: {}\n", error.message)),
+                process_status: Some(ProcessStatus::exited(1)),
+                history_source: None,
+                policy_refused: false,
+            };
         }
     }
 
@@ -2405,6 +2412,19 @@ fn resume_job(job: &mut InteractiveJob) {
     }
 }
 
+/// The status of a suspended job that has already ended, without waiting.
+fn completed_job_status(job: &mut InteractiveJob) -> Result<Option<ProcessStatus>, RunError> {
+    match &mut job.process {
+        InteractiveJobProcess::Single(child) => Ok(match poll_managed(child)? {
+            ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => Some(status),
+            ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning => None,
+        }),
+        InteractiveJobProcess::Pipeline(pipeline) => {
+            Ok(pipeline.poll_terminated()?.then(|| pipeline.status()))
+        }
+    }
+}
+
 fn wait_job_foreground(job: &mut InteractiveJob) -> Result<JobForegroundOutcome, RunError> {
     match &mut job.process {
         InteractiveJobProcess::Single(child) => {
@@ -2470,6 +2490,19 @@ fn status_from_process_output(mut output: CommandOutput) -> CommandOutput {
     output
 }
 
+/// The outcome of a command that Ctrl+C ended before it ran.
+fn interrupted_output() -> CommandOutput {
+    let status = 128 + libc::SIGINT;
+    CommandOutput {
+        status,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        process_status: Some(ProcessStatus::exited(status)),
+        history_source: None,
+        policy_refused: false,
+    }
+}
+
 fn expansion_error_output(error: ExpansionError) -> CommandOutput {
     CommandOutput {
         status: error.status,
@@ -2498,7 +2531,11 @@ fn run_external_foreground(
         return run_external_captured(session, source, invocation);
     }
     let mut spawn_error_message: Option<String> = None;
-    let status = match spawn_managed(&invocation, options) {
+    let started = {
+        let mut policy = super::foreground::LaunchPolicy::install();
+        spawn_managed_with_policy(&invocation, options, &mut policy)
+    };
+    let status = match started {
         Ok(mut child) => {
             let foreground = signal::ForegroundJob::take(child.process_group());
             let mut policy = InteractiveNoCancellation;
@@ -2594,7 +2631,7 @@ fn run_external_captured(
     source: String,
     invocation: ProcessInvocation,
 ) -> CommandOutput {
-    let mut policy = InteractiveNoCancellation;
+    let mut policy = super::foreground::LaunchPolicy::install();
     match run_capture_with_policy(&invocation, &mut policy) {
         Ok(output) => {
             let status = output
@@ -2632,6 +2669,7 @@ fn exec_failure_message(session: &Session, target: &[u8], error: &mut RunError) 
     let name = String::from_utf8_lossy(target);
     let (code_text, fallback) = match error.kind.as_str() {
         "not-found" => ("No such file or directory", format!("{name}: not found\n")),
+        "canceled" => return None,
         "permission-denied" | "not-executable" | "exec-format" => {
             ("Permission denied", format!("{name}: permission denied\n"))
         }
@@ -2685,44 +2723,6 @@ fn read_shebang_interpreter(path: &Path) -> Option<String> {
     Some(interpreter.to_string())
 }
 
-fn reap_interactive_job(session: &mut Session, stderr: &mut dyn Write) {
-    let Some(job) = session.job.as_mut() else {
-        return;
-    };
-    // Only a single child has a nonblocking waiter; a suspended pipeline has
-    // no running stage to observe, so `fg` reports its state instead.
-    let InteractiveJobProcess::Single(child) = &mut job.process else {
-        return;
-    };
-    match poll_managed(child) {
-        Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => {}
-        Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => {
-            let command = job.command.clone();
-            let pid = child.pid;
-            let label = process_status_label(&status);
-            let _ = writeln!(stderr, "xshi: completed: {command} (pid={pid}, {label})");
-            session.job = None;
-        }
-        Err(error) => {
-            let command = job.command.clone();
-            let _ = writeln!(
-                stderr,
-                "xshi: job wait failed for {command}: {}",
-                error.message
-            );
-            session.job = None;
-        }
-    }
-}
-
-fn process_status_label(status: &ProcessStatus) -> String {
-    match status.kind {
-        ProcessStatusKind::Exit => format!("exit={}", status.code.unwrap_or(1)),
-        ProcessStatusKind::Signal => format!("signal={}", status.code.unwrap_or(0)),
-        ProcessStatusKind::Exec => "exec-failure".to_string(),
-    }
-}
-
 fn terminal_attrs() -> Option<Termios> {
     rtermios::tcgetattr(rustix::stdio::stdin()).ok()
 }
@@ -2745,6 +2745,7 @@ fn process_error_status(target: &[u8], error: RunError) -> ProcessStatus {
         code: None,
         error_kind: Some(error.kind),
         error_message: Some(error.message),
+        errno: error.errno,
         usage: None,
     }])
 }
@@ -2757,6 +2758,7 @@ fn shell_status(status: &ProcessStatus) -> i32 {
             ProcessSegmentStatusKind::Signal => 128 + segment.code.unwrap_or(0),
             ProcessSegmentStatusKind::Exec => match segment.error_kind.as_deref() {
                 Some("not-found") => 127,
+                Some("canceled") => 128 + libc::SIGINT,
                 _ => 126,
             },
         };
@@ -2801,12 +2803,23 @@ fn external_invocation(
     };
     let mut env = session.env.clone();
     env.extend(env_overlay.clone());
+    let worker = super::worker::flag(target.as_bytes());
+    let (executable, argv0) = match worker {
+        Some(_) => (
+            std::env::current_exe()
+                .map_err(|error| ExpansionError::usage(format!("cannot find the xshi executable: {error}")))?
+                .into_os_string()
+                .into_vec(),
+            b"xshi".to_vec(),
+        ),
+        None => (target.as_bytes().to_vec(), target.as_bytes().to_vec()),
+    };
     Ok(ProcessInvocation {
-        target: target.as_bytes().to_vec(),
-        argv0: target.as_bytes().to_vec(),
-        argv: argv
-            .iter()
-            .skip(1)
+        target: executable,
+        argv0,
+        argv: worker
+            .into_iter()
+            .chain(argv.iter().skip(1).map(String::as_str))
             .map(|arg| arg.as_bytes().to_vec())
             .collect(),
         cwd: session.cwd.clone(),
@@ -2823,10 +2836,12 @@ fn external_invocation(
         timeout: None,
         cpu_max: None,
         child_umask: None,
+        address_space: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,
         rooted_executable: None,
+        cgroup: None, credentials: None,
     })
 }
 
@@ -3081,10 +3096,10 @@ fn is_glob_meta(ch: char) -> bool {
 }
 
 /// Accumulates the fields of one shell word. Literal text and quoted
-/// expansions extend the current field; unquoted expansions split on white
-/// space, so an empty one can vanish entirely.
-#[derive(Default)]
+/// expansions extend the current field; unquoted expansions split on the
+/// characters of `IFS`, so an empty one can vanish entirely.
 struct FieldBuilder {
+    separators: String,
     fields: Vec<Field>,
     text: String,
     pattern: String,
@@ -3092,6 +3107,19 @@ struct FieldBuilder {
 }
 
 impl FieldBuilder {
+    fn new(session: &Session) -> Self {
+        let separators = session
+            .var(b"IFS")
+            .map_or_else(|| " \t\n".to_owned(), |value| String::from_utf8_lossy(value).into_owned());
+        Self {
+            separators,
+            fields: Vec::new(),
+            text: String::new(),
+            pattern: String::new(),
+            started: false,
+        }
+    }
+
     fn literal(&mut self, text: &str, quoted: bool) {
         if text.is_empty() {
             self.started |= quoted;
@@ -3114,13 +3142,28 @@ impl FieldBuilder {
             return;
         }
         let mut buffer = [0_u8; 4];
-        for ch in value.chars() {
-            if matches!(ch, ' ' | '\t' | '\n') {
-                self.end_field();
-            } else {
+        let mut chars = value.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if !self.separators.contains(ch) {
                 self.literal(ch.encode_utf8(&mut buffer), false);
+                continue;
             }
+            if ch.is_whitespace() {
+                self.end_field();
+                self.skip_blank_separators(&mut chars);
+                if chars.next_if(|next| self.separators.contains(*next)).is_none() {
+                    continue;
+                }
+            } else {
+                self.started = true;
+                self.end_field();
+            }
+            self.skip_blank_separators(&mut chars);
         }
+    }
+
+    fn skip_blank_separators(&self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        while chars.next_if(|ch| ch.is_whitespace() && self.separators.contains(*ch)).is_some() {}
     }
 
     fn end_field(&mut self) {
@@ -3164,7 +3207,7 @@ fn expand_fields(
     word: &ShellWord,
     split: bool,
 ) -> Result<Vec<Field>, ExpansionError> {
-    let mut builder = FieldBuilder::default();
+    let mut builder = FieldBuilder::new(session);
     let mut first = true;
     for part in &word.parts {
         match part {
@@ -3979,20 +4022,19 @@ fn open_builtin_redirections(
         } else {
             session.cwd.join(&target)
         };
+        let open_target = |mode| {
+            let mut policy = super::foreground::LaunchPolicy::install();
+            open_redirection(&path, mode, &mut policy)
+        };
         let open = |append: bool, files: &mut Vec<fs::File>| -> Result<Sink, CommandOutput> {
-            let mut options = fs::OpenOptions::new();
-            options.create(true).write(true);
-            if append {
-                options.append(true);
-            } else {
-                options.truncate(true);
-            }
-            match options.open(&path) {
+            let mode = if append { FileRedirectionMode::Append } else { FileRedirectionMode::Write };
+            match open_target(mode) {
                 Ok(file) => {
                     files.push(file);
                     Ok(Sink::File(files.len() - 1))
                 }
-                Err(error) => Err(BuiltinRun {
+                Err(error) if error.kind == "canceled" => Err(interrupted_output()),
+                Err(RunError { message: error, .. }) => Err(BuiltinRun {
                     status: 2,
                     stdout: Vec::new(),
                     stderr: text_bytes(format!("{target}: {error}\nxshi: {error}\n")),
@@ -4003,7 +4045,11 @@ fn open_builtin_redirections(
         match redirection.kind {
             ShellRedirectionKind::StdinClose => {}
             ShellRedirectionKind::Stdin => {
-                if let Err(error) = fs::File::open(&path) {
+                if let Err(error) = open_target(FileRedirectionMode::Read) {
+                    if error.kind == "canceled" {
+                        return Err(interrupted_output());
+                    }
+                    let error = error.message;
                     return Err(BuiltinRun {
                         status: 1,
                         stdout: Vec::new(),
@@ -4227,7 +4273,7 @@ fn command_description(
 ) -> i32 {
     use io::Write as _;
     if builtin::is_refused_builtin(name) {
-        if verbose { writeln!(stderr, "xshi: {name}: not found").ok(); }
+        if verbose { writeln!(stderr, "{name}: not found").ok(); }
         return 1;
     }
     let builtin = builtin::is_builtin(name) || is_builtin_name(name) || internal_command_name(name).is_some();
@@ -4256,7 +4302,7 @@ fn command_description(
         }
         return 0;
     }
-    if verbose { writeln!(stderr, "xshi: {name}: not found").ok(); }
+    if verbose { writeln!(stderr, "{name}: not found").ok(); }
     1
 }
 
@@ -4666,6 +4712,7 @@ mod tests {
             code: None,
             error_kind: Some("not-found".to_string()),
             error_message: Some("executable not found".to_string()),
+            errno: None,
             usage: None,
         }]);
         assert_eq!(shell_status(&status), 127);

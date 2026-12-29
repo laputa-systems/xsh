@@ -100,9 +100,6 @@ type NumfmtOptions = {
 # is the empty list.
 const BASE = 1000000000
 
-# Fields are separated by single-byte locale blanks, not Unicode whitespace.
-const BLANKS = "\\x09-\\x0d\\x20"
-
 pure trim_limbs(parts: List[Int]) -> List[Int] {
   var end = parts.len()
 
@@ -498,16 +495,13 @@ pure float_syntax(text: Str) -> Bool {
   rx"^-?([0-9]+\.?[0-9]*|\.[0-9]+)$".matches(text)
 }
 
-pure blank_regex(pattern: Str) -> Regex {
-  regex.compile(pattern.replace("BL", with: BLANKS)) ?? rx"x"
-}
-
+# Fields are separated by single-byte locale blanks, not Unicode whitespace.
 pure trim_end(text: Str) -> Str {
-  blank_regex("[BL]+$").replace(text, with: "")
+  rx"[\x09-\x0d\x20]+$".replace(text, with: "")
 }
 
 pure trim_start(text: Str) -> Str {
-  blank_regex("^[BL]+").replace(text, with: "")
+  rx"^[\x09-\x0d\x20]+".replace(text, with: "")
 }
 
 pure is_digit(char: Str) -> Bool {
@@ -1195,7 +1189,7 @@ pure field_selected(settings: Settings, n: Int) -> Bool {
 type Split = {prefix: Str, field: Str, rest: Str}
 
 pure split_next_field(s: Str) -> Split {
-  let parts = blank_regex("(?s)^([BL]*)([^BL]*)(.*)$").captures(s)
+  let parts = rx"(?s)^([\x09-\x0d\x20]*)([^\x09-\x0d\x20]*)(.*)$".captures(s)
 
   {prefix: parts[1], field: parts[2], rest: parts[3]}
 }
@@ -1203,7 +1197,7 @@ pure split_next_field(s: Str) -> Split {
 # With an explicit blank unit separator a suffix may be a field of its own:
 # the separator and the suffix field, or null.
 pure mergeable_suffix(rest: Str, settings: Settings) -> Split? {
-  return null when ! settings.explicit_separator or settings.separator == "" or ! blank_regex("^[BL]+$").matches(
+  return null when ! settings.explicit_separator or settings.separator == "" or ! rx"^[\x09-\x0d\x20]+$".matches(
     settings.separator,
   )
   return null when ! rest.starts_with(settings.separator)
@@ -1774,20 +1768,38 @@ proc main(...argv: List[Bytes]) [process, env, error, io] {
     }
   }
 
+  let header_count = if ! opts.numbers.is_empty() {
+    0
+  } else if settings.header < lines.len() {
+    settings.header
+  } else {
+    lines.len()
+  }
+
+  if header_count > 0 {
+    var header = []
+    for index in range(header_count) {
+      let raw = lines[index]
+      # GNU writes headers as C strings, preserving arbitrary bytes up to NUL.
+      if let nul = raw.find(b"\0") {
+        header += [raw[..nul]]
+      } else {
+        header += [raw]
+        if ends[index] and ! settings.zero { header += [b"\n"] }
+      }
+    }
+    gnu.write_bytes(bytes.concat(header))
+  }
+
   if byte_delimiter {
     let terminator_bytes = bytes.from_text(if settings.zero { "\0" } else { "\n" })
     var output = []
     var failed = false
     var saw_invalid = false
 
-    for index in range(lines.len()) {
+    for index in range(header_count, lines.len()) {
       let raw = lines[index]
       let eol = if ends[index] { terminator_bytes } else { b"" }
-
-      if opts.numbers.is_empty() and index < settings.header {
-        output += [raw, eol]
-        continue
-      }
 
       let result = format_delimited_bytes(raw, delimiter_bytes, settings)
 
@@ -1827,18 +1839,11 @@ proc main(...argv: List[Bytes]) [process, env, error, io] {
   var out = ""
   var failed = false
   var saw_invalid = false
-  var index = 0
+  var index = header_count
 
   while index < lines.len() {
     let raw = lines[index]
     let eol = if ends[index] { terminator } else { "" }
-    let from_stdin = opts.numbers.is_empty()
-
-    if from_stdin and index < settings.header {
-      out += (raw.utf8() ?? "") + eol
-      index += 1
-      continue
-    }
 
     let result = convert_line(raw, settings)
 

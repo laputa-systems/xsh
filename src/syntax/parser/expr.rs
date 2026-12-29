@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::Span;
 use super::{
     BinaryOp, Diagnostic, DurationLiteral, FixHint, FloatLiteral, IntLiteral, Keyword, Label, Name,
@@ -281,6 +279,7 @@ impl<'a> Parser<'a> {
     ) -> Option<()> {
         let start = self.current_start();
         let (pattern, guard, spelling) = self.parse_match_arm_head_arena_only(arena, else_arm)?;
+        let value_start = self.current_start();
         let value = if self.at(TokenKindMatch::LBrace)
             && !self.brace_starts_record_value()
             && !self.brace_starts_set()
@@ -296,6 +295,16 @@ impl<'a> Parser<'a> {
         };
         let value_end = self.previous_end();
         if !self.at(TokenKindMatch::Comma) && !self.at_terminator() {
+            let body = self.span(value_start, value_end);
+            if self.span_text(body) == "fail" {
+                self.diagnostics.push(
+                    Diagnostic::error("`fail` in a match that gives a value needs braces")
+                        .with_code(DiagnosticCode::ParseExpectedTerminator)
+                        .with_label(Label::primary(body, "this arm must give a value"))
+                        .with_note("write `=> { fail FAILURE }`"),
+                );
+                return None;
+            }
             self.diagnostic_here("expected `,` or newline after match arm", DiagnosticCode::ParseExpectedTerminator);
         }
         if self.consume(TokenKindMatch::Comma).is_some() {
@@ -726,6 +735,9 @@ impl<'a> Parser<'a> {
             }
             _ => return None,
         };
+        let spaced = |text: Option<char>| text.is_none_or(char::is_whitespace);
+        let before = if spaced(self.source[..span.start()].chars().next_back()) { "" } else { " " };
+        let after = if spaced(self.source[span.end()..].chars().next()) { "" } else { " " };
         self.diagnostics.push(
             Diagnostic::error(format!(
                 "unsupported operator '{unsupported}': XSH boolean operators are the word forms '{supported}'"
@@ -735,7 +747,11 @@ impl<'a> Parser<'a> {
                 span,
                 format!("use '{supported}' instead of '{unsupported}'"),
             ))
-            .with_fix_hint(FixHint::replacement(span, format!("replace with `{supported}`"), supported)),
+            .with_fix_hint(FixHint::replacement(
+                span,
+                format!("replace with `{supported}`"),
+                format!("{before}{supported}{after}"),
+            ).exact()),
         );
         recovered.map(|op| (op, 2))
     }
@@ -1113,13 +1129,8 @@ impl<'a> Parser<'a> {
                 && self.matches_terms(grammar::PostfixForm::Call.lead(command_arg_root), left.span.end())
             {
                 self.bump();
-                if let ArenaExprKind::Field { base, name } = arena.expr_kind(left.id)
-                    && matches!(arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "codec")
-                    && let Some(kind) = xsh_registry::signature::CodecSchemaIntrinsic::parse(&name.as_str())
-                {
-                    let (format, input, schema) = self.parse_codec_schema_args(arena, kind)?;
-                    let span = self.span(left.span.start(), self.previous_end());
-                    left = ArenaOnlyExpr { id: arena.push_codec_schema_expr(kind, format, input, schema, span), span, bare_ident: None };
+                if let Some(id) = self.parse_schema_intrinsic(arena, left)? {
+                    left = ArenaOnlyExpr { id, span: self.span(left.span.start(), self.previous_end()), bare_ident: None };
                     continue;
                 }
                 let args = self.parse_call_args_arena_only(arena);
@@ -1339,20 +1350,38 @@ impl<'a> Parser<'a> {
     ) -> Option<ArenaOnlyExpr> {
         let start = self.current_start();
         let keyword = self.bump();
-        let expr = self.parse_precedence_arena_only(grammar::PREFIX_OPERAND, arena)?;
+        let comparison = grammar::binary_precedence(BinaryOp::And) + 1;
+        let expr = self.parse_precedence_arena_only(comparison, arena)?;
         let span = self.span(start, expr.span.end());
         let operand = self.source[expr.span.range()].trim();
-        self.diagnostics.push(
-            Diagnostic::error(format!(
-                "`not` is not a prefix operator; negate with `!{operand}`"
-            ))
-            .with_code(DiagnosticCode::ParseNotPrefix)
-            .with_label(Label::primary(
-                keyword,
-                "XSH negates with `!`; `not` only appears in `not in`",
-            ))
-            .with_fix_hint(FixHint::new(format!("write `!{operand}`"))),
+        let grouped = expr.span.start() < arena.expr_span(expr.id).start();
+        let loose = matches!(
+            arena.expr_kind(expr.id),
+            ArenaExprKind::Binary { .. }
+                | ArenaExprKind::PatternTest { .. }
+                | ArenaExprKind::Convert { .. }
         );
+        let negated = if loose && !grouped {
+            format!("!({operand})")
+        } else {
+            format!("!{operand}")
+        };
+        let mut diagnostic = Diagnostic::error(format!(
+            "`not` is not a prefix operator; negate with `{negated}`"
+        ))
+        .with_code(DiagnosticCode::ParseNotPrefix)
+        .with_label(Label::primary(
+            keyword,
+            "XSH negates with `!`; `not` only appears in `not in`",
+        ));
+        let help = format!("write `{negated}`");
+        let gap = self.span(keyword.end(), expr.span.start());
+        diagnostic = if self.source[gap.range()].trim().is_empty() {
+            diagnostic.with_edit(self.source, FixHint::replacement(span, help, negated).exact())
+        } else {
+            diagnostic.with_fix_hint(FixHint::new(help))
+        };
+        self.diagnostics.push(diagnostic);
         let id = arena.push_unary_expr(UnaryOp::Not, expr.id, span);
         Some(ArenaOnlyExpr {
             id,
@@ -1898,18 +1927,31 @@ impl<'a> Parser<'a> {
                 let name = self
                     .current_name()
                     .expect("dollar identifier token has name payload");
+                let assigned = self.lookahead_is_assignment();
                 let span = self.bump();
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "`$name` is command-word syntax; in expression context, use `name` directly",
-                    )
-                    .with_code(DiagnosticCode::ParseExpectedExpression)
-                    .with_label(Label::primary(
-                        span,
-                        format!("use `{name}` here, not `${name}`"),
-                    )),
-                );
-                None
+                let mut diagnostic = Diagnostic::error(
+                    "`$name` is command-word syntax; in expression context, use `name` directly",
+                )
+                .with_code(DiagnosticCode::ParseDollarName)
+                .with_label(Label::primary(
+                    span,
+                    format!("use `{name}` here, not `${name}`"),
+                ));
+                if Keyword::from_ident(name.as_str().as_str()).is_none() {
+                    diagnostic = diagnostic.with_edit(
+                        self.source,
+                        FixHint::replacement(span, format!("write `{name}`"), name.to_string()).exact(),
+                    );
+                }
+                self.diagnostics.push(diagnostic);
+                if assigned {
+                    return None;
+                }
+                Some(ArenaOnlyExpr {
+                    id: arena.push_ident_expr(name, span),
+                    span,
+                    bare_ident: Some(name),
+                })
             }
             (TokenTag::DollarLBrace, _) => {
                 self.bump();
@@ -2165,6 +2207,26 @@ impl<'a> Parser<'a> {
             if self.brace_entry_is_element(written_field) {
                 let element = self.parse_precedence_arena_only(0, arena)?;
                 self.skip_comp_layout();
+                if self.consume(TokenKindMatch::Colon).is_some() {
+                    self.report_unbracketed_map_key(element.span);
+                    let value = self.parse_precedence_arena_only(0, arena)?;
+                    self.skip_comp_layout();
+                    if self.at_keyword(Keyword::For) {
+                        self.report_map_comprehension_entries(leading_entries);
+                        return self.parse_map_comp_tail_arena_only(arena, start, element.id, value.id);
+                    }
+                    written_field = true;
+                    entries.push(BraceEntry::Field(ArenaRecordFieldInput::Computed {
+                        key: element.id,
+                        value: value.id,
+                        span: self.span(field_start, value.span.end()),
+                    }));
+                    if self.consume(TokenKindMatch::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_comp_layout();
+                    continue;
+                }
                 if entries.is_empty() && self.at_keyword(Keyword::For) {
                     return self.parse_set_comp_tail_arena_only(arena, start, element.id, element.span);
                 }
@@ -2321,6 +2383,18 @@ impl<'a> Parser<'a> {
         );
     }
 
+    /// An entry `EXPR: value` is read as the map entry it means, and reported
+    /// with the brackets that a computed key needs.
+    fn report_unbracketed_map_key(&mut self, key: Span) {
+        let rewritten = format!("[{}]:", self.span_text(key));
+        self.diagnostics.push(
+            Diagnostic::error("a computed map key needs brackets")
+                .with_code(DiagnosticCode::ParseExpectedToken)
+                .with_label(Label::primary(key, "this key is an expression, not a field name"))
+                .with_note(format!("write `{rewritten}`")),
+        );
+    }
+
     /// Whether the entry at the cursor of a brace literal is a set element:
     /// an expression rather than a field (`name: v`, `"key": v`,
     /// `a.b: v`) or a bare name. After a written field, an entry that starts
@@ -2418,7 +2492,7 @@ impl<'a> Parser<'a> {
                 .with_note(format!(
                     "the rule: a label that is an identifier is written bare and still names the key \"{bare}\"; quotes are only for labels that are not identifiers, such as `\"a-b\": 1`"
                 ))
-                .with_edit(self.source, FixHint::replacement(label, "write the label bare", bare)),
+                .with_edit(self.source, FixHint::replacement(label, "write the label bare", bare).exact()),
         );
     }
 
@@ -2488,6 +2562,28 @@ impl<'a> Parser<'a> {
             }
         }
         Some(arena.push_comp_qualifiers(qualifiers))
+    }
+
+    fn parse_schema_intrinsic(&mut self, arena: &mut ArenaProgramBuilder<'_>, callee: ArenaOnlyExpr) -> Option<Option<ExprId>> {
+        let ArenaExprKind::Field { base, name } = arena.expr_kind(callee.id) else { return Some(None) };
+        let ArenaExprKind::Ident(module) = arena.expr_kind(base) else { return Some(None) };
+        if module == "codec" && let Some(kind) = xsh_registry::signature::CodecSchemaIntrinsic::parse(&name.as_str()) {
+            let (format, input, schema) = self.parse_codec_schema_args(arena, kind)?;
+            let span = self.span(callee.span.start(), self.previous_end());
+            return Some(Some(arena.push_codec_schema_expr(kind, format, input, schema, span)));
+        }
+        if module == "json" && name == "schema" {
+            let schema = self.in_nested_group(|parser| {
+                parser.skip_call_argument_trivia();
+                let schema = parser.parse_type_expr(arena)?;
+                parser.skip_call_argument_trivia();
+                parser.expect(TokenKindMatch::RParen, "expected `)` after the schema type");
+                Some(schema)
+            })?;
+            let span = self.span(callee.span.start(), self.previous_end());
+            return Some(Some(arena.push_json_schema_expr(schema, span)));
+        }
+        Some(None)
     }
 
     fn parse_codec_schema_args(&mut self, arena: &mut ArenaProgramBuilder<'_>, kind: xsh_registry::signature::CodecSchemaIntrinsic) -> Option<(ExprId, ExprId, crate::syntax::arena::TypeExprId)> {
@@ -2676,6 +2772,11 @@ impl<'a> Parser<'a> {
         };
         let end = self.previous_end();
         let span = self.span(start, end);
+        let settled = kind == StreamStageKind::ParMap && arena.has_true_argument(args, "settle");
+        let block = match block {
+            Some(body) if settled => Some(arena.settle_stream_block(body, span)),
+            block => block,
+        };
         Some(arena.build_stream_stage(kind, block, args, span))
     }
 
@@ -3048,7 +3149,17 @@ impl<'a> Parser<'a> {
             || self.lookahead_is_tempdir_scope()
             || self.at_keyword(Keyword::Within)
             || self.current_keyword() == Some(Keyword::With);
+        let first = self.index;
         let operand = self.parse_precedence_arena_only(0, arena)?;
+        let propagates = (first..self.index).any(|index| {
+            self.token_table.tag_at(index) == Some(TokenTag::Question)
+                && !matches!(
+                    self.token_table.tag_at(index + 1),
+                    Some(TokenTag::Dot | TokenTag::LBracket)
+                )
+        });
+        let operand_kind = arena.expr_kind(operand.id);
+        let ends_propagated = matches!(operand_kind, ArenaExprKind::Try(_));
         let written = self.source[operand.span.range()].trim();
         let first_line = written.lines().next().unwrap_or(written);
         let shown = if first_line.len() == written.len() {
@@ -3060,7 +3171,7 @@ impl<'a> Parser<'a> {
         let mut diagnostic = Diagnostic::error(format!(
             "`try` takes a block or a run form, not the expression `{shown}`"
         ))
-        .with_code(DiagnosticCode::ParseExpectedToken)
+        .with_code(DiagnosticCode::ParseTryExpression)
         .with_label(Label::primary(
             operand.span,
             if is_scope {
@@ -3070,22 +3181,36 @@ impl<'a> Parser<'a> {
             },
         ));
         let single_line = first_line.len() == written.len();
-        let call_help = format!(
-            "a call that can fail already returns its `Result`: drop `try` (`let r = {shown}`) to keep the `Result`, or write `try {{ {shown}? }}` to capture failures inside a larger block"
-        );
+        let block = if matches!(operand_kind, ArenaExprKind::Call { .. }) {
+            format!("try {{ {shown}? }}")
+        } else {
+            format!("try {{ {shown} }}")
+        };
         diagnostic = if is_scope {
             diagnostic.with_fix_hint(FixHint::deletion(
                 self.span(try_span.start(), operand.span.start()),
                 "the scope block already yields a `Result` when used as a value: drop `try`",
-            ))
-        } else if single_line {
-            diagnostic.with_fix_hint(FixHint::replacement(
-                whole,
-                call_help,
-                shown,
-            ))
+            ).exact())
         } else {
-            diagnostic.with_fix_hint(FixHint::new(call_help))
+            let (help, fix) = if propagates {
+                (
+                    format!(
+                        "`?` passes a failure on, so capture it inside a block: write `{block}`"
+                    ),
+                    ends_propagated.then_some(block),
+                )
+            } else {
+                (
+                    format!(
+                        "a call that can fail already returns its `Result`: drop `try` (`let r = {shown}`) to keep the `Result`, or write `{block}` to capture failures inside a larger block"
+                    ),
+                    Some(shown),
+                )
+            };
+            diagnostic.with_fix_hint(match fix.filter(|_| single_line) {
+                Some(fix) => FixHint::replacement(whole, help, fix).exact(),
+                None => FixHint::new(help),
+            })
         };
         self.diagnostics.push(diagnostic);
         Some(operand)
@@ -3271,13 +3396,8 @@ impl<'a> Parser<'a> {
                     bare_ident: None,
                 };
             } else if self.consume(TokenKindMatch::LParen).is_some() {
-                if let ArenaExprKind::Field { base, name } = arena.expr_kind(left.id)
-                    && matches!(arena.expr_kind(base), ArenaExprKind::Ident(module) if module == "codec")
-                    && let Some(kind) = xsh_registry::signature::CodecSchemaIntrinsic::parse(&name.as_str())
-                {
-                    let (format, input, schema) = self.parse_codec_schema_args(arena, kind)?;
-                    let span = self.span(left.span.start(), self.previous_end());
-                    left = ArenaOnlyExpr { id: arena.push_codec_schema_expr(kind, format, input, schema, span), span, bare_ident: None };
+                if let Some(id) = self.parse_schema_intrinsic(arena, left)? {
+                    left = ArenaOnlyExpr { id, span: self.span(left.span.start(), self.previous_end()), bare_ident: None };
                     continue;
                 }
                 let args = self.parse_call_args_arena_only(arena);

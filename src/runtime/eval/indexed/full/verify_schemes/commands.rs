@@ -97,13 +97,9 @@ pub(super) fn process_command_argv(
 }
 
 pub(super) fn native_call(
-    decoder: &super::FullDecoder<'_>,
     op: crate::modules::RuntimeOp, arguments: &[Option<SchemeType>],
     budget: &mut SchemeInstantiationBudget,
 ) -> Result<Type, IrVerifyError> {
-    if crate::modules::signature::native_static_operation_requires_producer_proof(op)
-        && decoder.producer_demand != crate::runtime::eval::ProducerDemand::Needed
-    { return Err(IrVerifyError::new("generic native operation requires its selected producer proof")); }
     let mut result = None;
     for signature in crate::modules::signature::native_static_operation_signatures(op) {
         budget.charge(1 + signature.params.len())?;
@@ -145,6 +141,18 @@ pub(super) fn nullary_method(
         result = Some(signature.return_ty);
     }
     result.ok_or_else(|| IrVerifyError::new("generic intrinsic method disagrees with its canonical arity"))
+}
+
+pub(super) fn environment_assignment(
+    arguments: &[Option<SchemeType>], scope: &super::SchemeScope, budget: &mut SchemeInstantiationBudget,
+) -> Result<(), IrVerifyError> {
+    let [Some(name), Some(value)] = arguments else { return Err(IrVerifyError::new("generic environment assignment has no name and value")); };
+    budget.charge(1)?;
+    if name.closed_ground_type() != Some(Type::Str) { return Err(IrVerifyError::new("generic environment assignment name is not Str")); }
+    if !super::scheme_conversion(value, super::ValueConversion::Env, scope, budget)? {
+        return Err(IrVerifyError::new("generic environment assignment value has no Env conversion"));
+    }
+    Ok(())
 }
 
 pub(super) fn environment_overlay(ty: &SchemeType, scope: &super::SchemeScope, budget: &mut SchemeInstantiationBudget) -> Result<(), IrVerifyError> {

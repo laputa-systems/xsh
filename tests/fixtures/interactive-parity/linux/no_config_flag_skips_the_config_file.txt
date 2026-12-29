@@ -1,31 +1,23 @@
 == frame alias_not_defined cursor=4,20
-|testuser@<HOST> ~ $ ll
-|.config/  2y
-|.local/   2y
-|
+|testuser@<HOST> ~ $ which ll
+|ll: builtin
+|Usage: ll [PATH...]
+|List all files, including hidden ones, with sizes and relative ages.
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ll
-@1 fg=4 bg=default bold=0 dim=1 italic=0 underline=0 inverse=0 .config/
-@1 fg=240 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 2y
-@2 fg=4 bg=default bold=0 dim=1 italic=0 underline=0 inverse=0 .local/
-@2 fg=240 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 2y
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 which
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame variable_not_set cursor=7,20
-|testuser@<HOST> ~ $ ll
-|.config/  2y
-|.local/   2y
-|
+|testuser@<HOST> ~ $ which ll
+|ll: builtin
+|Usage: ll [PATH...]
+|List all files, including hidden ones, with sizes and relative ages.
 |testuser@<HOST> ~ $ echo [$FROM_CONFIG]
 |[]
 |
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ll
-@1 fg=4 bg=default bold=0 dim=1 italic=0 underline=0 inverse=0 .config/
-@1 fg=240 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 2y
-@2 fg=4 bg=default bold=0 dim=1 italic=0 underline=0 inverse=0 .local/
-@2 fg=240 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 2y
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 which
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

@@ -56,13 +56,39 @@ test test_gnu_dd_conv_case_log { |ctx|
   }
 }
 
+# Probe the same 512-byte direct writes at the same offsets as the applet's
+# default block size. The native descriptor write supplies aligned memory.
+proc require_direct_output(s: uu.Scene) [fs, process, net, error] {
+  uu.touch(s, "direct-probe")
+  let file = uu.at(s, "direct-probe")
+  defer file.remove()
+  let fd = unix.open_fd(file, write: true, nonblock: false, flags: ["direct"]) ?? { |failure|
+    assert failure.errno == 22 or failure.errno == 95, failure.message
+    test.skip("filesystem does not support aligned direct I/O")
+    return
+  }
+  defer unix.close_fd(fd)
+  assert "direct" in unix.fd_info(fd)?.flags
+  let block = bytes.zero(512)?
+  for _ in range(16) {
+    let written = unix.write_fd(fd, block) ?? { |failure|
+      assert failure.errno == 22 or failure.errno == 95, failure.message
+      test.skip("filesystem does not support aligned direct I/O")
+      return
+    }
+    assert written == block.len()
+  }
+  assert file.read_bytes()? == bytes.zero(8192)?
+}
+
 # origin: gnu dd/direct.log
 test test_gnu_dd_direct_log { |ctx|
+  requires.linux_kernel("macOS lacks the Linux O_DIRECT open flag")
   let s = uu.scene(ctx)?
   uu.touch(s, "in")
   uu.truncate(s, "in", 8192)
-  let probe = uu.invoke(s, "dd", ["if=in", "oflag=direct", "of=out"])?
-  if probe.status != 0 { test.skip("filesystem does not support aligned direct I/O") }
+  require_direct_output(s)
+  uu.succeeds(uu.invoke(s, "dd", ["if=in", "oflag=direct", "of=out"])?)
   for row in [{name: "short", size: 511}, {name: "m1", size: 8191}, {name: "p1", size: 8193}] {
     uu.touch(s, row.name)
     uu.truncate(s, row.name, row.size)

@@ -8,7 +8,7 @@ use crate::syntax::node::Effect;
 use xsh_registry::signature::MethodReceiver;
 
 /// The module-call rows; the first row that applies wins (`moduleCallRows`).
-pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
+pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 35] = [
     ModuleCallRow {
         modules: &["fs", "sqlite", "archive", "compression", "fat", "diff", "elf", "patch", "user", "group", "module"],
         functions: Functions::Any,
@@ -35,7 +35,7 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
     },
     ModuleCallRow {
         modules: &["net"],
-        functions: Functions::Named(&["validate_root_bundle"]),
+        functions: Functions::Named(&["validate_root_bundle", "parse_request_head", "parse_url"]),
         linux_only: false,
         effects: &[],
     },
@@ -48,6 +48,12 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
     ModuleCallRow {
         modules: &["env", "random"],
         functions: Functions::Any,
+        linux_only: false,
+        effects: &[Effect::Env],
+    },
+    ModuleCallRow {
+        modules: &["cpu"],
+        functions: Functions::Named(&["count"]),
         linux_only: false,
         effects: &[Effect::Env],
     },
@@ -113,7 +119,7 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
     },
     ModuleCallRow {
         modules: &["unix"],
-        functions: Functions::Named(&["connect_stream", "read_fd", "write_fd", "notify_ready", "poll_fds"]),
+        functions: Functions::Named(&["connect_stream", "listen_stream", "accept_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"]),
         linux_only: false,
         effects: &[Effect::Process, Effect::Net],
     },
@@ -136,6 +142,12 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
         effects: &[Effect::Fs],
     },
     ModuleCallRow {
+        modules: &["json"],
+        functions: Functions::Named(&["write_lines"]),
+        linux_only: false,
+        effects: &[Effect::Fs],
+    },
+    ModuleCallRow {
         modules: &["mime"],
         functions: Functions::Named(&["lookup_ext", "lookup_path"]),
         linux_only: false,
@@ -143,15 +155,69 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 24] = [
     },
     ModuleCallRow {
         modules: &["path"],
-        functions: Functions::Named(&["resolve"]),
+        functions: Functions::Named(&["absolute", "resolve"]),
         linux_only: false,
         effects: &[Effect::Fs],
     },
     ModuleCallRow {
         modules: &["hash"],
-        functions: Functions::Named(&["verify_file"]),
+        functions: Functions::Named(&["digest_file", "checksum", "md5", "sha1", "sha256", "sha512", "verify_file"]),
         linux_only: false,
         effects: &[Effect::Fs],
+    },
+    ModuleCallRow {
+        modules: &["hash"],
+        functions: Functions::Named(&["digest_stdin", "checksum_stdin"]),
+        linux_only: false,
+        effects: &[Effect::Io],
+    },
+    ModuleCallRow {
+        modules: &["ssh"],
+        functions: Functions::Named(&["connect", "connect_all", "exec"]),
+        linux_only: false,
+        effects: &[Effect::Fs, Effect::Net],
+    },
+    ModuleCallRow {
+        modules: &["ssh"],
+        functions: Functions::Named(&["close"]),
+        linux_only: false,
+        effects: &[Effect::Net],
+    },
+    ModuleCallRow {
+        modules: &["ssh"],
+        functions: Functions::Named(&["info"]),
+        linux_only: false,
+        effects: &[],
+    },
+    ModuleCallRow {
+        modules: &["test"],
+        functions: Functions::Named(&["temp_dir", "temp_file", "linux_fake", "unix_fake"]),
+        linux_only: false,
+        effects: &[Effect::Fs],
+    },
+    ModuleCallRow {
+        modules: &["test"],
+        functions: Functions::Named(&["run_script", "run_xsh", "run_xsht_trace", "expect"]),
+        linux_only: false,
+        effects: &[Effect::Fs, Effect::Process],
+    },
+    ModuleCallRow {
+        modules: &["test"],
+        functions: Functions::Named(&["timeout", "temp_path", "mock", "calls"]),
+        linux_only: false,
+        effects: &[],
+    },
+    ModuleCallRow {
+        modules: &["hash"],
+        functions: Functions::Named(&["digest_stream"]),
+        linux_only: false,
+        effects: &[],
+    },
+    ModuleCallRow {
+        modules: &["utils"],
+        functions: Functions::Named(&["cache"]),
+        linux_only: false,
+        effects: &[],
     },
 ];
 
@@ -173,12 +239,12 @@ pub(super) const METHOD_ROWS: [MethodRow; 5] = [
         effects: &[Effect::Process],
     },
     MethodRow {
-        receivers: &[MethodReceiver::NetJob, MethodReceiver::TcpListener, MethodReceiver::TcpConnection, MethodReceiver::UdpSocket],
+        receivers: &[MethodReceiver::NetJob, MethodReceiver::TcpListener, MethodReceiver::TcpConnection, MethodReceiver::UdpSocket, MethodReceiver::HttpStream, MethodReceiver::Http2Connection],
         impure_only: false,
         effects: &[Effect::Net],
     },
     MethodRow {
-        receivers: &[MethodReceiver::FsRoot, MethodReceiver::SqliteDb],
+        receivers: &[MethodReceiver::FsRoot, MethodReceiver::FsFile, MethodReceiver::SharedMap, MethodReceiver::SqliteDb],
         impure_only: false,
         effects: &[Effect::Fs],
     },

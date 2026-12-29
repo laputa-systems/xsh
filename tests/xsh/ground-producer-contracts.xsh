@@ -110,6 +110,29 @@ for line in fuzz_main()? { print ${line} }
   assert output.stdout == "2\n13\ntrue\n"
 }
 
+test test_map_comprehension_takes_the_wider_value_type_of_its_function { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure by_name(names: List[Str], row: List[Union[Int, Str]?]) -> Map[Any] { {[names[i]]: row[i] for i in range(names.len())} }
+pure returned(count: Int) -> Map[Int?] { return {[f"{i}"]: i for i in range(count)} }
+proc wrapped(count: Int) -> Result[Map[Any]] { {[f"{i}"]: i for i in range(count)} }
+pure nested(rows: List[List[Int?]]) -> List[Map[Any]] { [{[f"{i}"]: row[i] for i in range(row.len())} for row in rows] }
+print (json.encode(by_name(["a", "b", "c"], [1, "x", null]))?)
+print (json.encode(returned(2))?)
+print (json.encode(wrapped(1)?)?)
+print (json.encode(nested([[1, null], []]))?)
+""",
+    status: 0,
+  )?
+  assert output.stdout == """{"a":1,"b":"x","c":null}
+{"0":0,"1":1}
+{"0":0}
+[{"0":1,"1":null},{}]
+"""
+  let refused = test.expect(ctx, "pure wrong(x: Int) -> Map[Str] { {[\"a\"]: x for _ in range(1)} }\nprint (json.encode(wrong(1))?)\n", status: 2)?
+  assert "check.type-mismatch" in refused.stderr
+}
+
 test test_conditional_method_receiver_uses_each_arms_narrowed_type { |ctx|
   let output = test.expect(
     ctx,
@@ -459,4 +482,374 @@ print f"{named} {positional}"
     status: 0,
   )?
   assert output.stdout == "1 1\n"
+}
+
+test test_record_passed_whole_after_a_null_test_on_its_proc_field { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+type Outer = {registry: Registry, n: Int}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+pure outer_offers(outer: Outer) -> Int { outer.n + offers(outer.registry) }
+proc listen(registry: Registry, watch: Watcher) [error] -> Result[Int, Error] {
+  Ok(offers(registry) + watch("now")?)
+}
+
+proc parameter(registry: Registry) [error] -> Result[Int, Error] {
+  if let watch = registry.watch { return listen(registry, watch) }
+  Ok(0)
+}
+
+proc tested(registry: Registry) -> Int {
+  if registry.watch != null { return offers(registry) }
+  0
+}
+
+proc local() -> Int {
+  let registry = Registry(watch: tick, offered: {a: 1, b: 2})
+  if let watch = registry.watch { return offers(registry) }
+  0
+}
+
+proc reassigned(first: Registry) -> Int {
+  var registry = first
+  registry = Registry(watch: tick, offered: {a: 1, b: 2, c: 3})
+  if let watch = registry.watch { return offers(registry) }
+  0
+}
+
+proc looped(registries: List[Registry]) -> Int {
+  var total = 0
+  for registry in registries {
+    if let watch = registry.watch { total += offers(registry) }
+  }
+  total
+}
+
+proc nested(outer: Outer) -> Int {
+  if let watch = outer.registry.watch { return offers(outer.registry) + outer_offers(outer) }
+  0
+}
+
+let some = Registry(watch: tick, offered: {a: 1})
+let none = Registry(watch: null, offered: {a: 1})
+print f"{parameter(some)?} {parameter(none)?}"
+print f"{tested(some)} {tested(none)}"
+print f"{local()} {reassigned(none)} {looped([some, none, some])}"
+print f"{nested(Outer(registry: some, n: 10))} {nested(Outer(registry: none, n: 10))}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "8 0\n1 0\n2 3 2\n12 0\n"
+}
+
+test test_null_test_does_not_let_a_record_reach_a_stricter_parameter_later { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Loose = {watch: Watcher?, offered: Map[Any]}
+type Strict = {watch: Watcher, offered: Map[Any]}
+
+pure strict(value: Strict) -> Int { value.offered.len() }
+
+proc route(first: Loose) -> Int {
+  var value = first
+  if let watch = value.watch {
+    value = Loose(watch: null, offered: {})
+    return strict(value)
+  }
+  0
+}
+
+print f"{route(Loose(watch: null, offered: {}))}"
+""",
+    status: 2,
+  )?
+  assert "check." in output.stderr
+}
+
+test test_list_given_away_as_any_and_empty_list_in_a_constructor_comprehension { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""enum Side { Left, Right }
+type Item = {tags: List[Int], n: Int}
+type Box = {items: List[Item]}
+
+pure side(value: Side, m: Map[Int]) -> Int {
+  match value {
+    Left => return m.len()
+    Right => return 0 - m.len()
+  }
+}
+
+pure make(ns: List[Int]) -> Box { Box(items: [{tags: [], n: n} for n in ns]) }
+proc loose(n: Int) -> Result[Any] { [n, 2] }
+
+let given = loose(side(.Left, {a: 1}))?.require(List[Int])?
+let made = make([4, 5])
+print f"{given.len()} {given[0]} {made.items.len()} {made.items[1].n} {made.items[0].tags.len()}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "2 1 2 5 0\n"
+}
+
+test test_constructor_comprehension_still_answers_for_its_items { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Item = {tags: List[Int], n: Int}
+type Box = {items: List[Item]}
+pure make(ns: List[Str]) -> Box { Box(items: [{tags: [], n: n} for n in ns]) }
+print make(["a"]).items.len()
+""",
+    status: 2,
+  )?
+  assert "check." in output.stderr
+}
+
+test test_proc_field_narrowed_by_an_earlier_exit { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+proc hear(watch: Watcher) [error] -> Result[Int, Error] { watch("now") }
+
+proc guarded(registry: Registry) [error] -> Result[Int, Error] {
+  guard registry.watch != null else { return Ok(9) }
+  let watch = registry.watch
+  Ok(watch("now")? + registry.watch("now")? + hear(registry.watch)? + offers(registry))
+}
+
+proc returned(registry: Registry) [error] -> Result[Int, Error] {
+  if registry.watch == null { return Ok(9) }
+  let watch = registry.watch
+  Ok(watch("now")? + registry.watch("now")? + hear(registry.watch)? + offers(registry))
+}
+
+proc otherwise(registry: Registry) [error] -> Result[Int, Error] {
+  if registry.watch != null { let seen = 1 } else { return Ok(9) }
+  registry.watch("now")
+}
+
+proc between(first: Registry) [error] -> Result[Int, Error] {
+  var registry = first
+  if registry.watch == null { return Ok(9) }
+  let before = offers(registry)
+  registry.offered = {}
+  Ok(before + registry.watch("now")? + offers(registry))
+}
+
+proc looped(registries: List[Registry]) [error] -> Result[Int, Error] {
+  var total = 0
+  var registry = registries[0]
+  for next in registries {
+    registry = next
+    if registry.watch == null { continue }
+    total += registry.watch("now")? + offers(registry)
+  }
+  Ok(total)
+}
+
+let some = Registry(watch: tick, offered: {a: 1})
+let none = Registry(watch: null, offered: {a: 1})
+print f"{guarded(some)?} {guarded(none)?}"
+print f"{returned(some)?} {returned(none)?}"
+print f"{otherwise(some)?} {otherwise(none)?}"
+print f"{between(some)?} {between(none)?}"
+print f"{looped([some, none, some])?}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "22 9\n22 9\n7 9\n8 9\n16\n"
+}
+
+test test_proc_field_read_in_a_pipeline_stage_under_its_null_test { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+
+proc branch(registry: Registry) -> Int {
+  if let watch = registry.watch {
+    return [1, 2] |> where { |i| i > 0 } |> map { |i| offers(registry) + i } |> sum
+  }
+  0
+}
+
+proc called(registry: Registry) [error] -> Result[Int, Error] {
+  if registry.watch != null {
+    return Ok([1, 2] |> map { |i| registry.watch("now")? + i } |> sum)
+  }
+  Ok(0)
+}
+
+proc after_exit(first: Registry) -> Int {
+  var registry = first
+  if registry.watch == null { return 9 }
+  [1, 2] |> map { |i| offers(registry) + i } |> sum
+}
+
+let some = Registry(watch: tick, offered: {a: 1})
+let none = Registry(watch: null, offered: {a: 1})
+print f"{branch(some)} {branch(none)}"
+print f"{called(some)?} {called(none)?}"
+print f"{after_exit(some)} {after_exit(none)}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "5 0\n17 0\n5 9\n"
+}
+
+test test_proc_field_loses_its_narrowing_when_the_record_may_have_changed { |ctx|
+  let prelude = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+var shared = Registry(watch: tick, offered: {})
+proc wipe() { shared = Registry(watch: null, offered: {}) }
+proc go(first: Registry) [error] -> Result[Int, Error] {
+  var registry = first
+"""
+  let bodies = [
+    "  if registry.watch == null { return Ok(9) }\n  registry = first",
+    "  if registry.watch == null { return Ok(9) }\n  registry.watch = null",
+    "  if registry.watch == null { return Ok(9) }\n  if true { registry = first }",
+    "  if registry.watch == null { let unused = 1 }\n  let filler = 1",
+    "  guard shared.watch != null else { return Ok(9) }\n  wipe()",
+  ]
+  for body in bodies {
+    let read = if "shared" in body { "shared" } else { "registry" }
+    let output = test.expect(ctx, f"{prelude}{body}\n  {read}.watch(\"now\")\n}}\nprint f\"{{go(shared)?}}\"\n", status: 2)?
+    assert "err[check.unknown-method]" in output.stderr
+    assert ":12:3" in output.stderr
+  }
+}
+
+test test_top_level_optional_proc_field_uses_its_proved_read_view { |ctx|
+  let prelude = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+let enabled: Registry = Registry(watch: tick, offered: {a: 1})
+let disabled = Registry(watch: null, offered: {a: 1})
+"""
+  let read = """print f"{enabled.watch("now")?}"
+"""
+  let bodies = [
+    """if enabled.watch != null { print f"{enabled.watch("now")?}" }
+if disabled.watch != null { print f"{disabled.watch("now")?}" }
+""",
+    "guard enabled.watch != null else { exit 9 }\n" + read,
+    "assert enabled.watch != null\n" + read,
+    "if enabled.watch == null { exit 9 }\n" + read,
+  ]
+  for body in bodies {
+    assert test.expect(ctx, prelude + body, status: 0)?.stdout == "7\n"
+  }
+
+  let overwritten = r"""var current = enabled
+if current.watch != null {
+  current.watch = null
+  print f"{current.watch("now")?}"
+}
+"""
+  assert "err[check.unknown-method]" in test.expect(ctx, prelude + overwritten, status: 2)?.stderr
+}
+
+test test_optional_record_parameter_keeps_its_signature_under_proc_field_narrowing { |ctx|
+  let source = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+
+proc nested(r: Registry?) [error] -> Result[Int] {
+  if r != null {
+    if r.watch != null { return Ok(offers(r)) }
+  }
+  Ok(0)
+}
+
+proc early(r: Registry?) [error] -> Result[Int] {
+  if r == null { return Ok(0) }
+  if r.watch == null { return Ok(0) }
+  Ok(r.watch("now")? + offers(r))
+}
+
+let enabled = Registry(watch: tick, offered: {a: 1})
+let disabled = Registry(watch: null, offered: {a: 1})
+print f"{nested(enabled)?} {nested(disabled)?} {nested(null)?}"
+print f"{early(enabled)?} {early(disabled)?} {early(null)?}"
+"""
+  assert test.expect(ctx, source, status: 0)?.stdout == "1 0 0\n8 0 0\n"
+
+  let defaulted = source.replace("proc early(r: Registry?)", with: "proc early(r: Registry? = null)") + r"""print f"{early()?}"
+"""
+  assert test.expect(ctx, defaulted, status: 0)?.stdout == "1 0 0\n8 0 0\n0\n"
+}
+
+test test_scheme_record_field_still_requires_its_own_guard { |ctx|
+  let shared = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+let enabled = Registry(watch: tick, offered: {a: 1})
+"""
+  let compatible = r"""pure offers(registry: Registry) -> Int { registry.offered.len() }
+pure choose(registry: Registry?, value) {
+  if let present = registry {
+    if present.watch != null {
+      if offers(present) > 0 { return value }
+    }
+  }
+  null
+}
+let disabled = Registry(watch: null, offered: {a: 1})
+let count: Int? = choose(enabled, 12)
+let word: Str? = choose(enabled, "sky")
+assert choose(disabled, 12) == null
+assert choose(null, "sky") == null
+print f"{count ?? 0} {word ?? "none"}"
+"""
+  assert test.expect(ctx, shared + compatible, status: 0)?.stdout == "12 sky\n"
+
+  let missing_guard = r"""proc missing_guard(registry: Registry?, value) {
+  if let present = registry {
+    let _ = present.watch("now")?
+  }
+  value
+}
+print f"{missing_guard(enabled, 12)?}"
+"""
+  let rejected = test.expect(ctx, shared + missing_guard, status: 2)?
+  assert "err[check.unknown-method]" in rejected.stderr
+}
+
+test test_guarded_proc_field_calls_load_when_every_producer_is_null { |ctx|
+  let prelude = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+let disabled = Registry(watch: null, offered: {a: 1})
+let missing: Registry? = null
+"""
+  for body in [
+    """if disabled.watch != null { print f"{disabled.watch("now")?}" }
+""",
+    """if missing != null { if missing.watch != null { print f"{missing.watch("now")?}" } }
+""",
+    """proc call(r: Registry) [error] -> Result[Int] {
+  if r.watch == null { return Ok(0) }
+  Ok(r.watch("now")?)
+}
+let _ = call(disabled)?
+""",
+  ] {
+    assert test.expect(ctx, prelude + body + "print \"done\"\n", status: 0)?.stdout == "done\n"
+  }
 }

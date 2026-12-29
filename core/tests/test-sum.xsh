@@ -21,7 +21,7 @@ test test_sum_stdin_known_vector { |ctx|
 
   let explicit_stdin = invoke(ctx, ["-"], b"abc")?
   assert explicit_stdin.status == 0
-  assert explicit_stdin.stdout == b"16556     1\n"
+  assert explicit_stdin.stdout == b"16556     1 -\n"
   assert explicit_stdin.stderr == ""
 }
 
@@ -39,9 +39,26 @@ test test_sum_sysv_stdin { |ctx|
   assert result.status == 0
   assert result.stdout == b"294 1\n"
 
-  let redundant_bsd_flag = invoke(ctx, ["-s", "-r"], b"abc")?
-  assert redundant_bsd_flag.status == 0
-  assert redundant_bsd_flag.stdout == b"294 1\n"
+  let explicit_stdin = invoke(ctx, ["-s", "-"], b"abc")?
+  assert explicit_stdin.status == 0 and explicit_stdin.stdout == b"294 1 -\n" and explicit_stdin.stderr == ""
+}
+
+test test_sum_last_algorithm_option_wins { |ctx|
+  for args in [["-s", "-r"], ["-sr"], ["--sys", "-r"], ["-r", "-s", "-r"]] {
+    let bsd = invoke(ctx, args, b"abc")?
+    assert bsd.status == 0 and bsd.stdout == b"16556     1\n" and bsd.stderr == ""
+  }
+  for args in [["-r", "-s"], ["-rs"], ["--sys"], ["--s"], ["-r", "--sys"]] {
+    let sysv = invoke(ctx, args, b"abc")?
+    assert sysv.status == 0 and sysv.stdout == b"294 1\n" and sysv.stderr == ""
+  }
+}
+
+test test_sum_explicit_stdin_alongside_named_operands { |ctx|
+  let file = test.temp_file(ctx, name: "named", contents: b"abc")?
+  let result = invoke(ctx, ["-s", "-r", "-", file.display(), "-"], b"abc")?
+  assert result.status == 0 and result.stderr == ""
+  assert result.stdout == bytes.concat([b"16556     1 -\n16556     1 ", file.bytes(), b"\n00000     0 -\n"])
 }
 
 test test_sum_accepts_non_utf8_path_arguments { |ctx|

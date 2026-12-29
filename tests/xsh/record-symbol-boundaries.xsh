@@ -360,13 +360,13 @@ proc expect_run(label: Str, outcome: ReaderRun, expected: Str) {
   assert outcome.stderr == "", f"{label}: {outcome.stderr}"
 }
 
-pure unpromoted(images: List[StoredImage]) -> List[StoredImage] {
-  [image for image in images if image.path.name().ends_with(".module.xshprep") or image.path.name().ends_with(".manifest.xshprep")]
+pure without_proofs(images: List[StoredImage]) -> List[StoredImage] {
+  [image for image in images if ".proof-" not in image.path.name()]
 }
 
 # Each reader runs on the default route and on forced frames, with the
-# prepared cache off, on a cold fill, on the first hit, which may rewrite only
-# its entry image in place to promote it, and on an unchanged warm image.
+# prepared cache off, on a cold fill, on the first hit, which may store a proof
+# beside an image but rewrites nothing, and on unchanged warm images.
 proc expect_every_cache(ctx: TestContext, root: Path, source: Str, args: List[Str], expected: Str, module_images: Int) [fs, process, error] {
   let script = fp"{root}/reader.xsh"
   script.write(source)
@@ -383,8 +383,7 @@ proc expect_every_cache(ctx: TestContext, root: Path, source: Str, args: List[St
     }
     expect_run(f"{route} first hit", run_reader(ctx, root, script, args, cache.display(), frames)?, expected)
     let promoted = cached_images(cache)?
-    assert [image.path for image in promoted] == [image.path for image in stored], f"{route}: the first hit added or removed a prepared image"
-    assert unpromoted(promoted) == unpromoted(stored), f"{route}: the first hit rewrote a module image or manifest"
+    assert without_proofs(promoted) == stored, f"{route}: the first hit added, removed or rewrote a prepared image"
     expect_run(f"{route} warm", run_reader(ctx, root, script, args, cache.display(), frames)?, expected)
     assert cached_images(cache)? == promoted, f"{route}: the warm run rewrote a prepared image"
   }

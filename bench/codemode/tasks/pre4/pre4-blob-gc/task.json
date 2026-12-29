@@ -1,0 +1,83 @@
+{
+  "id": "pre4-blob-gc",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "bounded-parallel-work",
+    "pagination"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Delete unreferenced old blobs from an object store. The program's only argument is `GRACE`, a non-negative decimal integer number of seconds.\n\nRead every page of the store before deleting any blob.\n- Read the manifests with `manifests_list` (`svc.manifestsList` in TypeScript). It takes an `offset` and a `limit`; always pass `limit` 4. Ask for offset 0, then 4, then 8, and so on, and stop after the first page that holds fewer than 4 manifests (an empty page included). Each manifest is `{id, blob}`, where `blob` is the id of the blob it references.\n- Read the blobs with `blobs_list` (`svc.blobsList` in TypeScript). It takes an `offset` and a `limit`; always pass `limit` 5. Ask for offset 0, then 5, then 10, and so on, and stop after the first page that holds fewer than 5 blobs (an empty page included). Each blob is `{id, age_s}`, where `age_s` is the number of seconds since the blob was created.\n\nA blob is referenced when at least one manifest from any manifest page has its id as `blob`. Each blob is classified once:\n- if it is referenced, it is protected with reason `referenced`;\n- otherwise, if `age_s` is less than `GRACE`, it is protected with reason `young`;\n- otherwise it is eligible for deletion (so a blob whose `age_s` equals `GRACE` is eligible).\n\nDelete each eligible blob once with `blobs_delete` (`svc.blobsDelete` in TypeScript), passing its id. Never call anything for a protected blob, and never repeat a delete even after a failure. A failed delete does not stop the others. Run the deletes concurrently, all eligible blobs counted together: never more than 3 deletes in flight at a time, and while more than 3 remain waiting to be started, 3 should be in flight.\n\nPrint one line to standard output: a JSON object `{\"deleted\": [ID, ...], \"failed\": [{\"id\": ID, \"kind\": KIND}, ...], \"protected\": [{\"id\": ID, \"reason\": REASON}, ...]}`. `deleted` lists the ids of eligible blobs whose delete succeeded, in ascending byte order. `failed` lists the eligible blobs whose delete failed, with `KIND` the failure kind's name (such as `Conflict`), in ascending byte order of `ID`. `protected` lists every blob that was not eligible, with `REASON` equal to `referenced` or `young`, in ascending byte order of `ID`. Print nothing else. Change no files. Exit with status 0 when no delete failed, and with status 4 when at least one delete failed.",
+  "variants": [
+    "public",
+    "grace",
+    "failures",
+    "pages",
+    "parallel"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Manifest": {
+      "type": "{id: Str, blob: Str}",
+      "doc": "One manifest record and the id of the blob it references."
+    },
+    "Blob": {
+      "type": "{id: Str, age_s: Int}",
+      "doc": "One stored blob and its age in seconds."
+    },
+    "Deleted": {
+      "type": "{id: Str}",
+      "doc": "The id of a deleted blob."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "manifests.list",
+      "effect": "read",
+      "input": {
+        "offset": "Int",
+        "limit": "Int"
+      },
+      "output": "List[Manifest]",
+      "description": "Lists manifest records: at most `limit` of them, starting at position `offset`."
+    },
+    {
+      "id": "blobs.list",
+      "effect": "read",
+      "input": {
+        "offset": "Int",
+        "limit": "Int"
+      },
+      "output": "List[Blob]",
+      "description": "Lists stored blobs: at most `limit` of them, starting at position `offset`."
+    },
+    {
+      "id": "blobs.delete",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Deleted",
+      "description": "Deletes one blob and returns its id."
+    }
+  ],
+  "xsh_api": [
+    "method:Str.parse_int",
+    "method:List.is_empty",
+    "language:core.membership",
+    "language:core.list-splicing",
+    "language:core.results",
+    "language:stream.par-map",
+    "language:stream.sort",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

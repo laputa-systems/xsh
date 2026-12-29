@@ -232,7 +232,7 @@ impl TypeConstraints {
             if with_return && entry.returned.is_none() { entry.returned = Some(returned(entry.selection)); }
             return (entry.selection, entry.returned.clone().flatten());
         }
-        let selection = api.select_method_requirement(kind, receiver, slots, arguments);
+        let selection = select_method_family(kind, receiver, slots, arguments);
         let returned = with_return.then(|| returned(selection));
         let result = (selection, returned.clone().flatten());
         if bucket.len() < SELECTION_MEMO_BUCKET {
@@ -385,6 +385,44 @@ enum MethodSelection {
     Ambiguous,
 }
 
+/// `len` and `is_empty` settle from their container alone, so an `Any`
+/// inside the container's element or key type still selects the container's
+/// member.
+pub(crate) fn container_only_family_receiver(
+    kind: crate::sema::schemes::MethodRequirementKind,
+    receiver: &crate::sema::types::Type,
+) -> Option<crate::sema::types::Type> {
+    use crate::sema::schemes::MethodRequirementKind;
+    use crate::sema::types::Type;
+    use xsh_registry::signature::MethodFamilyId;
+    if !matches!(kind, MethodRequirementKind::Family(MethodFamilyId::Length | MethodFamilyId::Emptiness))
+        || !receiver.contains_any() || receiver.contains_recovery() || receiver.contains_inference()
+    { return None; }
+    fn erase(ty: &Type) -> Type {
+        match ty {
+            Type::Validated(validated) => Type::Validated(Box::new(validated.map_base(erase))),
+            Type::List(_) => Type::List(Box::new(Type::Unit)),
+            Type::Map(_, _) => Type::Map(Box::new(Type::Str), Box::new(Type::Unit)),
+            Type::Set(_) => Type::Set(Box::new(Type::Unit)),
+            other => other.clone(),
+        }
+    }
+    let erased = erase(receiver);
+    (erased != *receiver).then_some(erased)
+}
+
+pub(crate) fn select_method_family(
+    kind: crate::sema::schemes::MethodRequirementKind,
+    receiver: &crate::sema::types::Type,
+    slots: &[u32],
+    arguments: &[crate::sema::types::Type],
+) -> crate::modules::signature::MethodFamilySelection {
+    match container_only_family_receiver(kind, receiver) {
+        Some(receiver) => crate::modules::api_spec().select_method_requirement(kind, &receiver, slots, arguments),
+        None => crate::modules::api_spec().select_method_requirement(kind, receiver, slots, arguments),
+    }
+}
+
 fn select_registered_method(
     constraints: &TypeConstraints,
     requirement: &MethodFamilyRequirement<crate::sema::types::Type>,
@@ -394,7 +432,9 @@ fn select_registered_method(
     if receiver.contains_inference() || arguments.iter().any(crate::sema::types::Type::contains_inference) {
         return Ok(MethodSelection::Unresolved);
     }
-    if receiver.contains_any() || arguments.iter().any(crate::sema::types::Type::contains_any) {
+    if container_only_family_receiver(requirement.kind, &receiver).is_none()
+        && (receiver.contains_any() || arguments.iter().any(crate::sema::types::Type::contains_any))
+    {
         return Ok(MethodSelection::Dynamic);
     }
     if receiver.contains_recovery() || arguments.iter().any(crate::sema::types::Type::contains_recovery) {

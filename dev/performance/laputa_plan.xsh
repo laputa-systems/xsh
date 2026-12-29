@@ -1121,7 +1121,7 @@ proc launch(
 ) [fs, process, env, time, error, io] -> Result[RunState, Error] {
   let selected = selected_ids(case)?
   let argv = command(image, laputa.root, laputa.metadata, xsh, xsht, work, platform:, case:, xshi:)?
-  let products = if let reuse = xshi { [xsh, xsht, reuse] } else { [xsh, xsht] }
+  let products = if let reuse = xshi { [xsh, xsht, reuse.resolve()?] } else { [xsh, xsht] }
   let before = observe_all(owner, laputa.root, observer, products)?
   if let sources = expected {
     return Err(PlanError.Invalid("source changed since selection")) when sources != [before.xsh_source, before.laputa_source]

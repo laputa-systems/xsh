@@ -57,6 +57,7 @@ export const DEPS: Map[List[Str]] = {
 const MIXED_MISSING = ["L0", "P0", "Q0", "F"]
 const IMAGE_SUFFIX = ".xshprep"
 const MANIFEST_SUFFIX = ".manifest.xshprep"
+const PROOF_TAG = ".proof-"
 const RECEIPT_ENV = "XSH_PREPARED_CACHE_RECEIPT"
 # A completed rename onto a prepared entry in `strace -f` output.
 const PUBLISH = rx"^(\d+) +rename\w*\(.*\x22([^\x22/]+\.xshprep)\x22(?:, \w+)?\) += 0$"
@@ -555,9 +556,13 @@ export pure check_schedule(
   Ok(Peaks(launched_peak:, running_peak:))
 }
 
-## The prepared images among cache entries: whole images, not manifests.
+## The prepared images among cache entries: whole images, not manifests or proofs.
 export pure images(entries: Map[measure.Entry]) -> Map[measure.Entry] {
-  {name: entries[name] for name in entries.keys() if name.ends_with(IMAGE_SUFFIX) and ! name.ends_with(MANIFEST_SUFFIX)}
+  {
+    name: entries[name]
+    for name in entries.keys()
+    if name.ends_with(IMAGE_SUFFIX) and ! name.ends_with(MANIFEST_SUFFIX) and PROOF_TAG not in name
+  }
 }
 
 ## Every receipt line the driver and its workers appended, or null when the
@@ -761,7 +766,7 @@ export proc private_directory(directory: Path) -> Result[Path, Error] {
 ## outputs for the row. The primed cache is filled from the sample's own work
 ## directory, because prepared-program keys include the working directory; the
 ## priming run's results then move aside. A second run on fresh inputs takes
-## each entry's first hit, which may promote it in place, so the row measures
+## each entry's first hit, which may store its proof, so the row measures
 ## the entries every later run finds; the row then starts from fresh inputs.
 export proc prepare(root: Path, row: Row, xsh: Path, fixtures: Path) -> Result[Paths, Error] {
   let program = fp"{root}/program"
@@ -861,13 +866,14 @@ export proc run_rows(
   }
 }
 
-## Maps each prepared entry name to the processes that renamed a complete
-## entry into it, from an `strace -f` trace of rename calls.
+## Maps each prepared entry name but a proof's, which a hit stores, to the
+## processes that renamed a complete entry into it, from an `strace -f` trace
+## of rename calls.
 export proc publishes(trace: Path) -> Result[Map[List[Int]], Error] {
   var published: Map[List[Int]] = {}
   for line in trace.lines()? {
     let found = PUBLISH.captures(line)
-    if ! found.is_empty() {
+    if ! found.is_empty() and PROOF_TAG not in found[2] {
       let pid = found[1] as Int
       let pids = published.get(found[2]) ?? []
       published[found[2]] = set.from([@pids, pid]).to_list()

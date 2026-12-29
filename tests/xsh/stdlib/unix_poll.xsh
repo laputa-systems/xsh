@@ -97,3 +97,31 @@ print "unreachable ${seen.len()}"
 """, status: 3, stdout: ["cleanup"])?
   assert "unreachable" not in result.stdout
 }
+
+test test_unix_poll_ends_for_a_captured_signal_until_it_is_taken { |ctx|
+  let result = test.expect(ctx, r"""tempdir root {
+  unix.signal_setup(["HUP", "TERM"])?
+  let fifo = fp"{root}/pipe"
+  fs.mkfifo(fifo, mode: 384)
+  let reader = unix.open_fd(fifo, nonblock: true)?
+  let writer = unix.open_fd(fifo, write: true, nonblock: true)?
+  defer { unix.close_fd(reader); unix.close_fd(writer) }
+  let entry = {fd: reader, events: ["readable"]}
+  let started = time.monotonic()?
+  let signaller = spawn run sh -c "sleep 0.2; kill -TERM \"$1\"; sleep 0.2; kill -HUP \"$1\"" sh ${process.current_pid()?} ?
+  assert unix.poll_fds([entry], 20s)? == []
+  assert unix.poll_fds([entry], null)? == []
+  assert unix.write_fd(writer, b"x")? == 1
+  assert unix.poll_fds([entry], 20s)? == [entry]
+  assert unix.read_fd(reader, 8)? == b"x"
+  assert unix.take_signals()? == ["TERM"]
+  assert unix.poll_fd(reader, ["readable"], timeout_ms: -1)? == []
+  assert unix.take_signals()? == ["HUP"]
+  assert time.monotonic()? - started < 10000000000
+  let drained = time.monotonic()?
+  assert unix.poll_fds([entry], 60ms)? == []
+  assert time.monotonic()? - drained >= 60000000
+}
+""", status: 0)?
+  assert result.stdout == "" and result.stderr == "", result.stderr
+}

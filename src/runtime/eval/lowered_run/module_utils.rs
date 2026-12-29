@@ -193,6 +193,38 @@ struct ActualCallableTarget<'a> {
     invocation: Option<&'a PreparedInvocationBindings>,
 }
 
+fn owned_ground_declaration(
+    target: &ActualCallableTarget<'_>, callable: &crate::runtime::value::CallableValue,
+) -> Option<crate::sema::check::CheckedCallableContract> {
+    use crate::sema::constants::{SchemaComponent, SchemaExpectation};
+    let program = target.program;
+    program.symbol_owner().with_current(|| {
+        let identity = callable.dispatch_identity();
+        let key = identity.as_name().map(LoweredFunctionKey::Name)
+            .or_else(|| identity.as_qualified().map(LoweredFunctionKey::Qualified))?;
+        let kind = callable.kind();
+        let sig = program.verified_callable_type(key, kind)?;
+        let (parameters, result) = program.verified_ground_schemas(key, kind)?;
+        if parameters.len() != sig.params.len() { return None; }
+        let mut context = SchemaExpectation::default();
+        for (parameter, schema) in sig.params.iter().zip(parameters) {
+            if let Some(schema) = schema { context.insert_child(SchemaComponent::CallableParameter(parameter.name), schema); }
+        }
+        if let Some(schema) = result { context.insert_child(SchemaComponent::CallableReturn, schema); }
+        let mut identities = std::collections::BTreeMap::new();
+        let mut pending = vec![&context];
+        while let Some(schema) = pending.pop() {
+            for instance in &schema.instances {
+                identities.insert(instance.definition, program.owned_schema_identity(instance.definition)?.clone());
+            }
+            pending.extend(schema.children.values());
+        }
+        crate::sema::check::CheckedCallableContract::module_requirement(
+            &crate::sema::types::TypedCallable { kind, sig }, &context, Arc::new(identities), program.symbol_owner().clone(),
+        )
+    })
+}
+
 impl Evaluator {
     pub(super) fn retain_runtime_error_callable_owners(&self, owner: &Arc<FullProgram>, error: &mut RuntimeError, span: Span) -> Result<(), RuntimeError> {
         if !error_has_unowned_callable(error) { return Ok(()); }
@@ -275,7 +307,7 @@ impl Evaluator {
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Stream(stream) => for item in &mut stream.items { self.retain_runtime_callable_owners(owner, &mut item.value, span)?; },
-            LoweredValue::Tag(tag) => for value in &mut tag.fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::Tag(tag) => for value in &mut Arc::make_mut(tag).fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::ResultOk(value) => self.retain_forwarded_callable_owners(owner, value, span)?,
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.retain_runtime_callable_owners(owner, value, span)?,
             _ => {}
@@ -334,8 +366,10 @@ impl Evaluator {
     }
 
     fn retain_callable_logical_owner(&self, callable: &mut crate::runtime::value::CallableValue, program: &Arc<FullProgram>, function: LoweredFunctionKey, span: Span) -> Result<(), RuntimeError> {
-        if let Some(identity) = program.dynamic_callable_identity(function, callable.kind()).map_err(|error| super::indexed_run::indexed_error(error, span))? {
-            if let Some(declaration) = identity.declaration() { callable.retain_declaration(declaration); }
+        if let Some(identity) = program.dynamic_callable_identity(function, callable.kind()).map_err(|error| super::indexed_run::indexed_error(error, span))?
+            && let Some(declaration) = identity.declaration()
+        {
+            callable.retain_declaration(declaration);
         }
         Ok(())
     }
@@ -449,6 +483,18 @@ impl Evaluator {
     ) -> Result<Option<&'r crate::sema::check::CheckedCallableContract>, RuntimeError> {
         if let Some(requirement) = self.module_export_schema_requirement(context, value, requirement, span)? { return Ok(Some(requirement)); }
         let declaration = match value {
+            ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable))
+                if callable.module_generation().is_none() => {
+                    let Some(requirement) = requirement else { return Ok(None); };
+                    if requirement.keeps_schemas_of(None) { return Ok(Some(requirement)); }
+                    let Some(target) = self.actual_callable_target(context, value, span)? else { return Ok(None); };
+                    if !target.program.function_is_ground(target.function) { return Ok(None); }
+                    // Absence from the dynamic module ledger tells us nothing
+                    // about an owned declaration's schemas. Decode its existing
+                    // verified ground signature with the actual owning program.
+                    let declaration = owned_ground_declaration(&target, callable);
+                    return Ok((declaration.is_none() || requirement.keeps_schemas_of(declaration.as_ref())).then_some(requirement));
+                }
             ValueView::Runtime(Value::Callable(callable)) | ValueView::Lowered(LoweredValue::Callable(callable)) => callable.identity().as_qualified()
                 .and_then(|name| self.indexed_dynamic_functions.get(&name))
                 .and_then(|dynamic| dynamic.checked_contract.as_ref()),
@@ -465,7 +511,7 @@ impl Evaluator {
             return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span));
         }
         let empty = PreparedInvocationBindings::default();
-        target.program.invocation_callable_type(target.function, target.invocation.unwrap_or(&empty))
+        target.program.invocation_ground_type(target.function, target.invocation.unwrap_or(&empty))
             .map(Some).map_err(|error| super::indexed_run::indexed_error(error, span))
     }
 
@@ -520,14 +566,16 @@ impl Evaluator {
             return Ok(callable.reprepare_with_identity(identity, prepared));
         }
         let Some(scheme) = scheme else { return Ok(callable); };
+        // A call checks an argument of a closed parameter against its own schema.
         if scheme.kind() != expected.kind || scheme.params().len() != expected.sig.params.len()
             || (requirement.is_none() && (scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
-                || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))))
+                || scheme.params().iter().any(|parameter| parameter.ty.closed_ground_type().is_none()
+                    && parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))))
         { return Ok(callable); }
         let mut constraints = TypeConstraints::default();
         let Ok(instance) = constraints.instantiate_callable(scheme.callable(), 1, span, crate::sema::constraints::CallableApplicationScope::Invocation) else { return Ok(callable); };
-        for (actual, expected) in instance.params.iter().zip(&expected.sig.params) {
-            if constraints.constrain_annotation(actual, &expected.ty, span).is_err() { return Ok(callable); }
+        if !crate::sema::check::instance_takes_contract_parameters(&mut constraints, scheme, &instance, expected.sig.params.iter().map(|parameter| &parameter.ty), span) {
+            return Ok(callable);
         }
         if constraints.constrain_annotation(&instance.return_type, &expected.sig.return_ty, span).is_err()
             || constraints.solve_callable_applications().is_err() || constraints.solve_sealed_operations().is_err()
@@ -719,12 +767,13 @@ impl Evaluator {
     /// module made while `module.load` ran it.
     pub(in crate::runtime::eval) fn holds_foreign_stream(&self, value: &LoweredValue) -> bool {
         match value {
-            LoweredValue::Stream(stream) => !self.owns_stream(stream),
+            LoweredValue::Stream(stream) => !self.owns_stream(stream) || stream.items.iter().any(|item| self.runtime_value_holds_foreign_stream(&item.value)),
             LoweredValue::Record(fields) | LoweredValue::Module(fields) => fields.values().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::RecordVec(fields) => fields.iter().any(|(_, value)| self.holds_foreign_stream(value)),
             LoweredValue::List(values) => values.iter().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::SharedList(values) => values.iter().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::Map(values) => values.values().any(|value| self.holds_foreign_stream(value)),
+            LoweredValue::StatsBlob(stats) => stats.blobs.values().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::ResultOk(value) => self.holds_foreign_stream(value),
             LoweredValue::Tag(tag) => tag.fields.iter().any(|value| self.holds_foreign_stream(value)),
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.runtime_value_holds_foreign_stream(value),
@@ -732,17 +781,56 @@ impl Evaluator {
         }
     }
 
-    fn runtime_value_holds_foreign_stream(&self, value: &Value) -> bool {
-        match value {
-            Value::Stream(stream) => !self.owns_stream(stream),
-            Value::Record(fields) | Value::Module(fields) => fields.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            Value::List(values) | Value::Tag { fields: values, .. } => values.iter().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            Value::Map(values) => values.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            Value::Result(crate::runtime::value::ResultValue::Ok(value) | crate::runtime::value::ResultValue::Err(value)) =>
-                self.runtime_value_holds_foreign_stream(value),
-            Value::Error(error) => error.payload.values().any(|value| self.runtime_value_holds_foreign_stream(value)),
-            _ => false,
+    /// Inspect only dependencies of loaded callables, not other exports.
+    pub(in crate::runtime::eval) fn loaded_callable_reaches_foreign_stream(
+        &self, value: &LoweredValue, span: Span,
+    ) -> Result<bool, RuntimeError> {
+        let callables = std::cell::RefCell::new(Vec::new());
+        lowered_reaches_callable(value, &|callable| {
+            if callable.module_generation().is_some() {
+                callables.borrow_mut().push((self.indexed_program.clone(), callable.clone()));
+            }
+            false
+        });
+        let mut visited = rustc_hash::FxHashSet::default();
+        let mut functions = Vec::new();
+        loop {
+            if let Some((program, function)) = functions.pop() {
+                let program: Arc<FullProgram> = program;
+                if !visited.insert((program.binding_namespace(), function)) { continue; }
+                let _symbols = program.symbol_owner().enter();
+                let view = program.function_view_at(function).ok_or_else(|| RuntimeError::new("indexed-ir", "capture target is absent").with_span(span))?;
+                let header = view.header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
+                for capture in &header.captures {
+                    let Some(identity) = &capture.runtime_identity else { continue; };
+                    let Some(binding) = self.binding_by_identity(identity) else { continue; };
+                    if self.holds_foreign_stream(&binding.value) { return Ok(true); }
+                    lowered_reaches_callable(&binding.value, &|callable| {
+                        callables.borrow_mut().push((Some(Arc::clone(&program)), callable.clone()));
+                        false
+                    });
+                }
+                for (owner, target) in view.referenced_functions().map_err(|error| super::indexed_run::indexed_error(error, span))? {
+                    functions.push((owner.unwrap_or_else(|| Arc::clone(&program)), target));
+                }
+            } else {
+                let Some((context, callable)) = callables.borrow_mut().pop() else { break; };
+                let value = Value::Callable(callable.clone());
+                let Some(target) = self.actual_callable_target(context.as_deref(), ValueView::Runtime(&value), span)? else { continue; };
+                // Preserve the owner of each queued target, including prepared
+                // callables and dynamically loaded generations.
+                let program = context.as_ref().filter(|program| std::ptr::eq(program.as_ref(), target.program)).cloned()
+                    .or_else(|| callable.instance().map(|instance| Arc::clone(&instance.program)))
+                    .or_else(|| callable.dispatch_identity().as_qualified().and_then(|name| self.indexed_dynamic_functions.get(&name)).map(|function| Arc::clone(&function.program)))
+                    .ok_or_else(|| RuntimeError::new("indexed-ir", "capture target has no owning program").with_span(span))?;
+                functions.push((program, target.function));
+            }
         }
+        Ok(false)
+    }
+
+    fn runtime_value_holds_foreign_stream(&self, value: &Value) -> bool {
+        value.resource_reachable_values().any(|value| matches!(value, Value::Stream(stream) if !self.owns_stream(stream)))
     }
 
     fn checked_callable_matches(
@@ -900,27 +988,25 @@ impl Evaluator {
 
     pub(super) fn validate_prepared_arguments(
         &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
-        values: &[LoweredValue], span: Span,
+        values: Vec<LoweredValue>, span: Span,
     ) -> Result<(), RuntimeError> {
         let slots = self.bind_and_validate_prepared_arguments(program, target, invocation, values, span)?;
-        if let Some(slots) = slots { self.recycle_lowered_slots(slots); }
+        self.recycle_lowered_slots(slots);
         Ok(())
     }
 
     pub(super) fn bind_and_validate_prepared_arguments(
         &mut self, program: &FullProgram, target: usize, invocation: &PreparedInvocationBindings,
-        values: &[LoweredValue], span: Span,
-    ) -> Result<Option<Vec<LoweredValue>>, RuntimeError> {
-        let Some(types) = program.invocation_parameter_types(target, invocation)
-            .map_err(|error| super::indexed_run::indexed_error(error, span))? else { return Ok(None); };
+        values: Vec<LoweredValue>, span: Span,
+    ) -> Result<Vec<LoweredValue>, RuntimeError> {
+        let contracts = program.invocation_parameter_contracts(target, invocation)
+            .map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let header = program.function_view_at(target).ok_or_else(|| RuntimeError::new("indexed-ir", "prepared target is absent").with_span(span))?
             .header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
-        let contracts = program.invocation_parameter_schema_contracts(target, invocation, &types)
-            .map_err(|error| super::indexed_run::indexed_error(error, span))?;
-        let slots = self.bind_lowered_values(&header, values, span)?;
+        let slots = self.bind_lowered_values_owned(header, values, span)?;
         let empty = std::collections::BTreeMap::new();
-        let result = types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
-            let contracts = contracts.get(&slot).unwrap_or(&empty);
+        let result = contracts.types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
+            let contracts = contracts.schemas.get(&slot).unwrap_or(&empty);
             if matches!(value, LoweredValue::OmittedArgument)
                 || self.prepared_value_matches_with_schemas(program, ValueView::Lowered(value), ty, contracts, span)?
             {
@@ -930,7 +1016,7 @@ impl Evaluator {
             }
         });
         match result {
-            Ok(()) => Ok(Some(slots)),
+            Ok(()) => Ok(slots),
             Err(error) => { self.recycle_lowered_slots(slots); Err(error) }
         }
     }
@@ -971,7 +1057,7 @@ impl Evaluator {
     ) -> Result<LoweredValue, RuntimeError> {
         let (program, function, kind, target, invocation) = self.resolve_callable_invocation(callee, span)?;
         if let Some(owner) = self.indexed_program.as_ref() { self.retain_cross_program_values(owner, &program, &mut args, span)?; }
-        self.validate_prepared_arguments(&program, target, &invocation, &args, span)?;
+        self.validate_prepared_arguments(&program, target, &invocation, args.clone(), span)?;
         self.eval_indexed_with_invocation(&program, function, kind, args, invocation, span)
     }
 
@@ -981,7 +1067,7 @@ impl Evaluator {
         let (callee, mut args, encoded) = utils_cache_arguments(values, span)?;
         let (program, function, kind, target, invocation) = self.resolve_callable_invocation(&callee, span)?;
         if let Some(owner) = self.indexed_program.as_ref() { self.retain_cross_program_values(owner, &program, &mut args, span)?; }
-        self.validate_prepared_arguments(&program, target, &invocation, &args, span)?;
+        self.validate_prepared_arguments(&program, target, &invocation, args.clone(), span)?;
         let key = UtilsCacheKey::new(Arc::clone(&program), target, invocation.clone(), encoded);
         if let Some(value) = self.utils_cache.get(&key) { return Self::lowered_utils_cache_value(value, span).map(ControlFlow::Continue); }
         let value = self.eval_indexed_with_invocation(&program, function, kind, args, invocation, span)?;

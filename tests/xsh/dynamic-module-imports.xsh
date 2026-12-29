@@ -152,6 +152,13 @@ let loaded = module.load(p"@ROOT@/loaded.xsh")?.require(Runner)?
 print \${loaded.execute()}
 """
 
+const RESOLUTION_ENTRY = r"""type Plugin = module { export pure value() -> Int }
+let plugin = fp"{args[0]}/entry/plugin.xsh"
+let near = fp"{args[0]}/entry/helper.xsh"
+let first = module.load(plugin)?.require(Plugin)?
+print first.value()
+"""
+
 proc write_module(root: Path, name: Str, text: Str) [fs, error] {
   fp"{root}/{name}.xsh".write(text.replace("@ROOT@", with: root.display()))
 }
@@ -426,4 +433,44 @@ assert result != "bad"
 print $result
 """, status: 0, args: [plugin_path], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "ok\n", output.stdout
+}
+
+proc preferred_import_fixture(ctx: TestContext, name: Str) -> Result[Path] {
+  let root = test.temp_dir(ctx, name:)?.resolve()?
+  fp"{root}/entry".mkdir()
+  fp"{root}/far".mkdir()
+  fp"{root}/far/helper.xsh".write("##! Helper.\n## Value.\nexport pure value() -> Int { 1 }\n")
+  fp"{root}/entry/plugin.xsh".write("##! Plugin.\nuse helper\n## Value.\nexport pure value() -> Int { helper.value() }\n")
+  root
+}
+
+test test_dynamic_import_falls_back_when_the_preferred_candidate_is_removed { |ctx|
+  let root = preferred_import_fixture(ctx, "removed-import-candidate")?
+  let source = RESOLUTION_ENTRY + r"""near.write("##! Helper.\n## Value.\nexport pure value() -> Int { 2 }\n")
+let next = module.load(plugin)?.require(Plugin)?
+print next.value()
+near.remove()
+let again = module.load(plugin)?.require(Plugin)?
+print again.value()
+"""
+  let output = test.run_xsh(ctx, source, script_args: [root.display()], env: {XSH_MODULE_PATH: fp"{root}/far"})?
+  assert output.success, output.stderr
+  assert output.stdout_bytes == b"1\n2\n1\n"
+  assert output.stderr_bytes == b""
+}
+
+test test_dynamic_import_read_failure_does_not_reuse_stale_exports { |ctx|
+  if unix.id()?.euid == 0 {
+    test.skip("root bypasses the import permission check")
+    return
+  }
+  let root = preferred_import_fixture(ctx, "unreadable-import-candidate")?
+  let source = RESOLUTION_ENTRY + r"""near.write("##! Helper.\n## Value.\nexport pure value() -> Int { 2 }\n", mode: 0o000)
+match module.load(plugin) { Err(_) => print "rejected"; Ok(_) => print "unexpected" }
+"""
+  let output = test.run_xsh(ctx, source, script_args: [root.display()], env: {XSH_MODULE_PATH: fp"{root}/far"})?
+  assert output.success, output.stderr
+  assert ! fs.access(fp"{root}/entry/helper.xsh", read: true)?, "fixture's preferred import must actually be unreadable"
+  assert output.stdout_bytes == b"1\nrejected\n"
+  assert output.stderr_bytes == b""
 }

@@ -149,11 +149,11 @@ impl Evaluator {
             Ok(header) => header,
             Err(error) => return Some(Err(indexed_error(error, call_span))),
         };
-        if let Err(error) = super::super::validate_unsigned_runtime_args(&header, args, omitted, call_span)
+        if let Err(error) = super::super::validate_unsigned_runtime_args(header, args, omitted, call_span)
         {
             return Some(Err(error));
         }
-        let slots = self.try_bind_lowered_runtime_args(&header, args, omitted)?;
+        let slots = self.try_bind_lowered_runtime_args(header, args, omitted)?;
         if let Err(error) = self.validate_scheme_callable_slots(&program, view.index(), &invocation, &slots, call_span) { self.recycle_lowered_slots(slots); return Some(Err(error)); }
         let frame_support = match self.indexed_frames_supported(view, call_span) {
             Ok(supported) => supported,
@@ -181,7 +181,7 @@ impl Evaluator {
         let result = self.start_indexed_producer(
             Arc::clone(&program),
             view,
-            &header,
+            header,
             &mut slots,
             invocation.clone(),
             call_span,
@@ -189,7 +189,7 @@ impl Evaluator {
         let result = result
             .and_then(|value| {
                 super::super::checked_lowered_return_value(
-                    &header,
+                    header,
                     value,
                     call_span,
                     &mut self.pending_traceback,
@@ -222,18 +222,18 @@ impl Evaluator {
             return self.eval_indexed_with_invocation(program, function, kind, values.to_vec(), invocation, call_span);
         }
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
-        let mut slots = self.bind_lowered_values(&header, values, call_span)?;
+        let mut slots = self.bind_lowered_values(header, values, call_span)?;
         let result = self.start_indexed_producer(
             Arc::clone(program),
             view,
-            &header,
+            header,
             &mut slots,
             invocation,
             call_span,
         );
         let result = result.and_then(|value| {
             super::super::checked_lowered_return_value(
-                &header,
+                header,
                 value,
                 call_span,
                 &mut self.pending_traceback,

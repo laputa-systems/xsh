@@ -1,5 +1,5 @@
 use super::schema::{InPlaceClass, InstructionKind};
-use super::IR_NONE;
+use super::{ExecutableOwner, IR_NONE};
 use crate::runtime::eval::{AssignOp, LoweredStrPredicate};
 use crate::symbol::Name;
 use crate::source::Span;
@@ -77,6 +77,13 @@ pub(in crate::runtime::eval) enum ImmediateNode {
     Param(u32),
     /// A binary expression whose operands evaluate at its span.
     Binary { op: BinaryOp, left: u32, right: u32, span: Span },
+    /// An enum variant value; `fields` are the nodes of its payload values.
+    Tag {
+        type_name: Name,
+        name: Arc<str>,
+        wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+        fields: Vec<u32>,
+    },
 }
 
 impl ImmediateNode {
@@ -90,6 +97,12 @@ impl ImmediateNode {
             Self::BoolNot(value) => Self::BoolNot(base + value),
             Self::IntCompare { op, left, right } => Self::IntCompare { op: *op, left: base + left, right: base + right },
             Self::Binary { op, left, right, span } => Self::Binary { op: *op, left: base + left, right: base + right, span: *span },
+            Self::Tag { type_name, name, wire, fields } => Self::Tag {
+                type_name: *type_name,
+                name: name.clone(),
+                wire: wire.clone(),
+                fields: fields.iter().map(|field| base + field).collect(),
+            },
             node => node.clone(),
         }
     }
@@ -153,6 +166,8 @@ pub(in crate::runtime::eval) enum CallStore {
     Let,
     Assign,
     AssignInt,
+    /// Returns the value from the function; `slot` and `op` are unused.
+    Return,
 }
 
 /// A statement of an admitted block, derived by the verifier so the driver
@@ -180,15 +195,16 @@ pub(in crate::runtime::eval) enum ImmediateRow {
     /// block, which the driver resumes at the next row once the statement
     /// completes.
     Frames,
-    /// A `let` or assignment of a call: the driver tries the frame route's
+    /// A `let`, assignment or `return` of a call or a tree of operands: the driver tries the frame route's
     /// in-place evaluation of the statement and hands it to frames like a
     /// `Frames` row when that evaluation is pending. `span` is absent for a
-    /// `let`, which evaluates at the call.
+    /// `let` or `return`, which evaluates at the call.
     Call { store: CallStore, slot: u32, op: AssignOp, value: u32, span: Option<Span> },
 }
 
 pub(super) struct InstructionProof {
     range: Range<usize>,
+    function: bool,
     marks: Vec<bool>,
     parents: Vec<u32>,
     statements: Vec<u32>,
@@ -201,6 +217,7 @@ pub(super) struct InstructionProof {
     arms: Vec<ImmediateArm>,
     lazies: Vec<ImmediateLazy>,
     nodes: Vec<ImmediateNode>,
+    operand_visits: usize,
     /// The range expression of the `for` statement just entered, with the
     /// loop's body block and bounds, until that expression finishes.
     expected_range: Option<(u32, u32, ImmediateRange)>,
@@ -220,6 +237,9 @@ enum OpenRole {
     /// A lazy `and` or `or`, immediate when its operands are although it is
     /// not in place.
     Lazy,
+    /// A block whose only statement gives its value, in place when that value
+    /// is.
+    ValueBlock,
 }
 
 struct OpenInstruction {
@@ -228,8 +248,8 @@ struct OpenInstruction {
     depth: u16,
     immediate: bool,
     role: OpenRole,
-    /// Inside a loop's body, where the driver may run this instruction.
-    looped: bool,
+    /// Inside a body the driver may run.
+    driven: bool,
     row: u32,
 }
 
@@ -238,6 +258,7 @@ impl InstructionProof {
         let len = range.len();
         Self {
             range,
+            function: false,
             marks: vec![false; len],
             parents: vec![IR_NONE; len],
             statements: vec![IR_NONE; len],
@@ -248,20 +269,31 @@ impl InstructionProof {
             arms: Vec::new(),
             lazies: Vec::new(),
             nodes: Vec::new(),
+            operand_visits: 0,
             expected_range: None,
             ranges: Vec::new(),
             fallbacks: Vec::new(),
         }
     }
 
-    /// Whether the instruction about to be entered lies in a loop body. Only
-    /// loop bodies and the branches inside them run on the driver, so only
-    /// their statements get rows.
-    pub(super) fn entering_loop_body(&self) -> bool {
-        self.open.last().is_some_and(|parent| parent.looped)
+    pub(super) fn for_owner(owner: u32, range: Range<usize>) -> Self {
+        Self { function: matches!(ExecutableOwner::from_raw(owner), Ok(ExecutableOwner::Function(_))), ..Self::new(range) }
     }
 
-    /// Records the row of the statement just entered, a loop body statement.
+    /// Whether the instruction about to be entered lies in a function body or
+    /// a loop body. Only those bodies and the branches inside them run on the
+    /// driver, so only their statements get rows.
+    pub(super) fn entering_driven_body(&self) -> bool {
+        self.open.last().map_or(self.function, |parent| parent.driven)
+    }
+
+    /// Whether the statement about to be entered gives the value of a block
+    /// entered as one, so that it is an operand and gets no row.
+    pub(super) fn entering_block_value(&self) -> bool {
+        self.open.last().is_some_and(|parent| parent.role == OpenRole::ValueBlock)
+    }
+
+    /// Records the row of the statement just entered, one of a driven body.
     /// It becomes a `Frames` row unless the statement proves immediate, and is
     /// installed with its block once the whole program verifies.
     pub(super) fn record_row(&mut self, row: ImmediateRow, branches: &[ImmediateBranch], arms: &[ImmediateArm]) {
@@ -298,6 +330,16 @@ impl InstructionProof {
         let index = u32::try_from(self.lazies.len()).expect("lazy rows fit a u32 index");
         self.lazies.push(lazy);
         index
+    }
+
+    /// Counts one instruction visited by an operand decode, which runs before
+    /// the walk has proved that no two instructions share a child, and returns
+    /// whether the decode may go on. A statement decodes each instruction
+    /// beneath it at most twice, for the sum and the right operand of an
+    /// `AssignSum` row, so only a refused image exceeds the bound.
+    pub(super) fn visit_operand(&mut self) -> bool {
+        self.operand_visits = self.operand_visits.saturating_add(1);
+        self.operand_visits <= 2 * self.range.len()
     }
 
     /// Records a decoded operand node and returns its index among this
@@ -383,23 +425,32 @@ impl InstructionProof {
     /// `looping` marks a loop statement, whose body the driver may run.
     /// `lazy` marks a lazy `and` or `or`.
     pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool, lazy: bool) {
-        debug_assert!(self.range.contains(&instruction));
-        let local = u32::try_from(instruction - self.range.start).expect("instruction owner range fits a u32 index");
-        let mut looped = looping;
-        if let Some(parent) = self.open.last() {
-            self.parents[local as usize] = parent.local;
-            looped |= parent.looped;
-        }
-        let statement = kind == InstructionKind::Stmt;
-        let role = if statement {
+        let role = if kind == InstructionKind::Stmt && !self.entering_block_value() {
             OpenRole::Statement
-        } else if self.expected_range.is_some_and(|(iter, ..)| iter == local) {
-            OpenRole::Range
         } else if lazy {
             OpenRole::Lazy
         } else {
             OpenRole::Expression
         };
+        self.enter_as(instruction, kind, class, immediate, looping, role);
+    }
+
+    /// Enters a block whose only statement gives its value.
+    pub(super) fn enter_value_block(&mut self, instruction: usize, immediate: bool) {
+        self.enter_as(instruction, InstructionKind::Expr, InPlaceClass::Operands, immediate, false, OpenRole::ValueBlock);
+    }
+
+    fn enter_as(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool, role: OpenRole) {
+        debug_assert!(self.range.contains(&instruction));
+        let local = u32::try_from(instruction - self.range.start).expect("instruction owner range fits a u32 index");
+        let mut driven = looping || self.function;
+        if let Some(parent) = self.open.last() {
+            self.parents[local as usize] = parent.local;
+            driven |= parent.driven;
+        }
+        let statement = kind == InstructionKind::Stmt;
+        let expected = role != OpenRole::Statement && self.expected_range.is_some_and(|(iter, ..)| iter == local);
+        let role = if expected { OpenRole::Range } else { role };
         self.statements[local as usize] = if statement {
             local
         } else {
@@ -409,7 +460,7 @@ impl InstructionProof {
             InPlaceClass::Operands => 1,
             InPlaceClass::Scheduled => UNMARKED,
         };
-        self.open.push(OpenInstruction { local, height, depth: 1, immediate, role, looped, row: IR_NONE });
+        self.open.push(OpenInstruction { local, height, depth: 1, immediate, role, driven, row: IR_NONE });
     }
 
     pub(super) fn finish(&mut self, instruction: usize) {

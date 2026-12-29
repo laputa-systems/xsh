@@ -119,3 +119,32 @@ run true
 status-run	-	-
 run.status true
 0
+
+plain-run-failure	-	3
+run false
+7
+
+status-run-failure	-	7
+run.status false
+7
+
+assert-non-bool-condition	check.assert-condition	-
+assert 1, "detail"
+
+assert-non-str-message	check.assert-message	-
+assert true, 1
+
+assert-with-message	-	-
+assert true, "detail"
+
+assert-without-message	-	-
+assert true
+
+retry-delay-requires-time	check.effect-violation	-
+proc main() [fs] -> Unit { let _ = retry [1ms] { 7 } }
+
+retry-delay-with-time	-	-
+proc main() [time] -> Unit { let _ = retry [1ms] { 7 } }
+
+retry-no-delay-without-time	-	-
+proc main() [fs] -> Unit { let _ = retry [] { 7 } }

@@ -119,7 +119,11 @@ proc controls(data: Bytes, caret: Bool) -> Bytes {
   bytes.concat(chunks)
 }
 
-pure print_records(data: Bytes, omit_pages: Bool) -> List[Bytes] {
+pure input_form_feed(record: Bytes) -> Bool {
+  record == b"\x0c" or record == b"\x0c\n"
+}
+
+pure print_records(data: Bytes, omit_pages: Bool, distinguish_breaks: Bool) -> List[Bytes] {
   var start = 0
   collect {
     for at in range(data.len()) {
@@ -129,7 +133,9 @@ pure print_records(data: Bytes, omit_pages: Bool) -> List[Bytes] {
         start = at + 1
       } else if byte == 12 {
         yield data[start..at] when at > start
-        yield b"\x0c" when ! omit_pages
+        # A data row cannot contain a newline, so this distinct marker cannot
+        # collide with input data. Only -t needs the physical row boundary.
+        yield if distinguish_breaks and at == start { b"\x0c\n" } else { b"\x0c" } when ! omit_pages
         start = at + 1
       }
     }
@@ -296,6 +302,7 @@ proc main(...argv: List[Str]) {
   let posix_format = (env.get_or("POSIXLY_CORRECT", "") ?? "") != "" and posix_time
   let date_format = opts.date_format ?? (if posix_format { "%b %e %H:%M %Y" } else { "%Y-%m-%d %H:%M" })
   let headers = ! opts.omit_header and ! opts.omit_pages and length > 10
+  let keep_input_breaks = opts.omit_header and ! opts.omit_pages and ! opts.merge
   let capacity = if opts.omit_pages { 2147483647 } else { if headers { length - 10 } else if length > 0 { length } else { 66 } }
   let rows_per_page = if opts.double { if capacity / 2 > 0 { capacity / 2 } else { 1 } } else { capacity }
   var number_width = 5
@@ -330,7 +337,7 @@ proc main(...argv: List[Str]) {
     if expand_input and expansion_overflows(data, expansion.width, expansion.character) { gnu.error("integer overflow"); exit 1 }
     let expanded = if expand_input { text.expand(data, {stops: [], interval: expansion.width, relative: false}, tab_byte: expansion.character) } else { data }
     let printable = if opts.control or opts.nonprinting { controls(expanded, opts.control) } else { expanded }
-    inputs += [print_records(printable, opts.omit_pages)]
+    inputs += [print_records(printable, opts.omit_pages, keep_input_breaks)]
     labels += [if name == "-" { "" } else { name }]
     timestamps += [if name == "-" { time.now() * 1000000 } else { fs.stat(fp"{name}", true)?.mtime_ns }]
   }
@@ -349,13 +356,17 @@ proc main(...argv: List[Str]) {
     var page = 1
     while at < total {
       var take = if total - at < per_page { total - at } else { per_page }
-      var forced = false
       if ! opts.merge {
         for index in range(at, at + take) {
-          if lines[index] == b"\x0c" { take = index - at; forced = true; break }
+          if input_form_feed(lines[index]) { take = index - at; break }
         }
       }
-      if ! opts.merge and at + take < total and lines[at + take] == b"\x0c" { forced = true }
+      let forced = ! opts.merge and at + take < total and input_form_feed(lines[at + take])
+      let inline_break = keep_input_breaks and forced and lines[at + take] == b"\x0c"
+      let keep_break = keep_input_breaks and forced and (take < per_page or inline_break)
+      # A double-spaced row cannot acquire an extra newline from a form
+      # feed already encountered within it or while storing down-columns.
+      let break_in_row = keep_break and (inline_break or (count > 1 and ! opts.across) or take % count != 0)
       let row_count = if opts.merge { take } else { (take + count - 1) / count }
       let shown = page >= first_page.value and page <= last_page.value
       if shown and headers {
@@ -423,11 +434,16 @@ proc main(...argv: List[Str]) {
             gnu.write_bytes(tabify(raw, offset, output_tab.width, bytes.from_ints([output_tab.character])?, separator_tabs, separator_ends))
           } else { gnu.write_bytes(raw) }
           gnu.write_text("\n")
-          if opts.double { gnu.write_text("\n") }
+          if opts.double and (! break_in_row or row + 1 < row_count) { gnu.write_text("\n") }
         }
       }
       if shown and ! opts.omit_pages and (headers or (opts.formfeed and ! opts.omit_header)) {
         if opts.formfeed { if forced and row_count == 0 { gnu.write_text("\n") }; gnu.write_text("\u{c}") } else { write_padding(length - 5 - row_count * (if opts.double { 2 } else { 1 }), "\n") }
+      }
+      # A row-start form feed immediately after a full page is redundant.
+      # One ending the final row is still an explicit break.
+      if shown and keep_break {
+        gnu.write_bytes(b"\x0c")
       }
       at += take + (if forced { 1 } else { 0 }); page += 1
     }

@@ -6,8 +6,8 @@ pure lines(r: uu.Ran) -> Result[List[Str], Error] {
   Ok(r.stdout.utf8()?.lines().collect())
 }
 
-# The type-filter check needs a working directory on a filesystem different
-# from /dev; temp scenes may share its tmpfs filesystem type.
+# Run the type-filter checks with a fixed working directory; the root and
+# /dev can have the same filesystem type in containers.
 proc invoke_at_root(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[uu.Ran, Error] {
   let words = uu.argv(s, "df", [fp"{word}" for word in args])?
   let out = uu.at(s, "root-stdout")
@@ -18,9 +18,8 @@ proc invoke_at_root(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> R
 
 # A mount namespace keeps the temporary /proc mask out of the test runner.
 proc masked_proc(s: uu.Scene, args: List[Str]) [fs, process, env, error] -> Result[uu.Ran, Error] {
-  let wrapper = uu.at(s, "mask-proc")
-  wrapper.write("#!/bin/sh\nmount -t tmpfs tmpfs /proc || exit 99\nexec \"$@\"\n", mode: 0o755)
-  let words = [p"unshare", p"-rm", wrapper].extend(uu.argv(s, "df", [fp"{word}" for word in args])?)
+  let words = [p"unshare", p"-rm", p"/bin/sh", p"-c",
+    p"mount -t tmpfs tmpfs /proc || exit 99; exec \"$@\"", p"mask-proc"].extend(uu.argv(s, "df", [fp"{word}" for word in args])?)
   let out = uu.at(s, "masked-stdout")
   let err = uu.at(s, "masked-stderr")
   let status = process.run(process.command_argv("unshare", words, s.root, {}, b"", out, err, timeout: 10s))?
@@ -286,13 +285,23 @@ test test_uu_df_type_option_with_file { |ctx|
   let s = uu.scene(ctx)?
   let r = invoke_at_root(s, ["--output=fstype", "."])?
   uu.succeeds(r)
-  let kind = (lines(r)?)[1].trim()
+  let kind = fs.mount_for(p"/")?.fstype
+  assert (lines(r)?)[1].trim() == kind
   let selected = invoke_at_root(s, ["-t", kind, "."])?
   uu.succeeds(selected)
-  for args in [["-t", "nonexisting", "."], ["-t", kind, "/dev"]] {
-    let rejected = invoke_at_root(s, args)?
-    uu.fails(rejected)
-    uu.stderr_contains(rejected, "no file systems processed")
+  let missing_type = invoke_at_root(s, ["-t", "nonexisting", "."])?
+  uu.fails(missing_type)
+  uu.stderr_contains(missing_type, "no file systems processed")
+  let dev_type = invoke_at_root(s, ["--output=fstype", "/dev"])?
+  uu.succeeds(dev_type)
+  let dev_kind = fs.mount_for(p"/dev".resolve()?)?.fstype
+  assert (lines(dev_type)?)[1].trim() == dev_kind
+  let dev_selected = invoke_at_root(s, ["-t", kind, "/dev"])?
+  if dev_kind == kind {
+    uu.succeeds(dev_selected)
+  } else {
+    uu.fails(dev_selected)
+    uu.stderr_contains(dev_selected, "no file systems processed")
   }
   let types = invoke_at_root(s, ["--output=fstype"])?
   uu.succeeds(types)

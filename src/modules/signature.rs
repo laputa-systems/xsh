@@ -116,10 +116,14 @@ impl ApiSpec {
         for receiver in &methods {
             let receiver_name = match receiver.receiver {
                 MethodReceiver::FsRoot => "FsRoot",
+                MethodReceiver::FsFile => "FsFile",
+                MethodReceiver::SharedMap => "SharedMap",
                 MethodReceiver::SqliteDb => "SqliteDb",
                 MethodReceiver::TcpListener => "TcpListener",
                 MethodReceiver::TcpConnection => "TcpConnection",
                 MethodReceiver::UdpSocket => "UdpSocket",
+                MethodReceiver::HttpStream => "HttpStream",
+                MethodReceiver::Http2Connection => "Http2Connection",
                 _ => continue,
             };
             for method in &receiver.methods {
@@ -192,10 +196,9 @@ impl ApiSpec {
             .map(|sig| sig.op)
     }
 
-    pub fn module_required_effects(&self, module: &str, name: &str) -> &'static [Effect] {
-        self.module_overloads(module, name)
-            .and_then(|overloads| overloads.first())
-            .map_or(&[], |sig| sig.effects)
+    pub(crate) fn uniform_module_effects(&self, module: &str, name: &str) -> Option<&'static [Effect]> {
+        let (first, rest) = self.module_overloads(module, name)?.split_first()?;
+        rest.iter().all(|overload| overload.effects == first.effects).then_some(first.effects)
     }
 
     pub fn method_overloads(&self, receiver: MethodReceiver, name: &str) -> Option<&[MethodSig]> {
@@ -519,11 +522,16 @@ pub(crate) fn method_receiver_for_type(ty: &Type) -> Option<MethodReceiver> {
         Type::ProcessHandle => MethodReceiver::ProcessHandle,
         Type::NetJob => MethodReceiver::NetJob,
         Type::FsRoot => MethodReceiver::FsRoot,
+        Type::FsFile => MethodReceiver::FsFile,
+        Type::SharedMap => MethodReceiver::SharedMap,
         Type::SqliteDb => MethodReceiver::SqliteDb,
         Type::TcpListener => MethodReceiver::TcpListener,
         Type::TcpConnection => MethodReceiver::TcpConnection,
         Type::UdpSocket => MethodReceiver::UdpSocket,
+        Type::HttpStream => MethodReceiver::HttpStream,
+        Type::Http2Connection => MethodReceiver::Http2Connection,
         Type::Digest => MethodReceiver::Digest,
+        Type::FsTree => MethodReceiver::FsTree,
         Type::Regex => MethodReceiver::Regex,
         _ => return None,
     })
@@ -578,10 +586,17 @@ pub struct ModuleFnSig {
 }
 
 impl ModuleFnSig {
+    /// Whether the failure of a stream that this call pulls from the parameter
+    /// at `position` can lie outside the error that the call declares.
+    pub(crate) fn pull_fails_beyond_result(&self, position: usize) -> bool {
+        self.params.get(position).is_some_and(|parameter| parameter.ty.admits_stream())
+            && !matches!(self.return_ty.unvalidated(), Type::Result(_, error) if matches!(error.unvalidated(), Type::Error))
+    }
+
     /// The embedded implementation this entry routes to, if any.
     pub fn script_impl(&self) -> Option<ScriptImpl> {
         match self.binding {
-            ImplBinding::Native | ImplBinding::Schema(_) => None,
+            ImplBinding::Native | ImplBinding::Schema(_) | ImplBinding::TypeConstant => None,
             ImplBinding::Script(script) => Some(script),
         }
     }
@@ -668,8 +683,8 @@ fn native_operation_index(op: RuntimeOp) -> Option<&'static NativeOperationContr
             }
         }
         for (receiver, methods) in api_spec().method_entries() {
-            if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
-                | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket) { continue; }
+            if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::FsFile | MethodReceiver::SharedMap | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
+                | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream| MethodReceiver::Http2Connection) { continue; }
             for method in methods {
                 for overload in &method.overloads {
                     let signature = &overload.sig;
@@ -760,6 +775,7 @@ pub(crate) fn native_static_operation_effect_rule(op: RuntimeOp) -> Option<Nativ
 
 struct ScriptImplementationFacts {
     effects: NativeEffectRule,
+    params: Option<&'static [ParamSig]>,
     return_ty: Option<&'static Type>,
 }
 
@@ -778,9 +794,10 @@ fn script_implementation_facts() -> &'static FxHashMap<(&'static str, &'static s
             facts.entry((implementation.module, implementation.function))
                 .and_modify(|facts| {
                     if facts.effects != effects { facts.effects = NativeEffectRule::OperandDependent; }
+                    if facts.params.is_some_and(|first| !first.iter().map(|parameter| (&parameter.ty, parameter.defaulted)).eq(signature.params.iter().map(|parameter| (&parameter.ty, parameter.defaulted)))) { facts.params = None; }
                     if facts.return_ty.is_some_and(|first| *first != signature.return_ty) { facts.return_ty = None; }
                 })
-                .or_insert(ScriptImplementationFacts { effects, return_ty: Some(&signature.return_ty) });
+                .or_insert(ScriptImplementationFacts { effects, params: Some(&signature.params), return_ty: Some(&signature.return_ty) });
         }
         for facts in facts.values_mut() {
             facts.return_ty = facts.return_ty.filter(|ty| !ty.contains_builtin_parameter() && !ty.contains_inference());
@@ -791,6 +808,11 @@ fn script_implementation_facts() -> &'static FxHashMap<(&'static str, &'static s
 
 pub(crate) fn script_implementation_effect_rule(module: &str, function: &str) -> Option<NativeEffectRule> {
     script_implementation_facts().get(&(module, function)).map(|facts| facts.effects)
+}
+
+/// The public parameters of the one signature an embedded function implements.
+pub(crate) fn script_implementation_parameters(module: &str, function: &str) -> Option<&'static [ParamSig]> {
+    script_implementation_facts().get(&(module, function))?.params
 }
 
 pub(crate) fn script_implementation_return_type(module: &str, function: &str) -> Option<Type> {
@@ -841,16 +863,6 @@ pub(crate) fn native_method_effect_rule(name: &str) -> Option<NativeEffectRule> 
 
 pub(crate) fn native_method_requires_receiver_proof(name: &str) -> bool {
     native_method_effect_rules().receiver_proof_names.contains(name)
-}
-
-pub(crate) fn native_call_requires_producer_proof(receiver: Option<MethodReceiver>, signature: &ModuleFnSig) -> bool {
-    if signature.binding != ImplBinding::Native { return false; }
-    if signature.op == RuntimeOp::ProcessCommandArgv { return true; }
-    match receiver {
-        None | Some(MethodReceiver::PathConstructor | MethodReceiver::EnvPathList) => native_static_operation_requires_producer_proof(signature.op)
-            || native_static_operation_effect_rule(signature.op) == Some(NativeEffectRule::OperandDependent),
-        Some(_) => native_method_effect_rules().operand_dependent.contains(&(signature as *const ModuleFnSig as usize)),
-    }
 }
 
 pub fn api_spec() -> &'static ApiSpec {
@@ -913,7 +925,7 @@ fn convert_module_fn_sig(module: &str, function: &str, sig: &registry::ModuleFnS
         semantic_rule: sig.semantic_rule,
         op: sig.op,
         binding: sig.binding,
-        effects: match sig.binding { ImplBinding::Schema(CodecSchemaIntrinsic::Read) => &[Effect::Fs], _ if sig.pure => &[], _ => Effect::from_module_call(module, function) },
+        effects: module_required_effects(module, function, sig.pure),
         discardable: sig.discardable,
     }
 }
@@ -987,6 +999,7 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         xsh_registry::types::Type::Str => Type::Str,
         xsh_registry::types::Type::Bytes => Type::Bytes,
         xsh_registry::types::Type::Digest => Type::Digest,
+        xsh_registry::types::Type::FsTree => Type::FsTree,
         xsh_registry::types::Type::Regex => Type::Regex,
         xsh_registry::types::Type::Path => Type::Path,
         xsh_registry::types::Type::List(inner) => Type::List(Box::new(convert_type(inner))),
@@ -1035,11 +1048,15 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         xsh_registry::types::Type::NetJob => Type::NetJob,
         xsh_registry::types::Type::FsRoot => Type::FsRoot,
         xsh_registry::types::Type::FsLock => Type::FsLock,
+        xsh_registry::types::Type::FsFile => Type::FsFile,
+        xsh_registry::types::Type::SharedMap => Type::SharedMap,
         xsh_registry::types::Type::SshSession => Type::SshSession,
         xsh_registry::types::Type::SqliteDb => Type::SqliteDb,
         xsh_registry::types::Type::TcpListener => Type::TcpListener,
         xsh_registry::types::Type::TcpConnection => Type::TcpConnection,
         xsh_registry::types::Type::UdpSocket => Type::UdpSocket,
+        xsh_registry::types::Type::HttpStream => Type::HttpStream,
+        xsh_registry::types::Type::Http2Connection => Type::Http2Connection,
         xsh_registry::types::Type::Unit => Type::Unit,
         xsh_registry::types::Type::Optional(inner) => Type::Optional(Box::new(convert_type(inner))),
         xsh_registry::types::Type::Union(members) => {
@@ -1055,14 +1072,42 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
 /// `formal/Xsh/Effects/PrimitiveClassification.lean`. The effect of a `Path`
 /// method follows the registry's purity flag, so a new filesystem method
 /// cannot be registered without it.
+fn module_required_effects(module: &str, function: &str, pure: bool) -> &'static [Effect] {
+    if pure { return &[]; }
+    Effect::from_module_call(module, function)
+        .unwrap_or_else(|| panic!("nonpure registry overload {module}.{function} has no effect row"))
+}
+
 fn method_required_effects(receiver: MethodReceiver, pure: bool) -> &'static [Effect] {
     crate::syntax::effects::method_effects(receiver, pure)
+        .unwrap_or_else(|| panic!("nonpure registry method on {receiver:?} has no effect row"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{api_spec, convert_type};
     use xsh_registry::signature as registry;
+
+    #[test]
+    fn host_effect_rows_preserve_overload_sensitive_purity() {
+        use crate::sema::types::Type;
+        use crate::syntax::node::Effect;
+        let spec = api_spec();
+        let [cpu_count] = spec.module_overloads("cpu", "count").unwrap() else { panic!("one CPU count overload") };
+        assert!(!cpu_count.pure);
+        assert_eq!(cpu_count.effects, &[Effect::Env]);
+        let [lexical_path] = spec.module_overloads("path", "absolute").unwrap() else { panic!("one absolute path overload") };
+        assert_eq!(lexical_path.effects, &[Effect::Fs]);
+        let digests = spec.module_overloads("hash", "sha256").unwrap();
+        assert_eq!(digests.len(), 2);
+        for digest in digests {
+            match digest.params[0].ty {
+                Type::Bytes => assert!(digest.pure && digest.effects.is_empty()),
+                Type::Path => assert!(!digest.pure && digest.effects == [Effect::Fs]),
+                ref other => panic!("unexpected digest overload for {other}"),
+            }
+        }
+    }
 
     #[test]
     fn codec_schema_intrinsics_have_explicit_value_operands_and_no_native_dispatch() {
@@ -1194,10 +1239,7 @@ mod tests {
                     assert_module_overload_matches_registry(main_overload, registry_overload);
                     assert_eq!(
                         main_overload.effects,
-                        if registry_overload.pure { &[] } else { crate::syntax::node::Effect::from_module_call(
-                            main_module.name,
-                            main_function.name,
-                        ) }
+                        super::module_required_effects(main_module.name, main_function.name, registry_overload.pure)
                     );
                 }
             }
@@ -1253,6 +1295,21 @@ mod tests {
         assert_eq!(main.binding, registry.binding);
     }
 
+    /// The type as a script writes it. A record needs a name there, so its
+    /// declaration is added to `declared`.
+    fn spelled(ty: &super::Type, declared: &mut String) -> String {
+        match ty {
+            super::Type::List(element) => format!("List[{}]", spelled(element, declared)),
+            super::Type::Record(fields) => {
+                let fields: Vec<_> = fields.iter().map(|(name, ty)| format!("{name}: {}", spelled(ty, declared))).collect();
+                let name = format!("Row{}", declared.lines().count());
+                declared.push_str(&format!("type {name} = {{{}}}\n", fields.join(", ")));
+                name
+            }
+            ty => ty.to_string(),
+        }
+    }
+
     // An effect the checker does not demand is not an effect: a proc that
     // declares every effect but the one a method needs must be rejected, and
     // the same call must check once the effect is declared. The probes come
@@ -1299,10 +1356,14 @@ mod tests {
                                 super::MethodReceiver::ProcessHandle => super::Type::ProcessHandle,
                                 super::MethodReceiver::NetJob => super::Type::NetJob,
                                 super::MethodReceiver::FsRoot => super::Type::FsRoot,
+                                super::MethodReceiver::FsFile => super::Type::FsFile,
+                                super::MethodReceiver::SharedMap => super::Type::SharedMap,
                                 super::MethodReceiver::SqliteDb => super::Type::SqliteDb,
                                 super::MethodReceiver::TcpListener => super::Type::TcpListener,
                                 super::MethodReceiver::TcpConnection => super::Type::TcpConnection,
                                 super::MethodReceiver::UdpSocket => super::Type::UdpSocket,
+                                super::MethodReceiver::HttpStream => super::Type::HttpStream,
+                                super::MethodReceiver::Http2Connection => super::Type::Http2Connection,
                                 other => panic!("{label}: no probe receiver for {other:?}"),
                             });
                     let required = overload
@@ -1311,6 +1372,7 @@ mod tests {
                         .iter()
                         .filter(|param| !param.defaulted)
                         .collect::<Vec<_>>();
+                    let mut declared = String::new();
                     let params = required
                         .iter()
                         .enumerate()
@@ -1319,7 +1381,7 @@ mod tests {
                                 super::Type::Union(members) => &members[0],
                                 ty => ty,
                             };
-                            format!(", a{index}: {ty}")
+                            format!(", a{index}: {}", spelled(ty, &mut declared))
                         })
                         .collect::<String>();
                     let args = required
@@ -1333,7 +1395,7 @@ mod tests {
                         .join(", ");
                     let probe = |effects: Vec<&str>| {
                         format!(
-                            "proc probe(receiver: {receiver_ty}{params}) [{}] {{\n  let _ = receiver.{}({args})\n}}\n",
+                            "{declared}proc probe(receiver: {receiver_ty}{params}) [{}] {{\n  let _ = receiver.{}({args})\n}}\n",
                             effects.join(", "),
                             method.name
                         )

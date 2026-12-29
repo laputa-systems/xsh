@@ -159,6 +159,87 @@ test test_udp_exchange_reports_sender_truncation_and_ttl {
   assert whole.flags.bit_and(c.MSG_TRUNC) == 0
 }
 
+test test_unix_datagram_send_control_preserves_sender_descriptors { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("Linux Unix datagram controls required")
+    return
+  }
+  let c = linux.net_constants()
+  let pid = process.current_pid()?
+  let server = linux.socket(c.AF_UNIX, c.SOCK_DGRAM.bit_or(c.SOCK_NONBLOCK))?
+  defer unix.close_fd(server)
+  let target = {family: "unix", address: f"@xsh-send-control-{pid}"}
+  linux.bind(server, target)
+  let client = linux.socket(c.AF_UNIX, c.SOCK_DGRAM)?
+  defer unix.close_fd(client)
+
+  assert linux.sendto(client, b"plain", target, rights: [], credentials: false)? == 5
+  let plain = linux.recvfrom(server, 32)?
+  assert plain.data == b"plain" and plain.control.is_empty()
+  linux.setsockopt_int(server, c.SOL_SOCKET, c.SO_PASSCRED, 1)
+  let root = test.temp_dir(ctx, name: "sent-rights")?
+  let path = fp"{root}/ordinary"
+  path.write("owned")
+  let fd = unix.open_fd(path)?
+  defer unix.close_fd(fd)
+  assert linux.sendto(client, b"rights", target, rights: [fd], credentials: true)? == 6
+  let found = linux.recvfrom(server, 32, rights: "close")?
+  assert found.data == b"rights" and found.rights_closed == 1
+  let credentials = [message for message in found.control if message.level == c.SOL_SOCKET and message.type == c.SCM_CREDENTIALS]
+  assert credentials.len() == 1
+  let identity = credentials[0].data
+  assert bytes.unpack_le(identity, 4, 0)? == pid
+  let ids = unix.id()?
+  assert bytes.unpack_le(identity, 4, 4)? == ids.uid and bytes.unpack_le(identity, 4, 8)? == ids.gid
+  assert unix.read_fd(fd, 16)? == b"owned"
+  assert linux.sendto(client, b"not sent", target, rights: [fd for _ in range(254)]) is Err(_)
+  let never_open = 2147483647
+  assert errno_of(linux.sendto(client, b"not sent", target, rights: [fd, never_open])) == 9
+  let datagrams = linux.socket(c.AF_INET, c.SOCK_DGRAM)?
+  defer unix.close_fd(datagrams)
+  assert errno_of(linux.sendto(datagrams, b"not sent", null, rights: [fd])) == 97
+  assert errno_of(linux.recvfrom(server, 32)) == 11
+}
+
+test test_unix_stream_names_its_peer_and_hands_over_a_descriptor { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("linux.socket and netlink require Linux")
+    return
+  }
+  let c = linux.net_constants()
+  let pid = process.current_pid()?
+  let listener = linux.socket(c.AF_UNIX, c.SOCK_STREAM)?
+  defer unix.close_fd(listener)
+  let address = {family: "unix", address: f"@xsh-seat-{pid}"}
+  linux.bind(listener, address)
+  linux.listen(listener, 1)
+  let client = linux.socket(c.AF_UNIX, c.SOCK_STREAM)?
+  defer unix.close_fd(client)
+  linux.connect(client, address)
+  let accepted = linux.accept(listener)?
+  defer unix.close_fd(accepted.fd)
+
+  # struct ucred { pid, uid, gid }
+  let peer = linux.getsockopt_bytes(accepted.fd, c.SOL_SOCKET, c.SO_PEERCRED, 12)?
+  let ids = unix.id()?
+  assert peer.len() == 12
+  assert bytes.unpack_le(peer, 4, 0)? == pid
+  assert bytes.unpack_le(peer, 4, 4)? == ids.uid and bytes.unpack_le(peer, 4, 8)? == ids.gid
+
+  let path = fp"{test.temp_dir(ctx, name: "handed-over")?}/device"
+  path.write("granted")
+  let sent = unix.open_fd(path)?
+  assert linux.sendto(accepted.fd, b"x", null, rights: [sent])? == 1
+  unix.close_fd(sent)
+  let message = linux.recvfrom(client, 16)?
+  assert message.data == b"x" and message.control.len() == 1
+  let rights = message.control[0]
+  assert rights.level == c.SOL_SOCKET and rights.type == c.SCM_RIGHTS and rights.data.len() == 4
+  let received = bytes.unpack_le(rights.data, 4, 0)?
+  defer unix.close_fd(received)
+  assert unix.read_fd(received, 16)? == b"granted"
+}
+
 test test_unix_datagram_size_distinguishes_empty_from_truncated_and_stream_eof {
   guard system.uname()?.sysname == "Linux" else {
     test.skip("linux.socket and netlink require Linux")

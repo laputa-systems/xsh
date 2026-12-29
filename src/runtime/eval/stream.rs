@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{Evaluator, ScopedProducerContext};
 use crate::runtime::value::{
     LineScanStep, LiveStream, RuntimeError, ScriptStreamState, ScriptStreamStep, StreamValue, Value,
@@ -315,6 +313,9 @@ impl Evaluator {
         if stream.source.is_some() || stream.script().is_some() {
             while let Some(value) = self.stream_next(&mut stream, span)? {
                 values.push(value);
+                if values.len() & 1023 == 0 {
+                    self.stage_checkpoint(span)?;
+                }
             }
         }
         Ok(values)

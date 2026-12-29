@@ -24,6 +24,11 @@ export pure command(
   }
 }
 
+## Names the `xsh` in `directory` as `xshi` too, replacing any file of that name.
+export pure shell_link(target: Str, directory: Path, cwd: Path) -> contract.CommandSpec {
+  command("link-xshi", target, "ln", ["ln", "-sf", "xsh", fp"{directory}/xshi".display()], cwd, {})
+}
+
 ## Resolves a required external program with a named diagnostic on absence.
 export proc require_tool(name: Str) [process, error] -> Result[Path, Error] {
   if let Ok(tool_path) = process.which(name) {

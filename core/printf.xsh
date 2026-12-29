@@ -302,6 +302,9 @@ pure byte_character(value: Int) -> Result[Bytes] {
 }
 
 pure lossless_text(data: Bytes) -> Result[Str] {
+  # With no replacement character, the whole native decode was lossless.
+  let decoded = data.decode_lossy()
+  return decoded when "\u{fffd}" not in decoded
   var output = ""
   var at = 0
   while at < data.len() {
@@ -536,13 +539,12 @@ proc conversion_text(spec: PrintfSpec, argument: PrintfArgument, width: Int, pre
   let fill = if spec.flags.find("0") != null and ! left and precision == null { "0" } else { " " }
 
   if spec.conversion == "s" or spec.conversion == "q" {
-    let value = if spec.conversion == "q" { shell_quote(argument.data) } else { argument.text }
-    var clipped = value
-    if let limit = precision {
-      if limit < clipped.count_chars() { clipped = clipped[0..limit] }
-    }
-    let rendered = if spec.conversion == "s" and precision == null { argument.data } else { bytes.from_text(clipped) }
-    let padding_count = field_width - clipped.count_chars()
+    # GNU %s limits and pads raw bytes, even when the limit splits UTF-8.
+    let value = if spec.conversion == "q" { bytes.from_text(shell_quote(argument.data)) } else { argument.data }
+    let rendered = if let limit = precision {
+      if limit < value.len() { value[..limit] } else { value }
+    } else { value }
+    let padding_count = field_width - rendered.len()
     if field_width > 1000000 {
       write_field(previous_output, b"", rendered, b"", padding_count, b" ", left)
       return {data: b"", stop: false, failed: false, prefix_flushed: true}

@@ -9,6 +9,7 @@ const TS_IMAGE_TAG = config.TS_IMAGE_TAG
 const PATH_VALUE = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 const CHECK_TIMEOUT = 300s
 const DOCKER_TIMEOUT = 120s
+const FIXTURE_TIMEOUT = 60s
 const START_ATTEMPTS = 3
 const SERVICE_READY_NS = 60000000000
 const SERVICE_POLL = 50ms
@@ -16,8 +17,8 @@ const SERVICE_STOP_WAIT = 20s
 const OUTPUT_LIMIT = 200000
 const STARTED_AT = "{{.State.StartedAt}}"
 
-## Docker could not start a container, or the fixture service did not come up.
-export error BoundaryError = Unstarted | ServiceDown
+## Docker could not start a container, the fixture service did not come up, or a contained fixture did not finish.
+export error BoundaryError = Unstarted | ServiceDown | RepairFailed | FixtureFailed
 
 ## One container run as boundary.Execution records it; exit is null when it timed out.
 export type Execution = {command: List[Str], exit: Int?, stdout: Str, stderr: Str, seconds: Float, timed_out: Bool}
@@ -136,6 +137,16 @@ export proc check_xsh(program: Path, toolchain: Toolchain) [fs, process, time, e
   execute(command, name, CHECK_TIMEOUT, null)
 }
 
+## xsht lint --fix of /task/main.xsh in place, limited to the toolchain's own exact repairs.
+export proc repair_xsh(program: Path, toolchain: Toolchain) [fs, process, time, error] -> Result[Execution, Error] {
+  let name = container_name("repair")?
+  let command = [
+    @base_flags(name, "none")?, @xsh_mounts(toolchain), "-v", f"{program}:/task", "-w", "/task", XSH_IMAGE,
+    "xsht", "lint", "--fix", "--only", "exact", "/task/main.xsh",
+  ]
+  execute(command, name, CHECK_TIMEOUT, null)
+}
+
 ## boundary.run_xsht: the pinned xsht on the host, or in the pinned image when the host cannot execute it.
 export proc run_xsht(arguments: List[Str], toolchain: Toolchain, timeout: Duration) [fs, process, time, error] -> Result[Execution, Error] {
   let xsht = toolchain.xsht
@@ -166,6 +177,21 @@ export proc check_ts(program: Path) [fs, process, time, error] -> Result[Executi
   let name = container_name("check")?
   let command = [@base_flags(name, "none")?, "-v", f"{program}:/task:ro", "-w", "/task", TS_IMAGE_TAG, "/opt/ts/node_modules/.bin/tsc", "-p", "/task/tsconfig.json", "--pretty", "false"]
   execute(command, name, CHECK_TIMEOUT, null)
+}
+
+## The container command of run_fixture.
+export proc fixture_command(name: Str, command: Str, task: Path, variant: Str, work: Path, extra: Path, harness: Path, host: Path) [process, error] -> Result[List[Str], Error] {
+  Ok([
+    @base_flags(name, "none")?, "-v", f"{harness}:/codemode/harness:ro", "-v", f"{host}:/codemode/harness_xsh/fixture_host.py:ro",
+    "-v", f"{task}:/task:ro", "-v", f"{work}:/fixture/work", "-v", f"{extra.parent()}:/fixture/extra", XSH_IMAGE,
+    "python3", "-I", "-B", "/codemode/harness_xsh/fixture_host.py", command, "/task", variant, "/fixture/work", f"/fixture/extra/{extra.name()}",
+  ])
+}
+
+## A task fixture's setup or judge, with no network and no view of the host beyond the task, `work` and `extra`'s directory.
+export proc run_fixture(command: Str, task: Path, variant: Str, work: Path, extra: Path, harness: Path, host: Path) [fs, process, time, error] -> Result[Execution, Error] {
+  let name = container_name("fixture")?
+  execute(fixture_command(name, command, task, variant, work, extra, harness, host)?, name, FIXTURE_TIMEOUT, null)
 }
 
 proc ledger(file: Path) [fs, error] -> Result[List[Str]] {

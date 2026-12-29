@@ -4,6 +4,20 @@ test test_nl_numbering_sections_and_negative_zero_padding { |ctx|
   assert output == "-00012\ta\n       \n\n-00012\tb\n"
 }
 
+test test_nl_reuses_numbering_patterns_across_section_switches { |ctx|
+  let sections = test.temp_file(ctx, name: "pattern-sections", contents: b"B1\nbody\n\\:\\:\\:\nH2\nB3\n\\:\nF4\nH5\n\\:\\:\nB6\n\xff\n")?
+  let numbered = run.bytes env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- "-bp^B" "-hp^H" "-fp^F" -p -w1 -s: $sections
+  assert numbered == b"1:B1\n  body\n\n2:H2\n  B3\n\n3:F4\n  H5\n\n4:B6\n  \xff\n"
+
+  let malformed = test.temp_file(ctx, name: "malformed", contents: b"\xff\n\ntext\n")?
+  # Malformed UTF-8 is still matched as empty text by a pattern,
+  # while an ordinary numbering style uses the original raw record.
+  let matched = run.bytes env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- "-bp^$" -w1 -s: $malformed
+  assert matched == b"1:\xff\n2:\n  text\n"
+  let ordinary = run.bytes env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- $malformed
+  assert ordinary == b"     1\t\xff\n       \n     2\ttext\n"
+}
+
 test test_nl_groups_blank_lines { |ctx|
   let input = test.temp_file(ctx, name: "lines", contents: b"a\n\n\nb\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -b a -l 2 -w 1 -s : $input
@@ -34,6 +48,32 @@ test test_nl_numeric_errors_match_gnu { |ctx|
   let invalid_increment = run.status env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -i9223372036854775808 2> $error
   assert invalid_increment.exited_with(1)
   assert error.read_text()? == "nl: invalid line number increment: '9223372036854775808': Value too large for data type\n"
+}
+
+test test_nl_numeric_options_require_decimal_syntax { |ctx|
+  let input = test.temp_file(ctx, name: "lines", contents: b"a\nb\n")?
+  let output = test.temp_path(ctx, name: "stdout")
+  let error = test.temp_path(ctx, name: "stderr")
+  let cases = [
+    {option: "--line-increment=0x10", what: "line number increment", value: "0x10"},
+    {option: "-v0b10", what: "starting line number", value: "0b10"},
+    {option: "-l0o10", what: "line number of blank lines", value: "0o10"},
+    {option: "--number-width=1_2", what: "line number field width", value: "1_2"},
+    {option: "--line-increment=12 ", what: "line number increment", value: "12 "},
+    {option: "--line-increment=12\n", what: "line number increment", value: "12\\n"},
+  ]
+  for row in cases {
+    let status = run.status env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- ${row.option} $input > $output 2> $error
+    assert status.exited_with(1)
+    assert output.read_bytes()? == b""
+    assert error.read_text()? == f"nl: invalid {row.what}: '{row.value}'\n"
+  }
+}
+
+test test_nl_accepts_signed_zero_padded_decimal_options { |ctx|
+  let input = test.temp_file(ctx, name: "lines", contents: b"a\nb\n")?
+  let output = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -w4 -w02 --line-increment=+02 -i 0003 -v " \t-01" -s : $input
+  assert output == "-1:a\n 2:b\n"
 }
 
 test test_nl_preserves_non_utf8_paths_and_number_separators { |ctx|
@@ -116,4 +156,22 @@ test test_nl_utf8_locale_counts_characters_and_malformed_bytes_separately { |ctx
   let colon_status = run.status env LC_ALL=C.UTF-8 sh -c $command sh ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" $colon $colon_output
   assert colon_status.exited_with(0)
   assert colon_output.read_bytes()? == b"     1\ta\n     2\t\xc3\xff:\xc3\xff:\xc3\xff:\n     3\tb\n"
+}
+
+test test_nl_retains_blank_groups_across_sections { |ctx|
+  let input = test.temp_file(ctx, name: "sections", contents: b"\n\\:\\:\\:\nignored\n\\:\\:\n\n")?
+  let output = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -l2 -w1 -s: $input
+  assert output == "  \n\n  ignored\n\n1:\n"
+
+  let other_styles = test.temp_file(ctx, name: "other-styles", contents: b"\n\\:\\:\\:\nheader\n\\:\nfooter\n\\:\\:\n\n")?
+  let held = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -ht "-fp^footer$" -l2 -w1 -s: -p $other_styles
+  assert held == "  \n\n1:header\n\n2:footer\n\n3:\n"
+
+  let all_styles = test.temp_file(ctx, name: "all-styles", contents: b"\n\\:\\:\\:\n\n\\:\\:\n\n\n")?
+  let all = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -ha -l2 -w1 -s: $all_styles
+  assert all == "  \n\n1:\n\n  \n1:\n"
+
+  let reset = test.temp_file(ctx, name: "reset", contents: b"\n\\:\\:\\:\nnumbered\n\\:\\:\n\n\n")?
+  let reset_output = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -ha -l2 -w1 -s: $reset
+  assert reset_output == "  \n\n1:numbered\n\n  \n1:\n"
 }

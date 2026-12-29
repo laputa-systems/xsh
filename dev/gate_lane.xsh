@@ -33,6 +33,13 @@ export const root_tests = [
   "dev/tests/test-native-workflows.xsh::test_linux_root_native_tests_fail_when_setpriv_is_unavailable_or_identity_is_missing",
   "dev/tests/test-native-workflows.xsh::test_linux_root_native_tests_use_the_host_identity_and_home",
   "tests/xsh/stdlib/linux_net.xsh::test_raw_icmp_socket_filters_and_checks_replies",
+  "tests/xsh/stdlib/process_credentials.xsh::test_a_refused_identity_never_starts_the_program",
+  "tests/xsh/stdlib/process_credentials.xsh::test_credentials_combine_with_namespaces_and_a_held_program",
+  "tests/xsh/stdlib/process_credentials.xsh::test_credentials_keep_argv_environment_cwd_and_outcomes",
+  "tests/xsh/stdlib/process_credentials.xsh::test_credentials_need_permission_to_execute_the_program",
+  "tests/xsh/stdlib/process_credentials.xsh::test_credentials_reach_every_owned_launch",
+  "tests/xsh/stdlib/process_credentials.xsh::test_credentials_reach_every_unix_launch",
+  "tests/xsh/stdlib/process_credentials.xsh::test_credentials_reach_exec_and_daemon_start",
   "tests/xsh/stdlib/unix_process.xsh::test_unix_identity_does_not_require_a_group_database",
 ]
 
@@ -286,7 +293,14 @@ export const lane_exclusions: List[Exclusion] = [
   Exclusion(missing: other_platform, tests: [
     "core/tests/test-mdev.xsh::test_mdev_reports_linux_platform_requirement",
     "tests/xsh/stdlib/fs_durability.xsh::test_fs_durability_reaches_the_requested_macos_fcntl",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_auto_clone_respects_sparse_and_existing_destination",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_copies_only_the_creation_mode",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_declines_flagged_source",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_declines_immutable_source",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_reports_the_kernel_errno_across_volumes_and_off_apfs",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_reflink_clones_on_apfs_and_keeps_destination_semantics",
     "tests/xsh/stdlib/linux_storage.xsh::test_storage_primitives_report_unsupported_off_linux",
+    "tests/xsh/stdlib/process_credentials.xsh::test_credentials_never_start_the_program_on_another_host",
     "tests/xsh/tooling-trace.xsh::test_trace_rejects_syscalls_outside_linux",
   ]),
   Exclusion(missing: "the test exercises the skip outcome itself", tests: [

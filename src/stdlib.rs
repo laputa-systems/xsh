@@ -86,6 +86,12 @@ pub(crate) const CATALOG: &[StdlibModule] = &[
         source: include_str!("../stdlib/process.xsh"),
     },
     StdlibModule {
+        identity: "sqlite",
+        label: "<xsh-stdlib:sqlite>",
+        bridges: &[],
+        source: include_str!("../stdlib/sqlite.xsh"),
+    },
+    StdlibModule {
         identity: "template",
         label: "<xsh-stdlib:template>",
         bridges: &[],
@@ -115,6 +121,52 @@ pub(crate) const CATALOG: &[StdlibModule] = &[
         source: include_str!("../stdlib/unix.xsh"),
     },
 ];
+
+/// A library whose source every executable carries and a program imports with
+/// `use stdlib.NAME`. It is ordinary user-level XSH: unlike a [`CATALOG`]
+/// module it binds no public entry and gets no private bridge.
+pub struct StdlibLibrary {
+    pub(crate) name: &'static str,
+    /// Its source name and module key, which no file can have.
+    pub key: &'static str,
+    pub source: &'static str,
+}
+
+const LIBRARIES: &[StdlibLibrary] = &[
+    StdlibLibrary {
+        name: "git",
+        key: "<xsh-library:git>",
+        source: include_str!("../stdlib/git.xsh"),
+    },
+    StdlibLibrary {
+        name: "html",
+        key: "<xsh-library:html>",
+        source: include_str!("../stdlib/html.xsh"),
+    },
+    StdlibLibrary {
+        name: "redact",
+        key: "<xsh-library:redact>",
+        source: include_str!("../stdlib/redact.xsh"),
+    },
+];
+
+/// The library an import path names, if XSH ships it.
+pub(crate) fn imported_library(path: &[Name]) -> Option<&'static StdlibLibrary> {
+    let [root, name] = path else { return None };
+    if *root != "stdlib" { return None; }
+    LIBRARIES.iter().find(|library| *name == library.name)
+}
+
+/// Every library name, for tests that must cover the whole table.
+#[cfg(test)]
+pub(crate) fn library_names() -> impl Iterator<Item = &'static str> {
+    LIBRARIES.iter().map(|library| library.name)
+}
+
+/// The library with this module key.
+pub fn library_by_key(key: &str) -> Option<&'static StdlibLibrary> {
+    LIBRARIES.iter().find(|library| library.key == key)
+}
 
 /// Look up an embedded module by its internal identity.
 pub(crate) fn find(identity: &str) -> Option<&'static StdlibModule> {

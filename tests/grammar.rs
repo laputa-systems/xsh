@@ -524,9 +524,45 @@ fn typed_codec_calls_require_ordered_values_and_a_trailing_type() {
 }
 
 #[test]
+fn json_schema_calls_take_exactly_one_type() {
+    for source in [
+        "let schema = json.schema(Int)\n",
+        "let schema = json.schema(List[Map[Str, Union[Int, Float]]]?)\n",
+        "let schema = json . schema (\nNonEmpty[Args]\n)\n",
+        "let kind = json.schema(m.Args)[\"type\"]\n",
+        "print json.schema(Args)\n",
+        "run --timeout=json.schema(Args) true\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+    for source in [
+        "let schema = json.schema()\n",
+        "let schema = json.schema(1)\n",
+        "let schema = json.schema(\"Int\")\n",
+        "let schema = json.schema(Int,)\n",
+        "let schema = json.schema(Int, Str)\n",
+        "let schema = json.schema(ty: Int)\n",
+        "run --timeout=json.schema(1) true\n",
+    ] {
+        assert_parser_and_grammar_agree(source, false);
+    }
+}
+
+#[test]
 fn spawned_run_dispatch_does_not_capture_a_run_value_pipeline() {
     assert_parser_and_grammar_agree("let job = spawn run true ?\n", true);
     assert_parser_and_grammar_agree("1 + spawn run true ? |> unique-by() {}\n", false);
+}
+
+#[test]
+fn fail_and_exit_take_an_expression_over_several_lines() {
+    for source in [
+        "error E = Newer(found: Int, known: Int)\nproc f() { fail .Newer(\n  found: 2,\n  known: 1,\n) }\n",
+        "error E = Bad\nproc f(low: Bool) { fail E.Bad(\n  \"low\",\n) if low }\n",
+        "exit code(\n  1,\n)\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
 }
 
 #[test]
@@ -538,6 +574,48 @@ fn builder_blocks_are_rejected_by_parser_and_grammar() {
         "guard process.command {} else {}\n",
     ] {
         assert_parser_and_grammar_agree(source, false);
+    }
+}
+
+#[test]
+fn record_types_accept_comments_between_fields() {
+    for source in [
+        "type A = {\n  # before\n  a: Int,\n}\n",
+        "type A = { # after the brace\n  a: Int, # after a field\n  # between\n  b: Str\n  # last\n}\n",
+        "type A = {a: Int # before the comma\n  , b: Str}\n",
+        "type A = {\n  # empty\n}\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+const PARAMETER_COMMENTS_ACCEPTED: &[&str] = &[
+    "proc add(\n  # left operand\n  a: Int,\n  b: Int,\n) -> Int { a + b }\n",
+    "pure add(a: Int # before comma\n, b: Int) -> Int { a + b }\n",
+    "pure inferred(a, # after comma\n  b) { a }\n",
+    "pure empty( # nothing\n) -> Int { 0 }\n",
+    "pure defaulted(a = 1 # last\n) { a }\n",
+    "pure rest(\n  # values\n  ... values: Int,\n) { values }\n",
+    "stream items(\n  # count\n  value: Int,\n) -> Stream[Int] { yield value }\n",
+    "cli main(\n  # label\n  value: Str,\n) { print value }\n",
+    "type Render = pure(\n  # label\n  value: Str,\n) -> Str\n",
+    "type Plugin = module { export pure render(\n  # label\n  value: Str,\n) -> Str }\n",
+    "pure invoke(f: pure(\n  # label\n  value: Int,\n) -> Int) -> Int { f(1) }\n",
+];
+
+const PARAMETER_COMMENTS_REJECTED: &[&str] = &[
+    "pure identity(value # still needs an immediate delimiter\n) { value }\n",
+    "pure rest(... values # likewise\n, last: Int) { last }\n",
+    "pure missing(a: Int # a comma is required\n  b: Int) { a }\n",
+    "type Render = pure(\n  # annotation is required\n  value,\n) -> Str\n",
+];
+
+#[test]
+fn parameter_lists_accept_comments_at_line_breaks() {
+    for (sources, accepted) in [(PARAMETER_COMMENTS_ACCEPTED, true), (PARAMETER_COMMENTS_REJECTED, false)] {
+        for source in sources {
+            assert_parser_and_grammar_agree(source, accepted);
+        }
     }
 }
 
@@ -1258,6 +1336,13 @@ fn line_continuation_spellings_come_from_the_operator_table() {
     );
 }
 
+#[test]
+fn qualified_constructor_patterns_accept_multiple_arguments() {
+    assert_parser_and_grammar_agree("match v { pair.Both(a, b) => a + b }\n", true);
+    assert_parser_and_grammar_agree("if v is pair.Both(_, 2,) { f() }\n", true);
+    assert_parser_and_grammar_agree("if v is pair.Both(_, , 2) { f() }\n", false);
+}
+
 /// A target-typed `.Name` pattern is accepted inside patterns and after `is`,
 /// and never as the head of a match arm; the parser and the productions agree.
 #[test]
@@ -1319,6 +1404,7 @@ fn error_family_forms_are_parsed_and_recognized_alike() {
         "error E =\n    A |\n    B(code: Int) : NotFound, Timeout |\n    C : Timeout\n",
         "export error E =\n    A(file: Path,\n      message: Str) |\n    B\n",
         "error E = A\nlet x = 1\n",
+        "error E = | A | B\n",
     ] {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(
@@ -1337,6 +1423,10 @@ fn error_family_forms_are_parsed_and_recognized_alike() {
         "error E {\n    A\n}\n",
         "export error E {\n    A\n    B\n}\n",
         "error E { }\n",
+        "error E = A |\n",
+        "error E = A | # note\n",
+        "error E = A | | B\n",
+        "error E = A |\n\nlet x = 1\n",
     ] {
         assert!(
             !Parser::parse_source_arena_only(SourceId::new(0), source)
@@ -1350,6 +1440,12 @@ fn error_family_forms_are_parsed_and_recognized_alike() {
             "the grammar accepts {source:?}"
         );
     }
+    assert!(
+        !Parser::parse_source_arena_only(SourceId::new(0), "error E =\n")
+            .diagnostics
+            .is_empty(),
+        "the parser accepts a family without a variant"
+    );
 }
 
 /// `else =>` is the catch-all arm of a `match` statement or expression: the
@@ -1723,6 +1819,13 @@ fn write_lean_grammar_corpus() {
         assert_parser_and_grammar_agree(source, true);
         let tokens = lex_grammar_tokens(source).expect("bare command word lexes");
         lines.push(lean_corpus_line(&format!("octal-path:{index}"), &tokens, true));
+    }
+    for (sources, accepted) in [(PARAMETER_COMMENTS_ACCEPTED, true), (PARAMETER_COMMENTS_REJECTED, false)] {
+        for (index, source) in sources.iter().enumerate() {
+            assert_parser_and_grammar_agree(source, accepted);
+            let tokens = lex_grammar_tokens(source).expect("parameter comment case lexes");
+            lines.push(lean_corpus_line(&format!("parameter-comments:{accepted}:{index}"), &tokens, accepted));
+        }
     }
     let out = root.join(".work/grammar-corpus.jsonl");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::modules::time::{format_epoch_ms_utc, now_epoch_ms};
 use crate::modules::user::name_for_uid;
 use crate::runtime::value::{
@@ -391,29 +389,9 @@ impl LiveStream for MacThreadStream {
 
 #[cfg(target_os = "macos")]
 fn macos_all_pids(kind: &str, span: Span) -> Result<Vec<i32>, RuntimeError> {
-    use std::ffi::c_void;
     const PROC_ALL_PIDS: u32 = 1;
-    let needed = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
-    if needed < 0 {
-        return Err(
-            RuntimeError::new(kind, std::io::Error::last_os_error().to_string()).with_span(span),
-        );
-    }
-    let mut pids = vec![0i32; needed as usize / std::mem::size_of::<i32>() + 64];
-    let bytes = (pids.len() * std::mem::size_of::<i32>()) as i32;
-    let returned =
-        unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast::<c_void>(), bytes) };
-    if returned < 0 {
-        return Err(
-            RuntimeError::new(kind, std::io::Error::last_os_error().to_string()).with_span(span),
-        );
-    }
-    let count = returned as usize / std::mem::size_of::<i32>();
-    Ok(pids
-        .into_iter()
-        .take(count)
-        .filter(|pid| *pid > 0)
-        .collect())
+    crate::runtime::process::macos_list_pids(PROC_ALL_PIDS, 0)
+        .map_err(|error| RuntimeError::host(kind, &error).with_span(span))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2039,7 +2017,7 @@ fn macos_process_records(span: Span) -> Result<Vec<ProcessRecord>, RuntimeError>
             Ok(returned_size)
         },
     )
-    .map_err(|error| RuntimeError::new("process-list", error.to_string()).with_span(span))?;
+    .map_err(|error| RuntimeError::host("process-list", &error).with_span(span))?;
 
     let mut metadata = Vec::with_capacity(buffer.len() / KINFO_PROC_SIZE);
     for row in buffer.as_chunks::<KINFO_PROC_SIZE>().0 {

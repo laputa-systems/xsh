@@ -110,3 +110,21 @@ test guide_failures_quote_output_as_python_repr_does {
   assert pytext.repr("a'b\"c")? == "'a\\'b\"c'"
   assert pytext.repr("x\ny\u{1}\t\\z\u{7f}")? == "'x\\ny\\x01\\t\\\\z\\x7f'"
 }
+
+test python_strip_keeps_control_whitespace_parity {
+  let common = "\t\u{a0}é\u{3000}\n"
+  assert pytext.strip(common) == common.trim()
+  assert pytext.rstrip(common) == common.trim_end()
+  for control in ["\u{1c}", "\u{1d}", "\u{1e}", "\u{1f}"] {
+    let inner = "é" + control + "x"
+    let text = "\u{a0}" + control + " " + inner + "\t" + control + "\u{3000}"
+    assert pytext.strip(text) == inner
+    assert pytext.rstrip(text) == "\u{a0}" + control + " " + inner
+    assert pytext.strip(control).is_empty()
+    assert pytext.rstrip(control).is_empty()
+  }
+
+  let stops = "\u{200b} \u{1f}\u{feff}"
+  assert pytext.strip("\n" + stops + "\t") == stops
+  assert pytext.rstrip(stops + "\t") == stops
+}

@@ -1,0 +1,444 @@
+== frame default cursor=7,20
+|testuser@<HOST> ~ $ export EMPTY=
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame set_null cursor=9,20
+|testuser@<HOST> ~ $ export EMPTY=
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame null cursor=12,20
+|testuser@<HOST> ~ $ export EMPTY=
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame null_joined cursor=15,20
+|testuser@<HOST> ~ $ export EMPTY=
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame set_comma cursor=17,20
+|testuser@<HOST> ~ $ export EMPTY=
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame comma cursor=20,20
+|testuser@<HOST> ~ $ export EMPTY=
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $ ./bin/count $WORDS
+|1
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame set_mixed cursor=22,20
+|testuser@<HOST> ~ $ export EMPTY=
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $ ./bin/count $WORDS
+|1
+|
+|testuser@<HOST> ~ $ IFS=' ,'
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@20 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' ,'
+@22 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame mixed cursor=23,20
+|
+|testuser@<HOST> ~ $ export WORDS='a b'
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $ ./bin/count $WORDS
+|1
+|
+|testuser@<HOST> ~ $ IFS=' ,'
+|
+|testuser@<HOST> ~ $ set LIST ' a , b,,c, '
+|
+|testuser@<HOST> ~ $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'a b'
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@3 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@8 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@19 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@19 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' ,'
+@21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@21 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@21 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' a , b,,c, '
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame mixed_fields cursor=23,20
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|3
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $ ./bin/count $WORDS
+|1
+|
+|testuser@<HOST> ~ $ IFS=' ,'
+|
+|testuser@<HOST> ~ $ set LIST ' a , b,,c, '
+|
+|testuser@<HOST> ~ $ ./bin/count $LIST
+|4
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@5 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@13 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' ,'
+@18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@18 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' a , b,,c, '
+@20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame printed cursor=23,20
+|
+|testuser@<HOST> ~ $ IFS=
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $ ./bin/count $WORDS
+|1
+|
+|testuser@<HOST> ~ $ IFS=' ,'
+|
+|testuser@<HOST> ~ $ set LIST ' a , b,,c, '
+|
+|testuser@<HOST> ~ $ ./bin/count $LIST
+|4
+|
+|testuser@<HOST> ~ $ printf '<%s>' $LIST
+|<a><b><><c>
+|testuser@<HOST> ~ $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@3 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@3 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' ,'
+@16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@16 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' a , b,,c, '
+@18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@21 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@21 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>'
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame unset cursor=23,20
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS "$EMPTY"
+|2
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $ ./bin/count $WORDS
+|1
+|
+|testuser@<HOST> ~ $ IFS=' ,'
+|
+|testuser@<HOST> ~ $ set LIST ' a , b,,c, '
+|
+|testuser@<HOST> ~ $ ./bin/count $LIST
+|4
+|
+|testuser@<HOST> ~ $ printf '<%s>' $LIST
+|<a><b><><c>
+|testuser@<HOST> ~ $ unset IFS
+|
+|testuser@<HOST> ~ $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@1 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$EMPTY"
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' ,'
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@14 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' a , b,,c, '
+@16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@19 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@19 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@19 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>'
+@21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@21 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 unset
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame after_unset cursor=23,20
+|
+|testuser@<HOST> ~ $ ./bin/count x$EMPTY $EMPTY$EMPTY
+|1
+|
+|testuser@<HOST> ~ $ IFS=,
+|
+|testuser@<HOST> ~ $ ./bin/count $WORDS
+|1
+|
+|testuser@<HOST> ~ $ IFS=' ,'
+|
+|testuser@<HOST> ~ $ set LIST ' a , b,,c, '
+|
+|testuser@<HOST> ~ $ ./bin/count $LIST
+|4
+|
+|testuser@<HOST> ~ $ printf '<%s>' $LIST
+|<a><b><><c>
+|testuser@<HOST> ~ $ unset IFS
+|
+|testuser@<HOST> ~ $ ./bin/count $EMPTY $WORDS
+|2
+|
+|testuser@<HOST> ~ $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' ,'
+@11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@11 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ' a , b,,c, '
+@13 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@16 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>'
+@18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 unset
+@20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/count
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

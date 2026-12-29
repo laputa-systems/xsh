@@ -117,6 +117,14 @@ pub struct Evaluator<'a> {
 
 const STEP_LIMIT: usize = 200_000;
 
+/// Structured outcome of evaluating a generated program.
+#[derive(Debug)]
+pub enum EvalOutcome {
+    Ok(Vec<String>),
+    Domain { kind: String, out: Vec<String> },
+    Other(String),
+}
+
 impl<'a> Evaluator<'a> {
     pub fn new(program: &'a Program) -> Self {
         Self {
@@ -129,23 +137,41 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Runs the entry body and returns the printed lines.
-    pub fn run(&mut self) -> Result<Vec<String>, String> {
+    /// Runs the entry body and returns the full outcome, preserving pre-error
+    /// and `defer` output lines on `Flow::Domain`.
+    pub fn run_outcome(&mut self) -> EvalOutcome {
         let globals = match self.globals() {
             Ok(globals) => globals,
-            Err(Flow::Domain(message)) => return Err(message),
-            Err(other) => return Err(format!("constant failed: {other:?}")),
+            Err(Flow::Domain(kind)) => {
+                return EvalOutcome::Domain {
+                    kind,
+                    out: std::mem::take(&mut self.out),
+                };
+            }
+            Err(other) => return EvalOutcome::Other(format!("constant failed: {other:?}")),
         };
         self.scopes.push(globals);
         let result = self.block(&self.program.body);
         self.scopes.pop();
         match result {
-            Ok(_) => Ok(std::mem::take(&mut self.out)),
-            // The entry's try converts a propagated Err into the shim's
-            // top-level failure; generated programs never do that.
-            Err(Flow::Propagate(message)) => Err(format!("entry propagated Err({message})")),
-            Err(Flow::Domain(message)) => Err(message),
-            Err(other) => Err(format!("unexpected control flow {other:?}")),
+            Ok(_) => EvalOutcome::Ok(std::mem::take(&mut self.out)),
+            Err(Flow::Propagate(message)) => {
+                EvalOutcome::Other(format!("entry propagated Err({message})"))
+            }
+            Err(Flow::Domain(kind)) => EvalOutcome::Domain {
+                kind,
+                out: std::mem::take(&mut self.out),
+            },
+            Err(other) => EvalOutcome::Other(format!("unexpected control flow {other:?}")),
+        }
+    }
+
+    /// Runs the entry body and returns the printed lines.
+    pub fn run(&mut self) -> Result<Vec<String>, String> {
+        match self.run_outcome() {
+            EvalOutcome::Ok(lines) => Ok(lines),
+            EvalOutcome::Domain { kind, .. } => Err(kind),
+            EvalOutcome::Other(message) => Err(message),
         }
     }
 

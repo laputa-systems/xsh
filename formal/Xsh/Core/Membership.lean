@@ -61,6 +61,8 @@ def primitive (type : PrimitiveType) (value : Value Declaration Identity Source)
   | .networkJob, .networkJob _
   | .filesystemRoot, .filesystemRoot _
   | .filesystemLock, .filesystemLock _
+  | .filesystemFile, .filesystemFile _
+  | .filesystemSharedMap, .filesystemSharedMap _
   | .sshSession, .sshSession _
   | .unit, .scalar .unit => True
   | .unsignedInteger, .scalar (.integer value) => 0 ≤ value.val

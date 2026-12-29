@@ -76,3 +76,22 @@ test test_marker_conflict_preserves_the_old_bytes { |ctx|
   assert lease.read_text()? == ""
   assert (fs.children(root)? |> count()) == 2
 }
+
+
+test test_native_cleanup_marker_conflict_preserves_both_locks_and_files { |ctx|
+  let root = test.temp_dir(ctx, name: "native-marker-conflict")?
+  fp"{root}/.git".mkdir()
+  let held = leases.native_lease(root)?
+  let marker = leases.marker_path(held.native)
+  let identity = fs.lock_identity(held.suite)?
+  marker.write("previous marker")
+  match leases.mark_cleanup_unresolved(held, "new marker") {
+    Ok(_) => test.fail("an existing native marker was replaced")
+    Err(failure) => assert failure.errno == 17, failure.message
+  }
+  assert marker.read_text()? == "previous marker"
+  assert held.native.read_text()? == "" and held.performance.path.read_text()? == ""
+  assert fs.lock_identity(held.suite)? == identity
+  assert fs.lock(held.native, nonblocking: true) is Err(is WouldBlock)
+  assert fs.lock(held.performance.path, nonblocking: true) is Err(is WouldBlock)
+}

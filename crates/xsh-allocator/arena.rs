@@ -22,7 +22,7 @@ const LARGEST_STEP: usize = 16 << 30;
 const COMMIT_AHEAD: usize = 7;
 pub(crate) const LIGHT_UNITS: u64 = 0b1111;
 
-/// A bit for each of 64 slices. Only the thread that set a bit of `used` changes that bit of the next five.
+/// A bit for each of 64 slices. Only the thread that set a bit of `used` changes that bit of the other bitmaps.
 #[repr(C, align(64))]
 struct Group {
     used: AtomicU64,
@@ -34,8 +34,8 @@ struct Group {
     stale: AtomicU64,
     /// Differs from `Arena::starts_uncommitted`.
     commit_changed: AtomicU64,
-    /// On Windows, counts against the commit limit until it is purged, even if it is not dirty.
-    charged: AtomicU64,
+    /// Unused slot kept so the supported backends retain the same metadata layout.
+    _reserved: AtomicU64,
     /// Purgeable since the last purge.
     aged: AtomicU64,
     is_a_home: AtomicBool,
@@ -308,15 +308,8 @@ impl Group {
     }
 
     #[inline]
-    fn charge(&self, mask: u64) {
-        if cfg!(windows) {
-            set_bits(&self.charged, mask);
-        }
-    }
-
-    #[inline]
     fn unpurged(&self) -> u64 {
-        self.dirty.get() | if cfg!(windows) { self.charged.get() } else { 0 }
+        self.dirty.get()
     }
 
     #[inline]
@@ -399,8 +392,6 @@ impl Arena {
             let is_committed = is_committed || unsafe { os::commit(start, set_aside, false) };
             let traits = Traits {
                 is_committed,
-                // There a purge would decommit it.
-                is_pinned: traits.is_pinned || (cfg!(windows) && is_committed),
                 is_exclusive: true,
                 ..traits
             };
@@ -576,7 +567,6 @@ impl Arena {
         for part in parts(index, committed) {
             let group = &self.groups[part.group];
             (group.commit_changed).fetch_xor(self.uncommitted(part), Relaxed);
-            group.charge(part.mask);
         }
         self.put_back(index + count, ahead);
         committed != 0
@@ -635,7 +625,6 @@ impl Arena {
                 (own << part.mask.trailing_zeros()) & part.mask
             };
             set_bits(&group.dirty, place(contents.resident));
-            group.charge(part.mask);
             match contents.is_light {
                 true => set_bits(&group.light, part.mask),
                 false => clear_bits(&group.light, place(contents.resident)),
@@ -681,24 +670,19 @@ impl Arena {
                 // A record page crossing an arena or map region boundary cannot
                 // be reclaimed as a whole. Return its bitmaps while we own the slices.
                 for address in (start..start + size).step_by(SLICE) {
-                    if let Some(record) = map::find(address) {
-                        if self.record_page(address).is_none() {
-                            _ = record.give_back_bitmap();
-                        }
+                    if let Some(record) = map::find(address)
+                        && self.record_page(address).is_none()
+                    {
+                        _ = record.give_back_bitmap();
                     }
                 }
             }
             stats::COMMITTED.sub(bits::count(group.dirty.get() & mask) * SLICE);
             clear_bits(&group.dirty, mask);
-            clear_bits(&group.charged, mask);
             clear_bits(&group.aged, mask);
             match purged {
                 os::Purged::Undefined => set_bits(&group.stale, mask),
                 _ => clear_bits(&group.stale, mask),
-            }
-            #[cfg(windows)]
-            if purged == os::Purged::Decommitted {
-                group.commit_changed.fetch_xor(mask, Relaxed);
             }
             stats::did_purge(size);
         }
@@ -1191,48 +1175,7 @@ mod tests {
         assert_eq!(misses.find(9, Want::Any, || Some(1)), Some(1));
     }
 
-    #[test]
-    #[cfg(windows)]
-    fn the_last_resort_stays_committed() {
-        assert!(!crate::mi_malloc(8).is_null());
-        // SAFETY: the slice is not used.
-        unsafe { release(claim_as_last_resort().unwrap().span, Contents::WRITTEN) };
-        purge(true);
-        let arena = LAST_RESORT.get().unwrap();
-        assert!(parts(0, arena.slices).all(|part| arena.uncommitted(part) == 0));
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn a_purge_decommits_slices_that_are_not_resident() {
-        let traits = Traits {
-            is_committed: false,
-            is_pinned: false,
-            is_zero: true,
-            is_exclusive: true,
-        };
-        let start = os::reserve(0, 16 * GROUP, false).unwrap();
-        // SAFETY: the range was just reserved.
-        let arena = unsafe { Arena::adopt(start, 16 * GROUP, traits) }.unwrap();
-        let heap = crate::mi_heap_new_in_arena(Some(arena)).unwrap();
-        let blocks: Vec<_> = (0..200)
-            .map(|_| crate::mi_heap_malloc(heap, 200_000))
-            .collect();
-        for others in blocks.chunks(8).map(|it| &it[1..]) {
-            // SAFETY: the blocks are not used.
-            others.iter().for_each(|&it| unsafe { crate::mi_free(it) });
-        }
-        for kept in blocks.iter().step_by(8) {
-            // SAFETY: only this thread uses the heap.
-            unsafe { Page::containing(kept.addr()).unwrap().punch_holes() };
-        }
-        // SAFETY: the blocks are not used.
-        unsafe { crate::mi_heap_destroy(heap) };
-        crate::mi_collect(true);
-        assert!(parts(0, arena.slices).all(|part| arena.uncommitted(part) == part.mask));
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_os = "linux")]
     fn run_purge_test_isolated(child: &str, name: &str) -> bool {
         if std::env::var_os(child).is_some() {
             return true;
@@ -1254,41 +1197,88 @@ mod tests {
         false
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn boundary_fixture_offsets() -> core::ops::Range<usize> {
-        // Include the second group: a region edge or the first record of a
-        // metadata system page can rule out every offset in the first group.
-        1..2 * GROUP / SLICE
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum RecordBoundary {
+        WithinRegion,
+        AcrossRegion,
     }
 
-    #[test]
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn boundary_fixture_offsets_cover_record_page_edges() {
-        // Match map::records_in_system_page's x86-64 region and metadata
-        // page geometry, including arbitrary record-array page alignment.
-        let region_records = (64 * 1024 * 1024) / SLICE;
-        let records_per_page = os::page_size() / size_of::<Page>();
-        let group_records = GROUP / SLICE;
-        let shares_prior_record = |start, skew, offset| {
-            let index = (start + offset) % region_records;
-            let before = (index + skew) % records_per_page;
-            before > 0 && index >= before && index - before + records_per_page <= region_records
-        };
-        for start in (0..region_records).step_by(group_records) {
-            for skew in 0..records_per_page {
-                assert!(
-                    boundary_fixture_offsets().any(|offset| shares_prior_record(start, skew, offset)),
-                    "no boundary record at region index {start}, metadata offset {skew}",
-                );
+    #[cfg(target_os = "linux")]
+    fn boundary_fixture_offset(
+        mut boundary_at: impl FnMut(usize) -> Option<RecordBoundary>,
+    ) -> Option<usize> {
+        let mut across_region = None;
+        // A map-region edge can rule out every offset in the first group.
+        // Prefer a whole record page that straddles the arena start. With
+        // 64 KiB system pages, a skewed region's records cannot hold a whole
+        // page; exercise a page crossing the map-region edge instead.
+        for offset in 1..2 * GROUP / SLICE {
+            match boundary_at(offset) {
+                Some(RecordBoundary::WithinRegion) => return Some(offset),
+                Some(RecordBoundary::AcrossRegion) => _ = across_region.get_or_insert(offset),
+                None => {}
             }
         }
-        for (start, skew) in [(0, 1), (region_records - group_records, records_per_page - 1)] {
-            assert!(!(1..group_records).any(|offset| shares_prior_record(start, skew, offset)));
+        across_region
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn boundary_fixture_offsets_cover_record_page_edges() {
+        // Model map::records_in_system_page for every Linux page size and
+        // every possible record-array alignment, independent of this host.
+        let region_records = (64 * 1024 * 1024) / SLICE;
+        let group_records = GROUP / SLICE;
+        for page_size in [4, 16, 64].map(|kib| kib * 1024) {
+            let records_per_page = page_size / size_of::<Page>();
+            for start in (0..region_records).step_by(group_records) {
+                for skew in 0..records_per_page {
+                    let boundary_at = |offset| {
+                        let index = (start + offset) % region_records;
+                        let before = (index + skew) % records_per_page;
+                        if before == 0 {
+                            None
+                        } else if index >= before
+                            && index - before + records_per_page <= region_records
+                        {
+                            Some(RecordBoundary::WithinRegion)
+                        } else {
+                            Some(RecordBoundary::AcrossRegion)
+                        }
+                    };
+                    let offset = boundary_fixture_offset(boundary_at).unwrap_or_else(|| {
+                        panic!("no boundary record at region index {start}, metadata offset {skew}, page size {page_size}")
+                    });
+                    let has_whole = (1..2 * group_records)
+                        .any(|offset| boundary_at(offset) == Some(RecordBoundary::WithinRegion));
+                    let expected = if has_whole {
+                        RecordBoundary::WithinRegion
+                    } else {
+                        RecordBoundary::AcrossRegion
+                    };
+                    assert_eq!(
+                        boundary_at(offset),
+                        Some(expected),
+                    );
+                    if records_per_page == group_records {
+                        assert!(has_whole);
+                        if (start, skew) == (0, 1)
+                            || (start, skew) == (region_records - group_records, records_per_page - 1)
+                        {
+                            assert!(offset >= group_records);
+                        }
+                    }
+                    if records_per_page == region_records {
+                        assert_eq!(has_whole, skew == 0);
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_os = "linux")]
     fn a_small_purge_returns_a_boundary_bitmap() {
         if !run_purge_test_isolated(
             "XSH_ALLOCATOR_PURGE_BOUNDARY_BITMAP_TEST_CHILD",
@@ -1298,13 +1288,26 @@ mod tests {
         }
         crate::thread::init_process();
         let mapping = os::reserve_aligned(2 * GROUP, GROUP).unwrap();
-        let start = boundary_fixture_offsets()
-            .map(|slice| mapping + slice * SLICE)
-            .find(|&address| {
-                map::find_or_add(address, false).unwrap();
-                map::records_in_system_page(address).is_some_and(|(first, _)| first < address)
+        let page_size = os::page_size();
+        let offset = boundary_fixture_offset(|slice| {
+            let address = mapping + slice * SLICE;
+            let record = map::find_or_add(address, false).unwrap();
+            if core::ptr::from_ref(record).addr().is_multiple_of(page_size) {
+                return None;
+            }
+            Some(match map::records_in_system_page(address) {
+                Some((first, _)) => {
+                    assert!(first < address);
+                    RecordBoundary::WithinRegion
+                }
+                None => RecordBoundary::AcrossRegion,
             })
-            .expect("a record page spans the arena start");
+        })
+        .expect("a record page spans the arena start");
+        let start = mapping + offset * SLICE;
+        if page_size == GROUP / SLICE * size_of::<Page>() {
+            assert!(map::records_in_system_page(start).is_some());
+        }
         let traits = Traits {
             is_committed: true,
             is_pinned: false,
@@ -1313,6 +1316,7 @@ mod tests {
         };
         // SAFETY: this slice belongs to the new, permanently mapped range.
         let arena = unsafe { Arena::adopt(start, SLICE, traits) }.unwrap();
+        assert!(arena.record_page(start).is_none());
         let heap = crate::mi_heap_new_in_arena(Some(arena)).unwrap();
         let block = crate::mi_heap_malloc(heap, 16_000);
         let page = Page::containing(block.addr()).unwrap();
@@ -1331,7 +1335,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_os = "linux")]
     fn a_purge_gives_back_records_and_bitmaps() {
         if !run_purge_test_isolated(
             "XSH_ALLOCATOR_PURGE_RESIDENCY_TEST_CHILD",
@@ -1345,25 +1349,29 @@ mod tests {
         // purged pages it reads, and `mincore` counts that page as resident. It
         // holds no memory of this process, and is never mapped exclusively.
         let pagemap = std::fs::File::open("/proc/self/pagemap").unwrap();
+        crate::thread::init_process();
         let page_size = os::page_size();
         let entry = |page: usize| {
             let mut entry = [0; 8];
             let offset = (page / page_size * size_of::<u64>()) as u64;
             std::os::unix::fs::FileExt::read_exact_at(&pagemap, &mut entry, offset).unwrap();
-            u64::from_le_bytes(entry)
+            u64::from_ne_bytes(entry)
         };
         // Bit 63 is "present" and bit 56 "exclusively mapped", as in the kernel's
         // Documentation/admin-guide/mm/pagemap.rst.
         let is_present = |page: usize| entry(page) >> 63 == 1;
         let is_owned = |page: usize| entry(page) >> 56 & 0b1000_0001 == 0b1000_0001;
         let heap = crate::mi_heap_new().unwrap();
-        let blocks = (0..8000).map(|_| crate::mi_heap_malloc(heap, 16_000).addr());
+        // Sample the same number of record pages across system page sizes.
+        // The fixture does not touch the buffers.
+        let blocks = (0..125 * (page_size / size_of::<Page>()))
+            .map(|_| crate::mi_heap_malloc(heap, 16_000).addr());
         let pages = blocks.map(|it| Page::containing(it).unwrap());
         let places: Vec<_> = pages
             .map(|it| [core::ptr::from_ref(it).addr(), it.words().as_ptr().addr()])
             .collect();
-        // A system page has the records of 64 slices, and the bitmaps of many
-        // pages, so count each system page once.
+        // A system page holds records or bitmaps for many slices, so count
+        // each system page once.
         let system_pages = [0, 1].map(|kind| {
             places
                 .iter()

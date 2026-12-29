@@ -5,11 +5,16 @@ use lib.text_a2 as text
 type Options = {bytes: List[Str], characters: List[Str], fields: List[Str], merged: List[Str], whitespace: Str?, delimiter: Str?, output: Str?, complement: Bool, separated: Bool, no_split: Bool, zero: Bool, help: Bool, version: Bool, paths: List[Str]}
 type Span = {first: Int, last: Int}
 
-proc bound(raw: Str, remaining: Str, fields: Bool) -> Int {
+proc bound(raw: Str, spec: Str, start: Int, fields: Bool) -> Int {
   if ! rx"^[0-9]+$".matches(raw) {
+    let data = bytes.from_text(raw)
     var at = 0
-    while at < remaining.byte_len() and rx"^[0-9]$".matches(remaining.byte_slice(at, length: 1)) { at += 1 }
-    gnu.usage_error(f"invalid {if fields { "field value" } else { "byte/character position" }} {gnu.quote_value(remaining.byte_slice(at))}")
+    while at < data.len() {
+      let byte = data.byte_at(at) ?? 0
+      break when byte < 48 or byte > 57
+      at += 1
+    }
+    gnu.usage_error(f"invalid {if fields { "field value" } else { "byte/character position" }} {gnu.quote_value(spec.byte_slice(start + at))}")
   }
   guard let value = raw.parse_int() else { |_|
     gnu.usage_error(f"{if fields { "field number" } else { "byte/character offset" }} {gnu.quote_value(raw)} is too large")
@@ -19,21 +24,26 @@ proc bound(raw: Str, remaining: Str, fields: Bool) -> Int {
 }
 
 proc ranges(spec: Str, fields: Bool) -> List[Span] {
-  if spec == "" { gnu.usage_error(if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }) }
+  let numbered = if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }
+  # Only each comma or blank separates positions; adjacent separators retain an empty item.
+  let words = spec.replace(" ", with: ",").replace("	", with: ",").split(",")
+  var offset = 0
   let spans: List[Span] = collect {
-    for word in spec.replace(",", with: " ").fields() {
+    for word in words {
+      if word == "" { gnu.usage_error(numbered) }
+      let begin = offset
+      offset += word.byte_len() + 1
       let parts = word.split("-")
       if parts.len() > 2 { gnu.usage_error(if fields { "invalid field range" } else { "invalid byte or character range" }) }
       if word == "-" { gnu.usage_error("invalid range with no endpoint: -") }
-      let first = if parts[0] == "" { 1 } else { bound(parts[0], word, fields) }
+      let first = if parts[0] == "" { 1 } else { bound(parts[0], spec, begin, fields) }
       # Only the start of a range (or a lone number) is numbered from 1; a zero end is a decreasing range instead.
-      if first == 0 { gnu.usage_error(if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }) }
-      let last =if parts.len() == 1 { first } else if parts[1] == "" { 9223372036854775807 } else { bound(parts[1], parts[1], fields) }
+      if first == 0 { gnu.usage_error(numbered) }
+      let last = if parts.len() == 1 { first } else if parts[1] == "" { 9223372036854775807 } else { bound(parts[1], spec, begin + parts[0].byte_len() + 1, fields) }
       if first > last { gnu.usage_error("invalid decreasing range") }
       yield {first: first, last: last}
     }
   }
-  if spans.is_empty() { gnu.usage_error(if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" }) }
   var merged: List[Span] = []
   for span in spans |> sort-by .first {
     if ! merged.is_empty() and span.first <= merged[-1].last {
@@ -87,6 +97,15 @@ pure selected(index: Int, spans: List[Span], complement: Bool) -> Bool {
   if complement { ! found } else { found }
 }
 
+pure starts_selected_span(index: Int, spans: List[Span], complement: Bool) -> Bool {
+  return index == 1 or ! selected(index - 1, spans, true) when complement
+  for span in spans {
+    return true when span.first == index
+    break when span.first > index
+  }
+  false
+}
+
 proc main(...argv: List[Bytes]) {
   let arguments = text.normalize_arguments(argv, ["-d", "--delimiter", "-O", "--output-delimiter"])
   let opts: Options = cli.applet(arguments.values, {
@@ -123,7 +142,7 @@ proc main(...argv: List[Bytes]) {
   let delimiter_bytes = if delimiter_text == "" { b"\0" } else { input_delimiter }
   let delimiter = delimiter_bytes.byte_at(0) ?? 9
   let whitespace = opts.whitespace != null or (! opts.merged.is_empty() and opts.delimiter == null)
-  let trimmed = ! opts.merged.is_empty() or (opts.whitespace != null and opts.whitespace != "untrimmed")
+  let trimmed = opts.whitespace != null and opts.whitespace != "untrimmed"
   if let mode = opts.whitespace {
     if mode != "untrimmed" and ! "trimmed".starts_with(mode) { gnu.usage_error(f"invalid argument {gnu.quote_value(mode)} for '--whitespace-delimited'") }
   }
@@ -161,9 +180,6 @@ proc main(...argv: List[Bytes]) {
         var parts = []
         if byte_fields {
           parts = line.split(delimiter_bytes)
-          if ! opts.merged.is_empty() and parts.len() > 2 {
-            parts = [parts[0], @[part for part in parts[1..parts.len() - 1] if ! part.is_empty()], parts[-1]]
-          }
         } else {
           var start = 0
           var at = 0
@@ -172,7 +188,7 @@ proc main(...argv: List[Bytes]) {
             if separator > 0 {
               parts += [line[start..at]]
               at += separator
-              if whitespace or ! opts.merged.is_empty() {
+              if whitespace {
                 while at < line.len() {
                   let size = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
                   break when size == 0
@@ -195,30 +211,30 @@ proc main(...argv: List[Bytes]) {
           }
         }
       } else {
-        var previous = false
-        var previous_span = -1
         var at = 0
         var character_index = 1
         while at < line.len() {
           let width = if multibyte { char_width(line, at, encoding) } else { 1 }
           let position = if character_positions { character_index } else { at + width }
           var take = selected(position, spans, opts.complement)
+          var first_selected = position
           if multibyte and ! character_positions {
+            # Retain a character only if its selected bytes form a suffix.
+            # The first selected byte, not the last, marks its output boundary.
             var begun = false
             for byte_position in range(at + 1, at + width + 1) {
               let included = selected(byte_position, spans, opts.complement)
-              if included { begun = true } else if begun { take = false }
+              if included and ! begun {
+                first_selected = byte_position
+                begun = true
+              } else if ! included and begun { take = false }
             }
           }
-          var span_index = -1
-          for item in spans |> enumerate() {
-            if position >= item.value.first and position <= item.value.last { span_index = item.index; break }
-          }
           if take {
-            if opts.output != null and (! previous or (! opts.complement and span_index != previous_span)) and ! chunks.is_empty() { chunks += [joiner] }
+            if opts.output != null and ! chunks.is_empty() and starts_selected_span(first_selected, spans, opts.complement) { chunks += [joiner] }
             chunks += [line[at..at + width]]
           }
-          previous = take; previous_span = span_index; at += width; character_index += 1
+          at += width; character_index += 1
         }
       }
       if fields and opts.separated and delimiter == (if opts.zero { 0 } else { 10 }) and chunks.is_empty() { continue }

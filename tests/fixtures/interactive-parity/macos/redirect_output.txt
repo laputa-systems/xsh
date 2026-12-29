@@ -7,6 +7,7 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

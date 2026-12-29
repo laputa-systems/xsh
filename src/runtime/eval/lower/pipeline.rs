@@ -158,7 +158,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     _ => return None,
                 };
                 let slot = slots.declare_scheme_source(self.declaration_binding(span, name)?, name, item_type.clone());
-                if crate::sema::check::block_callable_body_cannot_fall_through_arena(self.program, block, false, &self.bodies.expr_types, &self.declarations.tag_variants_by_name, &self.bodies.conversions, &self.bodies.argument_bindings, &self.bodies.checked_control_flow, &self.bodies.resolved_bindings) {
+                if crate::sema::check::block_callable_body_cannot_fall_through_arena(self.program, block, false, &self.bodies.expr_types, &self.bodies.conversions, &self.bodies.argument_bindings, &self.bodies.checked_control_flow, &self.bodies.resolved_bindings) {
                     let body = self.lower_scheme_statement_block(block, slots, current_function, facts, visited, lowered_types)?;
                     let value = push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span: self.program.arena.span(definition.span) });
                     self.scratch.borrow_mut().scheme_noncompleting.insert(value.index());
@@ -337,7 +337,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         BuildExprId,
     )> {
         match stage {
-            LoweredPipelineStage::ParMap { slot, jobs, value } => {
+            LoweredPipelineStage::ParMap { slot, jobs, value, settle: false } => {
                 Some((*slot, None, *jobs, *value))
             }
             LoweredPipelineStage::ParMapBlock {
@@ -720,10 +720,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         match stage.kind {
             StreamStageKind::ParMap => {
                 let jobs = values[0].map(|value| wrap(self, value));
+                let settle = booleans[1] == Some(true);
                 if let Some((slot, value)) =
                     self.lower_pipeline_stage_expr(stage, slots, current_function, item_ty)
                 {
-                    return Some(LoweredPipelineStage::ParMap { slot, jobs, value });
+                    return Some(LoweredPipelineStage::ParMap { slot, jobs, value, settle });
+                }
+                if settle {
+                    return None;
                 }
                 let (slot, body, value) =
                     self.lower_pipeline_stage_block(stage, slots, current_function, item_ty)?;
@@ -1005,7 +1009,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .arena
             .block_params(self.program.arena.block(block).params);
         match params {
-            [] => Some((slots.reserve("pipeline.item"), None)),
+            // `.` is the item's name in a block that gives it none, and a field
+            // it reads needs the type of the item as much as `item.field` does.
+            [] => {
+                let name = crate::sema::check::item_binding();
+                let span = self.program.arena.span(self.program.arena.block(block).span);
+                Some((self.declare_source_at(span, name, item_ty.cloned(), slots)?, Some(name)))
+            }
             [param] => {
                 // The callback's source parameter keeps its checked identity;
                 // its spelling only describes the temporary runtime layout.
@@ -1102,7 +1112,7 @@ mod tests {
             sources: Some(&sources),
             current_namespace: None,
             functions: None,
-            top_level_known: crate::runtime::eval::lower::FxHashMap::default(),
+            top_level_known: Default::default(),
             output: super::super::CompactLowerConstructProbeOutput::default(),
             last_blocker_detail: None,
             stdlib_linkage: super::super::StdlibLowerLinkage::Local,

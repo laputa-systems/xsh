@@ -244,6 +244,129 @@ pure unanchored() -> Int { count({elements: []}) }
 """, status: 2, stderr: ["[check.local-inference]", "local type needs an annotation"])?
 }
 
+test test_full_inference_names_an_empty_list_without_an_item_type { |ctx|
+  for body in [
+    "([] |> map { |n| 1 } |> collect()).len()",
+    "[] |> count()",
+    "[n for n in []].len()",
+    "{ for n in [] { let _ = n }; 1 }",
+  ] {
+    let refused = test.expect(
+      ctx,
+      f"proc g(x) {{ let _ = x; let r = {body}; r }}\nlet _ = g(1)\n",
+      status: 2,
+      stderr: ["[check.local-inference]", "the item type of this empty list is not known"],
+    )?
+    assert "generalization" not in refused.stderr, refused.stderr
+  }
+}
+
+test test_full_inference_names_an_empty_map_without_its_types { |ctx|
+  for body in ["map.empty().len()", "{ for k in map.empty() { let _ = k }; 1 }", "map.empty()"] {
+    let line = f"proc g(x) {{ let _ = x; {body} }}"
+    let refused = test.expect(
+      ctx,
+      f"{line}\nlet _ = g(1)\n",
+      status: 2,
+      stderr: ["[check.local-inference]", "the key and value types of this empty map are not known", f":1:{(line.find("map.empty") ?? 0) + 1}"],
+    )?
+    assert "generalization" not in refused.stderr, refused.stderr
+  }
+}
+
+test test_an_item_of_an_empty_list_literal_needs_a_type { |ctx|
+  for body in [
+    "([] |> map { |n| n + 1 } |> collect()).len()",
+    "([] |> map { |n| f\"{n}\" } |> collect()).len()",
+    "([] |> map { . + 1 } |> collect()).len()",
+    "[n + 1 for n in []].len()",
+    "[1 for m in [1] for n in [] if n == m].len()",
+    "{[\"a\"]: n + 1 for n in []}.len()",
+  ] {
+    for source in [f"proc g() -> Int {{ {body} }}\nlet r = g()\nprint (r)\n", f"let r = {body}\nprint (r)\n"] {
+      let refused = test.expect(
+        ctx,
+        source,
+        status: 2,
+        stderr: ["[check.local-inference]", "the item type of this empty list is not known"],
+      )?
+      assert refused.stderr.split("err[").len() == 2, refused.stderr
+    }
+  }
+}
+
+# The report stands at the list, wherever the body needs the type.
+test test_a_loop_that_needs_the_type_of_an_empty_list_literal_is_reported { |ctx|
+  let put = "proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }\n"
+  for {source, body} in [
+    {source: "[]", body: "let _ = put([\"a\", key.upper()])?; print $key"},
+    {source: "[]", body: r"print ${[key].len()}"},
+    {source: "[]", body: "for part in key { let _ = put([part])? }"},
+    {source: "([] |> where { |_| true })", body: "let _ = put([key])?"},
+    {source: "[] + []", body: "let _ = put([key])?"},
+    {source: "(if true { [] } else { [] })", body: "let _ = put([key])?"},
+  ] {
+    let loop_text = f"for key in {source} {{ {body} }}"
+    for program in [f"{put}{loop_text}\n", f"{put}proc go() [process, error] {{\n{loop_text}\n}}\ngo()?\n"] {
+      let line = program.split(loop_text)[0].split("\n").len()
+      let refused = test.expect(
+        ctx,
+        program,
+        status: 2,
+        stderr: [
+          "err[check.local-inference]: the item type of this empty list is not known",
+          f":{line}:{(loop_text.find("[]") ?? 0) + 1}\n",
+          "bind it with its type first, such as `let items: List[Int] = []`",
+        ],
+      )?
+      assert refused.stderr.split("err[").len() == 2, refused.stderr
+    }
+  }
+}
+
+# The body never runs, so it is no error by itself.
+test test_a_loop_over_an_empty_list_literal_runs_where_nothing_needs_the_type { |ctx|
+  test.expect(ctx, r"""
+proc one(value: Str) -> Result[Int, Error] { Ok(1) }
+proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }
+proc loops() [process, error] {
+  for key in [] { let _ = one(key)? }
+  for key in [] { let _ = put(["a", key])? }
+  for key in [] { let xs = [key]; let _ = put(xs)? }
+  for key in [] { print f"{key.name}" }
+}
+for key in [] { print $key }
+for key in [] { let _ = one(key)? }
+for key in [] { let _ = put(["a", key])? }
+for key in [] { let xs = [key]; let _ = put(xs)? }
+for key in [] { let texts: List[Str] = ["a", key]; let _ = texts }
+for key in [] { print ${key == "a"} }
+loops()?
+print "ok"
+""", status: 0, stdout: ["ok\n"])?
+}
+
+test test_a_loop_over_an_empty_list_with_a_type_reads_its_items { |ctx|
+  test.expect(ctx, r"""
+proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }
+let keys: List[Str] = []
+for key in keys { let _ = put(["a", key])? }
+for _ in [] { print "unreachable" }
+for key in ["b"] + [] { print ${put(["a", key])?} }
+print "ok"
+""", status: 0, stdout: ["2\nok\n"])?
+}
+
+test test_an_empty_list_literal_whose_items_nothing_reads_needs_no_type { |ctx|
+  test.expect(ctx, r"""
+let words: List[Str] = ["a", "b"]
+print ${([] |> map { |_| 1 } |> collect()).len()} ${[1 for _ in []].len()} ${{["a"]: 1 for _ in []}.len()}
+print ${([] + words).len()} ${(words + []).len()} ${([1] + []).len()}
+let copied: List[Int] = [n for n in []]
+print ${copied.len()}
+""", status: 0, stdout: ["0 0 0\n2 2 1\n0\n"])?
+}
+
 test test_full_inference_guard_scope_keeps_repeated_reads_of_an_unrelated_parameter { |ctx|
   let checks = r"""
 assert outer(1, {link: "a"}) == 2

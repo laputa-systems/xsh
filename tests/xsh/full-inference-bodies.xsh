@@ -642,6 +642,42 @@ print $fallback
   assert output.stdout == "none\nsome\nb\nz\n"
 }
 
+test test_full_inference_emptiness_and_length_settle_from_the_container { |ctx|
+  let output = test.run_xsh(
+    ctx,
+    r"""type State = {left: Int, inner: Any}
+proc empty(starts) -> Bool { starts.is_empty() }
+proc count(starts) -> Int { starts.len() }
+let states: List[State] = [{left: 0, inner: 1}]
+assert !empty(states)
+assert count(states) == 1
+let none: List[State] = []
+assert empty(none)
+assert count(none) == 0
+print "states"
+""",
+  )?
+  assert output.success, output.stderr
+  assert output.stdout == "states\n"
+  let maps = test.run_xsh(
+    ctx,
+    r"""type State = {left: Int, inner: Map[Any]}
+proc empty(starts) -> Bool { starts.is_empty() }
+proc count(starts) -> Int { starts.len() }
+proc table_empty(table: Map[Any]) -> Bool { empty(table) }
+proc table_count(table: Map[Any]) -> Int { count(table) }
+let states: List[State] = [{left: 0, inner: {a: 1}}]
+assert !empty(states)
+assert count(states) == 1
+assert !table_empty({a: 1})
+assert table_count({a: 1}) == 1
+print "maps"
+""",
+  )?
+  assert maps.success, maps.stderr
+  assert maps.stdout == "maps\n"
+}
+
 test test_full_inference_optional_method_result_in_a_producer_checked_generic_body { |ctx|
   let output = test.run_xsh(
     ctx,
@@ -1238,7 +1274,7 @@ print $missing
 test test_full_inference_module_function_overload_over_environment_maps { |ctx|
   let output = test.run_xsh(
     ctx,
-    r"""proc relaunch(words: List[Str], environment) [process] {
+    r"""proc relaunch(words: List[Str], environment) [process, error] {
   let plan = process.command_argv(words[0], words)
   if let variables = environment { unix.exec_env(plan, variables) } else { unix.exec(plan) }
 }
@@ -3223,4 +3259,455 @@ print ${identity(value)}
     status: 0,
   )?
   assert output.stdout == "2\n"
+}
+
+test test_full_inference_bodies_whose_every_branch_returns { |ctx|
+  let cases = [
+    {source: r"""pure pick(result) -> Int { if let Ok(n) = result { return n } else { return 0 } }
+let good: Result[Int] = Ok(4)
+let bad: Result[Int] = Err(error.failure("x"))
+print ${pick(good)} ${pick(bad)}
+""", expect: "4 0\n"},
+    {source: r"""pure same(value) { if value == value { return value } else { return value } }
+print ${same(1)} ${same("a")}
+""", expect: "1 a\n"},
+    {source: r"""pure grade(n) -> Int { if n == 1 { if n == 2 { return 1 } else { return 5 } } else { 3 } }
+print ${grade(1)} ${grade(2)}
+""", expect: "5 3\n"},
+    {source: r"""pure grade(n) -> Int { match n { 1 => { if n == 1 { return 4 } else { return 5 } } else => 9 } }
+print ${grade(1)} ${grade(2)}
+""", expect: "4 9\n"},
+    {source: r"""pure grade(n) -> Result[Int] { if n == 1 { return Err(error.failure("one")) } else { return 2 } }
+print ${grade(1) ?? 9} ${grade(2) ?? 9}
+""", expect: "9 2\n"},
+    {source: r"""pure spin(n) -> Int { if n == 1 { loop { return 4 } } else { 2 } }
+print ${spin(1)} ${spin(2)}
+""", expect: "4 2\n"},
+    {source: r"""proc spin(n) [io] -> Int { if n == 1 { while true { return 4 } } else { 2 } }
+print ${spin(1)} ${spin(2)}
+""", expect: "4 2\n"},
+    {source: r"""pure check(text) -> Result[Unit] { return Err(error.failure("empty")) when text == "" }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+    {source: r"""pure check(text) -> Result[Unit] { if text == "" { return Err(error.failure("empty")) } }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+    {source: r"""pure check(text) -> Result[Unit] { while text == "" { return Err(error.failure("empty")) } }
+print ${check("") is Err(_)} ${check("b") is Ok(_)}
+""", expect: "true true\n"},
+  ]
+  for {source, expect} in cases {
+    let output = test.run_xsh(ctx, source)?
+    assert output.success, f"{source}: {output.stderr}"
+    assert output.stdout == expect, source
+  }
+  let no_value = test.run_xsh(ctx, r"""pure grade(n) -> Int { if n == 1 { return 1 } }
+print ${grade(1)}
+""")?
+  assert no_value.success == false
+  assert "function can fall through without returning its declared type" in no_value.stderr, no_value.stderr
+  let falls_through = test.run_xsh(ctx, r"""pure grade(n) -> Int { loop { if n == 1 { return 1 }; break } }
+print ${grade(1)}
+""")?
+  assert falls_through.success == false
+  assert "function can fall through without returning its declared type" in falls_through.stderr, falls_through.stderr
+}
+
+test test_full_inference_body_changes_the_environment_path { |ctx|
+  let output = test.run_xsh(ctx, r"""proc view(tag) [io] { print $tag; env.PATH }
+proc change(tag) [env, io, error] {
+  let _ = tag
+  env.PATH.append(p"/zz/last")
+  env.PATH.prepend("/zz/first")
+  let popped = env.PATH.pop()?
+  print ${popped}
+  let paths = env.PATH
+  paths.append(p"/zz/held")
+  view("view").append(p"/zz/viewed")
+  print ${env.PATH.pop()?} ${env.PATH.pop()?}
+}
+change(1)
+print ${(env("PATH") ?? "").starts_with("/zz/first:")}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "/zz/last\nview\n/zz/viewed /zz/held\ntrue\n", output.stdout
+}
+
+test test_full_inference_literal_splice_fills_fixed_parameters { |ctx|
+  let cases = [
+    {source: r"""pure accepts(value) { let _ = value; 0 }
+pure forward(value) { accepts(@[value]) }
+print ${accepts(@[1])} ${forward("a")}
+""", expect: "0 0\n"},
+    {source: r"""pure second(a, b = 5) { let _ = a; b }
+pure forward(value) { second(@[value, value]) }
+pure short(value) { second(@[value]) }
+print ${forward(3)} ${short(3)}
+""", expect: "3 5\n"},
+    {source: r"""pure count(a, ...rest) { let _ = a; rest.len() }
+pure forward(value) { count(@[value, value], value, @[value, value]) }
+print ${forward(3)}
+""", expect: "4\n"},
+    {source: r"""proc say(n: Int) [io] -> Int { print ${n}; n }
+pure second(a, b) { let _ = a; b }
+proc forward(tag) [io] -> Int { let _ = tag; second(@[say(1), say(2)]) }
+print ${forward(0)}
+""", expect: "1\n2\n2\n"},
+  ]
+  for {source, expect} in cases {
+    let output = test.run_xsh(ctx, source)?
+    assert output.success, f"{source}: {output.stderr}"
+    assert output.stdout == expect, source
+  }
+  let refusals = [
+    {source: r"""pure pair(a, b) { let _ = a; b }
+let items = [1, 2]
+print ${pair(@items)}
+""", expect: "a positional splice of unknown length fills only the final rest parameter"},
+    {source: r"""pure pair(a, b) { let _ = a; b }
+pure forward(value) { pair(@[value, value, value]) }
+print ${forward(1)}
+""", expect: "incorrect function arity"},
+  ]
+  for {source, expect} in refusals {
+    let output = test.run_xsh(ctx, source)?
+    assert output.success == false, source
+    assert expect in output.stderr, output.stderr
+  }
+}
+
+test test_full_inference_nested_guard_branches_share_a_result { |ctx|
+  let output = test.run_xsh(ctx, r"""pure left(name, other) {
+  if let found = name { if let o = other { f"left {found} {o}" } else { f"left {found}" } } else { "left none" }
+}
+pure pick(a, b) { if let x = a { if let y = b { y } else { x } } else { 0 } }
+pure deep(a, b, c) { if let x = a { if let y = b { if let z = c { x + y + z } else { x + y } } else { x } } else { 0 } }
+let some: Int? = 5
+let none: Int? = null
+print ${left("a", "b")} / ${left("a", null)} / ${left(null, "b")} / ${left(some, none)}
+print ${pick(1, 2)} ${pick(1, null)} ${pick(some, none)} ${pick(null, 2)}
+print ${deep(1, 2, 3)} ${deep(1, some, none)} ${deep(1, null, 3)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "left a b / left a / left none / left 5\n2 1 5 0\n6 6 1\n", output.stdout
+}
+
+test test_full_inference_error_handler_returns_from_the_body { |ctx|
+  let output = test.run_xsh(ctx, r"""pure choose(outcome) {
+  let selected = outcome ?? { |_| return 7 }
+  selected
+}
+let good: Result[Int] = Ok(4)
+let bad: Result[Int] = Err(error.failure("x"))
+print ${choose(good)} ${choose(bad)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "4 7\n", output.stdout
+}
+
+test test_full_inference_comprehension_items_fill_optional_storage { |ctx|
+  let output = test.run_xsh(ctx, r"""pure targets(users) {
+  let targets: List[Str?] = if users.is_empty() { [null] } else { [name for name in users] }
+  targets
+}
+pure keyed(users) { let names: Map[Int, Str?] = {[1]: name for name in users}; names }
+let none: List[Str] = []
+print ${targets(["a", "b"]).len()} ${targets(none).len()} ${targets(["a"])[0] ?? "null"} ${keyed(["a"]).len()}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "2 1 a 1\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""pure targets(users) { let targets: List[Str?] = [name for name in users]; targets }
+print ${targets([1]).len()}
+""")?
+  assert refused.success == false
+  assert "expected `Str`, found `Int`" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_parameter_is_an_archive_source { |ctx|
+  let output = test.run_xsh(ctx, r"""proc count(location) {
+  var count = 0
+  for _ in archive.list(location, .Tar, compression: .Auto)? { count += 1 }
+  Ok(count)
+}
+print ${count(p"/nonexistent-archive") ?? 9} ${count(b"") ?? 8}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "9 8\n", output.stdout
+}
+
+test test_full_inference_pattern_loops_bind_their_captures { |ctx|
+  let output = test.run_xsh(ctx, r"""pure selected(outcome) { var value = 0; while let Ok(found) = outcome { value += found; break }; value }
+pure drain(first) { var item = first; var n = 0; while let some = item { n += 1; if n > 3 { item = null } else { let _ = some } }; n }
+let good: Result[Int] = Ok(4)
+let bad: Result[Int] = Err(error.failure("x"))
+let present: Int? = 2
+print ${selected(good)} ${selected(bad)} ${drain(present)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "4 0 4\n", output.stdout
+}
+
+test test_full_inference_empty_record_branch_settles_the_result { |ctx|
+  let output = test.run_xsh(ctx, r"""pure parsed(result) { if let Ok(value) = result { value.params } else { {} } }
+pure same(flag, value) { if flag { value } else { {} } }
+let got = same(true, {})
+print ${got == {}}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "true\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""pure same(flag, value) { if flag { value } else { {} } }
+let got = same(true, 5)
+""")?
+  assert refused.success == false
+  assert "err[check." in refused.stderr, refused.stderr
+}
+
+test test_full_inference_body_assigns_an_environment_variable { |ctx|
+  let output = test.run_xsh(ctx, r"""proc store(value) [env] { e"XSH_GAP" = "changed"; value }
+proc number(tag, n: Int) [env] { let _ = tag; e"XSH_GAP" = n }
+proc captured(tag) {
+  let _ = tag
+  e"XSH_GAP" = run.text printf hi ?
+  f"<{e"XSH_GAP"?}>"
+}
+let kept = store(3)?
+let first = e"XSH_GAP"?
+number("a", 4)?
+let second = e"XSH_GAP"?
+print $kept $first $second ${captured(1)?}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "3 changed 4 <hi>\n", output.stdout
+}
+
+test test_full_inference_body_constructs_a_declared_variant { |ctx|
+  let output = test.run_xsh(ctx, r"""enum Choice { Text(Str), Count(UInt), Pair(Int, Str?), Limit(UInt?), Empty }
+pure make(value) { let _ = value; Text("a") }
+pure limit(tag, value) { if tag { Limit(value) } else { Limit(7) } }
+pure text(value) { Text(value) }
+pure count(tag, value: Int) { let _ = tag; if value > 5 { Empty } else { Count(value) } }
+pure pair(tag, other) { let _ = tag; Pair(1, other) }
+pure show(choice: Choice) -> Str {
+  match choice { Text(t) => t; Count(n) => f"n{n}"; Pair(n, other) => f"{n}{other ?? "-"}"; Limit(n) => f"l{n ?? 0}"; Empty => "empty" }
+}
+print ${show(make(3))} ${show(text("q"))} ${show(count("a", 3))} ${show(count("a", 9))} ${show(pair(true, null))} ${show(pair(true, "z"))} ${show(limit(true, null))} ${show(limit(true, 4))} ${show(limit(false, 4))}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "a q n3 empty 1- 1z l0 l4 l7\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""enum Choice { Count(UInt), Empty }
+pure count(tag, value: Int) { let _ = tag; Count(value) }
+let _ = count("a", -3)
+print "unreachable"
+""")?
+  assert refused.success == false
+  assert refused.stdout == "", refused.stdout
+  assert "value violates UInt constraint" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_unit_result_parameter_is_returned { |ctx|
+  let output = test.run_xsh(ctx, r"""proc inspect(tag, closed) -> Result[Unit] { closed }
+proc done() -> Result[Unit] { Ok() }
+proc stops() -> Result[Unit, ProcessError] { run false }
+match inspect(1, done()) { Ok(_) => { print "ok" }; Err(_) => { print "err" } }
+match inspect("a", stops()) { Ok(_) => { print "ok" }; Err(_) => { print "err" } }
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "ok\nerr\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""proc inspect(tag, closed) -> Result[Unit] { closed }
+inspect(1, 3)?
+""")?
+  assert refused.success == false
+  assert "err[check.type-mismatch]" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_body_uses_a_process_handle { |ctx|
+  let output = test.run_xsh(ctx, r"""proc stop(child, tag) { let _ = tag; child.cancel(kill_after: 0ms) }
+proc spawned(tag) {
+  let child = spawn run sleep 5 ?
+  let _ = tag
+  child.cancel(kill_after: 0ms, signal: "KILL")?
+  child.cancel("TERM")
+}
+proc talk(tag) {
+  let child = process.spawn_duplex(process.command_argv("cat", ["cat"]), 5s)?
+  let _ = tag
+  let sent = child.write_stdin(b"hi\n")?
+  child.close_stdin()
+  let line = child.read_stdout_line(100, timeout: 2s)?
+  child.cancel()?
+  {sent: sent, line: line}
+}
+let child = spawn run sleep 5 ?
+stop(child, 1)?
+spawned(1)?
+let reply = talk(1)?
+print ${reply.sent} ${reply.line == b"hi"}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "3 true\n", output.stdout
+}
+
+test test_full_inference_body_calls_a_local_annotated_callable { |ctx|
+  let output = test.run_xsh(ctx, r"""pure double(v: Int) -> Int { v * 2 }
+pure scale(v: Int, by: Int) -> Int { v * by }
+pure go(tag) {
+  let bump: pure(v: Int) -> Int = double
+  let scaled: pure(v: Int, by: Int) -> Int = scale
+  f"{tag}{bump(1)}{scaled(by: 5, v: 3)}"
+}
+pure half(v: UInt) -> Int { v / 2 }
+pure halved(tag, v: Int) {
+  let part: pure(v: UInt) -> Int = half
+  let _ = tag
+  part(v) + part(4)
+}
+print ${go("a")} ${halved(1, 6)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "a215 5\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""pure half(v: UInt) -> Int { v / 2 }
+pure halved(tag, v: Int) { let part: pure(v: UInt) -> Int = half; let _ = tag; part(v) }
+let _ = halved(1, -6)
+print "unreachable"
+""")?
+  assert refused.success == false
+  assert refused.stdout == "", refused.stdout
+  assert "expected UInt" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_body_calls_an_embedded_library_function { |ctx|
+  let output = test.run_xsh(ctx, r"""pure show(tag) { f"{tag}{tui.reset()}" }
+proc words(tag, text) [error] { let _ = tag; process.argv_words(text)?.len() }
+proc page(tag, text: Str) [error] { template.render(text, {name: tag})? }
+print ${show("a") == f"a{tui.reset()}"} ${words(1, "a 'b c'")?} ${page("z", "hi {{ .name }}")?}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "true 2 hi z\n", output.stdout
+  let root = test.temp_dir(ctx, "embedded-library-body")?
+  fp"{root}/shown.xsh".write(r"""##! Shown.
+## Doc.
+export pure show(tag) { f"{tag}{tui.reset()}" }
+## Doc.
+export proc words(tag, text: Str) -> Result[Int, Error] { let _ = tag; Ok(process.argv_words(text)?.len()) }
+""")
+  let loaded = test.expect(ctx, r"""type Shown = module {
+  export pure show(tag: Str) -> Str
+  export proc words(tag: Int, text: Str) -> Result[Int, Error]
+}
+let shown = module.load(Path(args[0]))?.require(Shown)?
+print ${shown.show("a") == f"a{tui.reset()}"} ${shown.words(1, "a b")?}
+""", status: 0, args: [f"{root}/shown.xsh"])?
+  assert loaded.stdout == "true 2\n", loaded.stdout
+}
+
+test test_full_inference_argument_reads_a_collection_literal_through_a_wider_annotation { |ctx|
+  test.expect(
+    ctx,
+    r"""pure same(v) { v }
+let items: Any = [1]
+let none: Any = []
+let nested: Any = [[]]
+let maybe: List[Int]? = []
+let either: Union[List[Int], List[Str]] = [2]
+pure local() -> Any { let items: Any = [3]; same(items) }
+pure empty() -> Bool { let items: List[Int]? = []; same(items) == null }
+assert same(items) == [1] and same(none) == [] and same(nested) == [[]]
+assert same(maybe) == [] and same(either) == [2]
+assert local() == [3] and empty() == false
+""",
+    status: 0,
+  )?
+}
+
+test test_full_inference_body_builds_a_map_with_an_inferred_key { |ctx|
+  test.expect(
+    ctx,
+    r"""pure one(k) { {[k]: 1} }
+pure pair(k, v) { {[k]: v} }
+pure last(k) { {[k]: 1, [k]: 2} }
+pure field(row) { {[row.name]: row} }
+pure each(keys) { [{[k]: 1} for k in keys] }
+assert one("a")["a"] == 1 and one(3)[3] == 1 and one(p"/a")[p"/a"] == 1
+assert pair("a", 2)["a"] == 2 and pair(3, "x")[3] == "x"
+assert last("a")["a"] == 2 and field({name: "b"}).len() == 1 and each(["c"])[0]["c"] == 1
+""",
+    status: 0,
+  )?
+  test.expect(
+    ctx,
+    r"""pure one(k) { {[k]: 1} }
+let listed = one([1])
+""",
+    status: 2,
+    stderr: ["[check.type-mismatch]", "script.xsh"],
+  )?
+}
+
+test test_full_inference_capture_counts_the_steps_of_a_tempdir_scope { |ctx|
+  test.expect(
+    ctx,
+    r"""proc after(x) {
+  try {
+    tempdir d { assert d.exists()? }
+    let _ = x?
+    1
+  }
+}
+proc inside(x) { try { let value = tempdir d { let _ = d; x? }; value? } }
+proc named(x, at: Path) { try { tempdir d at at { let _ = d; let _ = x? }; 2 } }
+proc again(x) { retry [1ms] { tempdir d { let _ = d }; x? } }
+let failed: Result[Int, Str] = Err("no")
+assert after(Ok(1))? == 1 and inside(Ok(3))? == 3 and again(Ok(4))? == 4
+assert named(Ok(1), fs.temp_sibling(p"/tmp/xsh-694")?)? == 2
+assert (after(failed) is Err(_)) and (inside(failed) is Err(_))
+""",
+    status: 0,
+  )?
+}
+
+test test_a_tempdir_scope_adds_its_removal_failure_to_the_enclosing_try { |ctx|
+  test.expect(
+    ctx,
+    r"""error E1 = Bad(message: Str)
+proc bad() -> Result[Int, E1] { Ok(1) }
+proc joined() [fs, error] -> Result[Int] { try { let made = tempdir d { let _ = d; 1 }; let _ = made; bad()? } }
+assert joined()? == 1
+""",
+    status: 0,
+  )?
+  test.expect(
+    ctx,
+    r"""error E1 = Bad(message: Str)
+proc bad() -> Result[Int, E1] { Ok(1) }
+proc narrow() [fs, error] -> Result[Int, E1] { try { let made = tempdir d { 1 }; let _ = made; bad()? } }
+""",
+    status: 2,
+    stderr: ["[check.type-mismatch]", ":3:65\n", "expected E1, found Error"],
+  )?
+}
+
+test test_full_inference_capture_iterates_a_literal_that_propagates { |ctx|
+  test.expect(
+    ctx,
+    r"""error E1 = Bad(message: Str)
+proc thru(x) { if x == "bad" { return Err(E1.Bad(message: "b")) }; Ok(x) }
+proc many(x) { if x == "bad" { return Err(E1.Bad(message: "b")) }; Ok([x]) }
+proc item(w) { try { for n in [thru(w)?] { print f"{n}" } } }
+proc source(w) { try { for n in many(w) { print f"{n}" } } }
+proc unwrapped(w) { try { for n in many(w)? { print f"{n}" } } }
+proc comprehended(w) { try { [f"{n}" for n in [thru(w)?]] } }
+proc piped(w) { try { [thru(w)?] |> each { |n| print f"{n}" } } }
+proc again(w) { retry [1ms] { for n in [thru(w)?] { print f"{n}" } } }
+item("a")?
+source("b")?
+unwrapped("c")?
+piped("d")?
+again("e")?
+assert comprehended("f")? == ["f"]
+assert (item("bad") is Err(_)) and (source("bad") is Err(_)) and (unwrapped("bad") is Err(_))
+assert (comprehended("bad") is Err(_)) and (piped("bad") is Err(_)) and (again("bad") is Err(_))
+""",
+    status: 0,
+    stdout: ["a\nb\nc\nd\ne\n"],
+  )?
 }

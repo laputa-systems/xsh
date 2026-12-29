@@ -31,12 +31,19 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "language.core.bare-blocks" => include_str!("../../../docs/snippets/api/bare-blocks.xsh"),
         "language.core.bindings" => include_str!("../../../docs/snippets/api/record-bindings.xsh"),
         "module.bytes" => include_str!("../../../docs/snippets/api/bytes-base64.xsh"),
+        "module.sqlite" | "module.sqlite.rows" | "module.sqlite.migrate" | "module.sqlite.check" => {
+            include_str!("../../../docs/snippets/api/sqlite-rows.xsh")
+        }
         "module.ssh" | "module.ssh.connect" | "module.ssh.exec" | "module.ssh.close" => {
             include_str!("../../../docs/snippets/api/ssh-connect.xsh")
+        }
+        "module.unix.listen_stream" | "module.unix.accept_stream" => {
+            include_str!("../../../docs/snippets/api/unix-listen-stream.xsh")
         }
         "module.net.validate_root_bundle" => {
             include_str!("../../../docs/snippets/api/net-validate-root-bundle.xsh")
         }
+        "module.net.parse_url" => include_str!("../../../docs/snippets/api/net-parse-url.xsh"),
         "module.crypto.ed25519_verify" => {
             include_str!("../../../docs/snippets/api/crypto-ed25519-verify.xsh")
         },

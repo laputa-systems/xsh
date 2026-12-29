@@ -1,7 +1,7 @@
 ##! Holds a flock whose inode number matches an open descriptor on another
 ##! mount, runs the reference and candidate `lslocks` against it from a user
 ##! namespace, and reports both outputs as hex in one JSON line.
-##! `xsh lslocks-mount-keeper.xsh ROOT MODE XSH LSLOCKS`: MODE `fallback`
+##! `xsh lslocks-mount-keeper.xsh ROOT MODE XSH LSLOCKS REFERENCE`: MODE `fallback`
 ##! (the lock sits on a mount whose name is not UTF-8, and the keeper is not
 ##! dumpable) or `second`. It waits for a line on its original standard input,
 ##! then unmounts both filesystems.
@@ -28,7 +28,7 @@ proc make_undumpable() [process, error] {
   unix.set_resuid(real: null, effective: 0, saved: null)?
 }
 
-proc main(root: Path, mode: Str, xsh_bin: Path, script: Path) [fs, io, process, env, error] {
+proc main(root: Path, mode: Str, xsh_bin: Path, script: Path, oracle: Path) [fs, io, process, env, error] {
   fail f"unknown mode {mode}" when mode not in ["fallback", "second"]
   let first = bytes.concat([root.bytes(), b"/first"]) as Path
   let second = bytes.concat([root.bytes(), if mode == "fallback" { b"/mount-\xff" } else { b"/second" }]) as Path
@@ -60,7 +60,7 @@ proc main(root: Path, mode: Str, xsh_bin: Path, script: Path) [fs, io, process, 
   if mode == "fallback" { make_undumpable()? }
   let lslocks_args = ["-p", f"{process.current_pid()?}", "-n", "-o", "PATH,SIZE"]
   let reference = env ({LC_ALL: "C"}) {
-    run.capture --bytes --timeout=10s /usr/bin/unshare -U -r /usr/bin/lslocks @lslocks_args
+    run.capture --bytes --timeout=10s /usr/bin/unshare -U -r $oracle @lslocks_args
   }?
   let candidate = env ({LC_ALL: "C"}) {
     run.capture --bytes --timeout=10s /usr/bin/unshare -U -r $xsh_bin $script -- @lslocks_args

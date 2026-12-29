@@ -25,6 +25,65 @@ test test_xargs_batch_replacement_empty_and_status { |ctx|
   assert failure.status.exited_with(123)
 }
 
+# A completed batch must run before the producer closes stdin or sends
+# another token. The producer reads the command's output before sending more.
+proc check_open_batch(ctx: TestContext, nul: Bool) [fs, process, time, error] {
+  let root = test.temp_dir(ctx, name: "xargs-open-batch")?
+  let ack = fp"{root}/ack"
+  fs.mkfifo(ack, mode: 384)
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let handshake = r"""set -eu
+exec 3>&1
+(
+  if [ "$2" = nul ]; then printf 'one\0two\0'; else printf 'one\ntwo\n'; fi
+  IFS= read -r first
+  printf '%s\n' "$first" >&3
+  if [ "$2" = nul ]; then printf 'three\0four\0'; else printf 'three\nfour\n'; fi
+  IFS= read -r second
+  printf '%s\n' "$second" >&3
+) < "$1" | (shift 2; exec "$@") > "$1"
+"""
+  let mode = if nul { p"nul" } else { p"words" }
+  let flags = if nul { [p"-0"] } else { [] }
+  let plan = process.command_argv(
+    "sh",
+    [
+      p"sh", p"-c", handshake as Path, p"sh", ack, mode,
+      ctx.xsh_bin, fp"{ctx.core_dir}/xargs.xsh", p"--", @flags,
+      p"-n2", p"printf", "[%s][%s]\\n" as Path,
+    ],
+    cwd: root, stdout: out, stderr: err, timeout: 5s,
+  )
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+  assert out.read_text()? == "[one][two]\n[three][four]\n"
+  assert err.read_text()? == ""
+  Ok()
+}
+
+test test_xargs_runs_full_word_batches_before_input_eof { |ctx|
+  check_open_batch(ctx, false)
+}
+
+test test_xargs_runs_full_nul_batches_before_input_eof { |ctx|
+  check_open_batch(ctx, true)
+}
+
+test test_xargs_size_cap_still_precedes_batch_completion { |ctx|
+  let root = test.temp_dir(ctx, name: "xargs-count-size-cap")?
+  let input = fp"{root}/input"
+  input.write("abcd\nefgh\n")
+  let applet = fp"{ctx.core_dir}/xargs.xsh"
+  let split = run.capture --text ${ctx.xsh_bin} $applet -- -n2 -s25 printf "[%s][%s]" < $input
+  assert split.status.exited_with(0), split.stderr
+  assert split.stdout == "[abcd][][efgh][]"
+  assert split.stderr == ""
+  let strict = run.capture --text ${ctx.xsh_bin} $applet -- -n2 -s25 -x printf "[%s][%s]" < $input
+  assert strict.status.exited_with(1)
+  assert strict.stdout == ""
+  assert strict.stderr == "xargs: argument list too long\n"
+}
+
 test test_xargs_eof_marker_flushes_preceding_batch { |ctx|
   let root = test.temp_dir(ctx, name: "xargs-marker")?
   let input = fp"{root}/input"
@@ -52,8 +111,10 @@ test test_xargs_parallel_and_fatal_child_status { |ctx|
   let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/xargs.xsh" -- -P2 -n1 sh -c "printf '%s\\n' \"$1\"" sh < $input
   assert result.status.exited_with(0)
   assert result.stdout.split("\n").len() == 4
-  let fatal = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/xargs.xsh" -- -n1 sh -c "exit 255" < $input
+  let fatal = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/xargs.xsh" -- -n1 sh -c "printf '%s\\n' \"$1\"; exit 255" sh < $input
   assert fatal.status.exited_with(124)
+  assert fatal.stdout == "one\n"
+  assert fatal.stderr == "xargs: sh: exited with status 255; aborting\n"
 }
 
 test test_xargs_logical_lines_empty_replacement_and_size_bound { |ctx|

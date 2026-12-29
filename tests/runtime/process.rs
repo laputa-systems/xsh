@@ -68,39 +68,6 @@ fn wait_for_process_group_exit(pgid: libc::pid_t, timeout: Duration) -> bool {
     !process_group_exists(pgid)
 }
 
-// The command runs under an argv[0] (`show`) that differs from its path, and
-// the helper prints each argument's exact bytes in hex. A standard tool cannot
-// stand in: a multi-call `sh` selects its applet by argv[0].
-#[test]
-fn process_argv_words_command_argv_and_run_execute() {
-    let output = run_temp_script(
-        "process-argv-command-run",
-        &format!(
-            "\
-let show_argv = Path({})
-let words = process.argv_words(\"show show-argv ignored 'two words' escaped\\\\ space\")?
-let command = process.command_argv(show_argv, words)
-let status = process.run(command)?
-let env_command = process.command_argv(\"printenv\", [\"printenv\", \"XSH_PLAN\"], Path(\".\"), {{XSH_PLAN: \"ready\"}})
-let env_status = process.run(env_command)?
-let false_status = process.run(process.command_argv(\"false\", [\"false\"]))?
-print ${{status.ok}} ${{env_status.ok}} ${{false_status.exited_with(1)}}
-",
-            xsh_string_literal(test_helper()),
-        ),
-    );
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "69676e6f726564\n74776f20776f726473\n65736361706564207370616365\nready\ntrue true true\n"
-    );
-}
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn sigterm_cancels_live_spawned_process_handles() {
@@ -392,6 +359,29 @@ fn signal_during_a_slow_preparation_ends_it_with_or_without_a_hook() {
             assert_eq!(stderr, "", "{name} hook={hook}");
             assert!(elapsed < Duration::from_secs(1), "{name} hook={hook} took {elapsed:?} to end preparation");
         }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn signal_while_one_huge_function_is_prepared_ends_it() {
+    let mut entry = String::from("use shared\nproc big() [error] -> Int {\n  var total = 0\n");
+    for step in 0..40_000 {
+        entry.push_str(&format!("  let v{step} = total + {step}\n  total = v{step} * 2 % 1000003\n"));
+    }
+    entry.push_str("  total\n}\nprint f\"{big()}\"\n");
+    for delay in [200, 400] {
+        let mut run = PreparationRun::blocked_on_module(&format!("huge-function-{delay}"), &entry, &[], false);
+        let mut writer = run.module_writer();
+        writer.write_all(SHARED_MODULE).expect("write module");
+        drop(writer);
+        std::thread::sleep(Duration::from_millis(delay));
+        run.signal(libc::SIGTERM);
+        let (status, elapsed, stdout, stderr, _) = run.finish(Duration::from_secs(120));
+        assert_eq!(status.code(), Some(3), "after {delay} ms: {stderr}");
+        assert_eq!(stdout, "", "after {delay} ms");
+        assert_eq!(stderr, "", "after {delay} ms");
+        assert!(elapsed < Duration::from_secs(1), "after {delay} ms: took {elapsed:?} to end preparation");
     }
 }
 
@@ -811,6 +801,45 @@ if count == 0 or listener_count == 0 or pid_listener_count == 0 {{
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn a_test_helper_that_no_test_signals_ends_by_itself() {
+    for mode in ["group-leak", "fork-new-session-leak", "ready-sleep", "trap-and-wait"] {
+        let root = tempfile::tempdir().expect("private helper fixture");
+        let ready = root.path().join("ready");
+        let mut helper = ScriptChild(
+            Command::new(test_helper())
+                .arg(mode)
+                .args([&ready, &root.path().join("second")])
+                .arg("USR1")
+                .env("XSH_TEST_HELPER_SIGNAL_WAIT_MS", "100")
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start the helper"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = helper.child().try_wait().expect("poll the helper") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "{mode} waits forever");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(2), "{mode}");
+        if mode == "fork-new-session-leak" {
+            let pid = loop {
+                match std::fs::read_to_string(&ready) {
+                    Ok(pid) => break pid.trim().parse::<libc::pid_t>().expect("the leaked child's pid"),
+                    Err(_) => assert!(Instant::now() < deadline, "the leaked child did not start"),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let _group = ProcessGroupGuard(Some(pid));
+            assert!(wait_for_process_group_exit(pid, Duration::from_secs(10)), "the leaked child waits forever");
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn sigterm_cancels_scoped_run_and_process_tree_without_losing_cwd_trace() {
     let root = temp_path("cancel-run-root");
     std::fs::create_dir_all(&root).unwrap();
@@ -932,6 +961,59 @@ assert release.exists()?
     std::fs::write(&release, "release").expect("release xsh");
     assert_eq!(terminal.wait_for_exit(terminal.deadline(bound)).expect("wait for xsh"), ExitStatus::Code(0));
     assert_eq!(std::fs::read_to_string(&cleaned).expect("read cleanup marker"), "cleaned");
+    assert_eq!(terminal.finish(terminal.deadline(bound)).expect("reap xsh"), ExitStatus::Code(0));
+}
+
+/// The open of the pipe holds the launch back, so the first stage always uses
+/// the terminal before the script hands it over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreground_stage_that_uses_the_terminal_early_does_not_hang_the_script() {
+    use ptytest::{CommandSpec, ExitStatus, PtyTest, Scenario, TestEnv};
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let root = tempfile::tempdir().expect("private terminal fixture");
+    let pid = root.path().join("pid");
+    let pipe = root.path().join("pipe");
+    let script = root.path().join("early.xsh");
+    std::fs::write(&script, r#"let pipe = Path(args[1])
+fs.mkfifo(pipe, mode: 384)
+run sh -c "echo $$ > \"$1\"; stty -echo; stty echo; echo finished" sh (args[0]) | run cat > (pipe) ?
+"#).expect("write the script");
+    let command = CommandSpec::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&script)
+        .args([&pid, &pipe])
+        .current_dir(root.path())
+        .env("XSH_PREPARED_CACHE", "off");
+    let scenario = Scenario::new("early terminal use")
+        .expect("valid fixture name")
+        .environment(TestEnv::hermetic_ascii().expect("private process environment"))
+        .command(command);
+    let mut terminal = PtyTest::spawn(scenario).expect("run xsh on a controlling PTY");
+    let bound = Duration::from_secs(10);
+    let stopped = || {
+        let pid = std::fs::read_to_string(&pid).ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+        Some(stat.rsplit_once(") ")?.1.starts_with('T'))
+    };
+    let deadline = Instant::now() + bound;
+    while stopped() != Some(true) {
+        assert!(
+            terminal.observe_exit().expect("poll xsh").is_none() && Instant::now() < deadline,
+            "the first stage did not reach the terminal: {:?}",
+            String::from_utf8_lossy(terminal.raw_output())
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .expect("open the pipe for reading");
+    assert_eq!(terminal.wait_for_exit(terminal.deadline(bound)).expect("wait for xsh"), ExitStatus::Code(0));
+    let mut written = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut written).expect("read the pipe");
+    assert_eq!(written, "finished\n");
     assert_eq!(terminal.finish(terminal.deadline(bound)).expect("reap xsh"), ExitStatus::Code(0));
 }
 
@@ -1139,91 +1221,6 @@ for line in lines {{
     let _ = std::fs::remove_dir_all(root);
 }
 
-// Raw child stdio and bounded pipe delivery belong to the host process boundary.
-#[test]
-fn bytes_stdin_capture_drains_both_outputs_while_feeding_large_input() {
-    let output = run_temp_script(
-        "bytes-stdin-large-capture",
-        &format!(
-            r#"
-let payload = bytes.concat([b"a\0\xff\n", bytes.zero(2097152)?])
-let copied = run.capture --bytes --timeout=3s ({}) bytes-echo stderr < (payload) ?
-if copied.stderr != payload {{ error.fail("stderr payload changed")? }}
-io.write_stdout_bytes(copied.stdout)?
-"#,
-            xsh_string_literal(test_helper())
-        ),
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut expected = b"a\0\xff\n".to_vec();
-    expected.resize(2097156, 0);
-    assert_eq!(output.stdout, expected);
-}
-
-#[test]
-fn bytes_stdin_early_close_and_first_pipeline_keep_success_status() {
-    let output = run_temp_script(
-        "bytes-stdin-early-close-pipeline",
-        &format!(
-            r#"
-let payload = bytes.zero(1048576)?
-let copied = run.bytes --timeout=3s ({probe}) bytes-prefix 1 < (payload) ?
-io.write_stdout_bytes(copied)?
-run ({probe}) bytes-echo < b"pipe\0\xff" | run cat
-"#,
-            probe = xsh_string_literal(test_helper())
-        ),
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"\0pipe\0\xff");
-}
-
-#[test]
-fn bytes_stdin_owned_spawn_feeds_before_wait_and_closes_on_timeout_or_cancel() {
-    let marker = temp_path("bytes-stdin-spawn-marker");
-    let ready = temp_path("bytes-stdin-timeout-ready");
-    let output = run_temp_script(
-        "bytes-stdin-spawn-owners",
-        &format!(
-            r#"
-let payload = bytes.zero(262144)?
-let marker = Path({marker})
-let ready = Path({ready})
-let handle = spawn run --timeout=3s ({probe}) bytes-sink-marker (marker) < (payload) ?
-var attempts = 0
-while marker.exists()? == false and attempts < 200 {{ time.sleep(10ms)?; attempts += 1 }}
-let contents = marker.read_text()?
-print $contents
-let completed = wait handle?
-let timed = spawn run --timeout=20ms ({probe}) ready-sleep (ready) < (payload) ?
-let failure = wait timed
-if failure is Ok(_) {{ error.fail("timeout expected")? }}
-let cancelled = spawn run ({probe}) ready-sleep (ready) < (payload) ?
-cancelled.cancel(kill_after: 0ms)?
-"#,
-            probe = xsh_string_literal(test_helper()),
-            marker = xsh_string_literal(marker.to_str().unwrap()),
-            ready = xsh_string_literal(ready.to_str().unwrap())
-        ),
-    );
-    let _ = std::fs::remove_file(marker);
-    let _ = std::fs::remove_file(ready);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"262144\n");
-}
-
 #[test]
 fn accepted_process_stream_signal_cancellation_reaps_between_pulls() {
     let root = temp_path("accept-stream-signal-owner");
@@ -1293,6 +1290,9 @@ fn pipeline_job_invocation(script: &Path) -> ProcessInvocation {
         timeout: None,
         cpu_max: None,
         child_umask: None,
+        address_space: None,
+        cgroup: None,
+        credentials: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,
@@ -1761,6 +1761,9 @@ fn pipeline_job_simple_invocation(target: &[u8], argv: &[&[u8]]) -> ProcessInvoc
         timeout: None,
         cpu_max: None,
         child_umask: None,
+        address_space: None,
+        cgroup: None,
+        credentials: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,

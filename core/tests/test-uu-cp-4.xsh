@@ -188,6 +188,19 @@ test test_uu_cp_cp_parents_2_link { |ctx|
   assert !uu.is_symlink(s, "d/a/link")?
 }
 
+test test_cp_parents_reports_a_failure_to_set_parent_attributes { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("the unchangeable parent is a Linux /proc directory"); return }
+  let s = uu.scene(ctx)?
+  uu.mkdir(s, "a/cwd")
+  uu.write(s, "a/cwd/c", "x")
+  uu.mkdir(s, "d")
+  uu.symlink(s, "/proc/self", "d/a")
+  let r = uu.invoke(s, "cp", ["--preserve=mode", "--parents", "a/cwd/c", "d"])?
+  uu.file_is(s, "c", "x")
+  uu.stderr_contains(r, "'d/a/cwd/c'")
+  uu.fails_with_code(r, 1)
+}
+
 # origin: uutils test_cp::test_cp_parents_absolute_path
 test test_uu_cp_cp_parents_absolute_path { |ctx|
   let s = uu.scene(ctx)?

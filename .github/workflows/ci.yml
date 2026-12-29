@@ -26,13 +26,76 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  fleet-policy:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/stuff
+          ref: f161c5cd57f16d38bf6741274823f54b2d55fcc8
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          path: previous
+          persist-credentials: false
+      - name: Check source changes against the pinned Stuff policy
+        working-directory: policy
+        env:
+          POLICY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          FLEET_POLICY_BASE_TREE: ${{ github.workspace }}/previous
+        run: fleet/xsh xsh/repomod/convergence_check.xsh -- "$POLICY_BASE" --root "$GITHUB_WORKSPACE/candidate"
+
+  # Maps the paths this change touches to job groups from dev/ci-changed-paths.txt.
+  # The build, test shards and Lean checks below run only for the `test` group, and
+  # the gates report them all, so a change that cannot affect them (a ticket or a
+  # roadmap edit) still reports every check. A push to master is filtered against
+  # the tip it replaced only when that tip is its parent and this workflow's push
+  # run on it passed, so a filtered push cannot turn a red main green; anything
+  # else, and anything the table does not name, runs every group. The Lint
+  # workflow is not filtered. A pull request run that the filter skipped uploads no
+  # tree record (the formal job writes it), so a later push cannot reuse it as proof.
+  changes:
+    if: ${{ github.event.pull_request.draft != true }}
+    name: Map the changed paths to job groups
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      test: ${{ toJSON(fromJSON(steps.paths.outputs.groups).test) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # The parents are read from the commit, which a depth of 1 would graft.
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: dev
+
+      - id: paths
+        uses: laputa-systems/buildlib/ci-filter@v0.16.1
+        with:
+          mode: changes
+          table: dev/ci-changed-paths.txt
+
   # A push to master whose tree a pull request run of this workflow already
   # passed (the merge that run tested is this commit's tree, and its head is
   # this commit or a parent) skips the jobs below; the gates name that run.
   reuse:
     if: github.event_name == 'push'
     name: Find a passing pull request run of this tree
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -50,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh --
+          dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_reuse.xsh --
           find "$GITHUB_REPOSITORY" .github/workflows/ci.yml test-tree
           --require 'Test on Ubuntu (rust)' --require 'Test on Ubuntu (native)'
           --require 'Build and audit the Lean formal project'
@@ -60,13 +123,13 @@ jobs:
   # The two builds run on separate machines, each from its own Forge store: the
   # `xsh` library's own tests (the longest compile) on one, and the products and
   # every other test executable on the other, so the `xsh` library builds once
-  # for all of them. The test jobs lay their targets over one another: a unit
+  # for all of them. The Rust shards lay their targets over one another: a unit
   # built by both is the same files in both, but Cargo rebuilds a unit whose
   # dependency files are newer than its own, so the test jobs give every file
-  # one time.
-  build:
-    needs: reuse
-    if: ${{ !cancelled() && needs.reuse.outputs.run == '' && github.event.pull_request.draft != true }}
+  # one time. Native shards need only the build-xsh products and plan.
+  build-xsh:
+    needs: [reuse, changes]
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' && needs.changes.outputs.test == 'true' && github.event.pull_request.draft != true }}
     name: Build the Linux test products (${{ matrix.id }})
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
@@ -74,38 +137,76 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: build-lib, id: lib}
           - {part: build-xsh, id: xsh}
     permissions:
       contents: read
-    steps:
+    steps: &build-test-products
       - uses: actions/checkout@v7.0.1
         with:
           lfs: true
           persist-credentials: false
 
       # The pull overlaps the tool install and the Forge restore.
-      - name: Start pulling the pinned Linux test image
+      - &start-test-image-pull
+        name: Start pulling the pinned Linux test image
         run: |
           mkdir -p .work/ci .work/tmp
           image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+          rm -f .work/ci/pull.status .work/ci/pull.status.tmp
+          (
+            status=0
+            # The whole pull, including one retry of an observed transient
+            # blob failure, shares the original timeout and kill grace.
+            timeout --kill-after=10s 180s bash -c '
+              image=$1
+              log=$2
+              docker pull --platform linux/arm64 "$image" >"$log" 2>&1 && exit 0
+              first_status=$?
+              [ "$first_status" -eq 1 ] || exit "$first_status"
+              repository=${image#*/}
+              prefix="unknown: failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://${image%%/*}/v2/${repository%@*}/blobs/sha256:"
+              last=$(tail -n 1 "$log")
+              transient="^[0-9a-f]{64}: (500|502|503|504|520)([[:blank:]].*)?$"
+              if [[ "$last" != "$prefix"* ]] || ! [[ "${last#"$prefix"}" =~ $transient ]]; then
+                exit "$first_status"
+              fi
+              printf "\n%s\n" "Retrying the same pinned image after a transient registry blob error" >>"$log"
+              sleep 2 || exit "$?"
+              docker pull --platform linux/arm64 "$image" >>"$log" 2>&1
+            ' _ "$image" .work/ci/pull.log </dev/null || status=$?
+            printf '%s\n' "$status" >.work/ci/pull.status.tmp
+            mv .work/ci/pull.status.tmp .work/ci/pull.status
+          ) >/dev/null 2>&1 </dev/null &
 
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
 
       - id: forge
-        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        uses: laputa-systems/buildlib/forge-restore@v0.16.1
         with:
           target: aarch64-unknown-linux-musl-${{ matrix.id }}
 
-      - name: Wait for the image pull
+      - &wait-test-image-pull
+        name: Wait for the image pull
         run: |
-          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
-          cat .work/ci/pull.log
-          test "$(cat .work/ci/pull.status)" = 0
+          deadline=$((SECONDS + 200))
+          while [ ! -f .work/ci/pull.status ] && (( SECONDS < deadline )); do sleep 1; done
+          if [ -f .work/ci/pull.log ]; then
+            tail -c 8192 .work/ci/pull.log | sed 's/^/image pull: /'
+          fi
+          if [ ! -f .work/ci/pull.status ]; then
+            echo 'Timed out waiting for the image pull result' >&2
+            exit 124
+          fi
+          status=$(cat .work/ci/pull.status)
+          if ! [[ "$status" =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( status > 255 )) ||
+             ! cmp -s .work/ci/pull.status <(printf '%s\n' "$status"); then
+            echo 'Invalid image pull result' >&2
+            exit 1
+          fi
+          exit "$status"
 
       # Cargo compares source times with its build outputs. A fixed time older
       # than every output keeps the build fresh in the jobs that unpack it.
@@ -171,18 +272,38 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - uses: laputa-systems/buildlib/forge-save@v0.15.0
+      # Only master saves the large build caches. Every pull request can restore
+      # master's, while one a pull request saves serves only that pull request and
+      # counts against the repository's 10 GB cache limit, where its gigabytes
+      # evicted master's and left later pull requests to build cold.
+      - uses: laputa-systems/buildlib/forge-save@v0.16.1
+        if: github.ref == 'refs/heads/master'
         with:
           key: ${{ steps.forge.outputs.key }}
           cache-hit: ${{ steps.forge.outputs.cache-hit }}
           container: 'true'
 
+  build-lib:
+    needs: [reuse, changes]
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' && needs.changes.outputs.test == 'true' && github.event.pull_request.draft != true }}
+    name: Build the Linux test products (${{ matrix.id }})
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: build-lib, id: lib}
+    permissions:
+      contents: read
+    steps: *build-test-products
+
   # Each shard runs its slice of one suite from the shared build. The slices
   # come from dev/ci-timings.json; `test-gate` proves that together they ran
   # every test once.
-  test:
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.event.pull_request.draft != true }}
+  test-rust:
+    needs: [build-lib, build-xsh]
+    if: ${{ !cancelled() && needs.build-lib.result == 'success' && needs.build-xsh.result == 'success' && github.event.pull_request.draft != true }}
     name: Test shard ${{ matrix.part }} ${{ matrix.shard }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
@@ -193,23 +314,16 @@ jobs:
           - {part: rust, shard: 1/3, id: rust-1}
           - {part: rust, shard: 2/3, id: rust-2}
           - {part: rust, shard: 3/3, id: rust-3}
-          - {part: native, shard: 1/3, id: native-1}
-          - {part: native, shard: 2/3, id: native-2}
-          - {part: native, shard: 3/3, id: native-3}
     permissions:
       contents: read
-    steps:
+    steps: &run-test-shard
       - uses: actions/checkout@v7.0.1
         with:
           lfs: true
           persist-credentials: false
 
       # The image pull overlaps the downloads and the tool install.
-      - name: Start pulling the pinned Linux test image
-        run: |
-          mkdir -p .work/ci .work/tmp
-          image="$(dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          (docker pull --platform linux/arm64 "$image" >.work/ci/pull.log 2>&1 </dev/null; echo "$?" >.work/ci/pull.status) >/dev/null 2>&1 </dev/null &
+      - *start-test-image-pull
 
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -217,6 +331,13 @@ jobs:
           path: .work/ci-plan
 
       - uses: actions/download-artifact@v8.0.2
+        if: matrix.part == 'native'
+        with:
+          name: test-target-xsh
+          path: .work/ci
+
+      - uses: actions/download-artifact@v8.0.2
+        if: matrix.part == 'rust'
         with:
           pattern: test-target-*
           merge-multiple: true
@@ -230,16 +351,12 @@ jobs:
           git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC'
           echo "FORGE_STORE=$RUNNER_TEMP/forge-store" >> "$GITHUB_ENV"
 
-      - uses: laputa-systems/buildlib/setup@v0.15.0
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython forge
           lock: .github/tools.lock.json
 
-      - name: Wait for the image pull
-        run: |
-          while [ ! -e .work/ci/pull.status ]; do sleep 1; done
-          cat .work/ci/pull.log
-          test "$(cat .work/ci/pull.status)" = 0
+      - *wait-test-image-pull
 
       - name: Allow unprivileged user namespaces
         run: if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
@@ -249,7 +366,7 @@ jobs:
 
       - name: Ensure Linux tests pass
         env:
-          XSH_CI_TEST_PART: ${{ matrix.part }}
+          XSH_CI_TEST_PART: ${{ matrix.part == 'native' && 'native-prebuilt' || matrix.part }}
           XSH_CI_SHARD: ${{ matrix.shard }}
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
@@ -267,13 +384,32 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  test-native:
+    needs: build-xsh
+    if: ${{ !cancelled() && needs.build-xsh.result == 'success' && github.event.pull_request.draft != true }}
+    name: Test shard ${{ matrix.part }} ${{ matrix.shard }}
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: native, shard: 1/3, id: native-1}
+          - {part: native, shard: 2/3, id: native-2}
+          - {part: native, shard: 3/3, id: native-3}
+    permissions:
+      contents: read
+    steps: *run-test-shard
+
   # The required checks keep their names. A gate passes only when the build and
-  # every shard passed and the shards together ran each test exactly once.
+  # every shard passed and the shards together ran each test exactly once, or
+  # when the path filter skipped them all, or when a pull request run already
+  # passed this tree.
   test-gate:
-    needs: [reuse, build, test]
+    needs: [fleet-policy, changes, reuse, build-lib, build-xsh, test-rust, test-native]
     if: ${{ always() && github.event.pull_request.draft != true }}
     name: Test on Ubuntu (${{ matrix.part }})
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -282,6 +418,12 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Require a fresh policy result even on filtered or reused builds
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          POLICY: ${{ needs.fleet-policy.result }}
+        run: test "$POLICY" = success
+
       - name: Rely on the pull request run that passed this tree
         if: needs.reuse.outputs.run != ''
         env:
@@ -289,32 +431,41 @@ jobs:
         run: >-
           echo "::notice::pull request run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN passed this tree"
 
-      - name: Require the build and every shard to have passed
-        if: needs.reuse.outputs.run == '' && (needs.build.result != 'success' || needs.test.result != 'success')
-        run: |
-          echo "::error::build=${{ needs.build.result }} test shards=${{ needs.test.result }}"
-          exit 1
-
       - uses: actions/checkout@v7.0.1
         if: needs.reuse.outputs.run == ''
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8.0.2
+      # The build and shards must have passed, or the filter must have skipped
+      # them: a skip the filter did not ask for, a failure and a cancellation fail.
+      - name: Require the filter and the build and shards to have passed
         if: needs.reuse.outputs.run == ''
+        env:
+          SKIPPED_OK: ${{ needs.changes.outputs.test == 'false' }}
+          CHANGES: ${{ needs.changes.result }}
+          BUILD_LIB: ${{ needs.build-lib.result }}
+          BUILD_XSH: ${{ needs.build-xsh.result }}
+          RUST_SHARDS: ${{ needs.test-rust.result }}
+          NATIVE_SHARDS: ${{ needs.test-native.result }}
+        run: >-
+          dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_changes.xsh --
+          aggregate changes="$CHANGES" build-lib="$BUILD_LIB" build-xsh="$BUILD_XSH" test-rust="$RUST_SHARDS" test-native="$NATIVE_SHARDS"
+
+      - uses: actions/download-artifact@v8.0.2
+        if: needs.reuse.outputs.run == '' && needs.changes.outputs.test == 'true'
         with:
           name: test-plan
           path: .work/ci-plan
 
       - uses: actions/download-artifact@v8.0.2
-        if: needs.reuse.outputs.run == ''
+        if: needs.reuse.outputs.run == '' && needs.changes.outputs.test == 'true'
         with:
           pattern: test-records-${{ matrix.part }}-*
           path: .work/records
 
       - name: Check that the shards ran every test once
-        if: needs.reuse.outputs.run == ''
-        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_shards.xsh -- verify "${{ matrix.part }}" .work/ci-plan .work/records/*
+        if: needs.reuse.outputs.run == '' && needs.changes.outputs.test == 'true'
+        run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_shards.xsh -- verify "${{ matrix.part }}" .work/ci-plan .work/records/*
 
   test-x86_64-pilot:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.x86_64_pilot }}
@@ -333,7 +484,7 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@c09e0cdfc7e3cf34f098dc208782f40faf95bca1 # Buildlib #108 merged commit
+      - uses: laputa-systems/buildlib/setup@v0.16.1 # Buildlib #108 merged commit
         with:
           executor: xsh
           install-musl-loader: 'false'
@@ -341,7 +492,7 @@ jobs:
           lock: .github/tools.lock.json
 
       - id: forge
-        uses: laputa-systems/buildlib/forge-restore@v0.15.0
+        uses: laputa-systems/buildlib/forge-restore@v0.16.1
         with:
           target: x86_64-unknown-linux-musl
 
@@ -375,8 +526,8 @@ jobs:
           XSH_CI_TEST_PART: ${{ matrix.part }}
         run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- test
 
-      - uses: laputa-systems/buildlib/forge-save@v0.15.0
-        if: matrix.part == 'rust'
+      - uses: laputa-systems/buildlib/forge-save@v0.16.1
+        if: matrix.part == 'rust' && github.ref == 'refs/heads/master'
         with:
           key: ${{ steps.forge.outputs.key }}
           cache-hit: ${{ steps.forge.outputs.cache-hit }}
@@ -392,8 +543,8 @@ jobs:
   # run's record is visible to every pull request) has nothing new to check. The
   # inventory reads Rust owners and history, so it runs every time.
   formal:
-    needs: reuse
-    if: ${{ !cancelled() && needs.reuse.outputs.run == '' && github.event.pull_request.draft != true }}
+    needs: [reuse, changes]
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' && needs.changes.outputs.test == 'true' && github.event.pull_request.draft != true }}
     name: Build and audit the Lean formal project
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 60
@@ -424,7 +575,7 @@ jobs:
       - name: Hash the formal inputs
         id: inputs
         env:
-          KEY: formal-pass-${{ runner.arch }}-${{ hashFiles('formal/**', 'src/syntax/effects/table.rs', 'tests/xsh/spec/**', '.github/workflows/ci.yml', '.github/tools.lock.json') }}
+          KEY: formal-pass-${{ runner.arch }}-${{ hashFiles('formal/**', 'src/syntax/effects/table.rs', 'tests/xsh/spec/**', '.github/workflows/ci.yml', '.github/tools.lock.json', 'dev/lean_toolchain.xsh', 'dev/bootstrap/xsh-run', 'dev/bootstrap/xsh-runtime.lock') }}
         run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
 
       - name: Look for a pass of these formal inputs
@@ -437,41 +588,30 @@ jobs:
 
       # The audit script lists modules with rg and reads coverage.json with jaq.
       - if: steps.pass.outputs.cache-hit != 'true'
-        uses: laputa-systems/buildlib/setup@v0.15.0
+        uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: rg jaq
           lock: .github/tools.lock.json
 
-      # The release is pinned by checksum; bump it together with formal/lean-toolchain.
       - name: Install the pinned Lean toolchain
         if: steps.pass.outputs.cache-hit != 'true'
-        env:
-          LEAN_VERSION: 4.35.0
-          LEAN_SHA256: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
         run: |
-          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION" ||
-            { echo "::error::formal/lean-toolchain changed: update LEAN_VERSION and LEAN_SHA256 in this job"; exit 1; }
-          command -v zstd >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd >/dev/null; }
-          name="lean-$LEAN_VERSION-linux_aarch64"
-          archive="$RUNNER_TEMP/$name.tar.zst"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$name.tar.zst"
-          echo "$LEAN_SHA256  $archive" | sha256sum -c -
-          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
-          rm "$archive"
-          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/$name/bin/lean" --version
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/lean_toolchain.xsh -- \
+            aarch64-unknown-linux-gnu "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >>"$GITHUB_PATH"
 
       # Lake rebuilds a module only when its traced inputs change, so a restored
       # build from an earlier formal/ tree costs only the changed modules.
       - name: Restore the Lean build
+        id: lean
         if: steps.pass.outputs.cache-hit != 'true'
-        uses: actions/cache@v6.1.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             .work/formal-build
             .work/lake-cache
-          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
-          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-
 
       # Builds every module under formal/ (a superset of `lake build`), then rejects project
       # axioms, sorry, native_decide and closed coverage roots that are not project theorems.
@@ -507,6 +647,15 @@ jobs:
           lake --dir="$PWD/.work" --file="$PWD/formal/lakefile.toml" build host-trace-corpus
           .work/formal-build/bin/host-trace-corpus formal/corpus/host/*.jsonl
 
+      # Only master saves the Lean build; see the build job's Forge cache.
+      - if: github.ref == 'refs/heads/master' && steps.pass.outputs.cache-hit != 'true' && steps.lean.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            .work/formal-build
+            .work/lake-cache
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+
       # The checker's native tests (formal/tests/scripts) run in the Formal gate of the native suite.
       - name: Check the formal coverage inventory
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock formal/scripts/check-inventory.xsh
@@ -534,8 +683,8 @@ jobs:
   # definitions have nothing new to check.
   lean-corpora:
     name: Check the Rust lexer and grammar against the Lean definitions
-    needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [build-lib, build-xsh]
+    if: ${{ !cancelled() && needs.build-lib.result == 'success' && needs.build-xsh.result == 'success' }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     permissions:
@@ -554,7 +703,7 @@ jobs:
       - name: Hash the corpora and the Lean definitions
         id: inputs
         env:
-          KEY: lean-corpora-pass-${{ runner.arch }}-${{ hashFiles('.work/lexer-corpus.jsonl', '.work/grammar-corpus.jsonl', 'formal/**', '.github/workflows/ci.yml') }}
+          KEY: lean-corpora-pass-${{ runner.arch }}-${{ hashFiles('.work/lexer-corpus.jsonl', '.work/grammar-corpus.jsonl', 'formal/**', '.github/workflows/ci.yml', 'dev/lean_toolchain.xsh', 'dev/bootstrap/xsh-run', 'dev/bootstrap/xsh-runtime.lock') }}
         run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
 
       - name: Look for a pass of these corpora
@@ -565,24 +714,12 @@ jobs:
           key: ${{ steps.inputs.outputs.key }}
           lookup-only: true
 
-      # Same pinned release as the formal job; bump both with formal/lean-toolchain.
       - name: Install the pinned Lean toolchain
         if: steps.pass.outputs.cache-hit != 'true'
-        env:
-          LEAN_VERSION: 4.35.0
-          LEAN_SHA256: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
         run: |
-          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION" ||
-            { echo "::error::formal/lean-toolchain changed: update LEAN_VERSION and LEAN_SHA256 in this job"; exit 1; }
-          command -v zstd >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd >/dev/null; }
-          name="lean-$LEAN_VERSION-linux_aarch64"
-          archive="$RUNNER_TEMP/$name.tar.zst"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$name.tar.zst"
-          echo "$LEAN_SHA256  $archive" | sha256sum -c -
-          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
-          rm "$archive"
-          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/$name/bin/lean" --version
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/lean_toolchain.xsh -- \
+            aarch64-unknown-linux-gnu "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >>"$GITHUB_PATH"
 
       - name: Restore the Lean build
         if: steps.pass.outputs.cache-hit != 'true'
@@ -591,8 +728,8 @@ jobs:
           path: |
             .work/formal-build
             .work/lake-cache
-          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
-          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-
 
       - name: Build the Lean lexer and grammar corpus checkers
         if: steps.pass.outputs.cache-hit != 'true'

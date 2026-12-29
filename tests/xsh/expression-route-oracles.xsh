@@ -330,6 +330,15 @@ print ${service.name} ${service.port}
   assert output.stdout == "worker 8080\n"
 }
 
+test test_expr_json_schema { |ctx|
+  let output = test.expect(
+    ctx,
+    "type RouteArgs = {name: Str}\nprint (json.encode(json.schema(RouteArgs)[\"required\"])?)\n",
+    status: 0,
+  )?
+  assert output.stdout == "[\"name\"]\n"
+}
+
 test test_expr_loop { |ctx|
   test.expect(ctx, "let value = loop { break 21 }\nassert value == 21\n", status: 0)?
 }

@@ -1,9 +1,7 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     ApiArgCheck, MethodExecution, MethodReceiver, MethodReceiverSig, MethodSig, NamedMethodSigs, ParamSig,
-    RuntimeOp, Type, btree_map, default_param, fs_entry_type, fs_root_children_result_type,
-    fs_root_filesystem_stats_type, fs_root_read_result_type, fs_root_regular_read_type,
+    RuntimeOp, Type, btree_map, default_param, fs_entry_type, fs_file_identity_type,
+    fs_root_children_result_type, fs_root_filesystem_stats_type, fs_root_read_result_type, fs_root_regular_read_type,
     fs_root_readlink_result_type, fs_root_type, labeled_param, net_response_type, param,
     regex_match_type, result,
     sig_with_arg_check,
@@ -84,7 +82,9 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::PathDisplay,
                 ),
                 method("name", Vec::new(), Type::Str, Value, RuntimeOp::PathName),
+                method("name_bytes", Vec::new(), Type::Bytes, Value, RuntimeOp::PathName),
                 method("basename", Vec::new(), Type::Str, Value, RuntimeOp::PathName),
+                method("basename_bytes", Vec::new(), Type::Bytes, Value, RuntimeOp::PathName),
                 method(
                     "dirname",
                     Vec::new(),
@@ -93,10 +93,18 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::PathParent,
                 ),
                 method("ext", Vec::new(), Type::Str, Value, RuntimeOp::PathExt),
+                method("ext_bytes", Vec::new(), Type::Bytes, Value, RuntimeOp::PathExt),
                 method(
                     "ext_or",
                     vec![param("fallback", Type::Str)],
                     Type::Str,
+                    Value,
+                    RuntimeOp::PathExt,
+                ),
+                method(
+                    "ext_bytes_or",
+                    vec![param("fallback", Type::Bytes)],
+                    Type::Bytes,
                     Value,
                     RuntimeOp::PathExt,
                 ),
@@ -146,6 +154,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 method(
                     "with_ext",
                     vec![param("ext", Type::Str)],
+                    Type::Path,
+                    Value,
+                    RuntimeOp::PathWithExt,
+                ),
+                method(
+                    "with_ext_bytes",
+                    vec![param("ext", Type::Bytes)],
                     Type::Path,
                     Value,
                     RuntimeOp::PathWithExt,
@@ -477,6 +492,48 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Value,
                     RuntimeOp::IntClearBits,
                 ),
+                method(
+                    "word_and",
+                    vec![param("other", Type::Int)],
+                    Type::Int,
+                    Value,
+                    RuntimeOp::IntWordAnd,
+                ),
+                method(
+                    "word_or",
+                    vec![param("other", Type::Int)],
+                    Type::Int,
+                    Value,
+                    RuntimeOp::IntWordOr,
+                ),
+                method(
+                    "word_xor",
+                    vec![param("other", Type::Int)],
+                    Type::Int,
+                    Value,
+                    RuntimeOp::IntWordXor,
+                ),
+                method(
+                    "word_shl",
+                    vec![param("count", Type::Int)],
+                    Type::Int,
+                    Value,
+                    RuntimeOp::IntWordShl,
+                ),
+                method(
+                    "word_shr",
+                    vec![param("count", Type::Int)],
+                    Type::Int,
+                    Value,
+                    RuntimeOp::IntWordShr,
+                ),
+                method(
+                    "word_sar",
+                    vec![param("count", Type::Int)],
+                    Type::Int,
+                    Value,
+                    RuntimeOp::IntWordSar,
+                ),
             ]),
         },
         MethodReceiverSig {
@@ -532,6 +589,9 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 method("sin", Vec::new(), Type::Float, Value, RuntimeOp::FloatSin),
                 method("cos", Vec::new(), Type::Float, Value, RuntimeOp::FloatCos),
                 method("tan", Vec::new(), Type::Float, Value, RuntimeOp::FloatTan),
+                method("asin", Vec::new(), Type::Float, Value, RuntimeOp::FloatAsin),
+                method("acos", Vec::new(), Type::Float, Value, RuntimeOp::FloatAcos),
+                method("atan", Vec::new(), Type::Float, Value, RuntimeOp::FloatAtan),
                 method("abs", Vec::new(), Type::Float, Value, RuntimeOp::FloatAbs),
             ]),
         },
@@ -1221,16 +1281,53 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
         },
         MethodReceiverSig {
             receiver: MethodReceiver::ProcessHandle,
-            methods: method_map(vec![method(
-                "cancel",
-                vec![
-                    default_param("signal", Type::Str),
-                    default_param("kill_after", Type::Duration),
-                ],
-                Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
-                Effectful,
-                RuntimeOp::ProcessHandleCancel,
-            )]),
+            methods: method_map(vec![
+                method(
+                    "cancel",
+                    vec![
+                        default_param("signal", Type::Str),
+                        default_param("kill_after", Type::Duration),
+                    ],
+                    Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleCancel,
+                ),
+                method(
+                    "write_stdin",
+                    vec![param("bytes", Type::Bytes), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Int), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleWriteStdin,
+                ),
+                method(
+                    "read_stdout",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleReadStdout,
+                ),
+                method(
+                    "read_stdout_line",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleReadStdoutLine,
+                ),
+                method(
+                    "read_stderr",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    Type::Result(Box::new(Type::Optional(Box::new(Type::Bytes))), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleReadStderr,
+                ),
+                method(
+                    "close_stdin",
+                    Vec::new(),
+                    Type::Result(Box::new(Type::Unit), Box::new(Type::ProcessError)),
+                    Effectful,
+                    RuntimeOp::ProcessHandleCloseStdin,
+                ),
+            ]),
         },
         MethodReceiverSig {
             receiver: MethodReceiver::FsRoot,
@@ -1494,6 +1591,156 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::FsFile,
+            methods: method_map(vec![
+                method(
+                    "close",
+                    Vec::new(),
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileClose,
+                ),
+                method(
+                    "read_at",
+                    vec![param("offset", Type::UInt), param("length", Type::UInt)],
+                    result(Type::Bytes),
+                    Effectful,
+                    RuntimeOp::FsFileReadAt,
+                ),
+                method(
+                    "write_at",
+                    vec![param("offset", Type::UInt), param("data", Type::Bytes)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileWriteAt,
+                ),
+                method(
+                    "write_at",
+                    vec![param("offset", Type::UInt), param("data", Type::Str)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileWriteAt,
+                ),
+                method(
+                    "size",
+                    Vec::new(),
+                    result(Type::Int),
+                    Effectful,
+                    RuntimeOp::FsFileSize,
+                ),
+                method(
+                    "identity",
+                    Vec::new(),
+                    result(fs_file_identity_type()),
+                    Effectful,
+                    RuntimeOp::FsFileIdentity,
+                ),
+                method(
+                    "resize",
+                    vec![param("size", Type::UInt)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileResize,
+                ),
+                method(
+                    "sync",
+                    vec![default_param("durability", Type::Enum(crate::enums::FS_DURABILITY))],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileSync,
+                ),
+                method(
+                    "sync_data",
+                    Vec::new(),
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileSyncData,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
+            receiver: MethodReceiver::SharedMap,
+            methods: method_map(vec![
+                method(
+                    "length",
+                    Vec::new(),
+                    result(Type::UInt),
+                    Effectful,
+                    RuntimeOp::FsMapLen,
+                ),
+                method(
+                    "read_at",
+                    vec![param("offset", Type::UInt), param("length", Type::UInt)],
+                    result(Type::Bytes),
+                    Effectful,
+                    RuntimeOp::FsMapReadAt,
+                ),
+                method(
+                    "write_at",
+                    vec![param("offset", Type::UInt), param("data", Type::Bytes)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapWriteAt,
+                ),
+                method(
+                    "load_u16",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::UInt),
+                    Effectful,
+                    RuntimeOp::FsMapLoadU16,
+                ),
+                method(
+                    "load_u32",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::UInt),
+                    Effectful,
+                    RuntimeOp::FsMapLoadU32,
+                ),
+                method(
+                    "store_u16",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("value", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapStoreU16,
+                ),
+                method(
+                    "store_u32",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("value", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapStoreU32,
+                ),
+                method(
+                    "fence",
+                    vec![param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER))],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapFence,
+                ),
+                method(
+                    "close",
+                    Vec::new(),
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapClose,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::TcpListener,
             methods: method_map(vec![
                 method(
@@ -1536,6 +1783,16 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::NetTcpSend,
                 ),
                 method(
+                    "send_some",
+                    vec![
+                        param("data", Type::Bytes),
+                        default_param("timeout", Type::Duration),
+                    ],
+                    net_result(Type::Int),
+                    Effectful,
+                    RuntimeOp::NetTcpSendSome,
+                ),
+                method(
                     "shutdown",
                     vec![default_param("how", Type::Enum(crate::enums::NET_SHUTDOWN))],
                     net_result(Type::Unit),
@@ -1548,10 +1805,45 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                         param("cert_chain", Type::Path),
                         param("key", Type::Path),
                         default_param("timeout", Type::Duration),
+                        default_param("version", Type::Enum(crate::enums::NET_TLS_VERSION)),
+                        default_param("alpn", Type::List(Box::new(Type::Str))),
                     ],
                     net_result(Type::Unit),
                     Effectful,
                     RuntimeOp::NetTcpTlsAccept,
+                ),
+                method(
+                    "tls_connect",
+                    vec![
+                        param("server_name", Type::Str),
+                        default_param("ca_certificate", Type::Path),
+                        default_param("timeout", Type::Duration),
+                        default_param("alpn", Type::List(Box::new(Type::Str))),
+                    ],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetTcpTlsConnect,
+                ),
+                method(
+                    "alpn",
+                    vec![],
+                    net_result(Type::Optional(Box::new(Type::Str))),
+                    Effectful,
+                    RuntimeOp::NetTcpAlpn,
+                ),
+                method(
+                    "http2_client",
+                    vec![],
+                    net_result(Type::Http2Connection),
+                    Effectful,
+                    RuntimeOp::NetHttp2Client,
+                ),
+                method(
+                    "http2_server",
+                    vec![],
+                    net_result(Type::Http2Connection),
+                    Effectful,
+                    RuntimeOp::NetHttp2Server,
                 ),
                 method(
                     "close",
@@ -1593,6 +1885,94 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::Http2Connection,
+            methods: method_map(vec![
+                method(
+                    "next_event",
+                    vec![default_param("timeout", Type::Duration)],
+                    net_result(Type::Enum(crate::enums::NET_HTTP2_EVENT)),
+                    Effectful,
+                    RuntimeOp::NetHttp2NextEvent,
+                ),
+                method(
+                    "request",
+                    vec![param("method", Type::Str), param("path", Type::Str), param("authority", Type::Str), default_param("headers", Type::List(Box::new(crate::records::net_header_type()))), default_param("end", Type::Bool), default_param("timeout", Type::Duration)],
+                    net_result(Type::Int),
+                    Effectful,
+                    RuntimeOp::NetHttp2Request,
+                ),
+                method(
+                    "respond",
+                    vec![param("id", Type::Int), param("status", Type::Int), default_param("headers", Type::List(Box::new(crate::records::net_header_type()))), default_param("end", Type::Bool)],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetHttp2Respond,
+                ),
+                method(
+                    "send",
+                    vec![param("id", Type::Int), param("data", Type::Bytes), default_param("end", Type::Bool), default_param("timeout", Type::Duration)],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetHttp2Send,
+                ),
+                method(
+                    "send_some",
+                    vec![param("id", Type::Int), param("data", Type::Bytes), default_param("end", Type::Bool), default_param("timeout", Type::Duration)],
+                    net_result(Type::Int),
+                    Effectful,
+                    RuntimeOp::NetHttp2SendSome,
+                ),
+                method(
+                    "send_trailers",
+                    vec![param("id", Type::Int), param("headers", Type::List(Box::new(crate::records::net_header_type())))],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetHttp2SendTrailers,
+                ),
+                method(
+                    "reset",
+                    vec![param("id", Type::Int), default_param("code", Type::Int)],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetHttp2Reset,
+                ),
+                method(
+                    "pause",
+                    vec![param("id", Type::Int), default_param("paused", Type::Bool)],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetHttp2Pause,
+                ),
+                method(
+                    "finish",
+                    vec![],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetHttp2Finish,
+                ),
+                method(
+                    "close",
+                    vec![],
+                    net_result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::NetSocketClose,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
+            receiver: MethodReceiver::HttpStream,
+            methods: method_map(vec![
+                method(
+                    "read",
+                    vec![param("max_bytes", Type::Int), default_param("timeout", Type::Duration)],
+                    net_result(Type::Optional(Box::new(Type::Bytes))),
+                    Effectful,
+                    RuntimeOp::NetHttpRead,
+                ),
+                method("close", Vec::new(), net_result(Type::Unit), Effectful, RuntimeOp::NetSocketClose),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::NetJob,
             methods: method_map(vec![
                 method(
@@ -1621,6 +2001,40 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Type::Str,
                     Value,
                     RuntimeOp::DigestBase64,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
+            receiver: MethodReceiver::FsTree,
+            methods: method_map(vec![
+                method("summary", Vec::new(), fs_tree_summary_type(), Value, RuntimeOp::FsTreeSummary),
+                method(
+                    "nodes",
+                    vec![param("ids", Type::List(Box::new(Type::Int)))],
+                    Type::List(Box::new(fs_tree_node_type())),
+                    Value,
+                    RuntimeOp::FsTreeNodes,
+                ),
+                method(
+                    "children",
+                    vec![param("id", Type::Int), param("by", Type::Str), default_param("filter", Type::Str)],
+                    Type::List(Box::new(Type::Int)),
+                    Value,
+                    RuntimeOp::FsTreeChildren,
+                ),
+                method(
+                    "ancestors",
+                    vec![param("id", Type::Int)],
+                    Type::List(Box::new(Type::Int)),
+                    Value,
+                    RuntimeOp::FsTreeAncestors,
+                ),
+                method(
+                    "removal",
+                    vec![param("ids", Type::List(Box::new(Type::Int)))],
+                    fs_tree_removal_type(),
+                    Value,
+                    RuntimeOp::FsTreeRemoval,
                 ),
             ]),
         },
@@ -1831,19 +2245,51 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     MethodReceiver::Bytes => Some(Type::Bytes),
                     MethodReceiver::Status => Some(Type::Status),
                     MethodReceiver::Digest => Some(Type::Digest),
+                    MethodReceiver::FsTree => Some(Type::FsTree),
                     MethodReceiver::Regex => Some(Type::Regex),
                     MethodReceiver::ProcessHandle => Some(Type::ProcessHandle),
                     MethodReceiver::NetJob => Some(Type::NetJob),
                     MethodReceiver::FsRoot => Some(Type::FsRoot),
+                    MethodReceiver::FsFile => Some(Type::FsFile),
+                    MethodReceiver::SharedMap => Some(Type::SharedMap),
                     MethodReceiver::SqliteDb => Some(Type::SqliteDb),
                     MethodReceiver::TcpListener => Some(Type::TcpListener),
                     MethodReceiver::TcpConnection => Some(Type::TcpConnection),
                     MethodReceiver::UdpSocket => Some(Type::UdpSocket),
+                    MethodReceiver::HttpStream => Some(Type::HttpStream),
+                    MethodReceiver::Http2Connection => Some(Type::Http2Connection),
                 };
             }
         }
     }
     receivers
+}
+
+fn int_record(names: &[&str]) -> std::collections::BTreeMap<String, Type> {
+    names.iter().map(|&name| (name.to_owned(), Type::Int)).collect()
+}
+
+fn fs_tree_summary_type() -> Type {
+    Type::Record(int_record(&["aliases", "entries", "mounts", "unread"]))
+}
+
+fn fs_tree_removal_type() -> Type {
+    let mut fields = int_record(&["allocated", "apparent", "entries"]);
+    fields.insert("skipped".to_owned(), Type::List(Box::new(Type::Int)));
+    Type::Record(fields)
+}
+
+fn fs_tree_node_type() -> Type {
+    let mut fields = int_record(&["allocated", "apparent", "descendants", "id", "nlink"]);
+    fields.extend([
+        ("error".to_owned(), Type::Optional(Box::new(Type::Str))),
+        ("kind".to_owned(), Type::Str),
+        ("modified".to_owned(), Type::Optional(Box::new(Type::Int))),
+        ("name".to_owned(), Type::Bytes),
+        ("parent".to_owned(), Type::Optional(Box::new(Type::Int))),
+        ("state".to_owned(), Type::Str),
+    ]);
+    Type::Record(fields)
 }
 
 fn fs_root_command() -> (&'static str, MethodSig) {

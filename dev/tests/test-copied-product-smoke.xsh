@@ -183,8 +183,7 @@ esac
 
 const FAKE_XSHI = """#!/bin/sh
 test "$1 $2" = "--no-config -c" || exit 3
-echo "xshi: disabled — build with the laputa-asterinas feature to enable the interactive shell" >&2
-exit 1
+echo ok
 """
 
 type Entry = {status: Int, stdout_sha256: Str, stderr_sha256: Str}
@@ -233,7 +232,7 @@ test test_the_smoke_run_passes_and_writes_the_report_in_insertion_order { |ctx|
     run.capture --text $ctx.xsh_bin $script -- --bin-dir bins --core-archive dist/core-fixture.tar.xz --out results/report.json
   }?
   assert out.status.exited_with(0), out.stderr
-  assert out.stdout == "passed 8 isolated checks; 5 packaged core scripts\n", out.stdout
+  assert out.stdout == "passed 9 isolated checks; 5 packaged core scripts\n", out.stdout
   assert out.stderr == "", out.stderr
 
   let text = fp"{root}/results/report.json".read_text()?
@@ -248,10 +247,10 @@ test test_the_smoke_run_passes_and_writes_the_report_in_insertion_order { |ctx|
   assert report.core_entries == 5
   assert report.core_archive_sha256 == hash.sha256(fp"{root}/dist/core-fixture.tar.xz")?.hex()
   assert report.product_sha256["xsht"] == hash.sha256(fp"{root}/bins/xsht")?.hex()
-  assert report.checks.keys() == ["core_cat", "core_ls", "core_module_check", "system_report_version", "xsh", "xshi", "xsht_api", "xsht_check"]
-  assert report.checks["xshi"].status == 1
-  assert report.checks["xshi"].stdout_sha256 == bytes.from_text("").sha256().hex()
-  assert report.checks["xshi"].stderr_sha256 == bytes.from_text("xshi: disabled — build with the laputa-asterinas feature to enable the interactive shell\n").sha256().hex()
+  assert report.checks.keys() == ["core_cat", "core_ls", "core_module_check", "system_report_version", "xsh", "xshi", "xshi_fdu", "xsht_api", "xsht_check"]
+  assert report.checks["xshi"].status == 0
+  assert report.checks["xshi"].stdout_sha256 == bytes.from_text("ok\n").sha256().hex()
+  assert report.checks["xshi"].stderr_sha256 == bytes.from_text("").sha256().hex()
   assert report.checks["xsh"].stderr_sha256 == bytes.from_text("").sha256().hex()
 }
 
@@ -267,24 +266,23 @@ test test_a_failing_product_a_noisy_product_and_a_bad_sidecar_each_exit_1 { |ctx
   assert "xshi exited 3: gone" in failing.stderr, failing.stderr
   assert !fp"{root}/report.json".exists()?
 
-  fp"{root}/bins/xshi".write("#!/bin/sh\necho noise >&2\nexit 1\n", mode: 0o755)
+  fp"{root}/bins/xshi".write("#!/bin/sh\necho ok\necho noise >&2\n", mode: 0o755)
   let noisy = cd (root) {
     run.capture --text $ctx.xsh_bin $script -- --bin-dir bins --core-archive dist/core-fixture.tar.xz --out report.json
   }?
   assert noisy.status.exited_with(1), noisy.stderr
   assert "xshi wrote stderr: noise" in noisy.stderr, noisy.stderr
 
-  fp"{root}/bins/xshi".write("#!/bin/sh\necho ok\n", mode: 0o755)
-  let fake_success = cd (root) {
+  fp"{root}/bins/xshi".write("#!/bin/sh\necho ok\nexit 1\n", mode: 0o755)
+  let failed_status = cd (root) {
     run.capture --text $ctx.xsh_bin $script -- --bin-dir bins --core-archive dist/core-fixture.tar.xz --out report.json
   }?
-  assert fake_success.status.exited_with(1), fake_success.stderr
+  assert failed_status.status.exited_with(1), failed_status.stderr
   assert !fp"{root}/report.json".exists()?
 
   for contents in [
-    "#!/bin/sh\nexit 1\n",
-    "#!/bin/sh\necho ok\necho 'xshi: disabled — build with the laputa-asterinas feature to enable the interactive shell' >&2\nexit 1\n",
-    "#!/bin/sh\necho 'xshi: disabled — build with the laputa-asterinas feature to enable the interactive shell' >&2\nexit 0\n",
+    "#!/bin/sh\nexit 0\n",
+    "#!/bin/sh\necho print ok\n",
   ] {
     fp"{root}/bins/xshi".write(contents, mode: 0o755)
     let rejected = cd (root) {

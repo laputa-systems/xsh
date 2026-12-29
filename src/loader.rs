@@ -1,11 +1,11 @@
-use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, Label};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, FixHint, Label};
 use crate::modules::api_spec;
 use crate::sema::check::{
     CheckOptions, CheckOutput, Checker, CompactDeclOutput, CompactFunctionSig, CompactTypeDefInfo,
-    ErrorFamilyInfo,
+    ErrorFamilyInfo, UndeclaredNamespace,
 };
-use crate::source::{SourceId, SourceMap, Span};
-use crate::symbol::{Name, QualifiedName};
+use crate::source::{SourceFile, SourceId, SourceMap, Span};
+use crate::symbol::{Name, QualifiedName, SymbolOwner};
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, CliEntryProjection, StmtId, UseStmtId,
 };
@@ -21,6 +21,9 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+mod module_graph;
+pub use module_graph::{ModuleGraph, ModuleGraphImport, ModuleGraphNode, ModuleGraphTarget, resolve_module_graph};
 
 #[derive(Clone, Debug)]
 pub struct EntrySource {
@@ -332,7 +335,7 @@ pub fn parse_script_with_module_roots(
     let bytes = fs::read(script)?;
     Ok(parse_load_entry_source_arena_only(
         script,
-        entry_source_from_bytes(script, bytes),
+        entry_source_from_path(Path::new(script), bytes),
         module_roots.to_vec(),
     ))
 }
@@ -345,6 +348,14 @@ pub fn entry_source_from_text(file: &str, text: String) -> EntrySource {
         source_id,
         diagnostics: Vec::new(),
     }
+}
+
+pub(crate) fn entry_source_from_path(path: &Path, bytes: Vec<u8>) -> EntrySource {
+    let mut entry = entry_source_from_bytes(&path.to_string_lossy(), bytes);
+    if let Ok(origin) = path.canonicalize() && origin.is_file() {
+        entry.sources.record_origin(entry.source_id, origin);
+    }
+    entry
 }
 
 pub fn entry_source_from_bytes(file: &str, bytes: Vec<u8>) -> EntrySource {
@@ -477,28 +488,28 @@ fn collect_exported_top_level_binding_name(
     statement: StmtId,
     names: &mut BTreeSet<Name>,
 ) {
-    let ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind else {
-        return;
-    };
-    match program.arena.stmt(inner).kind {
+    if let ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind {
+        names.extend(declared_name(program, inner));
+    }
+}
+
+/// The name a declaration or a plain binding introduces.
+fn declared_name(program: &ArenaProgram, statement: StmtId) -> Option<Name> {
+    match program.arena.stmt(statement).kind {
         ArenaStmtKind::Let { target, .. }
         | ArenaStmtKind::Const { target, .. }
         | ArenaStmtKind::Var { target, .. } => {
             if let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind {
-                names.insert(name);
+                Some(name)
+            } else {
+                None
             }
         }
         ArenaStmtKind::ProcDef(def)
         | ArenaStmtKind::PureDef(def)
-        | ArenaStmtKind::StreamDef(def) => {
-            names.insert(program.arena.function_def(def).name);
-        }
-        ArenaStmtKind::TypeDef(def) => {
-            names.insert(program.arena.type_def(def).name);
-        }
-        ArenaStmtKind::ErrorDef(def) => {
-            names.insert(program.arena.error_def(def).name);
-        }
+        | ArenaStmtKind::StreamDef(def) => Some(program.arena.function_def(def).name),
+        ArenaStmtKind::TypeDef(def) => Some(program.arena.type_def(def).name),
+        ArenaStmtKind::ErrorDef(def) => Some(program.arena.error_def(def).name),
         ArenaStmtKind::Use(_)
         | ArenaStmtKind::Export(_)
         | ArenaStmtKind::Assign { .. }
@@ -521,7 +532,7 @@ fn collect_exported_top_level_binding_name(
         | ArenaStmtKind::Match { .. }
         | ArenaStmtKind::Command(_)
         | ArenaStmtKind::TailBareIdent(_)
-        | ArenaStmtKind::Expr(_) => {}
+        | ArenaStmtKind::Expr(_) => None,
     }
 }
 
@@ -600,7 +611,7 @@ pub fn parse_load_check_entry_source_with_token_table(
 ) -> CheckedEntry {
     let _ = token_table;
     let entry_source_id = entry_source.source_id;
-    let (sources, parsed) = parse_load_entry_source_arena_only(file, entry_source, module_roots);
+    let (sources, parsed) = parse_load_entry_source_arena_only(file, entry_source, module_roots.clone());
     sources
         .get(entry_source_id)
         .expect("entry source id must exist in the source map");
@@ -610,7 +621,7 @@ pub fn parse_load_check_entry_source_with_token_table(
         diagnostics,
     } = parsed;
     let type_program = Arc::new(arena);
-    let checked = diagnostics.is_empty().then(|| {
+    let mut checked = diagnostics.is_empty().then(|| {
         Checker::check_arena_with_sources_options_and_type_program(
             &type_program,
             &sources,
@@ -619,6 +630,9 @@ pub fn parse_load_check_entry_source_with_token_table(
             Arc::clone(&type_program),
         )
     });
+    if let Some(checked) = &mut checked {
+        offer_missing_imports(&mut checked.diagnostics, &sources, &module_roots);
+    }
     let arena = match Arc::try_unwrap(type_program) {
         Ok(arena) => arena,
         Err(_) => panic!("checker retained the loader's type program"),
@@ -705,10 +719,29 @@ pub(crate) enum EntryScope {
     Cli(CliEntryProjection),
 }
 
+/// The file behind a path, whatever its spelling: a case-folding file system
+/// resolves several spellings to one file, and `canonicalize` keeps them apart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self { device: metadata.dev(), inode: metadata.ino() }
+    }
+
+    fn at(path: &Path) -> Option<Self> {
+        path.metadata().ok().as_ref().map(Self::of)
+    }
+}
+
 pub(crate) struct EntryOperand<'path> {
     pub(crate) path: &'path Path,
     pub(crate) importer: PathBuf,
     canonical: Option<PathBuf>,
+    file: Option<FileIdentity>,
     cacheable: bool,
 }
 
@@ -717,17 +750,30 @@ impl<'path> EntryOperand<'path> {
         let canonical = path.canonicalize().ok();
         let is_link = path.symlink_metadata().is_ok_and(|metadata| metadata.file_type().is_symlink());
         let importer = if is_link { canonical.as_deref().unwrap_or(path) } else { path }.to_owned();
-        let cacheable = canonical.as_ref().is_some_and(|canonical| {
-            let Ok(opened) = file.metadata() else { return false };
-            opened.is_file() && canonical.metadata().is_ok_and(|resolved| {
-                resolved.dev() == opened.dev() && resolved.ino() == opened.ino()
-            })
-        });
-        Self { path, importer, canonical, cacheable }
+        let opened = file.metadata().ok();
+        let file = opened.as_ref().map(FileIdentity::of);
+        let cacheable = opened.is_some_and(|opened| opened.is_file())
+            && canonical.as_ref().is_some_and(|canonical| FileIdentity::at(canonical) == file);
+        Self { path, importer, canonical, file, cacheable }
     }
 
     pub(crate) fn uncached(path: &'path Path) -> Self {
-        Self { path, importer: entry_import_path(path), canonical: None, cacheable: false }
+        Self { path, importer: entry_import_path(path), canonical: None, file: None, cacheable: false }
+    }
+
+    pub(crate) fn file(&self) -> Option<FileIdentity> {
+        self.file
+    }
+
+    /// The directory the module's relative imports resolve in.
+    pub(crate) fn directory(&self) -> Option<FileIdentity> {
+        self.resolved_path().parent().and_then(FileIdentity::at)
+    }
+
+    /// Whether `other` still names this operand's file in the same directory.
+    pub(crate) fn is_spelled(&self, other: &Path) -> bool {
+        self.file.is_some() && FileIdentity::at(other) == self.file
+            && self.directory().is_some_and(|directory| other.parent().and_then(FileIdentity::at) == Some(directory))
     }
 
     pub(crate) fn cache_path(&self) -> Option<&Path> {
@@ -912,17 +958,20 @@ pub(crate) struct ModuleSourceReads {
 }
 
 impl ModuleSourceReads {
-    pub(crate) fn read_opened_regular(&self, path: &Path, mut file: fs::File, metadata: &fs::Metadata) -> Option<Vec<u8>> {
+    /// Visit the bytes after the same opened-file freshness check, without
+    /// copying a memoized source merely to compare it with an earlier row.
+    pub(crate) fn with_opened_regular_bytes<T>(&self, path: &Path, mut file: fs::File, metadata: &fs::Metadata, visit: impl FnOnce(&[u8]) -> T) -> Option<T> {
         let identity = SourceIdentity::of(metadata);
         if let Some(read) = self.reads.borrow().get(path) {
             let previous = read.as_ref().ok()?;
-            return (previous.identity == identity).then(|| previous.bytes.clone());
+            return (previous.identity == identity).then(|| visit(&previous.bytes));
         }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
         if SourceIdentity::of(&file.metadata().ok()?) != identity { return None; }
-        self.reads.borrow_mut().insert(path.to_owned(), Ok(SourceRead { identity, bytes: bytes.clone() }));
-        Some(bytes)
+        let mut reads = self.reads.borrow_mut();
+        let stored = reads.entry(path.to_owned()).insert_entry(Ok(SourceRead { identity, bytes }));
+        Some(visit(&stored.get().as_ref().ok()?.bytes))
     }
 
     fn read(&self, path: &Path) -> Result<SourceRead, SourceReadFailure> {
@@ -956,7 +1005,7 @@ pub(crate) struct ImportResolutionSnapshot {
 
 impl ImportResolutionSnapshot {
     pub(crate) fn unchanged(&self, roots: &[PathBuf], reads: &ModuleSourceReads) -> bool {
-        let candidates = resolve_module_path_candidates(&self.importer, &self.path, roots);
+        let candidates = resolve_module_path_candidates(&self.importer, &self.path, roots, ModuleSearch::Environment);
         let Some(index) = candidates.iter().position(|candidate| *candidate == self.candidate) else {
             return false;
         };
@@ -981,6 +1030,9 @@ impl ImportResolutionSnapshot {
 pub(crate) struct WorkspaceStale;
 
 impl DynamicLoadWorkspace {
+    #[cfg(test)]
+    pub(crate) fn module_records(&self) -> &crate::sema::check::SharedModuleRecords { &self.records }
+
     pub(crate) fn load_entry(
         &mut self, file: &str, importer: &Path, bytes: Vec<u8>, roots: &[PathBuf],
         reads: &ModuleSourceReads, probes: Option<&mut EntryProbes>,
@@ -990,7 +1042,7 @@ impl DynamicLoadWorkspace {
         let text = sources.get(entry_id).expect("entry source exists").text();
         let symbols = self.program.symbol_owner().clone();
         let (mut builder, root, needs_workspace) = symbols.with_current(|| {
-            let parser = Parser::from_source(entry_id, text, symbols.clone());
+            let parser = Parser::from_source_for_preparation(entry_id, text, symbols.clone());
             let needs_workspace = parser.may_import_modules();
             let mut builder = if needs_workspace {
                 ArenaProgramBuilder::resume(self.program.clone())
@@ -1110,6 +1162,8 @@ pub fn parse_load_entry_source_shared_arena_only(
 /// Source bytes and import roots for one entry in a shared tooling workspace.
 pub struct ArenaEntryInput {
     pub file: String,
+    /// Native filesystem path, if the bytes were read from a real file.
+    pub path: Option<PathBuf>,
     pub bytes: Vec<u8>,
     pub module_roots: Vec<PathBuf>,
 }
@@ -1161,6 +1215,9 @@ pub fn parse_load_entries_shared_arena_only_with_cancellation(
     for input in inputs {
         check_load_cancellation(&mut cancellation_requested)?;
         let (source_id, mut diagnostics) = add_source_bytes(&mut sources, &input.file, input.bytes);
+        if let Some(path) = input.path && let Ok(origin) = path.canonicalize() && origin.is_file() {
+            sources.record_origin(source_id, origin);
+        }
         let source = sources
             .get(source_id)
             .expect("entry source was just inserted")
@@ -1303,6 +1360,16 @@ pub struct ModuleLoader<'a, 'b> {
     entry_probes: Option<&'a mut EntryProbes>,
     resolution_reads: Option<&'a ModuleSourceReads>,
     validated: FxHashSet<String>,
+    search: ModuleSearch,
+}
+
+/// Which directories an import searches after the one that holds its importer.
+#[derive(Clone, Copy)]
+enum ModuleSearch {
+    /// `XSH_MODULE_PATH`, then the roots a caller gives.
+    Environment,
+    /// Only the roots a caller gives.
+    Roots,
 }
 
 impl<'a, 'b> ModuleLoader<'a, 'b> {
@@ -1338,6 +1405,7 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             entry_probes: None,
             resolution_reads: None,
             validated: FxHashSet::default(),
+            search: ModuleSearch::Environment,
         }
     }
 
@@ -1393,6 +1461,12 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
         let original_bytes = bytes.clone();
         let (source_id, mut diagnostics) =
             add_source_bytes(self.sources, &path.to_string_lossy(), bytes);
+        if crate::stdlib::library_by_key(&physical_key).is_none()
+            && let Ok(origin) = path.canonicalize()
+            && origin.is_file()
+        {
+            self.sources.record_origin(source_id, origin);
+        }
         let text = self
             .sources
             .get(source_id)
@@ -1501,10 +1575,24 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             };
             let resolution = match self.resolution_reads {
                 Some(reads) => resolve_user_module_observed(importer, &import.path, module_roots, reads, self.entry_probes.as_deref_mut()),
-                None => resolve_user_module_recording(importer, &import.path, module_roots, self.entry_probes.as_deref_mut()),
+                None => resolve_user_module_recording(importer, &import.path, module_roots, self.search, self.entry_probes.as_deref_mut()),
             };
             match resolution {
                 Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, .. }) => {}
+                Ok(ObservedImportResolution { resolution: UserModuleResolution::Library(library), .. }) => {
+                    let path = PathBuf::from(library.key);
+                    let target = self.identity_key(library.key, module_roots);
+                    import.resolution = ImportResolution::Found(target.clone(), workspace_source_name(&path));
+                    self.load_with_cancellation(
+                        path,
+                        library.key.to_string(),
+                        library.source.as_bytes().to_vec(),
+                        module_roots.to_vec(),
+                        cancellation_requested,
+                    )?;
+                    self.arena.set_use_resolved(use_id, Arc::from(target.as_str()));
+                    import.target = Some(target);
+                }
                 Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(paths), .. }) => {
                     import.resolution = ImportResolution::Missing(Arc::clone(&paths));
                     self.arena.set_use_searched_candidates(use_id, paths);
@@ -1524,11 +1612,16 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
                     };
                     let target = self.identity_key(&physical_key, module_roots);
                     import.resolution = ImportResolution::Found(target.clone(), workspace_source_name(&path));
-                    if self.stack.contains(&target) {
+                    if let Some(start) = self.stack.iter().position(|key| *key == target) {
+                        let cycle = self.stack[start..].iter().chain([&target])
+                            .map(|key| format!("`{}`", self.modules[key].path.display()))
+                            .collect::<Vec<_>>()
+                            .join(" imports ");
                         import.diagnostic = Some(
                             Diagnostic::error("cyclic module import")
                                 .with_code(DiagnosticCode::ParseModuleCycle)
-                                .with_label(Label::primary(span, "module import cycle starts here")),
+                                .with_label(Label::primary(span, "module import cycle starts here"))
+                                .with_note(cycle),
                         );
                     } else {
                         self.load_with_cancellation(
@@ -1745,16 +1838,28 @@ pub(crate) fn workspace_source_name(path: &Path) -> String {
 }
 
 pub fn module_key(path: &Path) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+    path_key(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+}
+
+/// The text that identifies a path: the path itself, or for a path that is not
+/// UTF-8 its lossy spelling, a NUL, which no path holds, and its exact bytes.
+pub(crate) fn path_key(path: &Path) -> String {
+    use std::{fmt::Write as _, os::unix::ffi::OsStrExt as _};
+    match path.to_str() {
+        Some(text) => text.to_owned(),
+        None => path.as_os_str().as_bytes().iter().fold(format!("{}\0x", path.to_string_lossy()), |mut key, byte| {
+            let _ = write!(key, "{byte:02x}");
+            key
+        }),
+    }
 }
 
 /// The filesystem outcome of resolving one import. Absence remains checker
 /// input; a candidate that cannot be read is a loading error.
 pub enum UserModuleResolution {
     Standard,
+    /// A library whose source this executable carries, whatever files exist.
+    Library(&'static crate::stdlib::StdlibLibrary),
     Found { path: PathBuf, bytes: Vec<u8> },
     Missing(Arc<[PathBuf]>),
 }
@@ -1766,22 +1871,29 @@ pub fn resolve_user_module(
     path: &[Name],
     extra_roots: &[PathBuf],
 ) -> Result<UserModuleResolution, String> {
-    resolve_user_module_recording(importer, path, extra_roots, None).map(|observed| observed.resolution)
+    resolve_user_module_recording(importer, path, extra_roots, ModuleSearch::Environment, None).map(|observed| observed.resolution)
 }
 
 #[derive(Default)]
 pub(crate) struct EntryProbes {
     pub missing: BTreeSet<PathBuf>,
     pub found: Vec<ImportObservation>,
+    pub library_copies: BTreeMap<PathBuf, &'static str>,
     pub uncacheable: bool,
 }
 
-#[derive(Eq, PartialEq)]
 pub(crate) struct ImportObservation {
     pub path: PathBuf,
     pub canonical: PathBuf,
     identity: Option<SourceIdentity>,
     digest: blake3::Hash,
+}
+
+impl ImportObservation {
+    /// Whether both imports read the same version of one file, however each spelled its path.
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        (&self.canonical, self.identity, self.digest) == (&other.canonical, other.identity, other.digest)
+    }
 }
 
 impl EntryProbes {
@@ -1811,12 +1923,16 @@ fn resolve_user_module_recording(
     importer: &Path,
     path: &[Name],
     extra_roots: &[PathBuf],
+    search: ModuleSearch,
     mut probes: Option<&mut EntryProbes>,
 ) -> Result<ObservedImportResolution, String> {
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
-    let candidates = resolve_module_path_candidates(importer, path, extra_roots);
+    if let Some(library) = crate::stdlib::imported_library(path) {
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, search), probes);
+    }
+    let candidates = resolve_module_path_candidates(importer, path, extra_roots, search);
     for candidate in &candidates {
         let read = if probes.is_some() {
             fs::File::open(candidate).and_then(|mut file| {
@@ -1842,6 +1958,130 @@ fn resolve_user_module_recording(
     Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(candidates.into()), identity: None })
 }
 
+/// Names the import a file lacks. The first diagnostic about each namespace
+/// that nothing declares becomes `check.missing-import`, with the edit that
+/// adds the `use`, when that `use` would load a module exporting the member.
+pub fn offer_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap, module_roots: &[PathBuf]) {
+    let mut offers = FxHashMap::default();
+    for diagnostic in diagnostics {
+        let Some(UndeclaredNamespace { file, namespace, member }) = UndeclaredNamespace::of(diagnostic, sources) else {
+            continue;
+        };
+        if !diagnostic.fix_hints.is_empty() {
+            continue;
+        }
+        let supplied = offers.entry((file.id(), namespace))
+            .or_insert_with(|| missing_import_exports(file, namespace, module_roots));
+        if !supplied.contains(member) {
+            continue;
+        }
+        supplied.clear();
+        let (offset, on_import) = first_code_line(file.text());
+        diagnostic.code = Some(DiagnosticCode::CheckMissingImport);
+        diagnostic.message = format!("module `{namespace}` is not imported");
+        diagnostic.notes.clear();
+        diagnostic.fix_hints.push(FixHint::replacement(
+            Span::new(file.id(), offset, offset),
+            format!("add `use {namespace}` at the top of the file"),
+            format!("use {namespace}\n{}", if on_import { "" } else { "\n" }),
+        ).exact());
+    }
+}
+
+/// What `use namespace` would supply to `file`: nothing when the file already
+/// declares that name or imports that module, or when the module does not load
+/// or imports `file` itself.
+fn missing_import_exports(file: &SourceFile, namespace: &str, module_roots: &[PathBuf]) -> BTreeSet<String> {
+    SymbolOwner::new().with_current(|| {
+        let namespace = Name::intern(namespace);
+        let program = Parser::parse_source_arena_only(file.id(), file.text()).arena;
+        let taken = program.statement_ids().any(|statement| match program.arena.stmt(statement).kind {
+            ArenaStmtKind::Use(import) => {
+                let import = program.arena.use_stmt(import);
+                import.alias == Some(namespace) || program.arena.names(import.path).last() == Some(namespace)
+            }
+            ArenaStmtKind::Export(inner) => declares(&program, inner, namespace),
+            _ => declares(&program, statement, namespace),
+        });
+        if taken {
+            return BTreeSet::new();
+        }
+        let importer = file.origin().map_or_else(|| entry_import_path(Path::new(file.name())), Path::to_path_buf);
+        let Ok(UserModuleResolution::Found { path, bytes }) = resolve_user_module(&importer, &[namespace], module_roots)
+        else {
+            return BTreeSet::new();
+        };
+        let mut sources = SourceMap::new();
+        let mut arena = ArenaProgramBuilder::with_token_capacity(bytes.len() / 4 + 1);
+        let mut loader = ModuleLoader::new(&mut sources, &mut arena);
+        let key = loader.load(path, bytes, module_roots.to_vec());
+        let modules = loader.finish();
+        let loads = modules.values().all(|module| {
+            module.diagnostics.is_empty()
+                && module.imports.iter().all(|import| {
+                    import.diagnostic.is_none() && !matches!(import.resolution, ImportResolution::Missing(_))
+                })
+        });
+        if !loads || modules.contains_key(&module_key(&importer)) {
+            return BTreeSet::new();
+        }
+        let module = arena.finish_with_statements(modules[&key].statements);
+        collect_exported_top_level_binding_names(&module).iter().map(|name| name.as_str().to_string()).collect()
+    })
+}
+
+/// Whether a top-level statement binds `name`, also by destructuring.
+fn declares(program: &ArenaProgram, statement: StmtId, name: Name) -> bool {
+    match program.arena.stmt(statement).kind {
+        ArenaStmtKind::Let { target, .. } | ArenaStmtKind::Const { target, .. } | ArenaStmtKind::Var { target, .. } => {
+            crate::sema::check::binding_names(program, target).contains(&name)
+        }
+        _ => declared_name(program, statement) == Some(name),
+    }
+}
+
+/// Where a file's first statement starts, before its doc comment, and whether
+/// that statement is an import.
+fn first_code_line(text: &str) -> (usize, bool) {
+    let mut offset = 0;
+    let mut doc = None;
+    for line in text.split_inclusive('\n') {
+        let code = line.trim_start();
+        if code.starts_with("##") && !code.starts_with("##!") {
+            doc.get_or_insert(offset);
+        } else if !code.is_empty() && !code.starts_with('#') {
+            return (doc.unwrap_or(offset), code.starts_with("use "));
+        }
+        offset += line.len();
+    }
+    (offset, false)
+}
+
+/// The embedded source always answers the import. A different file on the search
+/// path is an error, so neither one replaces the other unnoticed.
+fn resolve_library(
+    library: &'static crate::stdlib::StdlibLibrary,
+    candidates: Vec<PathBuf>,
+    mut probes: Option<&mut EntryProbes>,
+) -> Result<ObservedImportResolution, String> {
+    for candidate in candidates {
+        match fs::read(&candidate) {
+            Ok(bytes) if bytes == library.source.as_bytes() => {
+                if let Some(probes) = probes.as_deref_mut() { probes.library_copies.insert(candidate, library.key); }
+            }
+            Ok(_) => return Err(format!(
+                "`stdlib.{0}` is `stdlib/{0}.xsh` inside this XSH executable, and `{1}` is another module of that name; rename the file",
+                library.name, candidate.display(),
+            )),
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                if let Some(probes) = probes.as_deref_mut() { probes.missing.insert(candidate); }
+            }
+            Err(error) => return Err(format!("`{}`: {error}", candidate.display())),
+        }
+    }
+    Ok(ObservedImportResolution { resolution: UserModuleResolution::Library(library), identity: None })
+}
+
 struct ObservedImportResolution {
     resolution: UserModuleResolution,
     identity: Option<SourceIdentity>,
@@ -1857,7 +2097,10 @@ fn resolve_user_module_observed(
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
-    let candidates = resolve_module_path_candidates(importer, path, extra_roots);
+    if let Some(library) = crate::stdlib::imported_library(path) {
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, ModuleSearch::Environment), probes);
+    }
+    let candidates = resolve_module_path_candidates(importer, path, extra_roots, ModuleSearch::Environment);
     for candidate in &candidates {
         match reads.read(candidate) {
             Ok(read) => {
@@ -1878,17 +2121,19 @@ fn resolve_user_module_observed(
 /// Search beside the importing file, then the environment and project roots.
 /// The importing path itself is not a candidate. Leave symlink aliases to the
 /// normal source identity and cycle checks. Fresh and warm loads use this list.
-#[allow(clippy::single_call_fn)]
 fn resolve_module_path_candidates(
     importer: &Path,
     path: &[Name],
     project_roots: &[PathBuf],
+    search: ModuleSearch,
 ) -> Vec<PathBuf> {
     let mut candidates = vec![module_path_from_base(
         importer.parent().unwrap_or_else(|| Path::new(".")),
         path,
     )];
-    if let Some(paths) = std::env::var_os("XSH_MODULE_PATH") {
+    if let ModuleSearch::Environment = search
+        && let Some(paths) = std::env::var_os("XSH_MODULE_PATH")
+    {
         for base in std::env::split_paths(&paths) {
             candidates.push(module_path_from_base(&base, path));
         }
@@ -1927,6 +2172,35 @@ fn module_path_from_base(base: &Path, path: &[Name]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_open_visits_the_stored_bytes_and_rejects_changed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.xsh");
+        fs::write(&path, b"first").unwrap();
+        let reads = ModuleSourceReads::default();
+        let visit = |bytes: &[u8]| {
+            assert_eq!(bytes, b"first");
+            bytes.as_ptr()
+        };
+        let opened = fs::File::open(&path).unwrap();
+        let metadata = opened.metadata().unwrap();
+        let first = reads.with_opened_regular_bytes(&path, opened, &metadata, visit).unwrap();
+        let stored = reads.reads.borrow().get(&path).unwrap().as_ref().ok().unwrap().bytes.as_ptr();
+        assert_eq!(first, stored, "the visitor did not see the stored source buffer");
+        let opened = fs::File::open(&path).unwrap();
+        let metadata = opened.metadata().unwrap();
+        let again = reads.with_opened_regular_bytes(&path, opened, &metadata, visit).unwrap();
+        assert_eq!(again, stored, "the second visit copied the source bytes");
+
+        let replacement = dir.path().join("replacement.xsh");
+        fs::write(&replacement, b"other").unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        let opened = fs::File::open(&path).unwrap();
+        let replacement_metadata = opened.metadata().unwrap();
+        assert!(SourceIdentity::of(&metadata) != SourceIdentity::of(&replacement_metadata));
+        assert!(reads.with_opened_regular_bytes::<()>(&path, opened, &replacement_metadata, |_| panic!("visited changed source")).is_none());
+    }
 
     #[test]
     fn same_name_project_import_stays_valid_in_the_workspace_snapshot() {
@@ -1994,6 +2268,28 @@ mod tests {
         let program = builder.finish_with_statements(root.statements);
         assert!(crate::prepared_cache::entry_manifest(&sources, &program, &probes, EntryScope::Complete).is_none(),
             "one lexical path had two winners while preparing this entry");
+    }
+
+    #[test]
+    fn import_observations_agree_on_the_file_and_its_version_not_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("module.xsh");
+        let link = dir.path().join("link.xsh");
+        let copy = dir.path().join("copy.xsh");
+        fs::write(&module, "export const value = 1\n").unwrap();
+        fs::write(&copy, "export const value = 1\n").unwrap();
+        std::os::unix::fs::symlink(&module, &link).unwrap();
+        let mut probes = EntryProbes::default();
+        let mut observe = |path: &Path, bytes: &[u8]| {
+            let identity = path.metadata().ok().map(|metadata| SourceIdentity::of(&metadata));
+            probes.record_winner(path, bytes, identity);
+        };
+        observe(&module, b"export const value = 1\n");
+        observe(&link, b"export const value = 1\n");
+        observe(&copy, b"export const value = 1\n");
+        observe(&module, b"export const value = 2\n");
+        let same = probes.found.iter().map(|observation| probes.found[0].same_source(observation)).collect::<Vec<_>>();
+        assert_eq!(same, [true, true, false, false], "itself, a link to it, an equal copy, and other bytes read from it");
     }
 
     #[test]
@@ -2066,11 +2362,13 @@ mod tests {
 
         let loaded = parse_load_entries_shared_arena_only(vec![
             ArenaEntryInput {
+                path: None,
                 file: first.to_string_lossy().into_owned(),
                 bytes: b"use shared\nconst first = 1\n".to_vec(),
                 module_roots: Vec::new(),
             },
             ArenaEntryInput {
+                path: None,
                 file: second.to_string_lossy().into_owned(),
                 bytes: b"use shared\nconst second = 2\n".to_vec(),
                 module_roots: Vec::new(),
@@ -2097,11 +2395,13 @@ mod tests {
         let nested = format!("let nested = {}1{}\n", "[".repeat(depth), "]".repeat(depth));
         let loaded = parse_load_entries_shared_arena_only(vec![
             ArenaEntryInput {
+                path: None,
                 file: root.path().join("deep.xsh").to_string_lossy().into_owned(),
                 bytes: nested.into_bytes(),
                 module_roots: Vec::new(),
             },
             ArenaEntryInput {
+                path: None,
                 file: root.path().join("plain.xsh").to_string_lossy().into_owned(),
                 bytes: b"const first = 1\nconst second = [2]\n".to_vec(),
                 module_roots: Vec::new(),
@@ -2184,6 +2484,20 @@ mod tests {
     }
 
     #[test]
+    fn paths_that_differ_only_outside_utf8_name_two_modules() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut sources = SourceMap::new();
+        let mut arena = ArenaProgramBuilder::with_token_capacity(128);
+        let mut loader = ModuleLoader::new(&mut sources, &mut arena);
+        let paths = [b"/absent-\xfe/shared.xsh".as_slice(), b"/absent-\xff/shared.xsh"]
+            .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+        assert_eq!(paths[0].to_string_lossy(), paths[1].to_string_lossy());
+        let [first, second] = paths.map(|path| loader.load(path, b"export const value = 1\n".to_vec(), Vec::new()));
+        assert_ne!(first, second);
+        assert_eq!(loader.finish().len(), 2);
+    }
+
+    #[test]
     fn shared_workspace_reuses_same_context_and_separates_import_graphs() {
         let root = tempfile::TempDir::new().expect("create shared-module fixture");
         let first_context = root.path().join("first_context");
@@ -2214,6 +2528,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(file, module_roots)| ArenaEntryInput {
+            path: None,
             file: file.to_string_lossy().into_owned(),
             bytes: b"use shared\n".to_vec(),
             module_roots,
@@ -2290,6 +2605,7 @@ mod tests {
         let mut polls = 0;
         let result = parse_load_entries_shared_arena_only_with_cancellation(
             vec![ArenaEntryInput {
+                path: None,
                 file: entry.to_string_lossy().into_owned(),
                 bytes: b"use shared\n".to_vec(),
                 module_roots: Vec::new(),

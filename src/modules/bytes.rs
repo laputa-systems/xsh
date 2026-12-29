@@ -1,8 +1,8 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use data_encoding::{BASE32, BASE32_NOPAD, BASE64, BASE64_NOPAD};
+use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -128,8 +128,11 @@ pub(crate) fn zero(length: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
     Ok(bytes)
 }
 
-pub(crate) fn from_ints(values: Vec<i64>, span: Span) -> Result<Vec<u8>, RuntimeError> {
-    let mut bytes = Vec::with_capacity(values.len());
+pub(crate) fn from_ints(
+    values: impl ExactSizeIterator<Item = i64>,
+    span: Span,
+) -> Result<Arc<[u8]>, RuntimeError> {
+    let mut bytes = SmallVec::<[u8; 16]>::with_capacity(values.len());
     for value in values {
         if !(0..=255).contains(&value) {
             return Err(RuntimeError::new(
@@ -140,7 +143,7 @@ pub(crate) fn from_ints(values: Vec<i64>, span: Span) -> Result<Vec<u8>, Runtime
         }
         bytes.push(value as u8);
     }
-    Ok(bytes)
+    Ok(Arc::from(bytes.as_slice()))
 }
 
 pub(crate) fn squeeze(bytes: &[u8], byte: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
@@ -195,8 +198,8 @@ pub(crate) fn repeat_prefix_count(
     })
 }
 
-pub(crate) fn from_text(text: &str) -> Vec<u8> {
-    text.as_bytes().to_vec()
+pub(crate) fn from_text(text: &str) -> Arc<[u8]> {
+    Arc::from(text.as_bytes())
 }
 
 pub(crate) fn human(size: i64) -> String {
@@ -219,15 +222,6 @@ pub(crate) fn human(size: i64) -> String {
         return format!("{amount:.1}{unit}");
     }
     format!("{amount:.0}{unit}")
-}
-
-pub(crate) fn concat(chunks: Vec<Vec<u8>>) -> Vec<u8> {
-    let len = chunks.iter().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(len);
-    for chunk in chunks {
-        out.extend_from_slice(&chunk);
-    }
-    out
 }
 
 pub(crate) fn pack_int_le(value: i64, width: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
@@ -256,18 +250,194 @@ pub(crate) fn unpack_int_be(
     unpack_int(bytes, offset, width, false, span)
 }
 
-pub(crate) fn unpack_float(
-    bytes: &[u8],
+pub(crate) fn with_int_le_arc(
+    data: Arc<[u8]>,
+    value: i64,
+    width: i64,
     offset: i64,
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    with_int_arc(data, value, width, offset, true)
+}
+
+pub(crate) fn with_int_be_arc(
+    data: Arc<[u8]>,
+    value: i64,
+    width: i64,
+    offset: i64,
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    with_int_arc(data, value, width, offset, false)
+}
+
+#[cfg(test)]
+pub(crate) fn with_int_le_vec(
+    data: Vec<u8>,
+    value: i64,
+    width: i64,
+    offset: i64,
+) -> Option<Vec<u8>> {
+    with_int_vec(data, value, width, offset, true)
+}
+
+#[cfg(test)]
+pub(crate) fn with_int_be_vec(
+    data: Vec<u8>,
+    value: i64,
+    width: i64,
+    offset: i64,
+) -> Option<Vec<u8>> {
+    with_int_vec(data, value, width, offset, false)
+}
+
+pub(crate) fn with_bytes_arc(
+    mut data: Arc<[u8]>,
+    offset: i64,
+    patch: &[u8],
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    let Some(range) = patch_range(data.len(), offset, patch.len()) else {
+        return Err(data);
+    };
+    let slice = Arc::make_mut(&mut data);
+    slice[range].copy_from_slice(patch);
+    Ok(data)
+}
+
+#[cfg(test)]
+pub(crate) fn with_bytes_vec(data: Vec<u8>, offset: i64, patch: &[u8]) -> Option<Vec<u8>> {
+    let range = patch_range(data.len(), offset, patch.len())?;
+    let mut data = data;
+    data[range].copy_from_slice(patch);
+    Some(data)
+}
+
+fn with_int_arc(
+    mut data: Arc<[u8]>,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    let Some(write) = int_write(data.len(), value, width, offset, little_endian) else {
+        return Err(data);
+    };
+    let slice = Arc::make_mut(&mut data);
+    slice[write.offset..write.offset + write.width].copy_from_slice(&write.bytes[..write.width]);
+    Ok(data)
+}
+
+#[cfg(test)]
+fn with_int_vec(
+    mut data: Vec<u8>,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+) -> Option<Vec<u8>> {
+    let write = int_write(data.len(), value, width, offset, little_endian)?;
+    data[write.offset..write.offset + write.width].copy_from_slice(&write.bytes[..write.width]);
+    Some(data)
+}
+
+struct IntWrite {
+    bytes: [u8; 8],
+    width: usize,
+    offset: usize,
+}
+
+enum IntEncodeFailure {
+    Width,
+    Range,
+}
+
+fn encode_int(
+    value: i64,
+    width: i64,
+    little_endian: bool,
+) -> Result<([u8; 8], usize), IntEncodeFailure> {
+    let width = int_width(width).ok_or(IntEncodeFailure::Width)?;
+    let max = if width == 8 {
+        i64::MAX
+    } else {
+        (1_i64 << (width * 8)) - 1
+    };
+    if !(0..=max).contains(&value) {
+        return Err(IntEncodeFailure::Range);
+    }
+    let bits = value.cast_unsigned();
+    let mut bytes = [0_u8; 8];
+    if little_endian {
+        bytes[..width].copy_from_slice(&bits.to_le_bytes()[..width]);
+    } else {
+        bytes[..width].copy_from_slice(&bits.to_be_bytes()[8 - width..]);
+    }
+    Ok((bytes, width))
+}
+
+fn int_write(
+    len: usize,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+) -> Option<IntWrite> {
+    let (bytes, width) = encode_int(value, width, little_endian).ok()?;
+    let offset = usize::try_from(offset).ok()?;
+    if offset.checked_add(width)? > len {
+        return None;
+    }
+    Some(IntWrite {
+        bytes,
+        width,
+        offset,
+    })
+}
+
+fn patch_range(len: usize, offset: i64, patch_len: usize) -> Option<std::ops::Range<usize>> {
+    let offset = usize::try_from(offset).ok()?;
+    let end = offset.checked_add(patch_len)?;
+    (end <= len).then_some(offset..end)
+}
+
+pub(crate) fn read_int_le(bytes: &[u8], offset: i64, width: i64) -> Option<i64> {
+    read_int_bits(bytes, offset, width, true).ok()
+}
+
+pub(crate) fn read_int_be(bytes: &[u8], offset: i64, width: i64) -> Option<i64> {
+    read_int_bits(bytes, offset, width, false).ok()
+}
+
+pub(crate) fn read_signed(bytes: &[u8], offset: i64, width: i64, endian: &str) -> Option<i64> {
+    read_int_signed_bits(bytes, offset, width, endian).ok()
+}
+
+#[derive(Clone, Copy)]
+enum FloatFormat {
+    Binary16,
+    BFloat16,
+    Binary32,
+    Binary64,
+}
+
+impl FloatFormat {
+    fn width(self) -> usize {
+        match self {
+            Self::Binary16 | Self::BFloat16 => 2,
+            Self::Binary32 => 4,
+            Self::Binary64 => 8,
+        }
+    }
+}
+
+fn float_layout(
     format: &str,
     endian: &str,
+    kind: &'static str,
     span: Span,
-) -> Result<f64, RuntimeError> {
-    let kind = "bytes-unpack-float";
-    let width = match format {
-        "binary16" | "bfloat16" => 2,
-        "binary32" => 4,
-        "binary64" => 8,
+) -> Result<(FloatFormat, bool), RuntimeError> {
+    let format = match format {
+        "binary16" => FloatFormat::Binary16,
+        "bfloat16" => FloatFormat::BFloat16,
+        "binary32" => FloatFormat::Binary32,
+        "binary64" => FloatFormat::Binary64,
         _ => {
             return Err(RuntimeError::new(
                 kind,
@@ -276,11 +446,112 @@ pub(crate) fn unpack_float(
             .with_span(span));
         }
     };
-    let little_endian = match endian {
-        "little" => true,
-        "big" => false,
-        _ => return Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
+    Ok((format, is_little_endian(endian, kind, span)?))
+}
+
+fn parse_endian(endian: &str) -> Option<bool> {
+    match endian {
+        "little" => Some(true),
+        "big" => Some(false),
+        _ => None,
+    }
+}
+
+fn is_little_endian(endian: &str, kind: &'static str, span: Span) -> Result<bool, RuntimeError> {
+    parse_endian(endian).ok_or_else(|| RuntimeError::new(kind, INVALID_ENDIAN).with_span(span))
+}
+
+pub(crate) fn pack_signed(
+    value: i64,
+    width: i64,
+    endian: &str,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let width = checked_int_width(width, "bytes-pack", span)?;
+    let little = is_little_endian(endian, "bytes-pack", span)?;
+    let shift = (8 - width) * 8;
+    if !((i64::MIN >> shift)..=(i64::MAX >> shift)).contains(&value) {
+        return Err(RuntimeError::new("bytes-pack", "signed value does not fit in requested width")
+            .with_span(span));
+    }
+    Ok(encode_bits(value.cast_unsigned(), width, little))
+}
+
+pub(crate) fn unpack_signed(
+    bytes: &[u8],
+    offset: i64,
+    width: i64,
+    endian: &str,
+    span: Span,
+) -> Result<i64, RuntimeError> {
+    read_int_signed_bits(bytes, offset, width, endian)
+        .map_err(|failure| failure.error("bytes-unpack", span))
+}
+
+// Round directly from binary64. Going through binary32 rounds some values
+// just above or below a 16-bit midpoint to the midpoint itself.
+fn narrow_float(value: f64, fraction_bits: u32) -> u64 {
+    let bits = value.to_bits();
+    let sign = (bits >> 48) & 0x8000;
+    let infinity = (0x7fff_u64 >> fraction_bits) << fraction_bits;
+    if value.is_nan() {
+        return infinity | (1 << (fraction_bits - 1));
+    }
+    let bias = (1 << (14 - fraction_bits)) - 1;
+    let exponent = ((bits >> 52) & 0x7ff) + bias;
+    if exponent > 1023 + 2 * bias {
+        return sign | infinity;
+    }
+    if exponent + u64::from(fraction_bits) < 1023 {
+        return sign;
+    }
+    let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let shift = 52 - u64::from(fraction_bits) + 1024_u64.saturating_sub(exponent);
+    let retained = significand >> shift;
+    let remainder = significand & ((1 << shift) - 1);
+    let halfway = 1 << (shift - 1);
+    let increment = remainder > halfway || (remainder == halfway && retained & 1 != 0);
+    let base = exponent.saturating_sub(1024) << fraction_bits;
+    sign | (base + retained + u64::from(increment))
+}
+
+pub(crate) fn pack_float(
+    value: f64,
+    format: &str,
+    endian: &str,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let (format, little_endian) = float_layout(format, endian, "bytes-pack-float", span)?;
+    let width = format.width();
+    let bits = match format {
+        FloatFormat::Binary16 => narrow_float(value, 10),
+        FloatFormat::BFloat16 => narrow_float(value, 7),
+        FloatFormat::Binary32 if value.is_nan() => 0x7fc0_0000,
+        FloatFormat::Binary32 => u64::from((value as f32).to_bits()),
+        FloatFormat::Binary64 if value.is_nan() => 0x7ff8_0000_0000_0000,
+        FloatFormat::Binary64 => value.to_bits(),
     };
+    Ok(encode_bits(bits, width, little_endian))
+}
+
+fn encode_bits(bits: u64, width: usize, little_endian: bool) -> Vec<u8> {
+    if little_endian {
+        bits.to_le_bytes()[..width].to_vec()
+    } else {
+        bits.to_be_bytes()[8 - width..].to_vec()
+    }
+}
+
+pub(crate) fn unpack_float(
+    bytes: &[u8],
+    offset: i64,
+    format: &str,
+    endian: &str,
+    span: Span,
+) -> Result<f64, RuntimeError> {
+    let kind = "bytes-unpack-float";
+    let (format, little_endian) = float_layout(format, endian, kind, span)?;
+    let width = format.width();
     if offset < 0 {
         return Err(RuntimeError::new(kind, "offset cannot be negative").with_span(span));
     }
@@ -310,11 +581,10 @@ pub(crate) fn unpack_float(
     };
 
     Ok(match format {
-        "binary16" => f64::from(f32::from_bits(binary16_to_binary32(bits as u16))),
-        "bfloat16" => f64::from(f32::from_bits((bits as u32) << 16)),
-        "binary32" => f64::from(f32::from_bits(bits as u32)),
-        "binary64" => f64::from_bits(bits),
-        _ => unreachable!("format validated above"),
+        FloatFormat::Binary16 => f64::from(f32::from_bits(binary16_to_binary32(bits as u16))),
+        FloatFormat::BFloat16 => f64::from(f32::from_bits((bits as u32) << 16)),
+        FloatFormat::Binary32 => f64::from(f32::from_bits(bits as u32)),
+        FloatFormat::Binary64 => f64::from_bits(bits),
     })
 }
 
@@ -489,27 +759,16 @@ fn pack_int(
     little_endian: bool,
     span: Span,
 ) -> Result<Vec<u8>, RuntimeError> {
-    let width = checked_int_width(width, "bytes-pack", span)?;
-    let max = if width == 8 {
-        i64::MAX
-    } else {
-        (1_i64 << (width * 8)) - 1
-    };
-    if !(0..=max).contains(&value) {
-        return Err(
-            RuntimeError::new("bytes-pack", "value does not fit in requested width")
-                .with_span(span),
-        );
-    }
-    let bytes = if little_endian {
-        (value as u64).to_le_bytes()
-    } else {
-        (value as u64).to_be_bytes()
-    };
-    if little_endian {
-        Ok(bytes[..width].to_vec())
-    } else {
-        Ok(bytes[8 - width..].to_vec())
+    match encode_int(value, width, little_endian) {
+        Ok((bytes, width)) => Ok(bytes[..width].to_vec()),
+        Err(IntEncodeFailure::Width) => {
+            Err(RuntimeError::new("bytes-pack", INVALID_INT_WIDTH).with_span(span))
+        }
+        Err(IntEncodeFailure::Range) => Err(RuntimeError::new(
+            "bytes-pack",
+            "value does not fit in requested width",
+        )
+        .with_span(span)),
     }
 }
 
@@ -520,18 +779,47 @@ fn unpack_int(
     little_endian: bool,
     span: Span,
 ) -> Result<i64, RuntimeError> {
-    if offset < 0 {
-        return Err(RuntimeError::new("bytes-unpack", "offset cannot be negative").with_span(span));
+    read_int_bits(bytes, offset, width, little_endian)
+        .map_err(|failure| failure.error("bytes-unpack", span))
+}
+
+#[derive(Clone, Copy)]
+enum UnpackFailure {
+    NegativeOffset,
+    InvalidWidth,
+    OutOfBounds,
+    InvalidEndian,
+}
+
+impl UnpackFailure {
+    fn error(self, kind: &'static str, span: Span) -> RuntimeError {
+        let message = match self {
+            Self::NegativeOffset => "offset cannot be negative",
+            Self::InvalidWidth => INVALID_INT_WIDTH,
+            Self::OutOfBounds => "requested integer extends past end of byte data",
+            Self::InvalidEndian => INVALID_ENDIAN,
+        };
+        RuntimeError::new(kind, message).with_span(span)
     }
-    let width = checked_int_width(width, "bytes-unpack", span)?;
+}
+
+const INVALID_INT_WIDTH: &str = "width must be 1, 2, 4, or 8";
+const INVALID_ENDIAN: &str = "endian must be little or big";
+
+fn read_int_bits(
+    bytes: &[u8],
+    offset: i64,
+    width: i64,
+    little_endian: bool,
+) -> Result<i64, UnpackFailure> {
+    if offset < 0 {
+        return Err(UnpackFailure::NegativeOffset);
+    }
+    let width = int_width(width).ok_or(UnpackFailure::InvalidWidth)?;
     let offset = offset as usize;
     let end = offset.saturating_add(width);
     if end > bytes.len() {
-        return Err(RuntimeError::new(
-            "bytes-unpack",
-            "requested integer extends past end of byte data",
-        )
-        .with_span(span));
+        return Err(UnpackFailure::OutOfBounds);
     }
     let mut raw = [0_u8; 8];
     if little_endian {
@@ -543,14 +831,30 @@ fn unpack_int(
     }
 }
 
-fn checked_int_width(width: i64, kind: &str, span: Span) -> Result<usize, RuntimeError> {
+fn read_int_signed_bits(
+    bytes: &[u8],
+    offset: i64,
+    width: i64,
+    endian: &str,
+) -> Result<i64, UnpackFailure> {
+    let little = parse_endian(endian).ok_or(UnpackFailure::InvalidEndian)?;
+    let bits = read_int_bits(bytes, offset, width, little)?;
+    let shift = (8 - width) * 8;
+    Ok((bits << shift) >> shift)
+}
+
+fn int_width(width: i64) -> Option<usize> {
     match width {
-        1 | 2 | 4 | 8 => Ok(width as usize),
-        _ => Err(RuntimeError::new(kind, "width must be 1, 2, 4, or 8").with_span(span)),
+        1 | 2 | 4 | 8 => Some(width as usize),
+        _ => None,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn checked_int_width(width: i64, kind: &str, span: Span) -> Result<usize, RuntimeError> {
+    int_width(width)
+        .ok_or_else(|| RuntimeError::new(kind, INVALID_INT_WIDTH).with_span(span))
+}
+
 pub(crate) fn copy_blocks(
     source: PathBuf,
     dest: PathBuf,
@@ -642,7 +946,6 @@ pub(crate) fn copy_blocks(
     ])))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_file(
     source: PathBuf,
     dest: PathBuf,
@@ -733,18 +1036,23 @@ pub(crate) fn base32_encode(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn base32_decode(text: &str) -> Result<Vec<u8>, String> {
-    let data = text
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_uppercase())
-        .collect::<Vec<_>>();
+    let data: Cow<'_, [u8]> = if text.bytes().any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_lowercase()) {
+        Cow::Owned(
+            text.bytes()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .map(|byte| byte.to_ascii_uppercase())
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(text.as_bytes())
+    };
     if data.contains(&b'=') {
         BASE32
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base32: {error}"))
     } else {
         BASE32_NOPAD
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base32: {error}"))
     }
 }
@@ -764,17 +1072,22 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
-    let data = text
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect::<Vec<_>>();
+    let data: Cow<'_, [u8]> = if text.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        Cow::Owned(
+            text.bytes()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(text.as_bytes())
+    };
     if data.contains(&b'=') {
         BASE64
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base64: {error}"))
     } else {
         BASE64_NOPAD
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base64: {error}"))
     }
 }
@@ -846,6 +1159,187 @@ mod tests {
 
     fn test_span() -> Span {
         Span::new(SourceId::new(0), 0, 0)
+    }
+
+    #[test]
+    fn float16_encodings_and_rounding_boundaries() {
+        for (format, nan, infinity) in [("binary16", 0x7e00, 0x7c00), ("bfloat16", 0x7fc0, 0x7f80)] {
+            let decode = |bits: u16| {
+                unpack_float(&bits.to_be_bytes(), 0, format, "big", test_span()).unwrap()
+            };
+            let check = |value: f64, expected: u16| {
+                let bytes = pack_float(value, format, "little", test_span()).unwrap();
+                assert_eq!(bytes, expected.to_le_bytes(), "{format} {value:?}");
+            };
+            for bits in 0..=u16::MAX {
+                let value = decode(bits);
+                check(value, if value.is_nan() { nan } else { bits });
+            }
+            for lower in 0..infinity {
+                let upper = lower + 1;
+                let midpoint = if upper == infinity {
+                    decode(lower) + (decode(lower) - decode(lower - 1)) / 2.0
+                } else {
+                    (decode(lower) + decode(upper)) / 2.0
+                };
+                check(midpoint.next_down(), lower);
+                check(midpoint, lower + (lower & 1));
+                check(midpoint.next_up(), upper);
+            }
+        }
+    }
+
+    #[test]
+    fn optional_integer_reads_match_unpack_and_return_none_on_failure() {
+        assert_eq!(read_int_le(b"\xff", 0, 1), Some(255));
+        assert_eq!(read_int_le(b"\xff\xff\xff\xff\xff\xff\xff\xff", 0, 8), Some(-1));
+        assert_eq!(read_int_be(b"\x80\0", 0, 2), Some(0x8000));
+        assert_eq!(read_signed(b"\x80\0", 0, 2, "big"), Some(-32768));
+        assert_eq!(read_int_le(b"\x80", 0, 1), Some(128));
+        assert_eq!(read_int_le(b"\x80", 0, 2), None);
+        assert_eq!(read_int_le(b"\x80", -1, 1), None);
+        assert_eq!(read_int_le(b"\x80", 0, 3), None);
+        assert_eq!(read_signed(b"\x80", 0, 1, "native"), None);
+
+        let data = b"\x80\xff\x7f\0\x01\x02\x03\x04\xfe\xdc\xba\x98\x76\x54\x32\x10";
+        for offset in -2..=20 {
+            for width in [0, 1, 2, 3, 4, 8, 16] {
+                assert_eq!(
+                    read_int_le(data, offset, width),
+                    unpack_int_le(data, offset, width, test_span()).ok()
+                );
+                assert_eq!(
+                    read_int_be(data, offset, width),
+                    unpack_int_be(data, offset, width, test_span()).ok()
+                );
+                for endian in ["little", "big", "native"] {
+                    assert_eq!(
+                        read_signed(data, offset, width, endian),
+                        unpack_signed(data, offset, width, endian, test_span()).ok()
+                    );
+                }
+            }
+        }
+    }
+
+    fn spliced(data: &[u8], offset: i64, patch: &[u8]) -> Option<Vec<u8>> {
+        let offset = usize::try_from(offset).ok()?;
+        let end = offset.checked_add(patch.len())?;
+        if end > data.len() {
+            return None;
+        }
+        let mut output = data.to_vec();
+        output[offset..end].copy_from_slice(patch);
+        Some(output)
+    }
+
+    #[test]
+    fn in_place_byte_writes_match_pack_and_splice() {
+        let data: Arc<[u8]> = Arc::from(&b"\x80\xff\x7f\0\x01\x02\x03\x04"[..]);
+        for value in [
+            0,
+            1,
+            255,
+            256,
+            65535,
+            65536,
+            4_294_967_295,
+            i64::MAX,
+            -1,
+        ] {
+            for width in [0, 1, 2, 3, 4, 8, 16] {
+                for offset in [-1, 0, 1, 2, 3, 4, 8, 9] {
+                    let expected_le = pack_int_le(value, width, test_span())
+                        .ok()
+                        .and_then(|encoded| spliced(&data, offset, &encoded));
+                    let expected_be = pack_int_be(value, width, test_span())
+                        .ok()
+                        .and_then(|encoded| spliced(&data, offset, &encoded));
+                    let actual_le = with_int_le_arc(data.clone(), value, width, offset)
+                        .ok()
+                        .map(|bytes| bytes.to_vec());
+                    let actual_be = with_int_be_arc(data.clone(), value, width, offset)
+                        .ok()
+                        .map(|bytes| bytes.to_vec());
+                    assert_eq!(actual_le, expected_le, "le value={value} width={width} offset={offset}");
+                    assert_eq!(actual_be, expected_be, "be value={value} width={width} offset={offset}");
+                    assert_eq!(
+                        with_int_le_vec(data.to_vec(), value, width, offset),
+                        expected_le,
+                        "vec le value={value} width={width} offset={offset}"
+                    );
+                    assert_eq!(
+                        with_int_be_vec(data.to_vec(), value, width, offset),
+                        expected_be,
+                        "vec be value={value} width={width} offset={offset}"
+                    );
+                }
+            }
+        }
+        for offset in [-1, 0, 1, 2, 3, 4, 8, 9] {
+            for patch in [b"".as_slice(), b"a", b"ab", b"\x01\x02\x03\x04"] {
+                let expected = spliced(&data, offset, patch);
+                assert_eq!(
+                    with_bytes_arc(data.clone(), offset, patch).ok().map(|bytes| bytes.to_vec()),
+                    expected,
+                    "arc offset={offset} patch={patch:?}"
+                );
+                assert_eq!(
+                    with_bytes_vec(data.to_vec(), offset, patch),
+                    expected,
+                    "vec offset={offset} patch={patch:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn in_place_byte_writes_copy_only_on_shared_storage_and_leave_failures_untouched() {
+        let unique: Arc<[u8]> = Arc::from(&b"\0\0\0\0"[..]);
+        let pointer = unique.as_ptr();
+        let patched = with_int_le_arc(unique, 0x1122_3344, 4, 0).expect("valid write");
+        assert_eq!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"\x44\x33\x22\x11");
+
+        let shared: Arc<[u8]> = Arc::from(&b"\0\0\0\0"[..]);
+        let alias = Arc::clone(&shared);
+        let pointer = shared.as_ptr();
+        let patched = with_int_be_arc(shared, 65535, 2, 1).expect("valid write");
+        assert_ne!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"\0\xff\xff\0");
+        assert_eq!(&*alias, b"\0\0\0\0");
+
+        let unique: Arc<[u8]> = Arc::from(&b"abcd"[..]);
+        let pointer = unique.as_ptr();
+        let patched = with_bytes_arc(unique, 1, b"XY").expect("valid patch");
+        assert_eq!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"aXYd");
+
+        let shared: Arc<[u8]> = Arc::from(&b"abcd"[..]);
+        let alias = Arc::clone(&shared);
+        let pointer = shared.as_ptr();
+        let patched = with_bytes_arc(shared, 1, b"XY").expect("valid patch");
+        assert_ne!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"aXYd");
+        assert_eq!(&*alias, b"abcd");
+
+        let original: Arc<[u8]> = Arc::from(&b"\x01\x02"[..]);
+        let pointer = original.as_ptr();
+        let failed = with_int_le_arc(original, 1, 4, 0).expect_err("short buffer");
+        assert_eq!(failed.as_ptr(), pointer);
+        assert_eq!(&*failed, b"\x01\x02");
+        let failed = with_int_be_arc(Arc::clone(&failed), 256, 1, 0).expect_err("value too wide");
+        assert_eq!(&*failed, b"\x01\x02");
+        let failed = with_bytes_arc(Arc::clone(&failed), 1, b"xyz").expect_err("patch too long");
+        assert_eq!(&*failed, b"\x01\x02");
+
+        let unique: Arc<[u8]> = Arc::from(b"abc".as_slice());
+        let pointer = unique.as_ptr();
+        let unchanged = with_bytes_arc(unique, 3, b"").expect("empty patch at end");
+        assert_eq!(unchanged.as_ptr(), pointer);
+        assert_eq!(&*unchanged, b"abc");
+        assert!(with_bytes_vec(b"abc".to_vec(), 4, b"").is_none());
+        assert_eq!(with_bytes_vec(b"abc".to_vec(), 1, b""), Some(b"abc".to_vec()));
     }
 
     #[test]

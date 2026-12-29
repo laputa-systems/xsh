@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::expr::is_path_like_type;
 use super::{
     ApiArgCheck, BTreeMap, Checker, Diagnostic, FxHashSet, Label,
@@ -329,7 +327,6 @@ impl Checker {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn check_call_arena_with_arguments(
         &mut self,
         arena: &ArenaProgram,
@@ -434,10 +431,11 @@ impl Checker {
             {
                 self.check_expr_arena(arena, source, base, None);
             }
-            let contract = self.function_call_contract(&alias.signature, span);
+            let mut contract = self.function_call_contract(&alias.signature, span);
             if matches!(&call_source, super::method::HostCallSource::Expression(_)) {
                 self.record_function_call_target(span, contract.definition_target);
             }
+            contract.definition_target = None;
             self.record_callable_alias(arena.arena.expr_span(callee), &alias);
             if let ArenaExprKind::Field { base, name } = callee_kind
                 && name == "call"
@@ -863,10 +861,12 @@ impl Checker {
                     } else {
                         name
                     };
-                    for required in api_spec()
-                        .module_required_effects(&module.as_str(), &canonical_name.as_str())
+                    if let Some(effects) = api_spec()
+                        .uniform_module_effects(&module.as_str(), &canonical_name.as_str())
                     {
-                        self.require_effect(required.clone(), span, &format!("`{module}.{name}`"));
+                        for required in effects {
+                            self.require_effect(required.clone(), span, &format!("`{module}.{name}`"));
+                        }
                     }
                     return self.check_module_call_arena(
                         arena,
@@ -879,6 +879,23 @@ impl Checker {
                         checked_argument,
                     );
                 }
+            }
+            if let Some(qualifier) = self.enum_qualifier(arena, base)
+                && let Some(ty) = self.reject_enum_qualifier(source, qualifier, name, span)
+            {
+                if matches!(ty, Type::Tag(_)) {
+                    return self.check_constructor_call_arena(arena, source, &name.as_str(), args, span, expected_context);
+                }
+                for argument in args {
+                    let value = match argument.kind {
+                        ArenaCallArgKind::Positional(value)
+                        | ArenaCallArgKind::NamedSpread { value, .. }
+                        | ArenaCallArgKind::Splice { value, .. }
+                        | ArenaCallArgKind::Named { value, .. } => value,
+                    };
+                    self.check_expr_arena(arena, source, value, None);
+                }
+                return ty;
             }
             let base_ty = self.check_expr_arena(arena, source, base, None);
             // A method call on a `Result` propagates its failure as `?.` does.
@@ -1008,7 +1025,6 @@ impl Checker {
     /// to a module contract's callable export, or a registered method. `.` and
     /// `?.` calls both end here, so a receiver reached through propagation
     /// resolves exactly as one bound to a name first.
-    #[allow(clippy::too_many_arguments)]
     fn check_receiver_method_call_arena(
         &mut self,
         arena: &ArenaProgram,
@@ -1066,9 +1082,29 @@ impl Checker {
                         return Type::Invalid;
                     }
                     let callable = crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() });
-                    return self.check_callable_contract_call_with_checked_argument(
+                    let direct = if *kind == crate::sema::types::CallableKind::Pure
+                        && self.stream_origin_owner.is_none()
+                        && checked_argument.is_none()
+                        && matches!(&call_source, super::method::HostCallSource::Expression(_))
+                        && !sig.params.iter().any(|parameter| parameter.defaulted || parameter.rest)
+                        && let crate::sema::types::ModuleOrigin::Contract(definition) = exports.origin
+                        && let Some(key) = self.lookup_value_binding_for_expr(arena, base)
+                            .binding().and_then(|binding| binding.static_contract_source)
+                    {
+                        self.exact_static_contract_call(arena, definition, key, name, &callable)
+                    } else { None };
+                    let result = self.check_callable_contract_call_with_checked_argument(
                         arena, source, callee, args, &callable, span, checked_argument,
                     );
+                    if result != Type::Invalid && let Some((target, instantiation)) = direct {
+                        self.record_function_call_target(span, Some(target));
+                        let site = crate::sema::schemes::InstantiationSite::call(span);
+                        let instance = crate::sema::value_materialization::InstantiationEvidence::Invocation(instantiation);
+                        if let Some(previous) = self.call_instantiations.insert(site, instance.clone()) {
+                            assert_eq!(previous, instance, "an exact static export keeps one checked substitution");
+                        }
+                    }
+                    return result;
                 }
                 ModuleExportType::Value {
                     ty: Type::Callable(callable),
@@ -1519,10 +1555,19 @@ impl Checker {
             if self.call_instantiations.contains_key(&site) {
                 continue;
             }
-            match self
-                .type_constraints
-                .resolve_instantiation_evidence(&evidence)
-            {
+            // A function used as a value takes its type from the context; a
+            // call takes it from the arguments.
+            let calls = self.selected_function_calls.contains_key(&site.source)
+                && !self.selected_function_value_references.contains(&site.source);
+            let resolved = match &evidence {
+                crate::sema::value_materialization::InstantiationEvidence::Invocation((callable, _))
+                    if calls && callable.has_undecidable_type_parameter() =>
+                {
+                    Err(crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::UnresolvedType))
+                }
+                evidence => self.type_constraints.resolve_instantiation_evidence(evidence),
+            };
+            match resolved {
                 Ok(instantiation) => {
                     let previous = self.call_instantiations.insert(site, instantiation);
                     assert!(previous.is_none(), "a call instantiation is published once");
@@ -2130,7 +2175,10 @@ impl Checker {
                         self.check_call_arg_arena(arena, source, &arg.kind, Some(&Type::Int));
                     self.expect_type(&Type::Int, &actual, call_arg_span_arena(arena, &arg.kind));
                 }
-                if !self.diagnostics[reported..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) { self.builtin_calls.insert(span, super::CheckedBuiltinCall::Range); }
+                if !self.diagnostics[reported..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) {
+                    self.builtin_calls.insert(span, super::CheckedBuiltinCall::Range);
+                    self.record_captured_failure(span);
+                }
                 Type::Stream(Box::new(Type::Int))
             }
             _ => {
@@ -2184,7 +2232,7 @@ impl Checker {
                             span,
                             "use the `exit` statement",
                             format!("exit {text}"),
-                        ));
+                        ).exact());
                     }
                     Some(_) => {
                         diagnostic = diagnostic.with_note(
@@ -2622,7 +2670,14 @@ impl Checker {
             );
             (choice.sig(), true, matches!(choice, super::args::ModuleOverloadChoice::Retained(_)))
         };
-        if matches!(sig.binding, crate::modules::signature::ImplBinding::Schema(_)) {
+        // Only a uniform overload family has already charged its effects.
+        // A mixed family must charge the selected signature, not the first.
+        if overloads[1..].iter().any(|overload| overload.effects != overloads[0].effects) {
+            for required in sig.effects {
+                self.require_effect(required.clone(), span, &format!("`{module}.{name}`"));
+            }
+        }
+        if matches!(sig.binding, crate::modules::signature::ImplBinding::Schema(_) | crate::modules::signature::ImplBinding::TypeConstant) {
             self.error(span, "this intrinsic requires an explicit trailing schema operand", DiagnosticCode::CheckRequireTarget);
             return Type::Invalid;
         }
@@ -2798,6 +2853,7 @@ impl Checker {
         op: xsh_registry::RuntimeOp,
     ) -> Option<Type> {
         let schema = crate::modules::cli::descriptor_argument(args)?;
+        self.check_cli_positional_order(arena, schema);
         let applet = op == xsh_registry::RuntimeOp::CliApplet;
         match self
             .prepared_constants
@@ -2809,6 +2865,31 @@ impl Checker {
                 self.error(span, &error.message, DiagnosticCode::CheckCliDescriptor);
                 None
             }
+        }
+    }
+
+    fn check_cli_positional_order(
+        &mut self,
+        arena: &ArenaProgram,
+        schema: crate::syntax::arena::ExprId,
+    ) {
+        let Some([(written_first, first_span), (bound_first, bound_span)]) = self
+            .prepared_constants
+            .cli_misordered_positionals(&arena.arena, schema)
+        else {
+            return;
+        };
+        let diagnostic =
+            Diagnostic::error(format!(
+                "positional field `{written_first}` is written before `{bound_first}`, but `{bound_first}` takes the earlier argument"
+            ))
+            .with_code(DiagnosticCode::CheckCliDescriptor)
+            .with_label(Label::primary(bound_span, format!("`{bound_first}` binds first")))
+            .with_label(Label::secondary(first_span, format!("`{written_first}` binds after it")))
+            .with_note("a schema binds its positional fields in field-name order, not in written order")
+            .with_note("to choose the order, declare the parameters of a `cli main(...)` entry; to keep this order, write the fields in name order");
+        if !self.diagnostics.contains(&diagnostic) {
+            self.diagnostics.push(diagnostic);
         }
     }
 
@@ -3680,6 +3761,26 @@ mod generic_alias_call_tests {
             diagnostic.message,
             "generic call instantiation failed: type argument remains unresolved"
         );
+    }
+
+    #[test]
+    fn a_call_context_does_not_decide_a_return_type_the_function_leaves_open() {
+        for source in [
+            "proc again(n: Int) [process, error] {\n run true\n again(n)\n}\nagain(1)\n",
+            "proc again(n: Int) [process, error] {\n run true\n again(n)\n}\nif 1 != 2 { again(1) }\n",
+            "proc again(n: Int) [process, error] {\n run true\n again(n)\n}\nlet result: Result[Int] = again(1)\n",
+            "pure again(n: Int) { again(n) }\nlet result: Int = again(1)\n",
+            "pure again(kept, n: Int) { again(kept, n) }\nlet result: Int = again(\"a\", 1)\n",
+        ] {
+            let output = checked(source);
+            let errors = output.diagnostics.iter().filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error).collect::<Vec<_>>();
+            assert!(!errors.is_empty(), "{source}");
+            assert!(errors.iter().all(|diagnostic| diagnostic.message == "generic call instantiation failed: type argument remains unresolved"), "{source}: {errors:?}");
+        }
+        let annotated = checked("proc again(n: Int) [process, error] -> Result[Unit] {\n run true\n again(n)\n}\nagain(1)\n");
+        assert!(annotated.diagnostics.is_empty(), "{:?}", annotated.diagnostics);
+        let selected = checked("type Counter = pure(n: Int) -> Int\npure again(n: Int) { again(n) }\nlet counter: Counter = again\n");
+        assert!(selected.diagnostics.is_empty(), "{:?}", selected.diagnostics);
     }
 }
 

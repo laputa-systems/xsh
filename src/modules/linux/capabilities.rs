@@ -127,6 +127,9 @@ mod native {
             RuntimeOp::LinuxSetPtracer => set_ptracer(args),
             _ => unreachable!("capability primitive expected"),
         };
+        if !matches!(op, RuntimeOp::LinuxPrivileges) {
+            crate::runtime::worker_pool::retire_idle_threads();
+        }
         outcome.map(Value::ok)
     }
 

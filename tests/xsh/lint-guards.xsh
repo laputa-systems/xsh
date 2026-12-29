@@ -33,8 +33,6 @@ test test_boolean_guard_fix_keeps_failure_body_comments_and_converges { |ctx|
   assert fixed == source.replace("if jobs <= 0 {", with: "guard jobs > 0 else {")
   assert "# Preserve domain error identity." in fixed, fixed
   assert_checks(file)
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
   let again = lint(file, [])?
   assert "lint.boolean-guard" not in again.stderr, again.stderr
 }

@@ -18,9 +18,9 @@ use crate::modules::{
 use crate::runtime::process::{timeval_ns, 
     CancellationPolicy, ChildWaitOutcome, FileRedirectionMode, ManagedStdio, ProcessEnd,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
-    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, WAIT_POLL, cancel_managed, path_bytes, poll_managed,
+    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, cancel_managed, path_bytes, poll_managed,
     resolve_executable, run_capture_with_stderr_policy, run_inherit_with_policy,
-    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed_with_cancellation,
+    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command_with_policy, spawn_managed_with_policy,
 };
 use crate::runtime::run::execute_run_with_policy;
 use crate::prepared_cache::Unread;
@@ -47,16 +47,15 @@ use rustix::event as revent;
 use std::collections::BTreeMap;
 #[cfg(target_os = "macos")]
 use std::ffi::CStr;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 use xsh_root::Root;
 
 pub(in crate::runtime::eval) mod indexed_run;
@@ -75,6 +74,8 @@ mod module_linux;
 mod module_loading;
 mod module_net;
 mod module_net_socket;
+#[cfg(feature = "net")]
+pub(crate) use module_net_socket::Http2Socket;
 mod module_process;
 mod module_ssh;
 mod module_sqlite;
@@ -82,6 +83,8 @@ mod module_sqlite;
 mod module_test;
 mod module_unix;
 mod units;
+pub use units::SharedUnits;
+pub(super) use units::{CheckedContracts, build_sharing_units, checked_contracts};
 pub(super) mod module_utils;
 pub(super) use module_utils::UtilsCacheKey;
 use module_linux::with_linux_call_rows;
@@ -94,7 +97,8 @@ use super::lower::{
     lowered_sum_records, lowered_sum_values, lowered_tag_key, take_shared,
 };
 use super::lowered_ops::{
-    append_lowered_list_element, append_lowered_map_literal, checked_int_binary,
+    is_string_keyed_record, published_map,
+    append_lowered_map_literal, checked_int_binary,
     select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
     lowered_bytes_parts, lowered_bytes_value, lowered_contains_value, lowered_index_from_end_value,
     lowered_index_value, lowered_map_key_value, lowered_map_literal_key, lowered_method_value,
@@ -120,7 +124,7 @@ use crate::runtime::eval::indexed::full::decode::{CompTargetView, InlineList};
 use super::{
     Binding, DeferKind, DynamicFunction, Evaluator, Flow, FsRootHandle, FunctionHeader, LoweredCompTarget,
     LoweredFunctionKey, CallableKind, LoweredParamKind,
-    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue,
+    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue, MethodArgs,
     Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
@@ -361,7 +365,6 @@ impl Evaluator {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn lowered_native_test_run(
         &mut self,
         kind: NativeTestRunKind,
@@ -761,6 +764,7 @@ fn lowered_pipeline_item_count(value: &LoweredValue) -> Option<usize> {
     match value {
         LoweredValue::List(items) => Some(items.len()),
         LoweredValue::SharedList(items) => Some(items.len()),
+        LoweredValue::DenseList(items) => Some(items.len()),
         LoweredValue::Map(entries) => Some(entries.len()),
         _ => None,
     }
@@ -791,7 +795,236 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
         return;
     }
     let items = std::mem::take(items);
-    *slot = LoweredValue::SharedList(Arc::new(items));
+    *slot = match super::DenseList::from_list_items(items) {
+        Ok(dense) => LoweredValue::DenseList(dense),
+        Err(items) => LoweredValue::SharedList(Arc::new(items)),
+    };
+}
+
+/// The value a prepared constant list holds. A scalar integer list at the
+/// shared-list threshold takes dense storage, which the prepared image
+/// carries by tag; any other list shares its elements.
+pub(super) fn lowered_constant_list(items: Vec<LoweredValue>) -> LoweredValue {
+    if items.len() >= LOWERED_SHARED_LIST_THRESHOLD {
+        match super::DenseList::from_list_items(items) {
+            Ok(dense) => return LoweredValue::DenseList(dense),
+            Err(items) => return LoweredValue::SharedList(Arc::new(items)),
+        }
+    }
+    LoweredValue::SharedList(Arc::new(items))
+}
+
+pub(super) enum LoweredListBuilder {
+    Ints(Vec<i64>),
+    OptInts { values: Vec<i64>, present: Vec<u64> },
+    Items(Vec<LoweredValue>),
+}
+
+impl LoweredListBuilder {
+    pub(super) fn new() -> Self {
+        Self::Ints(Vec::new())
+    }
+
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self::Ints(Vec::with_capacity(capacity))
+    }
+
+    pub(super) fn visit_retained(
+        &self,
+        visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>),
+    ) {
+        if let Self::Items(items) = self {
+            super::visit_retained_lowered_values(items, visitor);
+        }
+    }
+
+    fn degrade_to_items(&mut self) {
+        match self {
+            Self::Items(_) => {}
+            Self::Ints(values) => {
+                let values = std::mem::take(values);
+                *self = Self::Items(values.into_iter().map(LoweredValue::Int).collect());
+            }
+            Self::OptInts { values, present } => {
+                let values = std::mem::take(values);
+                let present = std::mem::take(present);
+                *self = Self::Items(values.into_iter().enumerate().map(|(index, number)| {
+                    if present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0) {
+                        LoweredValue::Int(number)
+                    } else {
+                        LoweredValue::Null
+                    }
+                }).collect());
+            }
+        }
+    }
+
+    pub(super) fn push_held(&mut self, value: LoweredValue) {
+        match self {
+            Self::Items(items) => items.push(value),
+            Self::Ints(values) => match value {
+                LoweredValue::Int(number) => values.push(number),
+                LoweredValue::Null => {
+                    let values = std::mem::take(values);
+                    let mut present = vec![0u64; (values.len() + 1).div_ceil(64)];
+                    for index in 0..values.len() {
+                        present[index / 64] |= 1u64 << (index % 64);
+                    }
+                    let index = values.len();
+                    let mut values = values;
+                    values.push(0);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                    *self = Self::OptInts { values, present };
+                }
+                other => {
+                    let values = std::mem::take(values);
+                    let mut items = Vec::with_capacity(values.len() + 1);
+                    items.extend(values.into_iter().map(LoweredValue::Int));
+                    items.push(other);
+                    *self = Self::Items(items);
+                }
+            },
+            Self::OptInts { values, present } => match value {
+                LoweredValue::Int(number) => {
+                    let index = values.len();
+                    values.push(number);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                    present[index / 64] |= 1u64 << (index % 64);
+                }
+                LoweredValue::Null => {
+                    let index = values.len();
+                    values.push(0);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                }
+                other => {
+                    self.degrade_to_items();
+                    self.push_held(other);
+                }
+            },
+        }
+    }
+
+    pub(super) fn append_held(
+        &mut self,
+        value: LoweredValue,
+        splice: bool,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        if splice {
+            self.degrade_to_items();
+        } else if !matches!(self, Self::Items(_)) && !matches!(value, LoweredValue::Int(_) | LoweredValue::Null) {
+            self.degrade_to_items();
+        }
+        if let Self::Items(items) = self {
+            return super::lowered_ops::append_lowered_list_element(items, value, splice, span);
+        }
+        self.push_held(value);
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> LoweredValue {
+        match self {
+            Self::Ints(values) if values.len() >= LOWERED_SHARED_LIST_THRESHOLD => {
+                LoweredValue::DenseList(super::DenseList::Ints(Arc::new(values)))
+            }
+            Self::OptInts { values, present } if values.len() >= LOWERED_SHARED_LIST_THRESHOLD => {
+                LoweredValue::DenseList(super::DenseList::OptInts(Arc::new(super::DenseOptInts { values, present })))
+            }
+            Self::Ints(values) => LoweredValue::List(values.into_iter().map(LoweredValue::Int).collect()),
+            Self::OptInts { values, present } => LoweredValue::List(values.into_iter().enumerate().map(|(index, number)| {
+                if present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0) {
+                    LoweredValue::Int(number)
+                } else {
+                    LoweredValue::Null
+                }
+            }).collect()),
+            Self::Items(items) => lowered_held_value(LoweredValue::List(items)),
+        }
+    }
+}
+
+/// A value about to become part of a record, list or map. Reading it back out
+/// then shares a long list instead of copying it.
+pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    value
+}
+
+/// The value a record field holds. A list is shared whatever its length, so
+/// reading the field clones one Arc rather than the elements, and a write
+/// copies only while another holder shares the list.
+pub(super) fn lowered_held_record_field_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    match value {
+        LoweredValue::List(items) => LoweredValue::SharedList(Arc::new(items)),
+        value => value,
+    }
+}
+
+
+#[cfg(test)]
+mod held_value_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_list_is_shared_only_at_the_threshold() {
+        let empty = lowered_held_value(LoweredValue::List(Vec::new()));
+        assert!(matches!(empty, LoweredValue::List(items) if items.is_empty()));
+        let fifteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 15]));
+        assert!(matches!(fifteen, LoweredValue::List(items) if items.len() == 15));
+        let sixteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 16]));
+        let LoweredValue::DenseList(items) = sixteen else {
+            panic!("a held list of sixteen Ints lives in dense storage")
+        };
+        assert_eq!(items.len(), 16);
+        let held_again = lowered_held_value(LoweredValue::DenseList(items.clone()));
+        assert!(matches!(held_again, LoweredValue::DenseList(same) if same.len() == 16));
+        let shared = lowered_held_value(LoweredValue::List(vec![LoweredValue::Str("a".into()); 16]));
+        let LoweredValue::SharedList(items) = shared else {
+            panic!("a held list of sixteen non-scalar items shares its storage")
+        };
+        assert_eq!(items.len(), 16);
+        let held_again = lowered_held_value(LoweredValue::SharedList(Arc::clone(&items)));
+        assert!(matches!(held_again, LoweredValue::SharedList(same) if Arc::ptr_eq(&same, &items)));
+        let scalar = lowered_held_value(LoweredValue::Int(1));
+        assert!(matches!(scalar, LoweredValue::Int(1)));
+    }
+
+    #[test]
+    fn a_constant_list_is_dense_at_the_threshold_regardless_of_length() {
+        let empty = lowered_constant_list(Vec::new());
+        assert!(matches!(empty, LoweredValue::SharedList(items) if items.is_empty()));
+        let fifteen = lowered_constant_list(vec![LoweredValue::Int(1); 15]);
+        assert!(matches!(fifteen, LoweredValue::SharedList(items) if items.len() == 15));
+        let sixteen = lowered_constant_list(vec![LoweredValue::Int(1); 16]);
+        assert!(matches!(sixteen, LoweredValue::DenseList(super::super::DenseList::Ints(values)) if values.len() == 16));
+        let optional = (0..20)
+            .map(|index| if index % 2 == 0 { LoweredValue::Null } else { LoweredValue::Int(index) })
+            .collect();
+        let optional = lowered_constant_list(optional);
+        assert!(matches!(optional, LoweredValue::DenseList(super::super::DenseList::OptInts(values)) if values.len() == 20));
+        let names = lowered_constant_list(vec![LoweredValue::Str("x".into()); 16]);
+        assert!(matches!(names, LoweredValue::SharedList(items) if items.len() == 16));
+    }
+
+    #[test]
+    fn a_shared_list_written_after_construction_detaches_from_its_snapshot() {
+        let LoweredValue::SharedList(mut items) =
+            lowered_held_value(LoweredValue::List(vec![LoweredValue::Str("x".into()); 32]))
+        else {
+            panic!("a held list of thirty-two strings shares its storage")
+        };
+        let snapshot = Arc::clone(&items);
+        store_list_item(&mut items, 0, LoweredValue::Str("-".into()));
+        assert_eq!(snapshot[0], LoweredValue::Str("x".into()));
+        assert_eq!(items[0], LoweredValue::Str("-".into()));
+        assert_eq!(snapshot.len(), items.len());
+        let mut appended = vec![LoweredValue::Str("y".into())];
+        super::super::append_shared_list(&mut items, &mut appended);
+        assert_eq!(snapshot.len(), 32);
+        assert_eq!(items.len(), 33);
+        assert_eq!(items[32], LoweredValue::Str("y".into()));
+    }
 }
 
 fn lowered_reduce_fields_owned(
@@ -1093,7 +1326,6 @@ fn lowered_record_vec_append_or_replace_unsorted(
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 /// The delays a `retry` takes between its attempts.
 enum LoweredRetryDelays {
     /// The written delays, one after each failed attempt but the last.
@@ -1441,7 +1673,7 @@ fn module_load_failure(
 struct ModuleSearchContext {
     roots: Arc<[PathBuf]>,
     byte_script_arguments: bool,
-    importer_directory: Option<PathBuf>,
+    importer_directory: Option<crate::loader::FileIdentity>,
     working_directory: Option<PathBuf>,
     module_path: Option<OsString>,
 }
@@ -1449,13 +1681,14 @@ struct ModuleSearchContext {
 impl ModuleSearchContext {
     fn new(operand: &crate::loader::EntryOperand<'_>, roots: Arc<[PathBuf]>, byte_script_arguments: bool) -> Self {
         Self {
-            roots, byte_script_arguments, importer_directory: operand.resolved_path().parent().and_then(|directory| directory.canonicalize().ok()),
+            roots, byte_script_arguments, importer_directory: operand.directory(),
             working_directory: std::env::current_dir().ok(), module_path: std::env::var_os("XSH_MODULE_PATH"),
         }
     }
 }
 
 struct PreparedDynamicModule {
+    file: Option<crate::loader::FileIdentity>,
     search: ModuleSearchContext,
     entry_source: SourceFile,
     import_resolutions: Vec<crate::loader::ImportResolutionSnapshot>,
@@ -1468,6 +1701,17 @@ struct PreparedDynamicModule {
     exported_functions: Vec<(Name, CallableKind)>,
     exported_let_names: Vec<Name>,
     harvest: Arc<super::LoweredSharedState>,
+}
+
+impl PreparedDynamicModule {
+    fn unchanged(&self, search: &ModuleSearchContext, entry_bytes: &[u8], reads: &crate::loader::ModuleSourceReads) -> bool {
+        search.working_directory.is_some() && search.importer_directory.is_some() && &self.search == search
+            && self.entry_source.text().as_bytes() == entry_bytes
+            && self
+                .import_resolutions
+                .iter()
+                .all(|resolution| resolution.unchanged(&search.roots, reads))
+    }
 }
 
 #[derive(Clone)]
@@ -1483,10 +1727,10 @@ struct ModuleTopLevelValues {
     binding_graph_edges: Arc<FxHashMap<super::RuntimeBindingIdentity, Vec<u64>>>,
     dynamic_functions: Arc<FxHashMap<QualifiedName, super::DynamicFunction>>,
     export_signatures: Arc<FxHashMap<FunctionName, super::ModuleExportSignature>>,
-    module_cache: Arc<FxHashMap<String, CachedModule>>,
+    module_cache: Arc<FxHashMap<OsString, CachedModule>>,
 }
 
-type PreparedDynamicModules = std::sync::Mutex<FxHashMap<String, Arc<PreparedDynamicModule>>>;
+type PreparedDynamicModules = std::sync::Mutex<FxHashMap<OsString, Arc<PreparedDynamicModule>>>;
 
 fn prepared_dynamic_modules() -> &'static PreparedDynamicModules {
     static MODULES: std::sync::OnceLock<PreparedDynamicModules> = std::sync::OnceLock::new();
@@ -1498,8 +1742,21 @@ fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, c
     WORKSPACES.get_or_init(Default::default)
 }
 
+/// The key of a loaded module: the path of the module already loaded from this
+/// file, whatever its spelling, or else the exact bytes of the resolved path.
+fn dynamic_module_key(operand: &crate::loader::EntryOperand<'_>) -> OsString {
+    let path = operand.resolved_path().as_os_str();
+    let modules = prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let same_file = |module: &PreparedDynamicModule| module.file.is_some() && module.file == operand.file();
+    if modules.get(path).is_some_and(|module| same_file(module)) {
+        return path.to_os_string();
+    }
+    modules.iter().find(|(spelling, module)| same_file(module) && operand.is_spelled(Path::new(spelling)))
+        .map_or_else(|| path.to_os_string(), |(spelling, _)| spelling.clone())
+}
+
 fn lookup_prepared_dynamic_module(
-    key: &str,
+    key: &OsStr,
     search: &ModuleSearchContext,
     entry_bytes: &[u8],
     reads: &crate::loader::ModuleSourceReads,
@@ -1509,20 +1766,14 @@ fn lookup_prepared_dynamic_module(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(key)
         .cloned()?;
-    let unchanged = search.working_directory.is_some() && search.importer_directory.is_some() && &prepared.search == search
-        && prepared.entry_source.text().as_bytes() == entry_bytes
-        && prepared
-            .import_resolutions
-            .iter()
-            .all(|resolution| resolution.unchanged(&search.roots, reads));
-    unchanged.then_some(prepared)
+    prepared.unchanged(search, entry_bytes, reads).then_some(prepared)
 }
 
-fn store_prepared_dynamic_module(key: &str, prepared: &Arc<PreparedDynamicModule>) {
+fn store_prepared_dynamic_module(key: &OsStr, prepared: &Arc<PreparedDynamicModule>) {
     prepared_dynamic_modules()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key.to_string(), Arc::clone(prepared));
+        .insert(key.to_os_string(), Arc::clone(prepared));
 }
 
 fn profile_prepare_phase<T>(profile: &mut Option<Box<ProfileState>>, kind: SiteKind, span: Span, module: &Option<Arc<str>>, operation: impl FnOnce() -> T) -> T {
@@ -1543,13 +1794,13 @@ fn prepare_dynamic_module(
     reads: &crate::loader::ModuleSourceReads,
     cache: Option<&crate::prepared_cache::PreparedCache>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
-    use crate::loader::entry_source_from_bytes;
+    use crate::loader::entry_source_from_path;
 
-    let key = operand.resolved_path().to_string_lossy();
+    let key = crate::loader::path_key(operand.resolved_path());
     let roots = Arc::clone(&search.roots);
     let module_roots = &roots;
     let byte_script_arguments = search.byte_script_arguments;
-    let entry_source = entry_source_from_bytes(display_path, bytes.clone());
+    let entry_source = entry_source_from_path(operand.path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
             "failed to load",
@@ -1592,9 +1843,12 @@ fn prepare_dynamic_module(
             }
         }
     });
-    let module_sources = loaded.sources;
+    let mut module_sources = loaded.sources;
     let parsed = loaded.parsed;
     let module_source_id = loaded.entry_id;
+    if let Some(origin) = entry_source.sources.get(entry_source.source_id).and_then(SourceFile::origin) {
+        module_sources.record_origin(module_source_id, origin.to_owned());
+    }
     let records = loaded.records;
     let import_resolutions = loaded.import_resolutions;
     if !parsed.diagnostics.is_empty() {
@@ -1609,7 +1863,7 @@ fn prepare_dynamic_module(
     let owner = parsed.arena.symbol_owner().clone();
     owner.with_current(|| {
         let mut parsed = parsed;
-        parsed.arena.root_nominal_namespace = Some(Name::intern(key.as_ref()));
+        parsed.arena.root_nominal_namespace = Some(Name::intern(&key));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
@@ -1645,18 +1899,10 @@ fn prepare_dynamic_module(
         if image.is_some() {
             lookup = Lookup::Rejected;
         }
-        let check = |profile: &mut Option<Box<ProfileState>>| {
+        let check = |records: &crate::sema::check::SharedModuleRecords, profile: &mut Option<Box<ProfileState>>| {
             let (checked, contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
                 let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
-                let contracts = checked.declarations().functions.values().filter_map(|declaration| {
-                    let kind = match declaration.kind {
-                        crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
-                        crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
-                        crate::sema::check::CheckedFunctionKind::Stream => CallableKind::Stream,
-                        crate::sema::check::CheckedFunctionKind::CliMain => return None,
-                    };
-                    Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
-                }).collect::<FxHashMap<_, _>>();
+                let contracts = units::checked_contracts(checked.declarations());
                 (checked, contracts)
             });
             let errors = checked.errors();
@@ -1671,52 +1917,52 @@ fn prepare_dynamic_module(
             }
             Ok((checked, contracts))
         };
-        let units = units::Units::new(program, &module_sources, module_roots, &owner, byte_script_arguments, cache);
+        let shared_units = units::shared_dynamic_units(module_roots, &owner);
+        let units = units::Units::new(program, &shared_sources, &shared_units, byte_script_arguments, cache);
         let mut hit_lower_samples = None;
-        let hit = image.and_then(|bytes| {
+        let mut kept_proof = None;
+        let hit = image.and_then(|stored| {
             let started = profile.is_some().then(super::profile::SiteStart::now);
             let (store, layout) = publication.as_ref()?;
-            let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
-                &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
-            ).ok()?;
+            let (decoded, proof) = super::indexed::full::program_image::load_module_image(
+                stored.image(), stored.image_digest(), stored.proof(), &shared_sources, store.image.digests(), &owner, layout, store.image.proof_policy(),
+            )?;
             if !units.link_root(&decoded) { return None; }
-            let tail = match tail.map(|tail| (module_tail_binding(&tail, &decoded, program, &exported_functions), tail)) {
-                Some((ModuleTailBinding::Disagrees, _)) => return None,
-                Some((ModuleTailBinding::Bound(derived), tail)) => Some((tail, derived)),
-                Some((ModuleTailBinding::Unbound, _)) | None => None,
-            };
+            let identities = decoded.function_identities().ok()?;
+            let derived = derived_module_interface(&identities, &decoded, program, &exported_functions);
             hit_lower_samples = started.map(|started| (started, super::profile::SiteStart::now()));
-            Some((decoded, tail))
+            kept_proof = Some((stored, proof));
+            Some((decoded, derived))
         });
         let implicit_pure_effects = implicit_pure_effects(program);
         let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
-                receipt::module(Lookup::HitChecked, Store::Unattempted);
-                let (checked, contracts) = check(profile)?;
+                let (checked, contracts) = check(&records, profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
-                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
+                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
+                    receipt::module(Lookup::HitChecked, Store::Unattempted);
                     Some((decoded, interface))
                 } else {
                     refused_check = Some((checked, contracts));
                     None
                 }
             }
-            Some((decoded, Some((tail, derived)))) => {
+            Some((decoded, Some(derived))) => {
                 receipt::module(Lookup::Hit, Store::Unattempted);
                 #[cfg(test)]
-                MODULE_TAIL_HITS.with(|hits| hits.set(hits.get() + 1));
+                CHECKLESS_MODULE_HITS.with(|hits| hits.set(hits.get() + 1));
                 let export_signatures = exported_functions.iter().map(|&(name, kind)| {
                     let sig = verified_export_signature(&decoded, &implicit_pure_effects, LoweredFunctionKey::Name(name), kind)
-                        .expect("a bound module tail has a verified signature for every lowered function");
+                        .expect("a bound module has a verified signature for every lowered function");
                     (name, super::ModuleExportSignature { kind, sig })
                 }).collect::<Vec<_>>();
-                if module_tail_oracle() {
-                    let (checked, contracts) = check(&mut None)?;
+                if module_interface_oracle() {
+                    let (checked, contracts) = check(&records.detached(), &mut None)
+                        .unwrap_or_else(|error| panic!("module `{display_path}`: the checker refuses a module its image runs: {error:?}"));
                     let declarations = checked.into_runtime_declarations();
-                    let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, true);
-                    assert!(checked.tail == tail, "module `{display_path}`: the image tail differs from the checked interface\nimage: {tail:#?}\nchecked: {:#?}", checked.tail);
+                    let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
                     fn keyed(contracts: &[((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)])
                         -> BTreeMap<(Option<Name>, Name, CallableKind), &crate::sema::check::CheckedCallableContract>
                     {
@@ -1740,7 +1986,7 @@ fn prepare_dynamic_module(
                         "module `{display_path}`: the verified export signatures differ from the checked ones\nverified: {export_signatures:#?}\nchecked: {:#?}", checked.export_signatures);
                 }
                 let DerivedModuleInterface { checked_contracts, qualified_schemes } = derived;
-                Some((decoded, CheckedModuleInterface { tail, checked_contracts, qualified_schemes, export_signatures, local_schemes: Vec::new() }))
+                Some((decoded, CheckedModuleInterface { checked_contracts, qualified_schemes, export_signatures, local_schemes: Vec::new() }))
             }
             None => None,
         };
@@ -1754,6 +2000,9 @@ fn prepare_dynamic_module(
             }
             if let Some((store, _)) = publication.as_ref() {
                 store.restore_manifest();
+                if let Some((stored, proof)) = kept_proof.take() {
+                    store.image.keep_proof(&stored, proof);
+                }
             }
         }
         let (mut module_program, interface) = match hit {
@@ -1761,11 +2010,10 @@ fn prepare_dynamic_module(
             None => {
                 let (checked, contracts) = match refused_check {
                     Some(checked) => checked,
-                    None => check(profile)?,
+                    None => check(&records, profile)?,
                 };
                 let mut declarations = checked.into_compact();
                 declarations.loaded_with_byte_arguments = byte_script_arguments;
-                let canonical = publication.is_some();
                 let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
                 let (built, interface) = profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
                     let build = |scope: &super::lower::CompactRootScope<'_>| super::indexed::full::FullBuilder::build_compact_with_scope(
@@ -1778,25 +2026,13 @@ fn prepare_dynamic_module(
                         super::lower::StdlibLowerLinkage::External,
                         scope,
                     );
-                    let (root_units, reached) = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, |candidates| {
-                        super::lower::CompactRootScope::from_view(&view).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
-                    });
-                    let (linking, unlinked) = match reached {
-                        Some(reached) if root_units.is_empty() => (None, Some(reached)),
-                        Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view)
-                            .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
-                            .flatten(), None),
-                    };
-                    let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
-                    let built = match linked {
-                        Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
-                    };
-                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
-                    let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
+                    let root_scope = super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program);
+                    let built = units.build_root(
+                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope, &[], build,
+                    )?;
+                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built);
                     let store = if let Some((store, layout)) = publication
-                        && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout, tail)
+                        && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout)
                     {
                         if store.store_module(&bytes) { Store::Stored } else { Store::Failed }
                     } else if lookup == Lookup::Disabled {
@@ -1828,18 +2064,14 @@ fn prepare_dynamic_module(
         module_program.mark_dynamic_module();
         let module_program = Arc::new(module_program);
 
-        let CheckedModuleInterface {
-            tail: ModuleImageTail { tag_variants, error_families },
-            checked_contracts, qualified_schemes, export_signatures, local_schemes,
-        } = interface;
+        let CheckedModuleInterface { checked_contracts, qualified_schemes, export_signatures, local_schemes } = interface;
         let mut child = Evaluator::new_with_sources(Vec::new(), module_sources.clone());
-        child.tag_variants.extend(tag_variants);
-        child.error_families.extend(error_families.into_iter().map(|name| (name, super::RuntimeErrorFamily {})));
         child.indexed_program = Some(Arc::clone(&module_program));
         child.module_roots = Arc::clone(module_roots);
         let harvest = child.lowered_shared_state();
         units.record();
         Ok(PreparedDynamicModule {
+            file: operand.file(),
             local_schemes: local_schemes.into_iter().collect(),
             checked_contracts: checked_contracts.into_iter().collect(),
             search,
@@ -1856,20 +2088,17 @@ fn prepare_dynamic_module(
     })
 }
 
-use super::indexed::full::program_image::ModuleImageTail;
-
 #[cfg(test)]
 thread_local! {
-    static MODULE_TAIL_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CHECKLESS_MODULE_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn module_tail_oracle() -> bool {
+fn module_interface_oracle() -> bool {
     static ORACLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ORACLE.get_or_init(|| cfg!(test) || std::env::var_os("XSH_PREPARED_CACHE_ORACLE").is_some_and(|value| value == "1"))
 }
 
 struct CheckedModuleInterface {
-    tail: ModuleImageTail,
     checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
     qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
     export_signatures: Vec<(Name, super::ModuleExportSignature)>,
@@ -1882,15 +2111,7 @@ fn checked_module_interface(
     checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
     exported_functions: &[(Name, CallableKind)],
     lowered: &super::indexed::full::FullProgram,
-    canonical: bool,
 ) -> CheckedModuleInterface {
-    fn canonical_order<K: Ord, V>(entries: impl IntoIterator<Item = (K, V)>, canonical: bool) -> Vec<(K, V)> {
-        let mut entries = entries.into_iter().collect::<Vec<_>>();
-        if canonical {
-            entries.sort_by(|left, right| left.0.cmp(&right.0));
-        }
-        entries
-    }
     let local_schemes = program.statement_ids().filter_map(|statement| {
         let statement = program.arena.core_stmt_id(statement);
         let statement = match program.arena.stmt_kind(statement) {
@@ -1928,25 +2149,11 @@ fn checked_module_interface(
         Some(namespace) => LoweredFunctionKey::Qualified(QualifiedName::new(namespace, name)),
     }, kind));
     let checked_contracts = checked_contracts.into_iter()
-        .filter(|((namespace, name, kind), _)| lowered_function(*namespace, *name, *kind)).collect::<Vec<_>>();
+        .filter(|((namespace, name, kind), _)| lowered_function(*namespace, *name, *kind)).collect();
     let qualified_schemes = declarations.function_schemes.iter()
         .filter(|(name, scheme)| lowered_function(Some(name.namespace), name.member, scheme.kind()))
         .map(|(name, scheme)| (*name, Arc::clone(scheme))).collect();
-    let (error_families, _, _, _) = super::compact_runtime_error_families(declarations);
-    let mut error_families = error_families.into_keys().collect::<Vec<_>>();
-    if canonical {
-        error_families.sort();
-    }
-    CheckedModuleInterface {
-        tail: ModuleImageTail {
-            tag_variants: canonical_order(super::compact_runtime_tag_arities(declarations), canonical),
-            error_families,
-        },
-        checked_contracts: canonical_order(checked_contracts, canonical),
-        qualified_schemes,
-        export_signatures,
-        local_schemes,
-    }
+    CheckedModuleInterface { checked_contracts, qualified_schemes, export_signatures, local_schemes }
 }
 
 fn same_export_signatures(left: &[(Name, super::ModuleExportSignature)], right: &[(Name, super::ModuleExportSignature)]) -> bool {
@@ -1994,7 +2201,8 @@ fn exports_run_under_verified_signatures(
     exported_functions: &[(Name, CallableKind)],
 ) -> bool {
     use crate::sema::check::CheckedFunctionKind;
-    declarations.functions.values().all(|declaration| {
+    let lowered = |&(name, kind): &(Name, CallableKind)| program.function_view(LoweredFunctionKey::Name(name), kind).is_ok_and(|function| function.is_some());
+    exported_functions.iter().all(lowered) && declarations.functions.values().all(|declaration| {
         let kind = match declaration.kind {
             CheckedFunctionKind::Pure => CallableKind::Pure,
             CheckedFunctionKind::Proc => CallableKind::Proc,
@@ -2035,31 +2243,19 @@ fn canonical_error_facets(ty: Type) -> Type {
     }
 }
 
-enum ModuleTailBinding {
-    Bound(DerivedModuleInterface),
-    Unbound,
-    Disagrees,
-}
-
 struct DerivedModuleInterface {
     checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
     qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
 }
 
-fn module_tail_binding(
-    tail: &ModuleImageTail,
+fn derived_module_interface(
+    identities: &[(LoweredFunctionKey, CallableKind)],
     program: &super::indexed::full::FullProgram,
     source: &ArenaProgram,
     exported_functions: &[(Name, CallableKind)],
-) -> ModuleTailBinding {
-    if !(tail.tag_variants.windows(2).all(|pair| pair[0].0 < pair[1].0)
-        && tail.error_families.windows(2).all(|pair| pair[0] < pair[1]))
-    {
-        return ModuleTailBinding::Disagrees;
-    }
-    let Ok(identities) = program.function_identities() else { return ModuleTailBinding::Disagrees };
+) -> Option<DerivedModuleInterface> {
     if program.has_scheme_contracts() {
-        return ModuleTailBinding::Unbound;
+        return None;
     }
     let named_identities: std::collections::BTreeSet<_> = identities.iter().filter_map(|&(key, kind)| {
         match key {
@@ -2068,35 +2264,30 @@ fn module_tail_binding(
         }
     }).collect();
     if !exported_functions.iter().all(|identity| named_identities.contains(identity)) {
-        return ModuleTailBinding::Unbound;
+        return None;
     }
     let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new(), verified: std::cell::RefCell::default() };
     let mut interface = DerivedModuleInterface { checked_contracts: Vec::new(), qualified_schemes: Vec::new() };
     let definitions = source_function_definitions(source);
-    for &(key, kind) in &identities {
+    for &(key, kind) in identities {
         let (namespace, name) = match key {
             LoweredFunctionKey::Name(name) => (None, name),
             LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
         };
-        let Some((definition, exported)) = definitions.get(&(namespace, name, kind)).copied()
-            .filter(|(definition, _)| !definition.test_declaration)
-        else {
-            return ModuleTailBinding::Unbound;
-        };
-        let Some(contract) = derived_ground_contract(program, &schemas, key, namespace, kind, definition) else {
-            return ModuleTailBinding::Unbound;
-        };
+        let (definition, exported) = definitions.get(&(namespace, name, kind)).copied()
+            .filter(|(definition, _)| !definition.test_declaration)?;
+        let contract = derived_ground_contract(program, &schemas, key, namespace, kind, definition)?;
         if exported && let Some(namespace) = namespace {
             interface.qualified_schemes.push((QualifiedName::new(namespace, name), Arc::clone(contract.scheme())));
         }
         interface.checked_contracts.push(((namespace, name, kind), contract));
     }
-    interface.checked_contracts.sort_by(|left, right| left.0.cmp(&right.0));
-    interface.qualified_schemes.sort_by(|left, right| left.0.cmp(&right.0));
+    interface.checked_contracts.sort_by_key(|entry| entry.0);
+    interface.qualified_schemes.sort_by_key(|entry| entry.0);
     if interface.checked_contracts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return ModuleTailBinding::Unbound;
+        return None;
     }
-    ModuleTailBinding::Bound(interface)
+    Some(interface)
 }
 
 struct SourceSchemas<'a> {
@@ -2415,6 +2606,42 @@ fn lowered_durability_arg(
     })
 }
 
+fn lowered_range_mode_arg(
+    value: Option<&LoweredValue>,
+    operation: &str,
+    span: Span,
+) -> Result<fs_module::RangeMode, RuntimeError> {
+    let mode = match value {
+        Some(LoweredValue::Tag(tag))
+            if tag.type_name == crate::symbol::Name::intern(xsh_registry::enums::FS_RANGE_MODE) =>
+        {
+            fs_module::RangeMode::from_variant(&tag.name)
+        }
+        _ => None,
+    };
+    mode.ok_or_else(|| {
+        RuntimeError::new("type-error", format!("{operation} expected fs.RangeMode")).with_span(span)
+    })
+}
+
+fn lowered_memory_order_arg(
+    value: Option<&LoweredValue>,
+    operation: &str,
+    span: Span,
+) -> Result<fs_module::MemoryOrder, RuntimeError> {
+    let order = match value {
+        Some(LoweredValue::Tag(tag))
+            if tag.type_name == crate::symbol::Name::intern(xsh_registry::enums::FS_MEMORY_ORDER) =>
+        {
+            fs_module::MemoryOrder::from_variant(&tag.name)
+        }
+        _ => None,
+    };
+    order.ok_or_else(|| {
+        RuntimeError::new("type-error", format!("{operation} expected fs.MemoryOrder")).with_span(span)
+    })
+}
+
 fn lowered_int_arg_or(
     value: Option<LoweredValue>,
     default: i64,
@@ -2528,6 +2755,7 @@ fn lowered_str_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(
                 RuntimeError::new("type-error", format!("{operation} expected List[Str]"))
@@ -2568,6 +2796,7 @@ fn lowered_argv_list(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -2639,6 +2868,7 @@ fn lowered_path_list(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -2653,7 +2883,7 @@ fn lowered_path_list(
         .collect()
 }
 
-fn lowered_int_list_arg(
+pub(super) fn lowered_int_list_arg(
     value: Option<LoweredValue>,
     operation: &str,
     span: Span,
@@ -2667,6 +2897,7 @@ fn lowered_int_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(
                 RuntimeError::new("type-error", format!("{operation} expected List[Int]"))
@@ -2691,44 +2922,306 @@ fn lowered_int_list_arg(
     Ok(ints)
 }
 
-fn lowered_bytes_list_arg(
-    value: Option<LoweredValue>,
-    operation: &str,
-    span: Span,
-) -> Result<Vec<Vec<u8>>, RuntimeError> {
-    let Some(value) = value else {
-        return Err(
-            RuntimeError::new("type-error", format!("{operation} expected List[Bytes]"))
-                .with_span(span),
-        );
-    };
+fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<LoweredValue, RuntimeError>, RuntimeError> {
+    let dense;
     let items = match value {
-        LoweredValue::List(items) => items,
-        LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::List(items) => items.as_slice(),
+        LoweredValue::SharedList(items) => items.as_slice(),
+        LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
+        _ => {
+            return Err(RuntimeError::new("type-error", "bytes.from_ints expected List[Int]")
+                .with_span(span));
+        }
+    };
+    // Preserve the checked-list conversion's error precedence: a noninteger
+    // anywhere in the list is rejected before any byte range is checked.
+    if let Some(item) = items.iter().find(|item| !matches!(item, LoweredValue::Int(_))) {
+        return Err(RuntimeError::new(
+            "type-error",
+            format!("bytes.from_ints expected List[Int], found List containing {}", item.type_name()),
+        )
+        .with_span(span));
+    }
+    let ints = items.iter().map(|item| {
+        let LoweredValue::Int(value) = item else { unreachable!("validated integer list") };
+        *value
+    });
+    Ok(bytes_module::from_ints(ints, span).map(LoweredValue::Bytes))
+}
+
+fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let items = match value {
+        LoweredValue::List(items) => items.as_slice(),
+        LoweredValue::SharedList(items) => items.as_slice(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
-                format!("{operation} expected List[Bytes]"),
+                "bytes.concat expected List[Bytes]",
             )
             .with_span(span));
         }
     };
-    let mut chunks = Vec::new();
+    let mut chunks = Vec::with_capacity(items.len());
     for item in items {
-        if let Some(bytes) = lowered_bytes_value(&item) {
-            chunks.push(bytes.to_vec());
+        if let Some(bytes) = lowered_bytes_value(item) {
+            chunks.push(bytes);
         } else {
             return Err(RuntimeError::new(
                 "type-error",
                 format!(
-                    "{operation} expected List[Bytes], found List containing {}",
+                    "bytes.concat expected List[Bytes], found List containing {}",
                     item.type_name()
                 ),
             )
             .with_span(span));
         }
     }
-    Ok(chunks)
+    Ok(chunks.concat())
+}
+
+/// What a call that only turns numbers, text and bytes into each other gives:
+/// a value, or the language `Result` of one that can refuse its input.
+enum Converted {
+    Value(LoweredValue),
+    Result(Result<LoweredValue, RuntimeError>),
+}
+
+impl Converted {
+    pub(super) fn into_value(self) -> LoweredValue {
+        match self {
+            Self::Value(value) => value,
+            Self::Result(Ok(value)) => lowered_result_ok(value),
+            Self::Result(Err(error)) => lowered_result_err_value(error),
+        }
+    }
+}
+
+const MAX_CONVERSION_ARGUMENTS: usize = 4;
+
+pub(super) fn is_bytes_with_op(op: RuntimeOp) -> bool {
+    matches!(op, RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes)
+}
+
+fn lowered_bytes_with_int(
+    receiver: &mut Option<LoweredValue>,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+    operation: &str,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let Some(data) = receiver.take() else {
+        return Err(RuntimeError::new("arity", format!("{operation} expected Bytes")).with_span(span));
+    };
+    let result = match data {
+        LoweredValue::Bytes(bytes) => {
+            let patched = if little_endian {
+                bytes_module::with_int_le_arc(bytes, value, width, offset)
+            } else {
+                bytes_module::with_int_be_arc(bytes, value, width, offset)
+            };
+            match patched {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(bytes) => {
+                    *receiver = Some(LoweredValue::Bytes(bytes));
+                    LoweredValue::Null
+                }
+            }
+        }
+        LoweredValue::BytesView(view) => {
+            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            let patched = if little_endian {
+                bytes_module::with_int_le_arc(owned, value, width, offset)
+            } else {
+                bytes_module::with_int_be_arc(owned, value, width, offset)
+            };
+            match patched {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(_) => {
+                    *receiver = Some(LoweredValue::BytesView(view));
+                    LoweredValue::Null
+                }
+            }
+        }
+        other => {
+            let error = RuntimeError::new(
+                "type-error",
+                format!("{operation} expected Bytes, found {}", other.type_name()),
+            )
+            .with_span(span);
+            *receiver = Some(other);
+            return Err(error);
+        }
+    };
+    Ok(result)
+}
+
+fn lowered_bytes_with_patch(
+    receiver: &mut Option<LoweredValue>,
+    offset: i64,
+    patch: &[u8],
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let Some(data) = receiver.take() else {
+        return Err(RuntimeError::new("arity", "bytes.with_bytes expected Bytes").with_span(span));
+    };
+    let result = match data {
+        LoweredValue::Bytes(bytes) => match bytes_module::with_bytes_arc(bytes, offset, patch) {
+            Ok(bytes) => LoweredValue::Bytes(bytes),
+            Err(bytes) => {
+                *receiver = Some(LoweredValue::Bytes(bytes));
+                LoweredValue::Null
+            }
+        },
+        LoweredValue::BytesView(view) => {
+            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            match bytes_module::with_bytes_arc(owned, offset, patch) {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(_) => {
+                    *receiver = Some(LoweredValue::BytesView(view));
+                    LoweredValue::Null
+                }
+            }
+        }
+        other => {
+            let error = RuntimeError::new(
+                "type-error",
+                format!("bytes.with_bytes expected Bytes, found {}", other.type_name()),
+            )
+            .with_span(span);
+            *receiver = Some(other);
+            return Err(error);
+        }
+    };
+    Ok(result)
+}
+
+/// Runs one of the calls `converts_values` names on borrowed arguments.
+fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span) -> Result<Converted, RuntimeError> {
+    let int = |index: usize, operation: &str| match values.get(index) {
+        Some(Some(LoweredValue::Int(value))) => Ok(*value),
+        other => lowered_int_arg(other.cloned().flatten(), operation, span),
+    };
+    let text = |index: usize, operation: &str| match values.get(index) {
+        Some(Some(value)) => lowered_str_value(value).ok_or_else(|| {
+            RuntimeError::new("type-error", format!("{operation} expected Str, found {}", value.type_name())).with_span(span)
+        }),
+        _ => Ok(""),
+    };
+    let data = |operation: &str| {
+        let value = values.first().and_then(Option::as_ref).expect("checked value length");
+        lowered_bytes_arg(value, operation, span)
+    };
+    let bytes = |value: Vec<u8>| LoweredValue::Bytes(value.into());
+    let float = |value: f64| LoweredValue::Float(crate::runtime::value::FloatValue::new(value));
+    Ok(match (op, values.len()) {
+        (RuntimeOp::ErrorFailure, 1) => Converted::Value(lowered_runtime_value(
+            error_constructor("validation", text(0, "error.failure")?.to_owned()),
+            span,
+        )?),
+        (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?))),
+        (RuntimeOp::BytesConcat, 1) => {
+            Converted::Value(bytes(lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?))
+        }
+        (RuntimeOp::BytesFromInts, 1) => {
+            Converted::Result(lowered_bytes_from_ints(values[0].as_ref().expect("checked value length"), span)?)
+        }
+        (RuntimeOp::BytesPackLe, 2) => Converted::Result(
+            bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span).map(bytes),
+        ),
+        (RuntimeOp::BytesPackBe, 2) => Converted::Result(
+            bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span).map(bytes),
+        ),
+        (RuntimeOp::BytesUnpackLe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.unpack_le")? } else { 0 };
+            Converted::Result(
+                bytes_module::unpack_int_le(data("bytes.unpack_le")?, offset, int(1, "bytes.unpack_le")?, span).map(LoweredValue::Int),
+            )
+        }
+        (RuntimeOp::BytesUnpackBe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.unpack_be")? } else { 0 };
+            Converted::Result(
+                bytes_module::unpack_int_be(data("bytes.unpack_be")?, offset, int(1, "bytes.unpack_be")?, span).map(LoweredValue::Int),
+            )
+        }
+        (RuntimeOp::BytesReadLe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.read_le")? } else { 0 };
+            Converted::Value(match bytes_module::read_int_le(data("bytes.read_le")?, offset, int(1, "bytes.read_le")?) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            })
+        }
+        (RuntimeOp::BytesReadBe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.read_be")? } else { 0 };
+            Converted::Value(match bytes_module::read_int_be(data("bytes.read_be")?, offset, int(1, "bytes.read_be")?) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            })
+        }
+        (RuntimeOp::BytesWithLe, 3 | 4) => {
+            let offset = if values.len() == 4 { int(3, "bytes.with_le")? } else { 0 };
+            let value = int(1, "bytes.with_le")?;
+            let width = int(2, "bytes.with_le")?;
+            Converted::Value(lowered_bytes_with_int(
+                &mut values[0], value, width, offset, true, "bytes.with_le", span,
+            )?)
+        }
+        (RuntimeOp::BytesWithBe, 3 | 4) => {
+            let offset = if values.len() == 4 { int(3, "bytes.with_be")? } else { 0 };
+            let value = int(1, "bytes.with_be")?;
+            let width = int(2, "bytes.with_be")?;
+            Converted::Value(lowered_bytes_with_int(
+                &mut values[0], value, width, offset, false, "bytes.with_be", span,
+            )?)
+        }
+        (RuntimeOp::BytesWithBytes, 3) => {
+            let offset = int(1, "bytes.with_bytes")?;
+            let (first, rest) = values.split_at_mut(1);
+            let patch = match rest.get(1).and_then(Option::as_ref) {
+                Some(value) => lowered_bytes_arg(value, "bytes.with_bytes", span)?,
+                None => {
+                    return Err(RuntimeError::new("type-error", "bytes.with_bytes expected Bytes").with_span(span));
+                }
+            };
+            Converted::Value(lowered_bytes_with_patch(&mut first[0], offset, patch, span)?)
+        }
+        (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
+            bytes_module::pack_signed(
+                int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
+            ).map(bytes),
+        ),
+        (RuntimeOp::BytesUnpackSigned, 4) => Converted::Result(
+            bytes_module::unpack_signed(
+                data("bytes.unpack_signed")?, int(1, "bytes.unpack_signed")?, int(2, "bytes.unpack_signed")?,
+                text(3, "bytes.unpack_signed")?, span,
+            ).map(LoweredValue::Int),
+        ),
+        (RuntimeOp::BytesReadSigned, 4) => Converted::Value(
+            match bytes_module::read_signed(
+                data("bytes.read_signed")?, int(1, "bytes.read_signed")?, int(2, "bytes.read_signed")?,
+                text(3, "bytes.read_signed")?,
+            ) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            },
+        ),
+        (RuntimeOp::BytesPackFloat, 3) => {
+            let Some(LoweredValue::Float(value)) = &values[0] else {
+                return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
+            };
+            Converted::Result(
+                bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span).map(bytes),
+            )
+        }
+        (RuntimeOp::BytesUnpackFloat, 4) => Converted::Result(
+            bytes_module::unpack_float(
+                data("bytes.unpack_float")?, int(1, "bytes.unpack_float")?, text(2, "bytes.unpack_float")?,
+                text(3, "bytes.unpack_float")?, span,
+            ).map(float),
+        ),
+        _ => return Err(RuntimeError::new("unsupported-call", "unsupported lowered module call").with_span(span)),
+    })
 }
 
 fn lowered_record_arg(
@@ -2808,7 +3301,7 @@ fn lowered_optional_env_record(
         // a search path; nothing else is an environment value here.
         let bytes = match value {
             LoweredValue::Path(path) => path.bytes.clone(),
-            LoweredValue::List(_) | LoweredValue::SharedList(_) => {
+            LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_) => {
                 value_to_env_bytes(value.clone().into_value(), span)?
             }
             value => match lowered_str_value(value) {
@@ -2901,7 +3394,7 @@ fn lowered_env_value_bytes(value: &LoweredValue, span: Span) -> Result<Vec<u8>, 
     if let LoweredValue::Path(path) = value {
         return Ok(path.bytes.clone());
     }
-    if matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_)) {
+    if matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)) {
         return value_to_env_bytes(value.clone().into_value(), span);
     }
     let mut text = String::new();
@@ -3017,9 +3510,11 @@ fn lowered_accepted_exit_codes(
     value: LoweredValue,
     span: Span,
 ) -> Result<crate::runtime::process::AcceptedExitCodes, RuntimeError> {
+    let dense;
     let items = match &value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
+        LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
         _ => {
             return Err(
                 RuntimeError::new("accept-policy", "accept must be a nonempty List[Int]")
@@ -3057,6 +3552,7 @@ fn empty_command_plan() -> CommandPlan {
         ignore_hup: false,
         same_group: false,
         rooted_executable: None,
+        cgroup: None, credentials: None, confinement: None,
     }
 }
 
@@ -3246,6 +3742,7 @@ fn unix_require_arg(
 
 fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
     let kind = match event.kind {
+        unix_module::Pid1EventKind::Ready => "ready",
         unix_module::Pid1EventKind::Signal => "signal",
         unix_module::Pid1EventKind::Children => "children",
         unix_module::Pid1EventKind::Poll => "poll",
@@ -3269,6 +3766,7 @@ fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
                     .collect(),
             ),
         ),
+        (Arc::from("ready"), Value::List(event.ready.into_iter().map(Value::Int).collect())),
     ]))
 }
 
@@ -3660,7 +4158,7 @@ fn lowered_record_runtime_arg(
 fn lowered_pipeline_input(value: LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
     match value {
         LoweredValue::ResultOk(value) => Ok(*value),
-        LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
+        LoweredValue::ResultErr(value) => Err(crate::runtime::value::pull_failure(runtime_error_from_value(*value, span))),
         value => Ok(value),
     }
 }
@@ -3784,6 +4282,7 @@ fn lowered_path_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -4061,7 +4560,7 @@ fn lowered_status_segment_record(segment: &ProcessSegmentStatus) -> LoweredValue
 }
 
 fn lowered_fs_root_dir<'a>(
-    roots: &'a [Option<super::OwnedHostCapability>],
+    roots: &'a std::collections::BTreeMap<usize, super::OwnedHostCapability>,
     owner: &Arc<()>,
     root: &LoweredValue,
     span: Span,
@@ -4070,16 +4569,16 @@ fn lowered_fs_root_dir<'a>(
     let Some(slot) = id
         .checked_sub(1)
         .and_then(|index| usize::try_from(index).ok())
-        .and_then(|index| roots.get(index))
+        .and_then(|index| roots.get(&index))
     else {
         return Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span));
     };
-    slot.as_ref()
-        .and_then(|owned| match &owned.value {
-            super::HostCapability::Root(root) => Some(root.root()),
-            super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => None,
-        })
-        .ok_or_else(|| RuntimeError::new("fs-root", "root handle is not active").with_span(span))
+    match &slot.value {
+        super::HostCapability::Root(root) => Ok(root.root()),
+        super::HostCapability::File(_) | super::HostCapability::Map(_) | super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
+            Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span))
+        }
+    }
 }
 
 fn read_link_path(path: &Path) -> std::io::Result<PathBuf> {
@@ -4139,9 +4638,7 @@ pub(super) fn new_temp_fs_root(
     operation: &'static str,
     span: Span,
 ) -> Result<FsRootHandle, RuntimeError> {
-    let temp =
-        TempDir::new().map_err(|error| RuntimeError::host(operation, &error).with_span(span))?;
-    fs_root_from_temp_dir(temp, operation, span)
+    temp_fs_root_in(&std::env::temp_dir(), operation, span)
 }
 
 /// Create scratch storage that stays owner-only even under a permissive umask.
@@ -4150,22 +4647,23 @@ pub(super) fn new_temp_fs_root_in(
     operation: &'static str,
     span: Span,
 ) -> Result<FsRootHandle, RuntimeError> {
-    let directory = PathBuf::from(OsString::from_vec(directory.bytes));
-    let temp = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(directory)
-        .map_err(|error| RuntimeError::host(operation, &error).with_span(span))?;
-    fs_root_from_temp_dir(temp, operation, span)
+    temp_fs_root_in(&PathBuf::from(OsString::from_vec(directory.bytes)), operation, span)
 }
 
-fn fs_root_from_temp_dir(
-    temp: TempDir,
+fn temp_fs_root_in(
+    directory: &Path,
     operation: &'static str,
     span: Span,
 ) -> Result<FsRootHandle, RuntimeError> {
-    crate::modules::fs::TempRoot::adopt(temp)
-        .map(FsRootHandle::TempDir)
-        .map_err(|error| RuntimeError::host(operation, &error).with_span(span))
+    let mut builder = tempfile::Builder::new();
+    // The root removes the directory itself.
+    builder.disable_cleanup(true);
+    xsh_root::staging::create_temp(&builder, directory, |candidate| {
+        std::fs::DirBuilder::new().mode(0o700).create(candidate)
+    })
+    .and_then(|temp| crate::modules::fs::TempRoot::adopt(temp.path().to_path_buf()))
+    .map(FsRootHandle::TempDir)
+    .map_err(|error| RuntimeError::host(operation, &error).with_span(span))
 }
 
 fn lowered_count_key(value: &LoweredValue, span: Span) -> Result<String, RuntimeError> {
@@ -4229,11 +4727,63 @@ fn lowered_splice_arg_items(
             Ok(items) => Ok(items),
             Err(items) => Ok(items.as_ref().clone()),
         },
+        LoweredValue::DenseList(items) => Ok(items.to_values()),
         other => Err(RuntimeError::new(
             "type-error",
             format!("`@` expected List, found {}", other.type_name()),
         )
         .with_span(span)),
+    }
+}
+
+pub(super) enum LoweredListItems {
+    Owned(std::vec::IntoIter<LoweredValue>),
+    Shared { items: Arc<Vec<LoweredValue>>, position: usize },
+    Dense { items: super::DenseList, position: usize },
+}
+
+impl LoweredListItems {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(items) => items.len(),
+            Self::Shared { items, position } => items.len().saturating_sub(*position),
+            Self::Dense { items, position } => items.len().saturating_sub(*position),
+        }
+    }
+
+    pub(super) fn get_owned(&self, index: usize) -> Option<LoweredValue> {
+        match self {
+            Self::Owned(items) => items.as_slice().get(index).cloned(),
+            Self::Shared { items, position } => items.get(position.saturating_add(index)).cloned(),
+            Self::Dense { items, position } => items.get(position.saturating_add(index)),
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Option<LoweredValue> {
+        match self {
+            Self::Owned(items) => items.next(),
+            Self::Shared { items, position } => {
+                let item = items.get(*position).cloned();
+                *position += 1;
+                item
+            }
+            Self::Dense { items, position } => {
+                let item = items.get(*position);
+                *position += 1;
+                item
+            }
+        }
+    }
+
+    pub(super) fn visit_retained_values(
+        &self,
+        visitor: &mut dyn for<'retained> FnMut(crate::runtime::eval::RetainedValueRef<'retained>),
+    ) {
+        match self {
+            Self::Owned(items) => crate::runtime::eval::visit_retained_lowered_values(items.as_slice(), visitor),
+            Self::Shared { items, .. } => crate::runtime::eval::visit_retained_lowered_values(items.iter(), visitor),
+            Self::Dense { .. } => {}
+        }
     }
 }
 
@@ -4523,19 +5073,20 @@ pub(in crate::runtime::eval) fn bind_indexed_comp_target(
 fn checked_storage_value(
     evaluator: &Evaluator,
     value: &LoweredValue,
-    check: &super::LoweredTypeCheck,
+    ty: &Type,
+    name: &str,
     span: Span,
 ) -> Result<(), RuntimeError> {
-    if let Some(checked) = super::require::require_module_contract(evaluator, value, &check.ty, "$", span) {
+    if let Some(checked) = super::require::require_module_contract(evaluator, value, ty, "$", span) {
         return checked;
     }
-    if !value_matches_static_type(ValueView::Lowered(value), &check.ty) {
+    if !evaluator.checked_storage_record.accepts(value, ty) {
         return Err(RuntimeError::new(
             "type-error",
-            if check.ty.has_unsigned_constraint() {
-                format!("value violates UInt constraint in {}", check.name)
+            if ty.has_unsigned_constraint() {
+                format!("value violates UInt constraint in {name}")
             } else {
-                format!("value violates {} constraint in {}", check.ty, check.name)
+                format!("value violates {ty} constraint in {name}")
             },
         )
         .with_span(span));
@@ -4560,7 +5111,7 @@ fn checked_lowered_return_value(
         kind => lowered_return_value(kind, value, span)?,
     };
     if let Some(check) = &header.return_check
-        && !value_matches_static_type(ValueView::Lowered(&value), &check.ty)
+        && !lowered_value_fits(&value, &check.ty)
     {
         return Err(RuntimeError::new(
             "type-error",
@@ -4636,7 +5187,7 @@ fn validate_unsigned_runtime_args(
             continue;
         };
         let valid = if header.param_rest[index] {
-            let Type::List(item) = &check.ty else {
+            let Type::List(item) = check.ty.as_ref() else {
                 continue;
             };
             args.get(index..)
@@ -4701,24 +5252,53 @@ pub(super) struct CheckedRecordArguments {
 }
 
 #[derive(Debug)]
-enum CheckedRecord {
+pub(super) enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
     Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
     List(std::sync::Weak<Vec<LoweredValue>>),
+    Map(std::sync::Weak<BTreeMap<MapKey, LoweredValue>>),
+}
+
+#[derive(Default)]
+pub(super) struct CheckedStorageRecord(std::sync::Mutex<Option<(Type, Option<CheckedRecord>)>>);
+
+impl CheckedStorageRecord {
+    fn accepts(&self, value: &LoweredValue, expected: &Type) -> bool {
+        let shared = match value {
+            LoweredValue::Record(fields) => Arc::strong_count(fields) > 1,
+            LoweredValue::RecordVec(fields) => Arc::strong_count(fields) > 1,
+            _ => false,
+        };
+        let check = || lowered_value_fits(value, expected);
+        if !shared || !matches!(expected, Type::Record(_)) { return check(); }
+        let Ok(mut slot) = self.0.try_lock() else { return check(); };
+        if slot.as_ref().is_none_or(|(ty, _)| ty != expected) {
+            *slot = Some((expected.clone(), None));
+        }
+        let (_, previous) = slot.as_mut().expect("initialized record slot");
+        CheckedRecord::accepts_shared(previous, value, expected)
+    }
 }
 
 impl CheckedRecordArguments {
     fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
-        let check = || value_matches_static_type(ValueView::Lowered(value), expected);
+        let check = || lowered_value_fits(value, expected);
         let shared = match (value, expected) {
             (LoweredValue::Record(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
             (LoweredValue::RecordVec(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
             (LoweredValue::SharedList(items), Type::List(_)) => Arc::strong_count(items) > 1,
+            (LoweredValue::Map(entries), Type::Map(_, _)) => Arc::strong_count(entries) > 1,
             _ => false,
         };
         if !shared { return check(); }
         let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
         let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
+        CheckedRecord::accepts_shared(&mut previous, value, expected)
+    }
+}
+
+impl CheckedRecord {
+    fn accepts_shared(previous: &mut Option<Self>, value: &LoweredValue, expected: &Type) -> bool {
         match (previous.as_ref(), value) {
             (Some(CheckedRecord::Named(prior)), LoweredValue::Record(fields))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
@@ -4726,6 +5306,8 @@ impl CheckedRecordArguments {
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
             (Some(CheckedRecord::List(prior)), LoweredValue::SharedList(items))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(items)) => return true,
+            (Some(CheckedRecord::Map(prior)), LoweredValue::Map(entries))
+                if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(entries)) => return true,
             _ => {}
         }
         let extension = match (previous.as_ref(), value, expected) {
@@ -4734,17 +5316,185 @@ impl CheckedRecordArguments {
             _ => None,
         };
         let accepted = match extension {
-            Some((suffix, item)) => suffix.iter().all(|value| value_matches_static_type(ValueView::Lowered(value), item)),
-            None => check(),
+            Some((suffix, item)) => suffix.iter().all(|value| lowered_value_fits(value, item)),
+            None => lowered_value_fits(value, expected),
         };
         if !accepted { return false; }
         *previous = match value {
             LoweredValue::Record(fields) => Some(CheckedRecord::Named(Arc::downgrade(fields))),
             LoweredValue::RecordVec(fields) => Some(CheckedRecord::Indexed(Arc::downgrade(fields))),
             LoweredValue::SharedList(items) => Some(CheckedRecord::List(Arc::downgrade(items))),
+            LoweredValue::Map(entries) => Some(CheckedRecord::Map(Arc::downgrade(entries))),
             _ => unreachable!(),
         };
         true
+    }
+}
+
+/// Containers shorter than this are cheaper to check again than to remember.
+const ACCEPTED_CONTAINER_MIN_LEN: usize = 8;
+const ACCEPTED_CONTAINERS: usize = 256;
+const ACCEPTED_SETS: usize = 64;
+/// The accepted table is set-associative: two live containers whose addresses
+/// share a set both stay remembered, so a loop that alternates between large
+/// lists does not re-validate each one on every call. A full set replaces
+/// its entries round-robin.
+const ACCEPTED_WAYS: usize = ACCEPTED_CONTAINERS / ACCEPTED_SETS;
+
+/// A shared list or map that matched a type. The weak reference pins its
+/// address and makes every write move it, so the address names the contents
+/// that were checked, wherever in another value they now sit.
+struct AcceptedContainer {
+    container: CheckedRecord,
+    ty: Type,
+}
+
+impl AcceptedContainer {
+    fn address(&self) -> usize {
+        match &self.container {
+            CheckedRecord::Named(fields) => fields.as_ptr() as usize,
+            CheckedRecord::Indexed(fields) => fields.as_ptr() as usize,
+            CheckedRecord::List(items) => items.as_ptr() as usize,
+            CheckedRecord::Map(entries) => entries.as_ptr() as usize,
+        }
+    }
+}
+
+struct AcceptedTable {
+    entries: [Option<AcceptedContainer>; ACCEPTED_CONTAINERS],
+    next: [u8; ACCEPTED_SETS],
+}
+
+thread_local! {
+    static ACCEPTED: std::cell::RefCell<AcceptedTable> =
+        const { std::cell::RefCell::new(AcceptedTable {
+            entries: [const { None }; ACCEPTED_CONTAINERS],
+            next: [0; ACCEPTED_SETS],
+        }) };
+}
+
+fn accepted_set(address: usize) -> usize {
+    super::allocation_slot(address, ACCEPTED_SETS) * ACCEPTED_WAYS
+}
+
+fn container_was_accepted(address: usize, ty: &Type) -> bool {
+    let base = accepted_set(address);
+    ACCEPTED.with_borrow(|table| table.entries[base..base + ACCEPTED_WAYS].iter().flatten()
+        .any(|entry| entry.address() == address && entry.ty == *ty))
+}
+
+pub(super) fn remember_accepted(container: CheckedRecord, ty: &Type) {
+    let mut entry = AcceptedContainer { container, ty: Type::Null };
+    let base = accepted_set(entry.address());
+    ACCEPTED.with_borrow_mut(|table| {
+        let AcceptedTable { entries, next } = table;
+        let set = &mut entries[base..base + ACCEPTED_WAYS];
+        let way = if let Some(way) = set.iter().position(|slot| slot.as_ref().is_some_and(|known| known.address() == entry.address())) {
+            way
+        } else if let Some(free) = set.iter().position(Option::is_none) {
+            free
+        } else {
+            let way = usize::from(next[base / ACCEPTED_WAYS]) % ACCEPTED_WAYS;
+            next[base / ACCEPTED_WAYS] = ((way + 1) % ACCEPTED_WAYS) as u8;
+            way
+        };
+        entry.ty = match set[way].take() {
+            Some(previous) if previous.ty == *ty => previous.ty,
+            _ => ty.clone(),
+        };
+        set[way] = Some(entry);
+    });
+}
+
+/// Gives up what the container at `address` was accepted as, so that a write
+/// can change it where it stands.
+pub(super) fn release_accepted(address: usize) -> Option<Type> {
+    let base = accepted_set(address);
+    ACCEPTED.with_borrow_mut(|table| {
+        let set = &mut table.entries[base..base + ACCEPTED_WAYS];
+        let way = set.iter().position(|slot| slot.as_ref().is_some_and(|entry| entry.address() == address))?;
+        set[way].take().map(|entry| entry.ty)
+    })
+}
+
+/// Stores one entry. A map that matched its type before still does when the
+/// entry fits, so a loop that stores into a checked map does not have the
+/// whole map read again each time.
+pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key: crate::map_key::MapKeyRef<'_>, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(map) == 1).then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
+        matches!(ty, Type::Map(expected, item)
+            if value_matches_static_type(ValueView::Key(key), expected) && lowered_value_fits(&value, item))
+    });
+    let entries = Arc::make_mut(map);
+    match key.get_mut(entries) {
+        Some(entry) => *entry = value,
+        None => { entries.insert(key.to_owned(), value); }
+    }
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+}
+
+/// `store_map_entry` for an item that `items` already has.
+pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(items) == 1).then(|| release_accepted(Arc::as_ptr(items) as usize)).flatten()
+        .filter(|ty| matches!(ty, Type::List(item) if lowered_value_fits(&value, item)));
+    super::replace_shared_list_item(items, index, value);
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &ty); }
+}
+
+/// `value_matches_static_type`, except that a long list or map inside `value`
+/// that already matched the same type is not read again. A record or container
+/// built around an unchanged list costs its own size, not the list's.
+pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
+    match (value, ty) {
+        (LoweredValue::Null, Type::Optional(_)) => true,
+        (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
+        (LoweredValue::Int(_), Type::Int)
+        | (LoweredValue::Bool(_), Type::Bool)
+        | (LoweredValue::Float(_), Type::Float)
+        | (LoweredValue::Str(_), Type::Str) => true,
+        (LoweredValue::ResultOk(value), Type::Result(ok, _)) => lowered_value_fits(value, ok),
+        // A record with the type's own fields holds them in the type's order.
+        (LoweredValue::RecordVec(items), Type::Record(fields))
+            if items.len() == fields.len() && items.iter().zip(fields.keys()).all(|((held, _), name)| held == name) =>
+        {
+            items.iter().zip(fields.values()).all(|((_, value), ty)| lowered_value_fits(value, ty))
+        }
+        (LoweredValue::RecordVec(_) | LoweredValue::Record(_), Type::Record(fields)) => {
+            let view = ValueView::Lowered(value);
+            fields.iter().all(|(name, ty)| match view.field(*name) {
+                Some(ValueView::Lowered(field)) => lowered_value_fits(field, ty),
+                Some(field) => value_matches_static_type(field, ty),
+                None => false,
+            })
+        }
+        (LoweredValue::DenseList(dense), Type::List(item)) => {
+            let int = LoweredValue::Int(0);
+            let null = LoweredValue::Null;
+            (!dense.has_int() || lowered_value_fits(&int, item)) && (!dense.has_null() || lowered_value_fits(&null, item))
+        }
+        (LoweredValue::List(items), Type::List(item)) => items.iter().all(|value| lowered_value_fits(value, item)),
+        (LoweredValue::SharedList(items), Type::List(item)) => {
+            if items.len() < ACCEPTED_CONTAINER_MIN_LEN {
+                return items.iter().all(|value| lowered_value_fits(value, item));
+            }
+            if container_was_accepted(Arc::as_ptr(items) as usize, ty) { return true; }
+            let checked = super::shared_list_accepted_prefix(items, |list| container_was_accepted(list as usize, ty)).unwrap_or(0);
+            let accepted = items[checked..].iter().all(|value| lowered_value_fits(value, item));
+            if accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), ty); }
+            accepted
+        }
+        (LoweredValue::Map(entries), Type::Map(key, item)) => {
+            let long = entries.len() >= ACCEPTED_CONTAINER_MIN_LEN;
+            if long && container_was_accepted(Arc::as_ptr(entries) as usize, ty) { return true; }
+            let accepted = entries.iter().all(|(found, value)| {
+                value_matches_static_type(ValueView::Key(found.as_ref()), key) && lowered_value_fits(value, item)
+            });
+            if accepted && long { remember_accepted(CheckedRecord::Map(Arc::downgrade(entries)), ty); }
+            accepted
+        }
+        _ => value_matches_static_type(ValueView::Lowered(value), ty),
     }
 }
 
@@ -4767,6 +5517,14 @@ fn lowered_value_matches_param(
     physical_type_matches
         && lowered_param_check(lowered, index)
             .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
+}
+
+fn lowered_map_argument(kind: LoweredParamKind, value: &LoweredValue) -> std::borrow::Cow<'_, LoweredValue> {
+    if kind == LoweredParamKind::Typed(LoweredType::Map) && is_string_keyed_record(value) {
+        std::borrow::Cow::Owned(published_map(value.clone()))
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    }
 }
 
 fn lowered_param_type_name(
@@ -4877,8 +5635,10 @@ impl Evaluator {
         crate::startup_stdio::check(0)
             .map_err(|error| RuntimeError::host(operation, &error).with_span(span))?;
         let stdin = rustix::stdio::stdin();
-        let timeout = revent::Timespec::try_from(WAIT_POLL).expect("WAIT_POLL fits Timespec");
+        let slice = crate::modules::unix::poll::fifo_poll_slice(stdin.as_fd()).unwrap_or(Duration::MAX);
+        let since = Instant::now();
         loop {
+            let timeout = revent::Timespec::try_from(self.idle_wait(since).min(slice)).expect("an idle wait fits Timespec");
             let mut pollfds = [revent::PollFd::from_borrowed_fd(
                 stdin.as_fd(),
                 revent::PollFlags::IN,
@@ -5087,9 +5847,44 @@ impl Evaluator {
                     .with_span(span));
                 };
                 lowered.push(item);
+                if lowered.len() & 1023 == 0 {
+                    self.stage_checkpoint(span)?;
+                }
             }
         }
         Ok(lowered)
+    }
+
+    fn clone_shared_items(&mut self, items: &[LoweredValue], span: Span) -> Result<Vec<LoweredValue>, RuntimeError> {
+        let mut cloned = Vec::with_capacity(items.len());
+        for (index, chunk) in items.chunks(4096).enumerate() {
+            if index != 0 {
+                self.stage_checkpoint(span)?;
+            }
+            cloned.extend_from_slice(chunk);
+        }
+        Ok(cloned)
+    }
+
+    fn lowered_list_iteration_items(
+        &mut self,
+        value: LoweredValue,
+        span: Span,
+        message: &'static str,
+    ) -> Result<LoweredListItems, RuntimeError> {
+        match value.materialize_list() {
+            LoweredValue::List(items) => Ok(LoweredListItems::Owned(items.into_iter())),
+            LoweredValue::SharedList(items) => Ok(LoweredListItems::Shared { items, position: 0 }),
+            LoweredValue::DenseList(items) => Ok(LoweredListItems::Dense { items, position: 0 }),
+            LoweredValue::Stream(stream) => self
+                .collect_lowered_stream_values(*stream, span)
+                .map(|items| LoweredListItems::Owned(items.into_iter())),
+            // A set is iterated as its elements in key order.
+            LoweredValue::Set(elements) => Ok(LoweredListItems::Owned(super::set::lowered_set_items(&elements).into_iter())),
+            LoweredValue::ResultOk(value) => self.lowered_list_iteration_items(*value, span, message),
+            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
+            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
+        }
     }
 
     fn lowered_list_items(
@@ -5098,18 +5893,13 @@ impl Evaluator {
         span: Span,
         message: &'static str,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
-        match value.materialize_list() {
-            LoweredValue::List(items) => Ok(items),
-            LoweredValue::SharedList(items) => match Arc::try_unwrap(items) {
+        match self.lowered_list_iteration_items(value, span, message)? {
+            LoweredListItems::Owned(items) => Ok(items.collect()),
+            LoweredListItems::Shared { items, .. } => match Arc::try_unwrap(items) {
                 Ok(items) => Ok(items),
-                Err(items) => Ok(items.as_ref().clone()),
+                Err(items) => self.clone_shared_items(&items, span),
             },
-            LoweredValue::Stream(stream) => self.collect_lowered_stream_values(*stream, span),
-            // A set is iterated as its elements in key order.
-            LoweredValue::Set(elements) => Ok(super::set::lowered_set_items(&elements)),
-            LoweredValue::ResultOk(value) => self.lowered_list_items(*value, span, message),
-            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
-            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
+            LoweredListItems::Dense { items, .. } => Ok(items.to_values()),
         }
     }
 
@@ -5210,6 +6000,18 @@ impl Evaluator {
         let root = Root::open(path)
             .map_err(|error| directory_error("open", path, error, span))?;
         Ok(self.push_lowered_fs_root(FsRootHandle::Dir(root)))
+    }
+
+    fn eval_lowered_process_kill_values(
+        &mut self,
+        mut values: NativeArgumentValues,
+        span: Span,
+    ) -> Result<(LoweredValue, bool), RuntimeError> {
+        let signal = lowered_str_arg_owned(values.pop(), "TERM", "process.kill", span)?;
+        let pid = lowered_int_arg(values.pop(), "process.kill", span)?;
+        let mut queued_self_hook = false;
+        let result = self.process_kill(pid, &signal, span, &mut queued_self_hook);
+        Ok((lowered_module_result_value(result, span)?, queued_self_hook))
     }
 
     define_lowered_module_op_authority! {
@@ -5479,10 +6281,8 @@ impl Evaluator {
                     span,
                 )?
             }
-            callable; RuntimeOp::FsScan if (1..=3).contains(&values.len()) => {
+            callable; RuntimeOp::FsScan if (1..=2).contains(&values.len()) => {
                 let operation = "fs.scan";
-                let one_file_system =
-                    lowered_bool_arg_or(values.get(2).cloned(), true, operation, span)?;
                 let exclude = match values.get(1).cloned() {
                     Some(value) => lowered_path_list_arg(value, operation, span)?
                         .iter()
@@ -5491,15 +6291,57 @@ impl Evaluator {
                     None => Vec::new(),
                 };
                 let path = lowered_path_arg(values.remove(0), operation, span)?;
-                lowered_runtime_stream_result(
-                    fs_module::scan_filesystem(
-                        self.host_path(&path),
-                        exclude,
-                        one_file_system,
-                        span,
-                    ),
-                    span,
-                )?
+                match fs_module::scan_filesystem(&self.host_path(&path), exclude, span) {
+                    Ok(nodes) => lowered_result_ok(lowered_value_from_runtime_any(&nodes).ok_or_else(|| {
+                        RuntimeError::new("type-error", "fs.scan produced an unsupported value").with_span(span)
+                    })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::FsRemoveScanned if values.len() == 2 => {
+                let operation = "fs.remove_scanned";
+                let nodes = lowered_int_list_arg(values.get(1).cloned(), operation, span)?;
+                let LoweredValue::FsTree(tree) = &values[0] else {
+                    return Err(RuntimeError::new("type-error", "fs.remove_scanned expected FsTree").with_span(span));
+                };
+                match fs_module::remove_scanned(tree, &nodes, span) {
+                    Ok(removed) => lowered_result_ok(lowered_value_from_runtime_any(&removed).ok_or_else(|| {
+                        RuntimeError::new("type-error", "fs.remove_scanned produced an unsupported value").with_span(span)
+                    })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::FsDiscover if (2..=5).contains(&values.len()) => {
+                let operation = "fs.discover";
+                let one_file_system =
+                    lowered_bool_arg_or(values.get(4).cloned(), true, operation, span)?;
+                let patterns = |index: usize| match values.get(index).cloned() {
+                    Some(value) => lowered_str_list_runtime_arg(value, operation, span),
+                    None => Ok(Vec::new()),
+                };
+                let (names, skip, keep) = (patterns(1)?, patterns(2)?, patterns(3)?);
+                let path = lowered_path_arg(values.remove(0), operation, span)?;
+                let search = fs_module::Search { root: self.host_path(&path), names, skip, keep, one_file_system };
+                match fs_module::discover_filesystem(&search, span) {
+                    Ok(found) => lowered_result_ok(lowered_value_from_runtime_any(&found).ok_or_else(|| {
+                        RuntimeError::new("type-error", "fs.discover produced an unsupported value").with_span(span)
+                    })?),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
+            callable; RuntimeOp::FsTreeIsStale if (3..=4).contains(&values.len()) => {
+                let operation = "fs.tree_is_stale";
+                let before_ns = lowered_int_arg(values.get(1).cloned(), operation, span)?;
+                let uid = lowered_int_arg(values.get(2).cloned(), operation, span)?;
+                let without = match values.get(3).cloned() {
+                    Some(value) => lowered_str_list_runtime_arg(value, operation, span)?,
+                    None => Vec::new(),
+                };
+                let path = lowered_path_arg(values.remove(0), operation, span)?;
+                match fs_module::tree_is_stale(&self.host_path(&path), before_ns, uid, &without, span) {
+                    Ok(stale) => lowered_result_ok(LoweredValue::Bool(stale)),
+                    Err(error) => lowered_result_err_value(error),
+                }
             }
             callable; RuntimeOp::FsMetadata if values.len() == 1 => {
                 let path = lowered_path_arg(
@@ -6364,12 +7206,17 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsLock if (1..=3).contains(&values.len()) => {
+            callable; RuntimeOp::FsLock if (1..=4).contains(&values.len()) => {
+                let mode = lowered_int_arg_or(values.get(3).cloned(), 0o666, "fs.lock", span)?;
                 let nonblocking =
                     lowered_bool_arg_or(values.get(2).cloned(), false, "fs.lock", span)?;
                 let shared = lowered_bool_arg_or(values.get(1).cloned(), false, "fs.lock", span)?;
                 let path = lowered_path_arg(values.remove(0), "fs.lock", span)?;
-                match fs_module::lock_path(self.host_path(&path), shared, nonblocking, span) {
+                let locked = match fs_module::open_lock_file(self.host_path(&path), mode, span) {
+                    Ok(file) => self.lock_file(file, shared, nonblocking, span)?,
+                    Err(error) => Err(error),
+                };
+                match locked {
                     Ok(file) => {
                         let id = self.push_host_capability(super::HostCapability::Lock(file));
                         lowered_result_ok(LoweredValue::FsLock(Box::new(super::FsLockValue {
@@ -6382,9 +7229,49 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::FsOpenFile if (1..=4).contains(&values.len()) => {
+                let exclusive =
+                    lowered_bool_arg_or(values.get(3).cloned(), false, "fs.open_file", span)?;
+                let create =
+                    lowered_bool_arg_or(values.get(2).cloned(), false, "fs.open_file", span)?;
+                let writable =
+                    lowered_bool_arg_or(values.get(1).cloned(), true, "fs.open_file", span)?;
+                let path = lowered_path_arg(values.remove(0), "fs.open_file", span)?;
+                match fs_module::open_file(self.host_path(&path), writable, create, exclusive, span) {
+                    Ok(file) => {
+                        let id = self.push_host_capability(super::HostCapability::File(file));
+                        lowered_result_ok(LoweredValue::FsFile(super::FsFileValue {
+                            id,
+                            owner: self.resource_owner.clone(),
+                        }))
+                    }
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             // As for a root: the scope's release accepts a lock the body
             // already released, and still rejects a foreign evaluator's lock.
+            callable; RuntimeOp::FsRewriteLocked if values.len() == 2 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
+            callable; RuntimeOp::FsSetRange | RuntimeOp::FsRangeBlocked if values.len() == 4 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsMapShared if values.len() == 2 => return self.eval_lowered_fs_map_shared_values(values, span),
+            #[cfg(target_os = "linux")]
+            callable; RuntimeOp::LinuxKvmSetMemory if (6..=8).contains(&values.len()) => self.eval_lowered_kvm_set_memory(values, span)?,
+            #[cfg(target_os = "linux")]
+            callable; RuntimeOp::LinuxKvmMapVcpu if values.len() == 2 => self.eval_lowered_kvm_map_vcpu(values, span)?,
+            #[cfg(target_os = "linux")]
+            callable; RuntimeOp::LinuxKvmExitDescriptor | RuntimeOp::LinuxKvmRun | RuntimeOp::LinuxKvmTakeExit | RuntimeOp::LinuxKvmStop if values.len() == 1 => self.eval_lowered_kvm_vcpu(op, values, span)?,
+            #[cfg(not(target_os = "linux"))]
+            callable; RuntimeOp::LinuxKvmSetMemory | RuntimeOp::LinuxKvmMapVcpu | RuntimeOp::LinuxKvmExitDescriptor | RuntimeOp::LinuxKvmRun | RuntimeOp::LinuxKvmTakeExit | RuntimeOp::LinuxKvmStop => lowered_result_err_value(RuntimeError::new("unsupported", "KVM requires Linux").with_span(span)),
+            callable; RuntimeOp::FsMapClose | RuntimeOp::FsMapCloseIfOpen | RuntimeOp::FsMapLen if values.len() == 1 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapFence if values.len() == 2 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapLoadU16 | RuntimeOp::FsMapLoadU32 if values.len() == 3 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapReadAt | RuntimeOp::FsMapWriteAt if values.len() == 3 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapStoreU16 | RuntimeOp::FsMapStoreU32 if values.len() == 4 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsFileClose | RuntimeOp::FsFileCloseIfOpen if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileReadAt | RuntimeOp::FsFileWriteAt if values.len() == 3 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileSize | RuntimeOp::FsFileIdentity | RuntimeOp::FsFileSyncData if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileResize if values.len() == 2 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileSync if (1..=2).contains(&values.len()) => return self.eval_lowered_fs_file_values(op, values, span),
             callable; RuntimeOp::GroupCurrent if values.is_empty() => {
                 lowered_runtime_result(group_module::current(span), span)?
             }
@@ -6421,6 +7308,140 @@ impl Evaluator {
                         .map(Value::Bool),
                     span,
                 )?
+            }
+            callable; RuntimeOp::CryptoEd25519Public if values.len() == 1 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.ed25519_public", span)?;
+                lowered_runtime_result(crypto_module::ed25519_public(&secret, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoEd25519Sign if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.ed25519_sign", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.ed25519_sign", span)?;
+                lowered_runtime_result(crypto_module::ed25519_sign(&secret, &message, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoHmacSha256 if values.len() == 2 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha256", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha256", span)?;
+                lowered_runtime_result(
+                    crypto_module::hmac_sha256(key, message, span)
+                        .map(|tag| Value::digest(hash_module::digest_value(hash_module::HashAlgorithm::Sha256, tag.as_ref()))),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoHmacSha256Verify if values.len() == 3 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha256_verify", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha256_verify", span)?;
+                let tag = lowered_bytes_arg(&values[2], "crypto.hmac_sha256_verify", span)?;
+                lowered_runtime_result(crypto_module::hmac_sha256_verify(key, message, tag, span).map(Value::Bool), span)?
+            }
+            callable; RuntimeOp::CryptoPbkdf2HmacSha256 if values.len() == 4 => {
+                let password = lowered_bytes_arg(&values[0], "crypto.pbkdf2_hmac_sha256", span)?;
+                let salt = lowered_bytes_arg(&values[1], "crypto.pbkdf2_hmac_sha256", span)?;
+                let iterations = lowered_int_arg(values.get(2).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
+                let length = lowered_int_arg(values.get(3).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
+                lowered_runtime_result(
+                    crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(Value::Bytes),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoP256Public if values.len() == 1 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_public", span)?;
+                lowered_runtime_result(crypto_module::p256_public(&secret, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoP256EcdsaSign if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_ecdsa_sign", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.p256_ecdsa_sign", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdsa_sign(&secret, &message, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoP256EcdsaVerify if values.len() == 3 => {
+                let public_key = lowered_bytes_arg(&values[0], "crypto.p256_ecdsa_verify", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.p256_ecdsa_verify", span)?;
+                let signature = lowered_bytes_arg(&values[2], "crypto.p256_ecdsa_verify", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdsa_verify(&public_key, &message, &signature, span).map(Value::Bool), span)?
+            }
+            callable; RuntimeOp::CryptoP256Ecdh if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_ecdh", span)?;
+                let peer_public = lowered_bytes_arg(&values[1], "crypto.p256_ecdh", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdh(&secret, &peer_public, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoAes128GcmSeal if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_gcm_seal", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.aes128_gcm_seal", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.aes128_gcm_seal", span)?;
+                let plaintext = lowered_bytes_arg(&values[3], "crypto.aes128_gcm_seal", span)?;
+                lowered_runtime_result(crypto_module::aes128_gcm_seal(&key, &nonce, &aad, &plaintext, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoAes128GcmOpen if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_gcm_open", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.aes128_gcm_open", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.aes128_gcm_open", span)?;
+                let sealed = lowered_bytes_arg(&values[3], "crypto.aes128_gcm_open", span)?;
+                lowered_runtime_result(
+                    crypto_module::aes128_gcm_open(&key, &nonce, &aad, &sealed, span)
+                        .map(|plaintext| plaintext.map_or(Value::Null, Value::Bytes)),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoX25519Public if values.len() == 1 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.x25519_public", span)?;
+                lowered_runtime_result(crypto_module::x25519_public(&secret, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoX25519Shared if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.x25519_shared", span)?;
+                let peer_public = lowered_bytes_arg(&values[1], "crypto.x25519_shared", span)?;
+                lowered_runtime_result(crypto_module::x25519_shared(&secret, &peer_public, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoChaCha20Poly1305Seal if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.chacha20poly1305_seal", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.chacha20poly1305_seal", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.chacha20poly1305_seal", span)?;
+                let plaintext = lowered_bytes_arg(&values[3], "crypto.chacha20poly1305_seal", span)?;
+                lowered_runtime_result(crypto_module::chacha20poly1305_seal(&key, &nonce, &aad, &plaintext, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoChaCha20Poly1305Open if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.chacha20poly1305_open", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.chacha20poly1305_open", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.chacha20poly1305_open", span)?;
+                let sealed = lowered_bytes_arg(&values[3], "crypto.chacha20poly1305_open", span)?;
+                lowered_runtime_result(
+                    crypto_module::chacha20poly1305_open(&key, &nonce, &aad, &sealed, span)
+                        .map(|plaintext| plaintext.map_or(Value::Null, Value::Bytes)),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoXChaCha20Poly1305Seal if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.xchacha20poly1305_seal", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.xchacha20poly1305_seal", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.xchacha20poly1305_seal", span)?;
+                let plaintext = lowered_bytes_arg(&values[3], "crypto.xchacha20poly1305_seal", span)?;
+                lowered_runtime_result(crypto_module::xchacha20poly1305_seal(&key, &nonce, &aad, &plaintext, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoXChaCha20Poly1305Open if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.xchacha20poly1305_open", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.xchacha20poly1305_open", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.xchacha20poly1305_open", span)?;
+                let sealed = lowered_bytes_arg(&values[3], "crypto.xchacha20poly1305_open", span)?;
+                lowered_runtime_result(
+                    crypto_module::xchacha20poly1305_open(&key, &nonce, &aad, &sealed, span)
+                        .map(|plaintext| plaintext.map_or(Value::Null, Value::Bytes)),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoHkdfSha256Extract if values.len() == 2 => {
+                let salt = lowered_bytes_arg(&values[0], "crypto.hkdf_sha256_extract", span)?;
+                let ikm = lowered_bytes_arg(&values[1], "crypto.hkdf_sha256_extract", span)?;
+                lowered_runtime_result(crypto_module::hkdf_sha256_extract(&salt, &ikm, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoHkdfSha256Expand if values.len() == 3 => {
+                let prk = lowered_bytes_arg(&values[0], "crypto.hkdf_sha256_expand", span)?;
+                let info = lowered_bytes_arg(&values[1], "crypto.hkdf_sha256_expand", span)?;
+                let length = lowered_int_arg(values.get(2).cloned(), "crypto.hkdf_sha256_expand", span)?;
+                lowered_runtime_result(crypto_module::hkdf_sha256_expand(&prk, &info, length, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoRsaVerifyPkcs1Sha256 if values.len() == 3 => {
+                let public_key = lowered_bytes_arg(&values[0], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                let signature = lowered_bytes_arg(&values[2], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                lowered_runtime_result(crypto_module::rsa_verify_pkcs1_sha256(&public_key, &message, &signature, span).map(Value::Bool), span)?
             }
             callable; RuntimeOp::HashDigestFile if (2..=3).contains(&values.len()) => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.digest_file", span)?;
@@ -6640,13 +7661,20 @@ impl Evaluator {
             }
             callable; RuntimeOp::TimeSleep if values.len() == 1 => {
                 let duration = lowered_duration_arg(values.pop(), "time.sleep", span)?;
-                let deadline = std::time::Instant::now() + Duration::from_millis(duration.millis);
+                let since = std::time::Instant::now();
+                let deadline = since + Duration::from_millis(duration.millis);
+                #[cfg(all(target_os = "linux", feature = "crabc-idle", not(feature = "allocator-bun")))]
+                let mut sweeps = [100, 300].into_iter().peekable();
                 while std::time::Instant::now() < deadline {
                     self.service_pending_signal(span)?;
                     self.blocking_wait_abort(span)?;
+                    #[cfg(all(target_os = "linux", feature = "crabc-idle", not(feature = "allocator-bun")))]
+                    if sweeps.next_if(|&at| since.elapsed() >= Duration::from_millis(at)).is_some() {
+                        crate::runtime::process::release_crabc_memory();
+                    }
                     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                     let profile_wait = self.profile.as_ref().map(|_| Instant::now());
-                    std::thread::sleep(std::cmp::min(WAIT_POLL, remaining));
+                    std::thread::sleep(std::cmp::min(self.idle_wait(since), remaining));
                     self.profile_opaque("sleep", span, profile_wait, false);
                 }
                 lowered_result_ok(LoweredValue::Unit)
@@ -6677,6 +7705,13 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::RandomSecureBytes if values.len() == 1 => {
+                let count = lowered_int_arg(values.pop(), "random.secure_bytes", span)?;
+                match crate::modules::random::secure_bytes(count, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            }
             callable; RuntimeOp::BytesHuman if values.len() == 1 => {
                 let size = lowered_int_arg(values.pop(), "bytes.human", span)?;
                 LoweredValue::Str(bytes_module::human(size).into())
@@ -6690,17 +7725,12 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::BytesFromText if values.len() == 1 => {
-                let text = lowered_str_arg_owned(values.pop(), "", "bytes.from_text", span)?;
-                LoweredValue::Bytes(bytes_module::from_text(&text).into())
-            }
-            callable; RuntimeOp::BytesFromInts if values.len() == 1 => {
-                let ints = lowered_int_list_arg(values.pop(), "bytes.from_ints", span)?;
-                match bytes_module::from_ints(ints, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
+            callable; RuntimeOp::BytesFromText | RuntimeOp::BytesFromInts | RuntimeOp::BytesConcat
+                | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
+                | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
+                | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadSigned
+                | RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes
+                | RuntimeOp::ErrorFailure => convert_values(op, &mut values.0, span)?.into_value(),
             callable; RuntimeOp::BytesSqueeze if values.len() == 2 => {
                 let byte = lowered_int_arg(values.get(1).cloned(), "bytes.squeeze", span)?;
                 let data = lowered_bytes_arg(
@@ -6726,70 +7756,6 @@ impl Evaluator {
                 )?;
                 match bytes_module::repeat_prefix_count(data, pattern, span) {
                     Ok(count) => lowered_result_ok(LoweredValue::Int(count)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesConcat if values.len() == 1 => {
-                let chunks = lowered_bytes_list_arg(values.pop(), "bytes.concat", span)?;
-                LoweredValue::Bytes(bytes_module::concat(chunks).into())
-            }
-            callable; RuntimeOp::BytesPackLe if values.len() == 2 => {
-                let width = lowered_int_arg(values.pop(), "bytes.pack_le", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_le", span)?;
-                match bytes_module::pack_int_le(value, width, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesPackBe if values.len() == 2 => {
-                let width = lowered_int_arg(values.pop(), "bytes.pack_be", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_be", span)?;
-                match bytes_module::pack_int_be(value, width, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackLe if values.len() == 2 || values.len() == 3 => {
-                let offset = if values.len() == 3 {
-                    lowered_int_arg(values.pop(), "bytes.unpack_le", span)?
-                } else {
-                    0
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_le", span)?;
-                let data = values.pop().expect("checked value length");
-                let bytes = lowered_bytes_value(&data).ok_or_else(|| {
-                    RuntimeError::new("type-error", "bytes.unpack_le expected Bytes")
-                        .with_span(span)
-                })?;
-                match bytes_module::unpack_int_le(bytes, offset, width, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackBe if values.len() == 2 || values.len() == 3 => {
-                let offset = if values.len() == 3 {
-                    lowered_int_arg(values.pop(), "bytes.unpack_be", span)?
-                } else {
-                    0
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_be", span)?;
-                let data = values.pop().expect("checked value length");
-                let bytes = lowered_bytes_value(&data).ok_or_else(|| {
-                    RuntimeError::new("type-error", "bytes.unpack_be expected Bytes")
-                        .with_span(span)
-                })?;
-                match bytes_module::unpack_int_be(bytes, offset, width, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackFloat if values.len() == 4 => {
-                let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_float", span)?;
-                let offset = lowered_int_arg(values.get(1).cloned(), "bytes.unpack_float", span)?;
-                let format = lowered_str_arg_owned(values.get(2).cloned(), "", "bytes.unpack_float", span)?;
-                let endian = lowered_str_arg_owned(values.get(3).cloned(), "", "bytes.unpack_float", span)?;
-                match bytes_module::unpack_float(data, offset, &format, &endian, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Float(crate::runtime::value::FloatValue::new(value))),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -7113,9 +8079,27 @@ impl Evaluator {
                 )?
             }
             callable; RuntimeOp::ModuleLoad if values.len() == 1 => return self.eval_lowered_module_load_values(values, span),
+            callable; RuntimeOp::ModulePath if values.is_empty() => {
+                self.sources.get(span.source_id).and_then(SourceFile::origin).map_or(
+                    LoweredValue::Null,
+                    |path| LoweredValue::Path(PathValue { bytes: path.as_os_str().as_bytes().to_vec() }),
+                )
+            }
             callable; RuntimeOp::NetValidateRootBundle if values.len() == 1 => {
                 let pem = lowered_bytes_arg(&values[0], "net.validate_root_bundle", span)?;
                 lowered_runtime_result(net_module::validate_root_bundle(pem, span).map(|()| Value::Unit), span)?
+            }
+            callable; RuntimeOp::NetParseRequestHead if values.len() == 1 => {
+                let bytes = lowered_bytes_arg(&values[0], "net.parse_request_head", span)?;
+                lowered_runtime_result(net_module::parse_request_head(bytes, span), span)?
+            }
+            callable; RuntimeOp::NetParseUrl if (1..=2).contains(&values.len()) => {
+                let text = lowered_str_arg(&values[0], "net.parse_url", span)?;
+                let base = match values.get(1) {
+                    None | Some(LoweredValue::Null) => None,
+                    Some(value) => Some(lowered_str_arg(value, "net.parse_url", span)?),
+                };
+                lowered_runtime_result(net_module::parse_url(text, base, span), span)?
             }
             callable; RuntimeOp::NetPool if values.len() <= 3 => return self.eval_lowered_net_pool_values(values, span),
             callable; RuntimeOp::NetClosePool if values.len() <= 1 => {
@@ -7128,7 +8112,7 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Unit)
             }
             callable; RuntimeOp::NetStart if values.len() == 1 => return self.eval_lowered_net_start_values(values, span),
-            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
+            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetOpen | RuntimeOp::NetHttpRead | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpSendSome | RuntimeOp::NetWaitReady | RuntimeOp::NetWaitAny | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetTcpTlsConnect | RuntimeOp::NetTcpAlpn | RuntimeOp::NetHttp2Client | RuntimeOp::NetHttp2Server | RuntimeOp::NetHttp2NextEvent | RuntimeOp::NetHttp2Request | RuntimeOp::NetHttp2Respond | RuntimeOp::NetHttp2Send | RuntimeOp::NetHttp2SendSome | RuntimeOp::NetHttp2SendTrailers | RuntimeOp::NetHttp2Reset | RuntimeOp::NetHttp2Pause | RuntimeOp::NetHttp2Finish | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
             callable; RuntimeOp::SshConnect if values.len() == 1 => return self.eval_lowered_ssh_connect_values(values, span),
             callable; RuntimeOp::SshConnectAll if values.len() == 1 => return self.eval_lowered_ssh_connect_all_values(values, span),
             callable; RuntimeOp::SshExec if values.len() == 3 => return self.eval_lowered_ssh_exec_values(values, span),
@@ -7239,9 +8223,7 @@ impl Evaluator {
                 )?
             }
             callable; RuntimeOp::ProcessKill if values.len() == 1 || values.len() == 2 => {
-                let signal = lowered_str_arg_owned(values.pop(), "TERM", "process.kill", span)?;
-                let pid = lowered_int_arg(values.pop(), "process.kill", span)?;
-                lowered_module_result_value(self.process_kill(pid, &signal, span), span)?
+                self.eval_lowered_process_kill_values(values, span)?.0
             }
             callable; RuntimeOp::ProcessRun if matches!(values.len(), 1 | 2) => {
                 let mask = lowered_optional_int_arg(values.get(1), "process.run", span)?;
@@ -7254,6 +8236,10 @@ impl Evaluator {
                 invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
+            callable; RuntimeOp::ProcessWithCgroup if values.len() == 2 => module_process::with_cgroup(values, span)?,
+            callable; RuntimeOp::ProcessWithConfinement if values.len() == 4 => module_process::with_confinement(values, span)?,
+            callable; RuntimeOp::ProcessWithCredentials if values.len() == 4 => module_process::with_credentials(values, span)?,
+            callable; RuntimeOp::ProcessCapture if matches!(values.len(), 1..=3) => self.eval_process_capture(values, span)?,
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
                 if self.linux_fake_active() =>
             {
@@ -7272,6 +8258,7 @@ impl Evaluator {
                 lowered_runtime_result(linux_module::namespaces(pid, span), span)?
             }
             callable; RuntimeOp::ProcessSpawn if matches!(values.len(), 1 | 2) => return self.eval_lowered_process_spawn_values(values, span),
+            callable; RuntimeOp::ProcessSpawnDuplex if values.len() == 2 => return self.eval_lowered_process_spawn_duplex_values(values, span),
             callable; RuntimeOp::ProcessWaitAny | RuntimeOp::ProcessWaitTimeout
                 if values.len() == 1 || values.len() == 2 =>
             return self.eval_lowered_process_wait_any_values(op, values, span),
@@ -7315,6 +8302,11 @@ impl Evaluator {
                 let fd = lowered_int_arg(values.first().cloned(), "unix.write_fd", span)?;
                 let data = lowered_bytes_arg(values.get(1).ok_or_else(|| RuntimeError::new("type-error", "unix.write_fd expected Bytes").with_span(span))?, "unix.write_fd", span)?;
                 lowered_runtime_result(unix_module::write_fd(fd, data, span), span)?
+            }
+            callable; RuntimeOp::UnixWriteAllFd => {
+                let fd = lowered_int_arg(values.first().cloned(), "unix.write_all_fd", span)?;
+                let data = lowered_bytes_arg(values.get(1).ok_or_else(|| RuntimeError::new("type-error", "unix.write_all_fd expected Bytes").with_span(span))?, "unix.write_all_fd", span)?;
+                lowered_runtime_result(unix_module::write_all_fd(fd, data, span), span)?
             }
             callable; RuntimeOp::UnixSeekFd => {
                 let fd = lowered_int_arg(values.first().cloned(), "unix.seek_fd", span)?;
@@ -7394,6 +8386,8 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::CompressionCompress if (2..=3).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
+            callable; RuntimeOp::CompressionDecompress if values.len() == 3 => self.eval_lowered_compression_decompress(values, span)?,
             callable; RuntimeOp::LinuxSample => {
                 let root = match values.first().cloned() { None | Some(LoweredValue::Null) => None, Some(value) => Some(lowered_path_arg(value, "linux.sample", span)?) };
                 let root = root.as_ref().map(|path| self.host_path(path));
@@ -7419,6 +8413,9 @@ impl Evaluator {
                 Some(LoweredValue::SharedList(items)) => {
                     super::set::lowered_set_from_items(&items, span)?
                 }
+                Some(LoweredValue::DenseList(items)) => {
+                    super::set::lowered_set_from_items(&items.to_values(), span)?
+                }
                 _ => {
                     return Err(
                         RuntimeError::new("type-error", "set.from expected a list").with_span(span)
@@ -7441,8 +8438,25 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::ShlexJoin if values.len() == 1 => {
-                let argv = lowered_str_list_arg(values.pop(), "shlex.join", span)?;
-                LoweredValue::Str(shlex::join(&argv).into())
+                let dense;
+                let argv = match values.first() {
+                    Some(LoweredValue::List(items)) => items.as_slice(),
+                    Some(LoweredValue::SharedList(items)) => items.as_slice(),
+                    Some(LoweredValue::DenseList(items)) => { dense = items.to_values(); dense.as_slice() }
+                    _ => return Err(
+                        RuntimeError::new("type-error", "shlex.join expected List[Str]").with_span(span),
+                    ),
+                };
+                let joined = shlex::join(argv, |word| {
+                    lowered_str_value(word).ok_or_else(|| {
+                        RuntimeError::new(
+                            "type-error",
+                            format!("shlex.join expected List[Str], found List containing {}", word.type_name()),
+                        )
+                        .with_span(span)
+                    })
+                })?;
+                LoweredValue::Str(joined.into())
             }
             callable; RuntimeOp::SystemHostname if values.is_empty() => lowered_runtime_result(
                 system::hostname(span).map(|hostname| Value::Str(hostname.into())),
@@ -7596,13 +8610,14 @@ impl Evaluator {
             callable; RuntimeOp::TestCalls if values.len() == 1 || values.len() == 2 => {
                 let _ctx = lowered_record_arg(values.first().cloned(), "test.calls", span)?;
                 let op = lowered_str_arg_owned(values.get(1).cloned(), "", "test.calls", span)?;
-                let mut calls = Vec::new();
-                for call in self
-                    .test_calls
-                    .iter()
-                    .filter(|call| op.is_empty() || call.op == op)
-                {
-                    let args = lowered_runtime_value(Value::Record(call.args.clone()), span)?;
+                let recorded = self.test_host_effects.as_ref().map_or_else(Vec::new, |effects| {
+                    effects.lock().expect("test host effects").calls.iter()
+                        .filter(|call| op.is_empty() || call.op == op)
+                        .cloned().collect()
+                });
+                let mut calls = Vec::with_capacity(recorded.len());
+                for call in recorded {
+                    let args = lowered_runtime_value(Value::Record(call.args), span)?;
                     calls.push(LoweredValue::Record(Arc::new(BTreeMap::from([
                         (Arc::from("op"), LoweredValue::Str(call.op.as_str().into())),
                         (Arc::from("args"), args),
@@ -7694,10 +8709,6 @@ impl Evaluator {
                     lowered_bool_arg_or(values.get(1).cloned(), false, "user.remove", span)?;
                 let name = lowered_str_arg_owned(values.first().cloned(), "", "user.remove", span)?;
                 lowered_runtime_result(user_module::remove(&name, remove_home, span), span)?
-            }
-            callable; RuntimeOp::ErrorFailure if values.len() == 1 => {
-                let message = lowered_str_arg_owned(values.pop(), "", "error.failure", span)?;
-                lowered_runtime_value(error_constructor("validation", message), span)?
             }
             callable; RuntimeOp::UtilsCache if values.len() == 1 || values.len() == 2 => return self.eval_lowered_utils_cache_values(values, span),
             callable; RuntimeOp::LinuxWriteDevice if values.len() == 2 => return self.eval_lowered_linux_write_device_values(values, span),
@@ -7859,7 +8870,8 @@ impl Evaluator {
                 }
                 match args.get(index) {
                     Some(value) => {
-                        if !lowered_value_matches_param(lowered, index, kind, value) {
+                        let value = lowered_map_argument(kind, value);
+                        if !lowered_value_matches_param(lowered, index, kind, &value) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -7870,7 +8882,7 @@ impl Evaluator {
                             )
                             .with_span(span));
                         }
-                        values.push(value.clone());
+                        values.push(value.into_owned());
                     }
                     None => {
                         let Some(Some(default)) = lowered.param_defaults.get(index) else {
@@ -7898,7 +8910,8 @@ impl Evaluator {
             for (index, kind) in lowered.param_kinds.iter().copied().enumerate() {
                 match args.get(index) {
                     Some(value) => {
-                        if !lowered_value_matches_param(lowered, index, kind, value) {
+                        let value = lowered_map_argument(kind, value);
+                        if !lowered_value_matches_param(lowered, index, kind, &value) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -7909,7 +8922,7 @@ impl Evaluator {
                             )
                             .with_span(span));
                         }
-                        values.push(value.clone());
+                        values.push(value.into_owned());
                     }
                     None => {
                         let Some(Some(default)) = lowered.param_defaults.get(index) else {
@@ -7988,34 +9001,27 @@ impl Evaluator {
         slots: &mut [LoweredValue],
         call_span: Span,
     ) -> Result<(), RuntimeError> {
+        if self.captures_only_script_arguments(lowered) {
+            slots[lowered.captures[0].slot] = self.script_arguments.lowered();
+            return Ok(());
+        }
         for (slot, value) in self.lowered_capture_values(lowered, call_span)? {
             slots[slot] = value;
         }
         Ok(())
     }
 
-    fn refresh_mutable_lowered_captures(
-        &mut self,
-        lowered: &FunctionHeader,
-        slots: &mut [LoweredValue],
-        call_span: Span,
-    ) -> Result<(), RuntimeError> {
-        let mutable = lowered.captures.iter().filter(|capture| capture.mutable);
-        for (slot, value) in self.lowered_values_of_captures(mutable, call_span)? {
-            slots[slot] = value;
-        }
-        Ok(())
+    #[inline]
+    fn captures_only_script_arguments(&self, header: &FunctionHeader) -> bool {
+        header.script_argument_word.is_some_and(|word| self.script_arguments.matches_word(word))
     }
 
+    #[inline]
     fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
         if header.captures.is_empty() { return Ok(()); }
         // The verified leaf reads only its integer parameters. An immutable
         // argument list of the checked word type needs no lowered slot.
-        if let Some(word) = super::ScriptArgumentWord::for_capture(header)
-            && self.script_arguments.matches_word(word)
-        {
-            return Ok(());
-        }
+        if self.captures_only_script_arguments(header) { return Ok(()); }
         self.lowered_capture_values(header, span).map(drop)
     }
 
@@ -8024,16 +9030,8 @@ impl Evaluator {
         lowered: &FunctionHeader,
         call_span: Span,
     ) -> Result<smallvec::SmallVec<[(usize, LoweredValue); 4]>, RuntimeError> {
-        self.lowered_values_of_captures(&lowered.captures, call_span)
-    }
-
-    fn lowered_values_of_captures<'c>(
-        &self,
-        captures: impl IntoIterator<Item = &'c super::LoweredTopLevelSlot>,
-        call_span: Span,
-    ) -> Result<smallvec::SmallVec<[(usize, LoweredValue); 4]>, RuntimeError> {
         let mut values = smallvec::SmallVec::new();
-        for capture in captures {
+        for capture in &lowered.captures {
             let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
                 RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
                     .with_span(call_span)
@@ -8086,25 +9084,6 @@ impl Evaluator {
             values.push((capture.slot, value));
         }
         Ok(values)
-    }
-
-    fn write_back_lowered_captures(
-        &mut self,
-        lowered: &FunctionHeader,
-        slots: &[LoweredValue],
-        call_span: Span,
-    ) -> Result<(), RuntimeError> {
-        for capture in &lowered.captures {
-            if capture.mutable {
-                let value = slots[capture.slot].clone();
-                let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
-                    RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
-                        .with_span(call_span)
-                })?;
-                self.assign_binding_identity(identity, value, call_span)?;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn take_lowered_slots(&mut self, slot_count: usize) -> Vec<LoweredValue> {
@@ -8495,15 +9474,17 @@ impl Evaluator {
         span: Span,
         module: Option<Arc<str>>,
     ) -> Result<RecordMap, RuntimeError> {
-        let key = operand.resolved_path().to_string_lossy().into_owned();
+        let key = dynamic_module_key(operand);
+        let key = key.as_os_str();
         let display_path = operand.path.to_string_lossy();
         let reads = crate::loader::ModuleSourceReads::default();
         let search = ModuleSearchContext::new(operand, Arc::clone(&self.module_roots), self.script_arguments.byte_entry);
-        let current = lookup_prepared_dynamic_module(&key, &search, &bytes, &reads);
         // Loading an unchanged module again returns the same exports without
         // rerunning its initializers; a module whose files changed reloads.
-        if let (Some(cached), Some(current)) = (self.module_value_cache.get(&key), &current)
-            && Arc::ptr_eq(&cached.prepared, current)
+        // Another evaluator of this process may have prepared the module too,
+        // so the shared table need not hold the preparation this one ran.
+        if let Some(cached) = self.module_value_cache.get(key)
+            && cached.prepared.unchanged(&search, &bytes, &reads)
         {
             let record = cached.record.clone();
             let sources = cached.prepared.module_program.shared_sources();
@@ -8511,11 +9492,11 @@ impl Evaluator {
             return Ok(record);
         }
         self.expose_prepared_stdlib_implementations();
-        if self.active_modules.iter().any(|active| active == &key) {
+        if self.active_modules.iter().any(|active| active == key) {
             return Err(RuntimeError::new("module-cycle", "cyclic module import").with_span(span));
         }
 
-        let prepared = match current {
+        let prepared = match lookup_prepared_dynamic_module(key, &search, &bytes, &reads) {
             Some(prepared) => prepared,
             None => {
                 if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
@@ -8524,7 +9505,7 @@ impl Evaluator {
                 );
                 self.profile_exit();
                 let prepared = Arc::new(prepared?);
-                store_prepared_dynamic_module(&key, &prepared);
+                store_prepared_dynamic_module(key, &prepared);
                 prepared
             }
         };
@@ -8567,8 +9548,14 @@ impl Evaluator {
             }
         }
 
-        self.active_modules.push(key.clone());
+        self.active_modules.push(key.to_os_string());
         let mut child = Evaluator::new_lowered_worker(harvest);
+        #[cfg(feature = "native-tests")]
+        {
+            // A prepared module is shared across callers; its initializer
+            // must inherit the live test's effects, not the cached snapshot.
+            child.test_host_effects = self.test_host_effects.clone();
+        }
         child.script_operand = self.script_operand.clone();
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();
@@ -8600,7 +9587,7 @@ impl Evaluator {
         self.event_stack = std::mem::take(&mut child.event_stack);
         self.include_sources(&child.sources);
         self.profile_exit();
-        self.active_modules.retain(|active| active != &key);
+        self.active_modules.retain(|active| active != key);
         let values = child_output.map_err(|error| error.with_span(span))?;
         self.indexed_dynamic_functions = values.dynamic_functions;
         self.dynamic_functions_revision = self.dynamic_functions_revision.wrapping_add(1);
@@ -8697,7 +9684,7 @@ impl Evaluator {
         let record = module_program.symbol_owner().with_current(|| RecordMap::from_name_values(record_fields));
 
         Arc::make_mut(&mut self.module_value_cache).insert(
-            key,
+            key.to_os_string(),
             CachedModule {
                 prepared: Arc::clone(&prepared),
                 record: record.clone(),
@@ -8938,6 +9925,9 @@ impl Evaluator {
             self.last_status = Some(status);
         }
         self.trace_lowered_pipeline_end(span, &execution.end);
+        if let Some(error) = &execution.end.error {
+            self.launch_abort(error, span)?;
+        }
         self.blocking_wait_abort(span)?;
         let value = execution.value?;
         let value = lowered_value_from_runtime_any(&value).ok_or_else(|| {
@@ -8970,16 +9960,7 @@ impl Evaluator {
         self.trace_spawn_start(span, &invocation, options.detach);
         self.flush_shared_stdio();
         let profile_wait = self.profile.as_ref().map(|_| Instant::now());
-        let spawned = spawn_managed_with_cancellation(&invocation, managed_options, &mut || {
-            if self.due_within_deadline().is_some()
-                || self.stage_abandonment_pending()
-                || self.test_cancel_request() != super::TestCancelRequest::None
-            {
-                Some(libc::SIGTERM)
-            } else {
-                self.signal_ending_wait()
-            }
-        });
+        let spawned = spawn_managed_with_policy(&invocation, managed_options, self);
         self.profile_opaque("spawn", span, profile_wait, false);
         match spawned {
             Ok(child) => {
@@ -8998,13 +9979,20 @@ impl Evaluator {
                 )))
             }
             Err(error) => {
-                if error.kind == "canceled" {
-                    self.service_pending_signal(span)?;
-                    self.blocking_wait_abort(span)?;
-                }
+                self.launch_abort(&error, span)?;
                 Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span))))
             }
         }
+    }
+
+    /// Raises what canceled a launch before its child started: the deadline
+    /// or signal, not the launch's own error, ends the expression.
+    fn launch_abort(&mut self, error: &RunError, span: Span) -> Result<(), RuntimeError> {
+        if error.kind == "canceled" && error.status.is_none() {
+            self.service_pending_signal(span)?;
+            self.blocking_wait_abort(span)?;
+        }
+        Ok(())
     }
 
     fn eval_lowered_path_host_call(
@@ -9085,7 +10073,7 @@ impl Evaluator {
         &mut self,
         receiver: LoweredValue,
         name: &str,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: &Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if matches!(&receiver, LoweredValue::Path(_))
@@ -9113,6 +10101,11 @@ impl Evaluator {
             arguments.push(Some(receiver));
             arguments.extend(values.into_iter().map(Some));
             return self.eval_lowered_module_call_values(method.sig.op, NativeArgumentValues::new(arguments), *span, None);
+        }
+        if let LoweredValue::ProcessHandle(handle) = &receiver
+            && matches!(name, "write_stdin" | "read_stdout" | "read_stdout_line" | "read_stderr" | "close_stdin")
+        {
+            return self.eval_lowered_duplex_method(handle, name, &values, *span);
         }
         if let LoweredValue::ProcessHandle(handle) = &receiver
             && name == "cancel"
@@ -9208,7 +10201,7 @@ impl Evaluator {
             return Ok(ControlFlow::Continue(value));
         }
         if name == "call" && matches!(receiver, LoweredValue::Callable(_)) {
-            return self.eval_lowered_callable_values(&receiver, values, *span).map(ControlFlow::Continue);
+            return self.eval_lowered_callable_values(&receiver, values.into_vec(), *span).map(ControlFlow::Continue);
         }
         if indexed_run::is_queue_method(&receiver, name, values.len()) {
             return self.eval_lowered_queue_method(receiver, name, values, *span).map(ControlFlow::Continue);
@@ -9219,6 +10212,7 @@ impl Evaluator {
                 let value = lowered_runtime_value(Value::List(values), *span)?;
                 Ok(ControlFlow::Continue(value))
             }
+            LoweredValue::Regex(regex) => self.eval_regex_method(&regex, name, &values, *span).map(ControlFlow::Continue),
             receiver => {
                 lowered_method_value(receiver, name, values, *span).map(ControlFlow::Continue)
             }
@@ -9316,9 +10310,123 @@ impl Evaluator {
 }
 
 #[cfg(test)]
+mod bytes_argument_tests {
+    use super::*;
+
+    #[test]
+    fn from_ints_checks_element_types_before_byte_ranges() {
+        let span = Span::new(crate::source::SourceId::new(0), 4, 9);
+        let mixed = vec![LoweredValue::Int(256), LoweredValue::Bool(false), LoweredValue::Null];
+        for input in [LoweredValue::List(mixed.clone()), LoweredValue::SharedList(Arc::new(mixed))] {
+            let error = lowered_bytes_from_ints(&input, span).unwrap_err();
+            assert_eq!(error.kind, "type-error");
+            assert_eq!(error.message, "bytes.from_ints expected List[Int], found List containing Bool");
+            assert_eq!(error.span, Some(span));
+        }
+        let error = lowered_bytes_from_ints(&LoweredValue::Null, span).unwrap_err();
+        assert_eq!(error.kind, "type-error");
+        assert_eq!(error.message, "bytes.from_ints expected List[Int]");
+        assert_eq!(error.span, Some(span));
+    }
+}
+
+#[cfg(test)]
 mod record_binding_tests {
     use super::*;
     use crate::runtime::eval::LoweredCompFields;
+
+    #[test]
+    fn storage_rechecks_shared_records_on_contract_change_and_write() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let cache = CheckedStorageRecord::default();
+            let name = Name::intern("count");
+            let unsigned = Type::Record(BTreeMap::from([(name, Type::UInt)]).into());
+            let signed = Type::Record(BTreeMap::from([(name, Type::Int)]).into());
+            let mut fields = Arc::new(vec![(name, LoweredValue::Int(-1))]);
+            let check = |fields, ty| cache.accepts(&LoweredValue::RecordVec(fields), ty);
+            assert!(check(Arc::clone(&fields), &signed));
+            assert!(!check(Arc::clone(&fields), &unsigned));
+            Arc::make_mut(&mut fields)[0].1 = LoweredValue::Int(1);
+            assert!(check(Arc::clone(&fields), &unsigned));
+            assert_eq!(Arc::strong_count(&fields), 1);
+            assert_eq!(Arc::weak_count(&fields), 1);
+            let saved = Arc::clone(&fields);
+            Arc::make_mut(&mut fields)[0].1 = LoweredValue::Int(-2);
+            assert!(!check(Arc::clone(&fields), &unsigned));
+            assert!(check(Arc::clone(&saved), &unsigned));
+            let mut sole = saved;
+            Arc::make_mut(&mut sole)[0].1 = LoweredValue::Int(-3);
+            assert!(!check(Arc::clone(&sole), &unsigned));
+            assert!(check(sole, &signed));
+        });
+    }
+
+    #[test]
+    fn a_nested_list_is_checked_again_after_a_write_and_after_a_type_change() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let (rows, count) = (Name::intern("rows"), Name::intern("count"));
+            let holds = |item: Type| Type::Record(BTreeMap::from([(rows, Type::List(Box::new(item))), (count, Type::Int)]).into());
+            let (unsigned, signed) = (holds(Type::UInt), holds(Type::Int));
+            let outer = |list: &Arc<Vec<LoweredValue>>, n| {
+                LoweredValue::RecordVec(Arc::new(vec![(rows, LoweredValue::SharedList(Arc::clone(list))), (count, LoweredValue::Int(n))]))
+            };
+            let mut list = Arc::new(vec![LoweredValue::Int(1); 100]);
+            assert!(lowered_value_fits(&outer(&list, 1), &unsigned));
+            assert!(container_was_accepted(Arc::as_ptr(&list) as usize, &Type::List(Box::new(Type::UInt))));
+            assert!(!container_was_accepted(Arc::as_ptr(&list) as usize, &Type::List(Box::new(Type::Str))));
+            assert!(lowered_value_fits(&outer(&list, 2), &unsigned));
+            assert!(!lowered_value_fits(&outer(&list, 2), &holds(Type::Str)));
+
+            let kept = Arc::clone(&list);
+            Arc::make_mut(&mut list)[99] = LoweredValue::Int(-1);
+            assert!(!lowered_value_fits(&outer(&list, 3), &unsigned));
+            assert!(lowered_value_fits(&outer(&list, 3), &signed));
+            assert!(lowered_value_fits(&outer(&kept, 3), &unsigned));
+
+            let mut sole = kept;
+            crate::runtime::eval::append_shared_list(&mut sole, &mut vec![LoweredValue::Int(-5)]);
+            assert!(!lowered_value_fits(&outer(&sole, 4), &unsigned));
+            let mut grown = Arc::new(vec![LoweredValue::Int(1); 100]);
+            assert!(lowered_value_fits(&outer(&grown, 5), &unsigned));
+            crate::runtime::eval::append_shared_list(&mut grown, &mut vec![LoweredValue::Int(5)]);
+            assert!(lowered_value_fits(&outer(&grown, 5), &unsigned));
+            assert_eq!(Arc::strong_count(&grown), 1);
+        });
+    }
+
+    #[test]
+    fn a_nested_map_is_checked_again_after_a_write_and_with_its_keys() {
+        let map = |key: Type, item: Type| Type::List(Box::new(Type::Map(Box::new(key), Box::new(item))));
+        let mut entries = Arc::new((0..50).map(|n| (MapKey::Int(n), LoweredValue::Int(n))).collect::<BTreeMap<_, _>>());
+        let outer = |entries: &Arc<BTreeMap<MapKey, LoweredValue>>| LoweredValue::List(vec![LoweredValue::Map(Arc::clone(entries))]);
+        assert!(lowered_value_fits(&outer(&entries), &map(Type::Int, Type::UInt)));
+        assert!(!lowered_value_fits(&outer(&entries), &map(Type::Str, Type::UInt)));
+        Arc::make_mut(&mut entries).insert(MapKey::Int(7), LoweredValue::Int(-7));
+        assert!(!lowered_value_fits(&outer(&entries), &map(Type::Int, Type::UInt)));
+        assert!(lowered_value_fits(&outer(&entries), &map(Type::Int, Type::Int)));
+    }
+
+    #[test]
+    fn map_parameter_rechecks_edits_without_retaining_the_map() {
+        let cache = CheckedRecordArguments::default();
+        let positive = Type::Map(Box::new(Type::Str), Box::new(Type::UInt));
+        let key = MapKey::Str(Arc::from("count"));
+        let mut map = Arc::new(BTreeMap::from([(key.clone(), LoweredValue::Int(7))]));
+        let call = |entries| cache.accepts(0, 1, &LoweredValue::Map(entries), &positive);
+        assert!(call(Arc::clone(&map)));
+        assert_eq!(Arc::strong_count(&map), 1);
+        assert_eq!(Arc::weak_count(&map), 1);
+        assert!(call(Arc::clone(&map)));
+        let snapshot = Arc::clone(&map);
+        Arc::make_mut(&mut map).insert(key.clone(), LoweredValue::Int(-1));
+        assert!(!call(Arc::clone(&map)));
+        assert!(call(Arc::clone(&snapshot)));
+        drop(map);
+        let mut owned = snapshot;
+        Arc::make_mut(&mut owned).insert(key, LoweredValue::Int(-2));
+        assert!(!call(Arc::clone(&owned)));
+        assert!(!call(owned));
+    }
 
     #[test]
     fn record_parameter_rechecks_replacements_and_does_not_retain_values() {
@@ -9377,7 +10485,7 @@ mod record_binding_tests {
         let accepted = Arc::downgrade(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
         assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
-        let slot = |items: &Arc<Vec<LoweredValue>>| (Arc::as_ptr(items) as usize >> 4) % super::super::LIST_EXTENSION_CACHE;
+        let slot = |items: &Arc<Vec<LoweredValue>>| super::super::allocation_slot(Arc::as_ptr(items) as usize, super::super::LIST_EXTENSION_CACHE);
         let first = slot(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(4), LoweredValue::Int(5)]);
         assert_eq!(super::super::shared_list_extension(&accepted, &items), (slot(&items) != first).then_some(2));
@@ -9402,6 +10510,76 @@ mod record_binding_tests {
         assert!(!call(&grown));
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(2)]);
         assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&items)), &Type::List(Box::new(Type::Str))));
+    }
+
+    #[test]
+    fn an_accepted_list_stays_remembered_while_another_list_parameter_is_checked() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let set = |items: &Arc<Vec<LoweredValue>>| super::accepted_set(Arc::as_ptr(items) as usize);
+        let mut lists: Vec<Arc<Vec<LoweredValue>>> = (0..8)
+            .map(|value| Arc::new(vec![LoweredValue::Int(value); super::ACCEPTED_CONTAINER_MIN_LEN]))
+            .collect();
+        // Lists that share a set fill it together; pick a pair in different sets
+        // so both are checked.
+        let other = (1..lists.len())
+            .find(|&index| set(&lists[index]) != set(&lists[0]))
+            .expect("two of eight lists land in different sets");
+        let second = lists.swap_remove(other);
+        let first = lists.swap_remove(0);
+        let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
+        assert!(call(&first));
+        assert!(call(&second));
+        assert!(super::container_was_accepted(Arc::as_ptr(&first) as usize, &positive));
+        assert!(super::container_was_accepted(Arc::as_ptr(&second) as usize, &positive));
+        assert!(call(&first));
+        assert!(super::container_was_accepted(Arc::as_ptr(&first) as usize, &positive));
+        assert!(call(&second));
+        assert!(super::container_was_accepted(Arc::as_ptr(&second) as usize, &positive));
+    }
+
+    #[test]
+    fn lists_in_one_accepted_set_are_remembered_together() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
+        let mut lists: Vec<Arc<Vec<LoweredValue>>> = Vec::new();
+        let mut sets: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        let mut full = None;
+        for value in 0..1024usize {
+            lists.push(Arc::new(vec![LoweredValue::Int((value % 7) as i64); super::ACCEPTED_CONTAINER_MIN_LEN]));
+            let index = lists.len() - 1;
+            let members = sets.entry(super::accepted_set(Arc::as_ptr(&lists[index]) as usize)).or_default();
+            members.push(index);
+            if members.len() == super::ACCEPTED_WAYS { full = Some(members.clone()); break; }
+        }
+        let members = full.expect("1024 allocations fill a 4-way set");
+        for &index in &members { assert!(call(&lists[index])); }
+        // Interleaved checks find every one of them remembered.
+        for _ in 0..2 {
+            for &index in &members {
+                assert!(super::container_was_accepted(Arc::as_ptr(&lists[index]) as usize, &positive));
+                assert!(call(&lists[index]));
+            }
+        }
+        // The next list in the same set takes one way and leaves the others.
+        // Lists that land elsewhere stay alive so the allocator hands out new
+        // addresses instead of reusing one freed address.
+        let target = super::accepted_set(Arc::as_ptr(&lists[members[0]]) as usize);
+        let mut extra = None;
+        for value in 0..1024usize {
+            let list: Arc<Vec<LoweredValue>> = Arc::new(vec![LoweredValue::Int((value % 5) as i64); super::ACCEPTED_CONTAINER_MIN_LEN]);
+            if super::accepted_set(Arc::as_ptr(&list) as usize) == target {
+                extra = Some(list);
+                break;
+            }
+            lists.push(list);
+        }
+        let extra = extra.expect("another allocation lands in the same set");
+        assert!(call(&extra));
+        let kept = members.iter().filter(|&&index| super::container_was_accepted(Arc::as_ptr(&lists[index]) as usize, &positive)).count();
+        assert_eq!(kept, super::ACCEPTED_WAYS - 1, "one way rotated, the rest of the set stays remembered");
+        assert!(super::container_was_accepted(Arc::as_ptr(&extra) as usize, &positive));
     }
 
     #[test]
@@ -9641,22 +10819,18 @@ mod checked_storage_tests {
         let signature = |return_ty| crate::sema::types::CallableType {
             params: Vec::new(), return_ty: Box::new(return_ty), effects: crate::sema::types::CallableEffects::unknown(),
         };
-        let check = super::super::LoweredTypeCheck {
-            schema: None,
-            ty: Type::Module(crate::sema::types::Composite::new(crate::sema::types::ModuleType::open(BTreeMap::from([
-                (name, crate::sema::types::ModuleExportType::Callable { kind: crate::sema::types::CallableKind::Pure, sig: signature(Type::Int), optional: false }),
-            ])))),
-            name: Arc::from("Service"),
-        };
+        let ty = Type::Module(crate::sema::types::Composite::new(crate::sema::types::ModuleType::open(BTreeMap::from([
+            (name, crate::sema::types::ModuleExportType::Callable { kind: crate::sema::types::CallableKind::Pure, sig: signature(Type::Int), optional: false }),
+        ]))));
         let value = LoweredValue::Module(Arc::new(BTreeMap::from([
             (Arc::from("item"), LoweredValue::Callable(crate::runtime::value::CallableValue::named(crate::sema::types::CallableKind::Pure, function))),
         ])));
         let mut evaluator = Evaluator::new(Vec::new());
         Arc::make_mut(&mut evaluator.module_export_signatures).insert(function, super::super::ModuleExportSignature { kind: CallableKind::Pure, sig: signature(Type::Int) });
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
-        checked_storage_value(&evaluator, &value, &check, span).unwrap();
+        checked_storage_value(&evaluator, &value, &ty, "Service", span).unwrap();
         Arc::make_mut(&mut evaluator.module_export_signatures).insert(function, super::super::ModuleExportSignature { kind: CallableKind::Pure, sig: signature(Type::Str) });
-        let error = checked_storage_value(&evaluator, &value, &check, span).unwrap_err();
+        let error = checked_storage_value(&evaluator, &value, &ty, "Service", span).unwrap_err();
         assert!(error.message.contains("mismatched export `item`"), "{}", error.message);
     }
 }
@@ -9676,10 +10850,10 @@ mod module_image_cache_tests {
     }
 
     fn prepare(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache) -> PreparedDynamicModule {
-        prepare_with_profile(path, roots, cache, &mut None)
+        prepare_with_profile(path, roots, Some(cache), &mut None)
     }
 
-    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: &crate::prepared_cache::PreparedCache, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
+    fn prepare_with_profile(path: &std::path::Path, roots: &Arc<[PathBuf]>, cache: Option<&crate::prepared_cache::PreparedCache>, profile: &mut Option<Box<ProfileState>>) -> PreparedDynamicModule {
         let display_path = path.to_string_lossy().into_owned();
         let mut file = std::fs::File::open(path).unwrap();
         let operand = crate::loader::EntryOperand::for_module(path, &file);
@@ -9687,7 +10861,7 @@ mod module_image_cache_tests {
         file.read_to_end(&mut bytes).expect("read the module");
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let reads = crate::loader::ModuleSourceReads::default();
-        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, Some(cache))
+        prepare_dynamic_module(&operand, &display_path, bytes, ModuleSearchContext::new(&operand, Arc::clone(roots), false), span, profile, None, &reads, cache)
             .unwrap_or_else(|error| panic!("prepare {display_path}: {error:?}"))
     }
 
@@ -9744,7 +10918,7 @@ mod module_image_cache_tests {
                 let manifest = locator.read_manifest().ok()?;
                 let reads = crate::loader::ModuleSourceReads::default();
                 let sources = crate::prepared_cache::replay_module_manifest(source.sources, &manifest, &reads)?;
-                locator.closure_entry(&sources, &manifest).read_module_image().ok()
+                locator.closure_entry(&sources, &manifest).read_module_image().ok().map(|stored| stored.image().to_vec())
             };
             let image = lookup().expect("replay the cold manifest without a workspace or checker");
             let modified = helper.metadata().unwrap().modified().unwrap();
@@ -9771,7 +10945,7 @@ mod module_image_cache_tests {
             std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 2\n").expect("write shade");
             std::fs::write(
                 modules.join("palette.xsh"),
-                "##! Palette.\nuse shade\n\n## Colors.\nexport enum Palette { RetainedCerulean, RetainedVermilion }\n\n## A count.\nexport let count = shade.depth\n",
+                "##! Palette.\nuse shade\n\n## Colors.\nexport let retained_cerulean = shade.depth\n",
             )
             .expect("write palette");
             std::fs::write(modules.join("other.xsh"), "##! Other.\nuse shade\n\n## Depth.\nexport let depth = shade.depth\n").expect("write other");
@@ -9785,18 +10959,17 @@ mod module_image_cache_tests {
 
             let warm = prepare(&modules.join("palette.xsh"), &roots, &cache);
             assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
-            let (variant, spelling) = warm
-                .harvest
-                .tag_variants
-                .keys()
+            let (exported, spelling) = warm
+                .exported_let_names
+                .iter()
                 .map(|name| (*name, name.with_str(str::to_owned)))
-                .find(|(_, spelling)| spelling.ends_with("RetainedCerulean"))
-                .expect("the warm module declares its enum variants");
+                .find(|(_, spelling)| spelling == "retained_cerulean")
+                .expect("the warm module exports its value");
 
             std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 3\n").expect("edit shade");
             drop(prepare(&modules.join("other.xsh"), &roots, &cache));
             forget_workspace(&roots);
-            assert_eq!(variant.with_str(str::to_owned), spelling, "the warm module released a name it declared");
+            assert_eq!(exported.with_str(str::to_owned), spelling, "the warm module released a name it declared");
         });
     }
 
@@ -9916,8 +11089,8 @@ mod module_image_cache_tests {
         });
     }
 
-    const TAIL_HELPER: &str = "##! Helper.\n## Renders a value.\nexport pure render(value: Str, prefix: Str = \"label:\") -> Str { prefix + value }\n## Keeps a value.\nexport pure keep(value) { value }\n";
-    const TAIL_PLUGIN: &str = r#"##! Plugin.
+    const INTERFACE_HELPER: &str = "##! Helper.\n## Renders a value.\nexport pure render(value: Str, prefix: Str = \"label:\") -> Str { prefix + value }\n## Keeps a value.\nexport pure keep(value) { value }\n";
+    const INTERFACE_PLUGIN: &str = r#"##! Plugin.
 use helper
 
 ## A point.
@@ -9996,11 +11169,11 @@ export let tuned = tune
 "#;
     const INFERRED_SCHEMA_PLUGIN: &str = "##! Plugin.\nuse shelper\n\n## Reads a value.\nexport pure read(x: Int) { shelper.reading(x) }\n";
 
-    fn tail_fixture_with(plugin_source: &str) -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
+    fn interface_fixture_with(plugin_source: &str) -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let modules = root.path().join("modules");
         std::fs::create_dir(&modules).unwrap();
-        std::fs::write(modules.join("helper.xsh"), TAIL_HELPER).unwrap();
+        std::fs::write(modules.join("helper.xsh"), INTERFACE_HELPER).unwrap();
         std::fs::write(modules.join("ground.xsh"), GROUND_HELPER).unwrap();
         std::fs::write(modules.join("ihelper.xsh"), IDENT_HELPER).unwrap();
         std::fs::write(modules.join("shelper.xsh"), SCHEMA_HELPER).unwrap();
@@ -10012,8 +11185,8 @@ export let tuned = tune
         (root, plugin, roots, cache)
     }
 
-    fn tail_hits() -> usize {
-        MODULE_TAIL_HITS.with(std::cell::Cell::get)
+    fn checkless_hits() -> usize {
+        CHECKLESS_MODULE_HITS.with(std::cell::Cell::get)
     }
 
     fn assert_same_interface(label: &str, warm: &PreparedDynamicModule, cold: &PreparedDynamicModule) {
@@ -10025,21 +11198,19 @@ export let tuned = tune
         assert_eq!(warm.local_schemes, cold.local_schemes, "{label}");
         assert_eq!(warm.qualified_schemes, cold.qualified_schemes, "{label}");
         assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
-        assert_eq!(warm.harvest.tag_variants, cold.harvest.tag_variants, "{label}");
-        assert_eq!(warm.harvest.error_families.keys().collect::<std::collections::BTreeSet<_>>(), cold.harvest.error_families.keys().collect(), "{label}");
     }
 
-    fn assert_warm_interface(plugin_source: &str, from_tail: bool) -> PreparedDynamicModule {
-        let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+    fn assert_warm_interface(plugin_source: &str, checkless: bool) -> PreparedDynamicModule {
+        let (_root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
         let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
-        let hits = tail_hits();
+        let hits = checkless_hits();
         let cold = prepare(&plugin, &roots, &cache);
-        assert_eq!(tail_hits(), hits, "the cold preparation used an image tail");
+        assert_eq!(checkless_hits(), hits, "the cold preparation skipped the checker");
         forget_workspace(&roots);
         let stored = stored_images(&cache_directory);
         assert_eq!(stored.len(), 1);
         let warm = prepare(&plugin, &roots, &cache);
-        assert_eq!(tail_hits(), hits + usize::from(from_tail), "the warm preparation installed the image tail: {}", tail_hits() > hits);
+        assert_eq!(checkless_hits(), hits + usize::from(checkless), "the warm preparation skipped the checker: {}", checkless_hits() > hits);
         assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
         assert_same_interface("warm", &warm, &cold);
         forget_workspace(&roots);
@@ -10047,7 +11218,50 @@ export let tuned = tune
     }
 
     #[test]
-    fn a_warm_module_installs_its_checked_interface_from_the_image_tail() {
+    fn the_interface_oracle_leaves_the_workspace_as_a_checkless_hit_does() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (plugin, _, roots) = link_fixture(&root.path().join("modules"), LINK_HELPER);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            let records = || dynamic_workspaces().lock().unwrap()[&roots].module_records().len();
+            drop(prepare(&plugin, &roots, &cache));
+            assert!(records() > 0, "a checked preparation publishes its imports");
+            forget_workspace(&roots);
+            let hits = checkless_hits();
+            drop(prepare(&plugin, &roots, &cache));
+            assert_eq!(checkless_hits(), hits + 1);
+            assert_eq!(records(), 0, "the oracle published records a production hit never checks");
+            forget_workspace(&roots);
+        });
+    }
+
+    #[test]
+    fn fresh_unit_link_decision_is_independent_of_cache_policy() {
+        on_large_stack(|| {
+            let plugin_source = "##! Plugin.\nuse common\n\n## Returns the settings level.\nexport pure value(x: Str) -> Int { common.reading(x).level }\n";
+            for (annotation, links) in [("", false), (" -> Settings", true)] {
+                let (root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
+                let common = root.path().join("modules/common.xsh");
+                std::fs::write(common, format!("##! Common.\n\n## Settings with a default.\nexport type Settings = {{name: Str, level: Int = 1}}\n\n## Reads settings.\nexport pure reading(x: Str){annotation} {{ Settings(name: x) }}\n")).unwrap();
+                let off = prepare_with_profile(&plugin, &roots, None, &mut None);
+                assert_eq!(off.module_program.has_links(), links, "cache off: {annotation:?}");
+                forget_workspace(&roots);
+                let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
+                let cold = prepare(&plugin, &roots, &cache);
+                assert_eq!(cold.module_program.has_links(), links, "cold: {annotation:?}");
+                forget_workspace(&roots);
+                let stored = stored_images(&cache_directory);
+                let warm = prepare(&plugin, &roots, &cache);
+                assert_eq!(warm.module_program.has_links(), links, "warm: {annotation:?}");
+                assert_eq!(stored_images(&cache_directory), stored, "warm rebuilt image: {annotation:?}");
+                assert_same_interface("warm", &warm, &cold);
+                forget_workspace(&roots);
+            }
+        });
+    }
+
+    #[test]
+    fn a_warm_module_installs_its_checked_interface_from_the_image() {
         on_large_stack(|| {
             let warm = assert_warm_interface(GROUND_PLUGIN, true);
             assert!(!warm.export_signatures.is_empty() && !warm.checked_contracts.is_empty() && !warm.qualified_schemes.is_empty());
@@ -10064,7 +11278,7 @@ export let tuned = tune
     #[test]
     fn a_warm_module_with_unbound_interface_facts_is_checked() {
         on_large_stack(|| {
-            let warm = assert_warm_interface(TAIL_PLUGIN, false);
+            let warm = assert_warm_interface(INTERFACE_PLUGIN, false);
             assert!(!warm.local_schemes.is_empty() && !warm.export_signatures.is_empty());
             let warm = assert_warm_interface(INFERRED_SCHEMA_PLUGIN, false);
             assert!(warm.checked_contracts.values().any(|contract| contract.scheme().return_schema().is_some()));
@@ -10104,10 +11318,11 @@ export let tuned = tune
     }
 
     #[test]
-    fn a_warm_module_with_test_declarations_is_checked() {
+    fn a_warm_module_with_test_declarations_binds_without_tests() {
         on_large_stack(|| {
-            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", false);
-            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
+            let warm = assert_warm_interface("##! Plugin.\n\n## Doubles a number.\nexport pure double(n: Int) -> Int { n * 2 }\n\ntest doubles {\n  assert double(2) == 4\n}\n", true);
+            assert!(warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "double"));
+            assert!(!warm.checked_contracts.keys().any(|(_, name, _)| name.as_str() == "doubles"));
         });
     }
 
@@ -10119,17 +11334,17 @@ export let tuned = tune
             assert_warm_interface(&literal, true);
             let constant = plugin("const prefix = \"rea\"\nconst READY = prefix + \"dy\"");
             assert_warm_interface(&constant, false);
-            let (_root, path, roots, cache_directory) = tail_fixture_with(&constant);
+            let (_root, path, roots, cache_directory) = interface_fixture_with(&constant);
             let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
             let cold = prepare(&path, &roots, &cache);
             forget_workspace(&roots);
-            forge_module_image(&path, &constant, &roots, &cache_directory, |program, _| forge_schema_identities(program, |identity| {
+            forge_module_image(&path, &constant, &roots, &cache_directory, |program| forge_schema_identities(program, |identity| {
                 identity.semantics = crate::sema::check::SchemaSemantics::Retained;
             }));
-            let hits = tail_hits();
+            let hits = checkless_hits();
             let warm = prepare(&path, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!(tail_hits(), hits, "the forged wire enum schema semantics were installed");
+            assert_eq!(checkless_hits(), hits, "the forged wire enum schema semantics were installed");
             assert_same_interface("forged wire enum schema semantics", &warm, &cold);
         });
     }
@@ -10137,24 +11352,24 @@ export let tuned = tune
     #[test]
     fn forged_parameter_flags_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 3] = [
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram)); 3] = [
                 ("a defaulted flag without a default", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
-                    |program, _| program.forge_first_parameter_flags(false, true)),
+                    |program| program.forge_first_parameter_flags(false, true)),
                 ("a rest flag on a Str parameter", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
-                    |program, _| program.forge_first_parameter_flags(true, false)),
+                    |program| program.forge_first_parameter_flags(true, false)),
                 ("a rest flag the source does not declare", "##! Plugin.\n\n## Counts items.\nexport pure count(items: List[Int]) -> Int { items.len() }\n",
-                    |program, _| program.forge_first_parameter_flags(true, false)),
+                    |program| program.forge_first_parameter_flags(true, false)),
             ];
             for (label, plugin_source, forge) in forgeries {
-                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let (_root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
                 let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
-                let hits = tail_hits();
+                let hits = checkless_hits();
                 let warm = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged parameter flags were installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged parameter flags were installed");
                 assert_same_interface(label, &warm, &cold);
             }
         });
@@ -10162,19 +11377,18 @@ export let tuned = tune
 
     fn forge_module_image(
         plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
-        forge: fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail),
+        forge: fn(&mut super::super::indexed::full::FullProgram),
     ) -> (PathBuf, Vec<u8>) {
         let (path, original, forged) = with_stored_module_image(plugin, plugin_source, roots, cache_directory, |decoded, digests, layout| {
-            let (mut program, tail) = decoded.expect("decode the stored image");
-            let mut tail = tail.unwrap_or_else(|| ModuleImageTail { tag_variants: Vec::new(), error_families: Vec::new() });
-            forge(&mut program, &mut tail);
-            super::super::indexed::full::program_image::encode_module_image(&program, digests, layout, Some(&tail)).expect("encode the forged image")
+            let mut program = decoded.expect("decode the stored image");
+            forge(&mut program);
+            super::super::indexed::full::program_image::encode_module_image(&program, digests, layout).expect("encode the forged image")
         });
         let range = sealed_payload(&original);
         let mut sealed = original[..range.start - 8].to_vec();
         sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
         sealed.extend_from_slice(&forged);
-        let checksum = *blake3::hash(&sealed).as_bytes();
+        let checksum = *blake3::hash(&forged).as_bytes();
         sealed.extend_from_slice(&checksum);
         std::fs::write(&path, &sealed).unwrap();
         (path, original)
@@ -10185,7 +11399,7 @@ export let tuned = tune
     fn with_stored_module_image<T>(
         plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
         inspect: impl FnOnce(
-            Result<(super::super::indexed::full::FullProgram, Option<ModuleImageTail>), super::super::indexed::full::program_image::ImageError>,
+            Result<super::super::indexed::full::FullProgram, super::super::indexed::full::program_image::ImageError>,
             &super::super::indexed::full::program_image::SourceDigests,
             Arc<super::super::indexed::full::program_image::ModuleImageLayout>,
         ) -> T,
@@ -10221,24 +11435,23 @@ export let tuned = tune
     #[test]
     fn forged_image_facts_the_source_does_not_establish_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 6] = [
-                ("a tail for a generic module", TAIL_PLUGIN, |_, _| {}),
-                ("stripped program schemas", SCHEMA_EXPORT_PLUGIN, |program, _| program.strip_ground_schemas()),
-                ("forged schema module and name", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram)); 5] = [
+                ("stripped program schemas", SCHEMA_EXPORT_PLUGIN, |program| program.strip_ground_schemas()),
+                ("forged schema module and name", SCHEMA_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     identity.module = Some(Arc::from("host"));
                     identity.name = Name::intern("Positive");
                 })),
-                ("forged structural schema semantics", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                ("forged structural schema semantics", SCHEMA_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     identity.semantics = crate::sema::check::SchemaSemantics::Retained;
                 })),
-                ("forged schema defaults", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                ("forged schema defaults", SCHEMA_EXPORT_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     if let crate::sema::check::SchemaSemantics::Content(content) = &identity.semantics {
                         let mut content = (**content).clone();
                         content.defaults = Arc::from("");
                         identity.semantics = crate::sema::check::SchemaSemantics::Content(Arc::new(content));
                     }
                 })),
-                ("forged retained schema semantics", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                ("forged retained schema semantics", SCHEMA_EXPORT_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     if matches!(identity.semantics, crate::sema::check::SchemaSemantics::Content(_)) {
                         identity.semantics = crate::sema::check::SchemaSemantics::Structural(Arc::new(crate::sema::types::Type::Record(
                             std::collections::BTreeMap::from([(Name::intern("name"), crate::sema::types::Type::Str), (Name::intern("level"), crate::sema::types::Type::Int)]).into())));
@@ -10246,15 +11459,15 @@ export let tuned = tune
                 })),
             ];
             for (label, plugin_source, forge) in forgeries {
-                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let (_root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
                 let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
-                let hits = tail_hits();
+                let hits = checkless_hits();
                 let warm = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged image facts were installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged image facts were installed");
                 assert_same_interface(label, &warm, &cold);
             }
         });
@@ -10280,38 +11493,12 @@ export let tuned = tune
                 drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
                 forget_prepared(&directory, &roots);
                 std::fs::write(&plugin, honest).unwrap();
-                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
-                let hits = tail_hits();
+                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+                let hits = checkless_hits();
                 let warm = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
                 forget_prepared(&directory, &roots);
-                assert_eq!(tail_hits(), hits, "{label}: the resealed program's schemas were installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the resealed program's schemas were installed");
                 assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
-            }
-        });
-    }
-
-    #[test]
-    fn a_resealed_tail_that_disagrees_with_the_verified_program_is_a_miss() {
-        on_large_stack(|| {
-            let (_root, plugin, roots, cache_directory) = tail_fixture_with(GROUND_PLUGIN);
-            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
-            drop(prepare(&plugin, &roots, &cache));
-            forget_workspace(&roots);
-            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 1] = [
-                ("repeated error family", |_, tail| {
-                    let family = tail.error_families[0];
-                    tail.error_families.insert(0, family);
-                }),
-            ];
-            for (label, forge) in forgeries {
-                let (path, original) = forge_module_image(&plugin, GROUND_PLUGIN, &roots, &cache_directory, forge);
-                let forged_inode = std::fs::metadata(&path).unwrap().ino();
-                let hits = tail_hits();
-                drop(prepare(&plugin, &roots, &cache));
-                forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged tail was installed");
-                assert_ne!(std::fs::metadata(&path).unwrap().ino(), forged_inode, "{label}: the forged image was not replaced");
-                assert_eq!(std::fs::read(&path).unwrap(), original, "{label}: the rebuilt image differs from the original");
             }
         });
     }
@@ -10326,7 +11513,7 @@ export let tuned = tune
         let reversed = left.iter().rev().cloned().collect::<Vec<_>>();
         assert!(same_export_signatures(&left, &reversed));
         let mut changed = reversed.clone();
-        changed[0].1.sig.return_ty = Box::new(crate::sema::types::Type::Int);
+        *changed[0].1.sig.return_ty = crate::sema::types::Type::Int;
         assert!(!same_export_signatures(&left, &changed));
         assert!(!same_export_signatures(&left, &left[..1]));
         let repeated = vec![left[0].clone(), left[0].clone()];
@@ -10351,8 +11538,10 @@ export let tuned = tune
     fn forget_prepared(directory: &std::path::Path, roots: &Arc<[PathBuf]>) {
         forget_workspace(roots);
         // Prepared modules are keyed by canonical path; a temporary directory behind a symlink (macOS `/var`) has two spellings.
-        let spellings = [directory.to_path_buf(), directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())].map(|path| path.to_string_lossy().into_owned());
-        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| !spellings.iter().any(|prefix| key.starts_with(prefix)));
+        let spellings = [directory.to_path_buf(), directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())];
+        prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|key, _| {
+            !spellings.iter().any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_os_str().as_encoded_bytes()))
+        });
     }
 
     fn run_host(plugin: &std::path::Path, roots: &Arc<[PathBuf]>, host: &str, cache: &std::path::Path) -> crate::runtime::eval::EvalOutput {
@@ -10372,9 +11561,31 @@ export let tuned = tune
         output
     }
 
+    #[test]
+    fn a_module_another_evaluator_prepared_again_is_not_initialized_twice() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let loads = root.path().join("loads");
+            std::fs::write(&loads, "").unwrap();
+            let source = format!("##! Plugin.\nlet loads = p{loads:?}\nlet loaded = loads.write(loads.read_text()? + \"x\")?\n\n## Value.\nexport pure value() -> Int {{ 1 }}\n");
+            let (plugin, roots) = module_fixture(&directory, &source);
+            let evaluator = || Evaluator::new_with_sources(Vec::new(), crate::source::SourceMap::default()).with_module_roots(roots.to_vec());
+            let path = || super::PathValue::from_text(plugin.to_str().unwrap()).unwrap();
+            let count = || std::fs::read(&loads).unwrap().len();
+            let (mut first, mut second) = (evaluator(), evaluator());
+            first.load_dynamic_module(path(), Span::at(crate::source::SourceId::new(0), 0)).unwrap();
+            forget_prepared(&directory, &roots);
+            second.load_dynamic_module(path(), Span::at(crate::source::SourceId::new(0), 0)).unwrap();
+            assert_eq!(count(), 2, "each evaluator initializes the module once");
+            first.load_dynamic_module(path(), Span::at(crate::source::SourceId::new(0), 0)).unwrap();
+            assert_eq!(count(), 2, "a repeated load reran the initializer");
+            forget_prepared(&directory, &roots);
+        });
+    }
+
     fn reseal_module_program(
         plugin: &std::path::Path, honest_cache: &std::path::Path, forged_source: &str, roots: &Arc<[PathBuf]>, forged_cache: &std::path::Path,
-        forge_tail: impl FnOnce(ModuleImageTail) -> Option<ModuleImageTail>,
     ) {
         let image = |cache: &std::path::Path| {
             let [(name, ..)] = &stored_images(cache)[..] else { panic!("the preparation stores one module image") };
@@ -10397,17 +11608,15 @@ export let tuned = tune
         let honest_range = sealed_payload(&honest);
         let forged_range = sealed_payload(&forged);
         let resealed = owner.with_current(|| {
-            let decode = |bytes: &[u8], digests| super::super::indexed::full::program_image::decode_verified_module_image(
-                bytes, Arc::clone(&sources), digests, owner.clone(), &layout,
-            ).expect("decode a stored image");
-            let (program, _) = decode(&forged[forged_range], &forged_digests);
-            let (_, tail) = decode(&honest[honest_range.clone()], &honest_digests);
-            super::super::indexed::full::program_image::encode_module_image(&program, &honest_digests, Arc::clone(&layout), forge_tail(tail.expect("the honest image has a tail")).as_ref()).expect("encode the resealed image")
+            let program = super::super::indexed::full::program_image::decode_verified_module_image(
+                &forged[forged_range], Arc::clone(&sources), &forged_digests, owner.clone(), &layout,
+            ).expect("decode the forged image");
+            super::super::indexed::full::program_image::encode_module_image(&program, &honest_digests, Arc::clone(&layout)).expect("encode the resealed image")
         });
         let mut sealed = honest[..honest_range.start - 8].to_vec();
         sealed.extend_from_slice(&(resealed.len() as u64).to_le_bytes());
         sealed.extend_from_slice(&resealed);
-        let checksum = *blake3::hash(&sealed).as_bytes();
+        let checksum = *blake3::hash(&resealed).as_bytes();
         sealed.extend_from_slice(&checksum);
         std::fs::write(&path, &sealed).unwrap();
     }
@@ -10428,7 +11637,7 @@ export let tuned = tune
             drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
             forget_prepared(&directory, &roots);
             std::fs::write(&plugin, honest).unwrap();
-            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
             let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
             let failure = format!("{:?} {:?}", warm.diagnostics, warm.traceback);
             assert!(failure.contains("does not satisfy its contract") && warm.stdout.is_empty(),
@@ -10471,34 +11680,63 @@ export let tuned = tune
         on_large_stack(|| {
             let honest = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
             let forged = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [fs] -> Str { \"s\" }\n";
-            let tails: [(&str, fn(ModuleImageTail) -> Option<ModuleImageTail>); 2] = [
-                ("no tail", |_| None),
-                ("an unbound tail", Some),
-            ];
-            for (label, tail) in tails {
-                let root = tempfile::tempdir().unwrap();
-                let directory = root.path().join("modules");
-                let (plugin, roots) = module_fixture(&directory, honest);
-                let cache = root.path().join("cache");
-                let other_cache = root.path().join("other-cache");
-                let cold = run_host(&plugin, &roots, TOOL_HOST, &cache);
-                assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
-                std::fs::write(&plugin, forged).unwrap();
-                drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let (plugin, roots) = module_fixture(&directory, honest);
+            let cache = root.path().join("cache");
+            let other_cache = root.path().join("other-cache");
+            let cold = run_host(&plugin, &roots, TOOL_HOST, &cache);
+            assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+            std::fs::write(&plugin, forged).unwrap();
+            drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+            forget_prepared(&directory, &roots);
+            std::fs::write(&plugin, honest).unwrap();
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+            let mut profile = Some(Box::new(ProfileState::default()));
+            let (prepared, receipts) = receipt::capture_module_receipts(|| {
+                prepare_with_profile(&plugin, &roots, Some(&crate::prepared_cache::PreparedCache::in_directory(cache.clone())), &mut profile)
+            });
+            assert_eq!(receipts, [(Lookup::Rejected, Store::Stored)], "a refused image is not a checked hit");
+            forget_prepared(&directory, &roots);
+            let profile = profile.expect("the profile");
+            let phases = |kind| profile.sites.iter().filter(|site| site.key.kind == kind).map(|site| site.calls).sum::<u64>();
+            assert_eq!(phases(SiteKind::PrepareCheck), 1, "the refused hit checked the module again");
+            assert_eq!(phases(SiteKind::PrepareLower), 1, "the refused hit was profiled as a completed lower phase");
+            let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
+            assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "the resealed program was installed under the source's interface");
+            let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
+            assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
+                "the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
+        });
+    }
+
+    #[test]
+    fn an_image_without_a_generic_export_of_its_source_is_a_miss() {
+        on_large_stack(|| {
+            let honest = "##! Plugin.\n\n## Same value.\nexport pure same(x) { x }\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let forged = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let host = "type Plugin = module { export pure same(x: Int) -> Int }\nlet p = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (p.same(2))\n";
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let (plugin, roots) = module_fixture(&directory, honest);
+            let (cache, other_cache) = (root.path().join("cache"), root.path().join("other-cache"));
+            let warm_receipts = || {
+                let prepared = crate::prepared_cache::PreparedCache::in_directory(cache.clone());
+                let (_, receipts) = receipt::capture_module_receipts(|| prepare(&plugin, &roots, &prepared));
                 forget_prepared(&directory, &roots);
-                std::fs::write(&plugin, honest).unwrap();
-                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
-                let mut profile = Some(Box::new(ProfileState::default()));
-                let prepared = prepare_with_profile(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()), &mut profile);
-                forget_prepared(&directory, &roots);
-                let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
-                assert_eq!(checks, 1, "{label}: the refused hit checked the module again");
-                let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
-                assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "{label}: the resealed program was installed under the source's interface");
-                let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
-                assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
-                    "{label}: the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
-            }
+                receipts
+            };
+            let cold = run_host(&plugin, &roots, host, &cache);
+            assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+            assert_eq!(warm_receipts(), [(Lookup::HitChecked, Store::Unattempted)], "an honest image of a generic export is a hit");
+            std::fs::write(&plugin, forged).unwrap();
+            drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+            forget_prepared(&directory, &roots);
+            std::fs::write(&plugin, honest).unwrap();
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+            assert_eq!(warm_receipts(), [(Lookup::Rejected, Store::Stored)], "an image without the generic export is rebuilt");
+            let warm = run_host(&plugin, &roots, host, &cache);
+            assert_eq!((warm.status, warm.stdout.as_slice(), warm.traceback.is_none()), (0, b"2\n".as_slice(), true), "{:?}", warm.traceback);
         });
     }
 
@@ -10529,10 +11767,10 @@ export let tuned = tune
             let cache = root.path().join("cache");
             let cold = run_host(&plugin, &roots, FORMAT_HOST, &cache);
             assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"label:x\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
-            let hits = tail_hits();
+            let hits = checkless_hits();
             drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone())));
             forget_prepared(&root.path().join("modules"), &roots);
-            assert_eq!(tail_hits(), hits + 1, "the warm preparation ran the checker");
+            assert_eq!(checkless_hits(), hits + 1, "the warm preparation ran the checker");
             let warm = run_host(&plugin, &roots, FORMAT_HOST, &cache);
             assert_eq!((warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (b"label:x\n".as_slice(), 0, true), "{:?}", warm.traceback);
         });
@@ -10578,15 +11816,158 @@ export let tuned = tune
             assert_eq!(units_verified(), before + 1, "a second importer verified the shared import again");
             assert_eq!(stored_units(&root.path().join("cache")).len(), 1, "one unit image is stored");
             forget_workspace(&roots);
-            let hits = tail_hits();
+            let hits = checkless_hits();
             let warm = prepare(&first, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!(tail_hits(), hits + 1, "the warm importer image was not installed");
+            assert_eq!(checkless_hits(), hits + 1, "the warm importer image was not installed");
             assert_eq!(units_verified(), before + 2, "a new workspace verifies the stored unit once");
             assert!(warm.module_program.has_links());
             assert_same_interface("warm", &warm, &cold);
             let output = run_host(&first, &roots, LINK_HOST, &root.path().join("cache"));
             assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    /// Lowers the roots `names` of one workspace as `xsht check` does. Gives,
+    /// for each, the units it verified, its diagnostics, and those of a build
+    /// that copies every import.
+    fn check_roots(directory: &std::path::Path, names: &[&str]) -> Vec<(usize, Vec<crate::diagnostic::Diagnostic>, Vec<crate::diagnostic::Diagnostic>)> {
+        use crate::sema::check::{CheckOptions, CheckSession, Checker};
+        let inputs = names.iter().map(|name| {
+            let path = directory.join(name);
+            crate::loader::ArenaEntryInput {
+                file: path.to_string_lossy().into_owned(), bytes: std::fs::read(&path).unwrap(), path: Some(path), module_roots: vec![directory.to_path_buf()],
+            }
+        }).collect();
+        let loaded = crate::loader::parse_load_entries_shared_arena_only(inputs);
+        let session = CheckSession::new(Arc::clone(&loaded.program), Arc::clone(&loaded.sources));
+        let units = SharedUnits::new(&loaded.program);
+        loaded.entries.iter().map(|entry| {
+            assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+            let view = session.view_for_root(entry.statements, entry.source_id);
+            let checked = session.check_view(&view, CheckOptions::for_check_cli());
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let declarations = Checker::compact_declarations(view.program(), checked.clone());
+            let copied = view.program().symbol_owner().with_current(|| {
+                Evaluator::new_with_shared_sources_and_command(Vec::new(), Arc::clone(&loaded.sources), "root".to_owned())
+                    .prepare_checked_compact_indexed_only_with_view(&view, entry.source_id, true, declarations, None)
+                    .err().into_iter().collect()
+            });
+            let verified = units_verified();
+            let diagnostics = Evaluator::compact_lowerability_diagnostics_with_view(
+                &view, entry.source_id, Arc::clone(&loaded.sources), checked, Some(&units), Vec::new(), "root".to_owned(),
+            );
+            (units_verified() - verified, diagnostics, copied)
+        }).collect()
+    }
+
+    #[test]
+    fn a_check_verifies_a_shared_import_once_and_reports_what_copying_it_does() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let base = "##! Base.
+
+## Base.
+export pure base(x: Int) -> Int { x + 1 }
+
+## Unused by the roots.
+export pure idle(x: Int) -> Int { x }
+";
+            let first = "use middle
+
+print (middle.value(1))
+";
+            let second = "use middle
+use base
+
+print (middle.value(base.base(1)))
+";
+            for (label, base, middle, units, defects) in [
+                ("stateless", base.to_owned(), "", [2, 0], 0),
+                ("an importer with module state", base.to_owned(), "let state = 1
+", [1, 0], 0),
+                ("a defect no root reaches", base.replace("-> Int { x }", "-> Int { let seen = reveal_type(x)
+  x }"), "", [1, 0], 1),
+            ] {
+                let directory = root.path().join(label);
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join("base.xsh"), base).unwrap();
+                std::fs::write(directory.join("middle.xsh"), format!("##! Middle.
+use base
+
+{middle}
+## Value.
+export pure value(x: Int) -> Int {{ base.base(x) }}
+")).unwrap();
+                std::fs::write(directory.join("first.xsh"), first).unwrap();
+                std::fs::write(directory.join("second.xsh"), second).unwrap();
+                for ((verified, shared, copied), units) in check_roots(&directory, &["first.xsh", "second.xsh"]).into_iter().zip(units) {
+                    assert_eq!(copied.len(), defects, "{label}: {copied:?}");
+                    assert_eq!(shared, copied, "{label}: sharing units changed the diagnostics");
+                    assert_eq!(verified, units, "{label}: the units verified");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_unit_reads_no_module_below_its_linked_imports() {
+        on_large_stack(|| {
+            const LENGTH: usize = 24;
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            std::fs::create_dir_all(&directory).unwrap();
+            for link in 0..LENGTH {
+                let (import, body) = if link + 1 == LENGTH { (String::new(), "x".to_owned()) } else { (format!("use chain{}\n", link + 1), format!("chain{}.step(x) + 1", link + 1)) };
+                std::fs::write(directory.join(format!("chain{link}.xsh")), format!("##! Link.\n{import}\n## Step.\nexport pure step(x: Int) -> Int {{ {body} }}\n")).unwrap();
+            }
+            let plugin = directory.join("plugin.xsh");
+            std::fs::write(&plugin, "##! Plugin.\nuse chain0\n\n## Value.\nexport pure value(x: Int) -> Int { chain0.step(x) }\n").unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+            let cache = root.path().join("cache");
+            let (verified, visited) = (units_verified(), units::MODULES_VISITED.with(std::cell::Cell::get));
+            for (load, units) in [("cold", LENGTH), ("warm", 2 * LENGTH)] {
+                let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_workspace(&roots);
+                assert!(prepared.module_program.has_links());
+                assert_eq!(units_verified() - verified, units, "{load}: one unit for each link of the chain");
+                assert_eq!(stored_units(&cache).len(), LENGTH, "{load}: every unit is stored");
+            }
+            let visited = units::MODULES_VISITED.with(std::cell::Cell::get) - visited;
+            assert!(visited <= 2 * LENGTH, "{LENGTH} units visited {visited} modules");
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, format!("{}\n", 5 + LENGTH - 1).as_bytes()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    #[test]
+    fn a_unit_links_an_import_whose_contract_names_a_schema_declared_below_it() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, text) in [
+                ("deep", "##! Deep.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 4}\n"),
+                ("middle", "##! Middle.\nuse deep\n\n## Make.\nexport pure make(name: Str) -> deep.Opts { deep.Opts(name:) }\n\n## Jobs.\nexport pure jobs(opts: deep.Opts) -> Int { opts.jobs }\n"),
+                ("top", "##! Top.\nuse middle\n\n## Jobs.\nexport pure jobs(x: Int) -> Int { middle.jobs(middle.make(\"a\")) + x }\n"),
+                ("plugin", "##! Plugin.\nuse top\n\n## Value.\nexport pure value(x: Int) -> Int { top.jobs(x) }\n"),
+            ] {
+                std::fs::write(directory.join(format!("{name}.xsh")), text).unwrap();
+            }
+            let (plugin, roots) = (directory.join("plugin.xsh"), Arc::from(vec![directory.clone()]));
+            let cache = root.path().join("cache");
+            let verified = units_verified();
+            for (load, units) in [("cold", 2), ("warm", 4)] {
+                assert!(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone())).module_program.has_links());
+                forget_workspace(&roots);
+                assert_eq!(units_verified() - verified, units, "{load}: `top` and `middle` are units");
+                assert_eq!(stored_units(&cache).len(), 2, "{load}: both units are stored");
+            }
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"9\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+            std::fs::write(directory.join("deep.xsh"), "##! Deep.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 6}\n").unwrap();
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "an edit below the linked import is read: {:?} {:?}", output.diagnostics, output.traceback);
         });
     }
 
@@ -10606,12 +11987,12 @@ export let tuned = tune
     #[test]
     fn forged_link_contracts_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, bool, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
-                ("a dropped link table", false, |program, _| program.forge_dropped_links()),
-                ("a renamed parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
-                ("another return type", false, |program, _| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
-                ("a proc contract", false, |program, _| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
-                ("a defaulted parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
+            let forgeries: [(&str, bool, fn(&mut super::super::indexed::full::FullProgram)); 5] = [
+                ("a dropped link table", false, |program| program.forge_dropped_links()),
+                ("a renamed parameter", true, |program| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
+                ("another return type", false, |program| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
+                ("a proc contract", false, |program| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
+                ("a defaulted parameter", true, |program| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
             ];
             for (label, verifies, forge) in forgeries {
                 let root = tempfile::tempdir().unwrap();
@@ -10621,11 +12002,11 @@ export let tuned = tune
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 forge_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, forge);
-                let (hits, refused) = (tail_hits(), links_refused());
+                let (hits, refused) = (checkless_hits(), links_refused());
                 let warm = prepare(&plugin, &roots, &cache);
                 let inlined = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("inlined")));
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged link table was installed");
                 assert_eq!(links_refused(), refused + usize::from(verifies), "{label}: the forged image did not reach link installation as expected");
                 assert_eq!(warm.module_program.has_links(), !verifies, "{label}: the rebuilt importer links where the process refused the unit, or does not link where it did not");
                 assert_same_interface(label, &warm, if verifies { &inlined } else { &cold });
@@ -10703,10 +12084,10 @@ export let tuned = tune
             assert_eq!(schemas("jobs"), Some((vec![true], false)), "{requirements:?}");
             assert_eq!(schemas("options"), Some((vec![false], true)), "{requirements:?}");
             assert_eq!(schemas("first"), Some((vec![true], false)), "{requirements:?}");
-            let hits = tail_hits();
+            let hits = checkless_hits();
             let warm = prepare(&plugin, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!(tail_hits(), hits + 1, "the warm importer image was not installed");
+            assert_eq!(checkless_hits(), hits + 1, "the warm importer image was not installed");
             assert_eq!(warm.module_program.link_requirements().unwrap(), requirements);
             assert_same_interface("warm", &warm, &cold);
             let output = run_host(&plugin, &roots, LINK_HOST, &cache_directory);
@@ -10717,22 +12098,22 @@ export let tuned = tune
     #[test]
     fn forged_link_schemas_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
-                ("a narrower parameter schema", |program, _| {
+            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram)); 5] = [
+                ("a narrower parameter schema", |program| {
                     let strict = forged_schema("lschema.Strict");
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], strict) });
                 }),
-                ("a wider return schema", |program, _| {
+                ("a wider return schema", |program| {
                     program.forge_link_schemas(|function, _, result| if function.member.as_str().as_str() == "options" { *result = None });
                 }),
-                ("a dropped default", |program, _| {
+                ("a dropped default", |program| {
                     let bare = forged_schema("lschema.Bare");
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], bare) });
                 }),
-                ("a removed refinement", |program, _| {
+                ("a removed refinement", |program| {
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "first" { parameters[0] = None });
                 }),
-                ("a same-named schema from another module", |program, _| {
+                ("a same-named schema from another module", |program| {
                     let other = forged_schema("lother.Opts");
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], other) });
                 }),
@@ -10748,11 +12129,11 @@ export let tuned = tune
                 FORGED_SCHEMAS.with(|schemas| *schemas.borrow_mut() = ["lschema.Strict", "lschema.Bare", "lschema.Opts", "lother.Opts"].into_iter()
                     .map(|name| (name, *declared.get(name).unwrap_or_else(|| panic!("{name} in {declared:?}")))).collect());
                 forge_module_image(&plugin, LINK_SCHEMA_PLUGIN, &roots, &cache_directory, forge);
-                let (hits, refused) = (tail_hits(), links_refused());
+                let (hits, refused) = (checkless_hits(), links_refused());
                 let warm = prepare(&plugin, &roots, &cache);
                 let inlined = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("inlined")));
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged link table was installed");
                 assert_eq!(links_refused(), refused + 1, "{label}: the forged image did not reach link installation");
                 assert!(!warm.module_program.has_links() && !inlined.module_program.has_links(), "{label}: an importer linked the unit the process refused");
                 assert_same_interface(label, &warm, &inlined);
@@ -10785,6 +12166,127 @@ export let tuned = tune
             assert!(warm.module_program.has_links());
             assert_same_interface("rebuilt", &warm, &cold);
             assert_eq!(std::fs::read(unit).unwrap(), original, "the damaged unit image was not replaced");
+        });
+    }
+
+    const PROOF_HELPER: &str = "##! Counting helper.\n\n## Sums below a bound.\nexport pure below(n: Int) -> Int {\n  var total = 0\n  var i = 0\n  while i < n {\n    if i > 1 { total += i }\n    i += 1\n  }\n  total\n}\n";
+    const PROOF_PLUGIN: &str = "##! Plugin.\nuse counting\n\n## Value.\nexport pure value(x: Int) -> Int {\n  var count = 0\n  while count < x { count += 1 }\n  counting.below(count) + count\n}\n";
+
+    /// The files of a cache directory with one of the `tags`, and their inodes.
+    fn tagged_files(cache: &std::path::Path, tags: [&str; 2]) -> BTreeMap<PathBuf, (u64, Vec<u8>)> {
+        std::fs::read_dir(cache).expect("read the module cache").map(|entry| entry.expect("read a cache entry").path())
+            .filter(|path| tags.iter().any(|tag| path.to_str().unwrap().ends_with(&format!(".{tag}.xshprep"))))
+            .map(|path| { let file = (path.metadata().unwrap().ino(), std::fs::read(&path).unwrap()); (path, file) }).collect()
+    }
+
+    fn with_proof(sealed_proof: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let payload = sealed_payload(sealed_proof);
+        let mut proof = sealed_proof[payload.clone()].to_vec();
+        edit(&mut proof);
+        let mut sealed = sealed_proof[..payload.start - 8].to_vec();
+        sealed.extend_from_slice(&(proof.len() as u64).to_le_bytes());
+        sealed.extend_from_slice(&proof);
+        let checksum = *blake3::hash(&proof).as_bytes();
+        sealed.extend_from_slice(&checksum);
+        sealed
+    }
+
+    #[test]
+    fn module_and_unit_hits_trust_the_proof_the_first_hit_derived() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let modules = root.path().join("modules");
+            std::fs::create_dir(&modules).unwrap();
+            std::fs::write(modules.join("counting.xsh"), PROOF_HELPER).unwrap();
+            let plugin = modules.join("plugin.xsh");
+            std::fs::write(&plugin, PROOF_PLUGIN).unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
+            let directory = root.path().join("cache");
+            let cache = Arc::new(crate::prepared_cache::PreparedCache::proving_in_directory(directory.clone()));
+            let run = |label: &str| {
+                let text = LINK_HOST.replace("PLUGIN", plugin.to_str().unwrap());
+                let entry = crate::loader::entry_source_from_bytes("host.xsh", text.into_bytes());
+                let entry_id = entry.source_id;
+                let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("host.xsh", entry, roots.to_vec());
+                let output = Evaluator::new_with_sources(Vec::new(), sources).with_module_roots(roots.to_vec())
+                    .with_module_cache(Some(Arc::clone(&cache))).eval(&parsed.arena, entry_id);
+                forget_prepared(&modules, &roots);
+                assert_eq!((output.status, output.stdout.as_slice()), (0, b"14\n".as_slice()), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+            };
+            let images = || tagged_files(&directory, ["module", "unit"]);
+            let proofs = || tagged_files(&directory, ["proof-module", "proof-unit"]);
+            let contents = |files: BTreeMap<PathBuf, (u64, Vec<u8>)>| files.into_iter().map(|(path, (_, bytes))| (path, bytes)).collect::<BTreeMap<_, _>>();
+            run("cold");
+            let stored = images();
+            assert_eq!((stored.len(), proofs().len()), (2, 0), "a cold run stores a module and a unit image without a proof");
+            run("first hit");
+            assert!(images() == stored, "the first hit rewrote a stored image");
+            let written = proofs();
+            assert_eq!(written.len(), 2, "the first hit stores both proofs");
+            run("trusted hit");
+            assert!(images() == stored && proofs() == written, "a trusted hit rewrote a stored file");
+
+            let promoted = contents(written);
+            let [first, second] = promoted.values().collect::<Vec<_>>()[..] else { unreachable!("two stored proofs") };
+            let proof_of = |sealed: &[u8]| {
+                let mut found = Vec::new();
+                with_proof(sealed, |proof| found = proof.clone());
+                found
+            };
+            let swapped = [(second, proof_of(second)), (first, proof_of(first))];
+            for ((path, honest), (other, foreign)) in promoted.iter().zip(swapped) {
+                let damaged: [(&str, Vec<u8>); 8] = [
+                    ("the proof file of another image", other.clone()),
+                    ("a torn proof file", honest[..honest.len() / 2].to_vec()),
+                    ("the proof of another image", with_proof(honest, |proof| *proof = foreign)),
+                    ("a truncated proof", with_proof(honest, |proof| { proof.pop(); })),
+                    ("an extended proof", with_proof(honest, |proof| proof.push(0))),
+                    ("an empty proof", with_proof(honest, Vec::clear)),
+                    ("a proof of a changed image", with_proof(honest, |proof| proof[8 + 4 + 4 + 32] ^= 1)),
+                    ("another proof magic", with_proof(honest, |proof| proof[0] ^= 1)),
+                ];
+                for (label, bytes) in damaged {
+                    std::fs::write(path, &bytes).unwrap();
+                    run(label);
+                    assert!(contents(proofs()) == promoted, "{label}: the hit did not store the proof it derived");
+                }
+                std::fs::remove_file(path).unwrap();
+                run("a missing proof");
+                assert!(contents(proofs()) == promoted, "the hit did not store the missing proof again");
+                let foreign_executable = with_proof(honest, |proof| proof[8 + 4 + 4] ^= 1);
+                std::fs::write(path, &foreign_executable).unwrap();
+                run("a proof of another executable");
+                assert!(std::fs::read(path).unwrap() == foreign_executable, "the hit replaced another executable's proof");
+                std::fs::write(path, honest).unwrap();
+            }
+            for (path, honest) in contents(stored).iter().chain(&promoted) {
+                for at in (0..honest.len()).step_by(honest.len() / 24) {
+                    let mut flipped = honest.clone();
+                    flipped[at] ^= 0x10;
+                    std::fs::write(path, &flipped).unwrap();
+                    run("a flipped bit");
+                    assert!(std::fs::read(path).unwrap() == *honest, "a damaged file at byte {at} was kept");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_trusted_module_offers_the_interface_a_fresh_one_does() {
+        on_large_stack(|| {
+            for source in [GROUND_PLUGIN, IDENT_PLUGIN, SCHEMA_PLUGIN, SCHEMA_EXPORT_PLUGIN] {
+                let (root, plugin, roots, _) = interface_fixture_with(source);
+                let cache = crate::prepared_cache::PreparedCache::proving_in_directory(root.path().join("proven"));
+                let cold = prepare(&plugin, &roots, &cache);
+                for label in ["first hit", "trusted hit"] {
+                    forget_workspace(&roots);
+                    let hits = checkless_hits();
+                    let warm = prepare(&plugin, &roots, &cache);
+                    assert_eq!(checkless_hits(), hits + 1, "{label}: {source}");
+                    assert_same_interface(label, &warm, &cold);
+                }
+                forget_workspace(&roots);
+            }
         });
     }
 
@@ -10867,12 +12369,13 @@ export let tuned = tune
                 let [other] = &stored_units(&other_cache)[..] else { panic!("{label}: one forged unit image") };
                 std::fs::write(&library, PORT_LIB).unwrap();
                 let raw = std::fs::read(other).unwrap();
+                let payload = sealed_payload(&raw);
                 let (body, seal) = raw.split_at(raw.len() - 32);
-                assert_eq!(blake3::hash(body).as_bytes().as_slice(), seal, "{label}: the unit image ends with its checksum");
+                assert_eq!(blake3::hash(&raw[payload.clone()]).as_bytes().as_slice(), seal, "{label}: the unit image ends with its checksum");
                 let mut body = body.to_vec();
                 assert!(replace_all(&mut body, blake3::hash(forged.as_bytes()).as_bytes(), blake3::hash(PORT_LIB.as_bytes()).as_bytes()) > 0, "{label}: the image names its source digest");
                 assert_eq!(replace_all(&mut body, &unit_key(other), &unit_key(honest)), 1, "{label}: the image names its key once");
-                let checksum = *blake3::hash(&body).as_bytes();
+                let checksum = *blake3::hash(&body[payload]).as_bytes();
                 body.extend_from_slice(&checksum);
                 std::fs::write(honest, &body).unwrap();
                 let warm = run_host(&plugin, &roots, PORT_HOST, &cache);
@@ -10919,7 +12422,7 @@ export let tuned = tune
             let entry = cold.module_program.symbol_owner().with_current(|| cold.module_program.verify_as_entry());
             assert!(entry.is_err_and(|error| format!("{error:?}").contains("an entry program carries link rows")), "an entry program verified with link rows");
             let (.., resolved) = with_stored_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, |decoded, _, _| {
-                let (program, _) = decoded.expect("decode the stored image");
+                let program = decoded.expect("decode the stored image");
                 let [requirement] = &program.link_requirements().expect("decode the link requirements")[..] else { panic!("one link") };
                 let twice = requirement.function;
                 (program.linked_function(twice).is_err(), matches!(program.linked_function(QualifiedName::new(twice.namespace, Name::intern("absent"))), Ok(None)))
@@ -10942,13 +12445,13 @@ export let tuned = tune
             let cold = prepare(&plugin, &roots, &cache);
             forget_workspace(&roots);
             assert_eq!(cold.module_program.link_requirements().unwrap().len(), 1, "the importer links one stateless function");
-            forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program, _| program.forge_links_named_like_own_function());
+            forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program| program.forge_links_named_like_own_function());
             let (.., refusal) = with_stored_module_image(&plugin, plugin_source, &roots, &cache_directory, |decoded, _, _| decoded.err().map(|error| format!("{error:?}")));
             assert!(refusal.as_deref().is_some_and(|error| error.contains("link names a function the program defines")), "the forged link verified: {refusal:?}");
-            let (hits, refused) = (tail_hits(), links_refused());
+            let (hits, refused) = (checkless_hits(), links_refused());
             let warm = prepare(&plugin, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!((tail_hits(), links_refused()), (hits, refused), "the forged link table was installed or compared");
+            assert_eq!((checkless_hits(), links_refused()), (hits, refused), "the forged link table was installed or compared");
             assert_same_interface("own-name link", &warm, &cold);
         });
     }
@@ -10980,9 +12483,9 @@ export let tuned = tune
                 let host = format!("type Plugin = module {{ export pure {signature} -> Int }}\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.{call})\n");
                 let output = run_host(&plugin, &roots, &host, &cache_directory);
                 assert_eq!((output.status, output.stdout.as_slice()), (0, b"8\n".as_slice()), "{shape}: {:?} {:?}", output.diagnostics, output.traceback);
-                let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 2] = [
-                    ("a literal outside the parameter's range", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Int(12)))),
-                    ("a literal of another type", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Str(_)))),
+                let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram)); 2] = [
+                    ("a literal outside the parameter's range", |program| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Int(12)))),
+                    ("a literal of another type", |program| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Str(_)))),
                 ];
                 for (label, forge) in forgeries {
                     let (path, original) = forge_module_image(&plugin, &plugin_source, &roots, &cache_directory, forge);
@@ -11024,13 +12527,13 @@ export let tuned = tune
                         "{label} {run}: {:?} {:?} {:?}", String::from_utf8_lossy(&output.stdout), output.diagnostics, output.traceback);
                 }
                 if !links { continue; }
-                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program, _| program.forge_link_contracts(|_, sig| {
+                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program| program.forge_link_contracts(|_, sig| {
                     if *sig.return_ty == crate::sema::types::Type::Any { *sig.return_ty = crate::sema::types::Type::Str; }
                 }));
-                let hits = tail_hits();
+                let hits = checkless_hits();
                 drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone())));
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: an importer image whose link narrows an Any result was installed");
+                assert_eq!(checkless_hits(), hits, "{label}: an importer image whose link narrows an Any result was installed");
                 let output = run_host(&plugin, &roots, host, &cache_directory);
                 assert_eq!((output.status, output.stdout.as_slice()), (0, EXPECTED), "{label} forged: {:?} {:?}", output.diagnostics, output.traceback);
             }
@@ -11042,15 +12545,21 @@ export let tuned = tune
         on_large_stack(|| {
             const PAD: &str = "##! Lib.\n\n## Pad.\nexport pure pad(x: Int, by: Int = 1) -> Int { x + by }\n";
             const SPEED: &str = "##! Lib.\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Enc.\nexport pure enc(s: Speed) -> Int { match s { Slow => 1, Fast => 2 } }\n";
-            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 4] = [
+            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 7] = [
                 ("a named argument", &[("lib", PAD)],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.pad(1, by: 10) }\n", "11\n", 1),
-                ("an enum constructor argument", &[("lib", SPEED)],
-                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 0),
+                ("a qualified enum constructor argument", &[("lib", SPEED)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 1),
                 ("a function value", &[("lib", "##! Lib.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n")],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  let f = lib.twice\n  f(3)\n}\n", "6\n", 0),
-                ("a linked import beside one named as a value", &[("lib", PAD), ("speed", SPEED)],
-                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 1),
+                ("two linked imports with a qualified enum constructor", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 2),
+                ("a linked import beside a function value", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { let f = speed.enc; lib.pad(f(speed.Fast)) }\n", "3\n", 1),
+                ("a call only from an uncalled private function", &[("lib", PAD)],
+                    "##! P.\nuse lib\n\npure idle() -> Int { lib.pad(1) }\n\n## Value.\nexport pure value() -> Int { 4 }\n", "4\n", 1),
+                ("a call only after a return", &[("lib", PAD)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  return 4\n  lib.pad(1)\n}\n", "4\n", 1),
             ];
             let host = "type Plugin = module { export pure value() -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
             for (label, libraries, importer, expected, units) in cases {
@@ -11068,6 +12577,7 @@ export let tuned = tune
                 let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
                 forget_prepared(&directory, &roots);
                 assert_eq!(prepared.module_program.has_links(), units > 0, "{label}: the importer's linking");
+                assert_eq!(prepared.module_program.link_requirements().unwrap().len(), units, "{label}: the functions the importer's program links");
                 assert_eq!((units_verified() - before, stored_units(&cache).len()), (units, units),
                     "{label}: a unit was built or stored for an import the importer does not link");
                 for run in ["cold", "warm"] {

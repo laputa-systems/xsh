@@ -7,7 +7,7 @@ The fixture owner must:
 
 1. Create the private namespaces and mount fresh procfs, tmpfs at `/dev/shm`,
    and mqueue at `/dev/mqueue` before creating resources.
-2. Run `keeper.py` with one `--resource` per required class. Track each
+2. Run `xsh-test-helper ipc-keeper` with each required class once. Track each
    returned System V ID and each exact POSIX name as soon as creation succeeds.
 3. Keep each class below 16 objects and each object at or below 1 MiB.
 4. Run reference and candidate against the same fixture state. Do not change
@@ -16,8 +16,8 @@ The fixture owner must:
    on success, partial setup, assertion failure, timeout, and cancellation.
 
 `ipcmk` exits after creation and cannot seed activity or keep the creator PID
-alive. `keeper.py` uses Python ctypes to create and mutate resources in one
-persistent process. It emits one JSON ready line with each exact ID or name,
+alive. The [`ipc-keeper` mode](../../../../../tests/helpers/ipc.rs) of
+`xsh-test-helper` creates and mutates resources in one persistent process. It emits one JSON ready line with each exact ID or name,
 owner and creator IDs, mode, and size. After readiness, `snapshot` emits one
 JSON line with current kernel state. `release` or EOF removes the registered
 objects. Snapshots match `/proc/sysvipc` records only by registered IDs and
@@ -60,10 +60,10 @@ The keeper runs permission-checked operations, snapshots, and removal with the
 resource owner's effective UID. It reads System V status and applies `IPC_SET`
 with the creator's effective UID, changing only ownership and mode. This keeps
 the original creator authorized and preserves fields such as the System V
-queue byte limit. The keeper blocks handled signals while it switches IDs,
-restores effective root IDs, then restores the prior signal mask.
+queue byte limit. The keeper takes signals only while it waits for a request,
+so none can interrupt it between switching IDs and restoring root.
 
-For System V semaphore snapshots, `keeper.py` also records each registered
+For System V semaphore snapshots, the keeper also records each registered
 element's value, waiter counts, and last-operation PID. It leaves the two
 elements at values 2 and 3 after real `semop` activity.
 [`observe.xsh`](../../../data/util-linux/ipc/observe.xsh) calls the

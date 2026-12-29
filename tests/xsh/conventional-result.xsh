@@ -69,6 +69,26 @@ match value { Ok(x) => { print ${x} } }
 """, status: 2, stderr: ["[check.pattern-type]"])?
 }
 
+test test_result_patterns_match_a_plain_stream_as_ok { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""stream counted() [] -> Stream[Int] {
+  yield 1
+  yield 2
+}
+proc opened() -> Result[Stream[Int]] { Ok(counted()) }
+match opened()? {
+  Ok(rows) => { print ok ${rows.collect().len()} }
+  Err(_) => { print err }
+}
+let rows = counted()
+if let Ok(items) = rows { print bound ${items.collect().len()} }
+""",
+    status: 0,
+  )?
+  assert output.stdout == "ok 2\nbound 2\n", output.stdout
+}
+
 test test_try_propagates_from_any_function { |ctx|
   let output = test.expect(
     ctx,

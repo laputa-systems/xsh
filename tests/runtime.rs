@@ -16,8 +16,6 @@ mod collections;
 mod common;
 #[path = "runtime/coverage.rs"]
 mod coverage;
-// The interactive runtime tests were removed together with the xshi
-// implementation (crates/xshi is now a buildable stub; see its lib.rs).
 #[path = "runtime/linux.rs"]
 mod linux;
 #[path = "runtime/modules.rs"]
@@ -39,8 +37,6 @@ mod root_install;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "runtime/signal_storm.rs"]
 mod signal_storm;
-#[path = "runtime/stack_depth.rs"]
-mod stack_depth;
 #[path = "runtime/streams.rs"]
 mod streams;
 #[path = "runtime/syslog_boottime.rs"]

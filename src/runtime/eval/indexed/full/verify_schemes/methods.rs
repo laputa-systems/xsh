@@ -260,9 +260,15 @@ fn validate_requirement_for_binding(
     requirement: &MethodFamilyRequirement<SchemeType>,
     budget: &mut SchemeInstantiationBudget,
 ) -> Result<(), IrVerifyError> {
-    reject_any_or_recovery(std::iter::once(&requirement.receiver)
-        .chain(requirement.arguments.iter())
-        .chain(std::iter::once(&requirement.result)), budget)?;
+    let container_only = requirement.receiver.closed_ground_type()
+        .and_then(|receiver| crate::sema::constraints::container_only_family_receiver(requirement.kind, &receiver))
+        .is_some();
+    if container_only {
+        reject_recovery(std::iter::once(&requirement.receiver), budget)?;
+    } else {
+        reject_any_or_recovery(std::iter::once(&requirement.receiver), budget)?;
+    }
+    reject_any_or_recovery(requirement.arguments.iter().chain(std::iter::once(&requirement.result)), budget)?;
     if matches!(requirement.kind, MethodRequirementKind::Function(_)) {
         function_contract(requirement, budget)?;
     } else {
@@ -485,7 +491,7 @@ fn select(
         });
     }
     budget.charge(crate::modules::api_spec().method_requirement_member_count(requirement.kind))?;
-    Ok(match crate::modules::api_spec().select_method_requirement(
+    Ok(match crate::sema::constraints::select_method_family(
         requirement.kind,
         &receiver,
         &requirement.argument_slots,
@@ -509,8 +515,23 @@ fn requirements_equal(
         && body_types_equal(&left.result, &right.result)
 }
 
+fn reject_recovery<'a>(
+    types: impl Iterator<Item = &'a SchemeType>,
+    budget: &mut SchemeInstantiationBudget,
+) -> Result<(), IrVerifyError> {
+    reject_types(types, true, budget)
+}
+
 fn reject_any_or_recovery<'a>(
     types: impl Iterator<Item = &'a SchemeType>,
+    budget: &mut SchemeInstantiationBudget,
+) -> Result<(), IrVerifyError> {
+    reject_types(types, false, budget)
+}
+
+fn reject_types<'a>(
+    types: impl Iterator<Item = &'a SchemeType>,
+    allow_any: bool,
     budget: &mut SchemeInstantiationBudget,
 ) -> Result<(), IrVerifyError> {
     let mut pending = types.collect::<Vec<_>>();
@@ -519,7 +540,7 @@ fn reject_any_or_recovery<'a>(
         match ty {
             SchemeType::Ground(ty) => {
                 budget.charge_clone(ty)?;
-                if ty.contains_any() || ty.contains_recovery() {
+                if ty.contains_recovery() || (!allow_any && ty.contains_any()) {
                     return Err(IrVerifyError::new("generic method family contains an ungrounded recovery type"));
                 }
             }

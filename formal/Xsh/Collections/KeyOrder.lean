@@ -47,7 +47,7 @@ theorem key_order_reflexive (domain : KeyDomain) (key : Key domain) :
   | int => exact Int.le_refl _
   | uint => exact Int.le_refl _
   | bool => cases key <;> simp [keyLE]
-  | string => exact String.le_refl _
+  | string => exact Std.le_refl _
   | bytes => exact List.le_refl _
   | path => exact List.le_refl _
   | duration => exact Nat.le_refl _
@@ -65,7 +65,7 @@ theorem key_order_antisymmetric (domain : KeyDomain) {left right : Key domain}
     apply Subtype.ext
     exact Int.le_antisymm leftBeforeRight rightBeforeLeft
   | bool => cases left <;> cases right <;> simp_all [keyLE]
-  | string => exact String.le_antisymm leftBeforeRight rightBeforeLeft
+  | string => exact Std.le_antisymm leftBeforeRight rightBeforeLeft
   | bytes => exact List.le_antisymm leftBeforeRight rightBeforeLeft
   | path =>
     cases left with
@@ -90,7 +90,7 @@ theorem key_order_transitive (domain : KeyDomain)
   | int => exact Int.le_trans firstBeforeSecond secondBeforeThird
   | uint => exact Int.le_trans firstBeforeSecond secondBeforeThird
   | bool => cases first <;> cases second <;> cases third <;> simp_all [keyLE]
-  | string => exact String.le_trans firstBeforeSecond secondBeforeThird
+  | string => exact Std.le_trans firstBeforeSecond secondBeforeThird
   | bytes => exact List.le_trans firstBeforeSecond secondBeforeThird
   | path =>
     exact List.le_trans firstBeforeSecond secondBeforeThird
@@ -111,7 +111,8 @@ theorem bool_false_precedes_true : keyLE .bool false true := by
 /-- String order is lexicographic over Unicode scalar values. -/
 theorem string_order_is_lexical (left right : Key .string) :
     keyLE .string left right ↔
-      ¬ List.Lex (· < ·) right.toList left.toList := Iff.rfl
+      ¬ List.Lex (· < ·) right.toList left.toList :=
+  Std.not_lt.symm.trans (not_congr String.toList_lt_toList_iff.symm)
 
 /-- Byte sequences use lexicographic unsigned-byte order. -/
 theorem bytes_order_is_lexical (left right : Key .bytes) :

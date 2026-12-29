@@ -410,7 +410,8 @@ test test_gnu_tail_pid_log { |ctx|
       let plan = uu.command(s, "tail", ["-f", "-s.1", @pids, @mode, "here"], stdout: uu.at(s, "monitor-out"), stderr: uu.at(s, "monitor-err"))?
       let monitor = spawn plan?
       defer stop(monitor)
-      assert process.wait_timeout([monitor], 1s)? == null
+      let ended = process.wait_timeout([monitor], 1s)?
+      assert ended == null, f"tail {pids.join(" ")} stopped early: {uu.read_text(s, "monitor-err")?}"
     }
     for interval in ["-s.1", "-s10"] {
       let r = uu.invoke(s, "tail", ["-f", interval, "--pid=2147483647", @mode, "empty"], timeout: 10s)?

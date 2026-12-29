@@ -1,4 +1,3 @@
-#![allow(clippy::single_call_fn)]
 #[path = "lint_declare_export_signature.rs"]
 mod lint_declare_export_signature;
 
@@ -353,6 +352,9 @@ pub struct LintOptions {
     /// Opt in to `lint.prefer-text-pattern`, which has no fix: it notes
     /// where text is taken apart by position.
     pub prefer_text_pattern: bool,
+    /// Opt in to `lint.enum-test-chain`, which has no fix: it notes an
+    /// enum value tested by two or more separate pattern tests in a row.
+    pub enum_test_chain: bool,
     /// The immutable baseline checked facts shared by lint rules in a workspace.
     /// When absent, the linter does not synthesize this result for fact-based rules.
     pub checked_output: Option<std::sync::Arc<xsh::frontend::check::CheckOutput>>,
@@ -488,6 +490,7 @@ impl Default for LintOptions {
             annotation_policy_writes_returns: false,
             prefer_set: false,
             prefer_text_pattern: false,
+            enum_test_chain: false,
             checked_output: None,
             return_proof: None,
             runless: false,
@@ -596,6 +599,7 @@ pub struct Linter<'a> {
     scopes: Vec<FxHashMap<String, Binding>>,
     module_callable_names: FxHashSet<String>,
     diagnostics: Vec<Diagnostic>,
+    asserted_condition: Option<ExprId>,
     checked_binding_uses: BTreeMap<BindingId, BTreeSet<ExprId>>,
     borrowed_root_receivers: BTreeMap<BindingId, BTreeSet<ExprId>>,
     non_expression_binding_uses: BTreeMap<BindingId, Vec<Span>>,
@@ -673,6 +677,7 @@ pub struct Linter<'a> {
     regex_recovery_context: bool,
     assertion_capture_depth: usize,
     duration_conversion_module_unshadowed: bool,
+    imported_modules: FxHashSet<Name>,
     list_any_bindings: lint_list_any_union::ListAnyBindings,
     set_like_bindings: lint_prefer_set::SetLikeBindings,
     empty_fallbacks: lint_empty_sentinel::EmptyFallbacks,
@@ -992,11 +997,7 @@ impl<'a> Linter<'a> {
         let checked_effects_shared = !options.function_effect_facts_checked;
         let statically_resolved_output = checked_output
             .as_ref()
-            .filter(|checked| {
-                checked.diagnostics.iter().all(|diagnostic| {
-                    diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-                })
-            })
+            .filter(|checked| checked.diagnostics.is_empty())
             .cloned();
         macro_rules! checked_fact {
             ($field:ident, $checked:expr, $selector:expr, $force_local:expr) => {{
@@ -1037,6 +1038,16 @@ impl<'a> Linter<'a> {
                         .or_else(|| program.arena.names(import.path).last())
                         .is_some_and(|name| name == "time")
             }),
+            imported_modules: view
+                .statement_ids()
+                .filter_map(|statement| {
+                    let ArenaStmtKind::Use(id) = program.arena.stmt(statement).kind else {
+                        return None;
+                    };
+                    let import = program.arena.use_stmt(id);
+                    import.alias.or_else(|| program.arena.names(import.path).last())
+                })
+                .collect(),
             checked_output: checked_output.clone(),
             return_proof: options.return_proof,
             proc_return_candidates: Vec::new(),
@@ -1051,9 +1062,12 @@ impl<'a> Linter<'a> {
             scopes: vec![FxHashMap::default()],
             module_callable_names: FxHashSet::default(),
             diagnostics: Vec::new(),
+            asserted_condition: None,
             checked_binding_uses: BTreeMap::new(),
             borrowed_root_receivers: BTreeMap::new(),
-            non_expression_binding_uses: if rule_selection.enabled(DiagnosticCode::LintRedundantClose) {
+            non_expression_binding_uses: if rule_selection.enabled(DiagnosticCode::LintRedundantClose)
+                || rule_selection.enabled(DiagnosticCode::LintTryResultMatch)
+            {
                 checked_output.as_deref().map_or_else(BTreeMap::new, |checked| {
                     redundant_close::non_expression_binding_uses(&program.arena, checked)
                 })
@@ -1516,6 +1530,10 @@ impl<'a> Linter<'a> {
                 .iter()
                 .any(|assigned| assigned.as_str().as_str() == spelling)
         }
+    }
+
+    fn imports_module(&self, spelling: &str) -> bool {
+        self.imported_modules.iter().any(|module| module.as_str().as_str() == spelling)
     }
 
     fn in_scope(&self, spelling: &str) -> bool {
@@ -2340,17 +2358,23 @@ impl<'a> Linter<'a> {
         };
         let unresolved = names
             .iter()
-            .filter(|name| {
+            .filter(|(name, dotted)| {
                 !self.in_scope(name)
                     && !self.assignment_contains_spelling(name)
+                    && !(*dotted && self.imports_module(name))
             })
-            .cloned()
+            .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         if self.checked_output.is_some() && !unresolved.is_empty() {
             return;
         }
         let span = self.arena.expr(expr).span;
         let path = replacement.starts_with("fp");
+        let named = if self.in_scope(&first) || !self.imports_module(&first) {
+            "a binding in scope"
+        } else {
+            "an imported module"
+        };
         let diagnostic = Diagnostic::new(
             Severity::Warning,
             format!("`{{{first}}}` is literal text without the `f` prefix"),
@@ -2358,7 +2382,7 @@ impl<'a> Linter<'a> {
         .with_code(DiagnosticCode::LintMissingFPrefix)
         .with_label(Label::primary(
             label,
-            format!("`{first}` is a binding in scope"),
+            format!("`{first}` is {named}"),
         ))
         .with_fix_hint(
             FixHint::replacement(
@@ -2383,9 +2407,13 @@ impl<'a> Linter<'a> {
         }
     }
 
-    /// The `{name}` label span, the name, and the prefixed literal for a
-    /// plain or path string literal that is missing its `f` prefix.
-    fn missing_f_prefix(&self, expr: ExprId) -> Option<(Span, String, String, Vec<String>)> {
+    /// The `{name}` label span, the name, the prefixed literal, and every
+    /// name with whether a field follows it, for a plain or path string
+    /// literal that is missing its `f` prefix.
+    fn missing_f_prefix(
+        &self,
+        expr: ExprId,
+    ) -> Option<(Span, String, String, Vec<(String, bool)>)> {
         let arena_expr = self.arena.expr(expr);
         let path = match arena_expr.kind {
             ArenaExprKind::Str(_) => false,
@@ -2417,7 +2445,7 @@ impl<'a> Linter<'a> {
             replacement,
             names
                 .into_iter()
-                .map(|(name, _)| name.to_owned())
+                .map(|(name, range)| (name.to_owned(), range.len() > name.len()))
                 .collect(),
         ))
     }
@@ -3598,7 +3626,7 @@ impl<'a> Linter<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -4194,8 +4222,8 @@ impl<'a> Linter<'a> {
     /// checker publishes the qualifier only outside stream stage blocks,
     /// where `.Name` is not an item read.
     fn lint_inferred_variant(&mut self, expr: ExprId) {
-        let span = self.arena.expr(expr).span;
-        let Some(qualifier) = self.redundant_variant_qualifiers.get(&span).copied() else {
+        let expr = self.arena.expr(expr);
+        let Some(qualifier) = self.redundant_variant_qualifiers.get(&expr.span).copied() else {
             return;
         };
         let mut diagnostic = Diagnostic::new(
@@ -4214,11 +4242,18 @@ impl<'a> Linter<'a> {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
         });
+        let variant = match expr.kind {
+            ArenaExprKind::Call { callee, .. } => self.arena.expr(callee).kind,
+            kind => kind,
+        };
         if plain && !leading_dot_continues_previous_line(self.source, qualifier.start()) {
-            diagnostic = diagnostic.with_fix_hint(FixHint::deletion(
-                qualifier,
-                "select the variant from the expected type",
-            ));
+            let hint = match variant {
+                ArenaExprKind::Field { name, .. } => {
+                    format!("select `.{name}` from the expected type")
+                }
+                _ => "select the variant from the expected type".to_owned(),
+            };
+            diagnostic = diagnostic.with_fix_hint(FixHint::deletion(qualifier, hint));
         }
         self.diagnostics.push(diagnostic);
     }
@@ -4524,7 +4559,7 @@ impl<'a> Linter<'a> {
             | ArenaExprKind::Wait(_)
             | ArenaExprKind::Try(_)
             | ArenaExprKind::Capture(_)
-            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
             | ArenaExprKind::Convert { .. }
             | ArenaExprKind::Collect { .. }
             | ArenaExprKind::Loop { .. }
@@ -5849,6 +5884,7 @@ impl<'a> Linter<'a> {
                 self.arena,
                 self.source,
                 &self.expr_types,
+                self.checked_output.as_deref(),
                 expr,
             ));
         }
@@ -6735,9 +6771,7 @@ mod local_annotation_probe_tests {
             let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
             let checked = Checker::check_arena(&parsed.arena, &source);
-            assert!(checked.diagnostics.iter().all(|diagnostic| {
-                diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-            }), "{:?}", checked.diagnostics);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
             let output = Linter::lint(
                 &parsed.arena,
                 &source,

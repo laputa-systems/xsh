@@ -6,6 +6,8 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 upcase
 == frame file_after_redirect cursor=2,37
 |testuser@<HOST> ~ $ set PATH $HOME/bin
 |
@@ -14,3 +16,4 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >

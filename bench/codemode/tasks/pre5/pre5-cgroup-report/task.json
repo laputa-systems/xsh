@@ -1,0 +1,48 @@
+{
+  "id": "pre5-cgroup-report",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "filesystem",
+    "text-processing",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Report cgroup v2 groups whose memory usage has reached at least 75% of their configured limit. The program takes exactly one argument, `DIR`, the path to the root of the hierarchy. If there is not exactly one argument, or if `DIR` cannot be listed as a directory, print a message to standard error, print nothing to standard output, and exit with status 2.\n\nInspect the root itself and every directory below it, recursively. Each directory is a separate group. Identify the root as `.` and each other group by its path relative to the root, using `/` between components and no leading `./` or trailing `/`. The hierarchy is stable during the run and contains only listable directories and readable regular files. The names `memory.current`, `memory.max`, and `pids.current` are reserved for files. Ignore all other regular files.\n\nRead the three named files in each group. Their contents are UTF-8 text. Remove one final LF if present, then require the entire remaining text in `memory.current` and `pids.current` to be one or more ASCII digits. Leading zeroes are allowed. `memory.max` follows the same rule or may contain exactly `max`, meaning no limit. Do not trim any other whitespace. All digit strings that meet this format represent integers no greater than 1,000,000,000,000.\n\nIf any of the three files is missing or malformed, put the group's path in `skipped` once and do not report it in `near`. Validate all three files even for a group with no limit or usage below the threshold. A skipped group does not stop the scan or exclude any of its descendants.\n\nFor a valid group, include a row in `near` only if its limit is numeric and `4 * memory.current >= 3 * memory.max`. This includes equality and usage above the limit. The row is `{\"path\": PATH, \"current\": CURRENT, \"limit\": LIMIT, \"pids\": PIDS}`, where the last three values are JSON numbers read from the corresponding files. Sort `near` by the UTF-8 bytes of the full relative path in ascending order, and sort the strings in `skipped` by the same order.\n\nFor every scan, print exactly one JSON object to standard output with the two fields `near` and `skipped`, both arrays. Print the object even when both arrays are empty. JSON whitespace and object member order do not matter. If `skipped` is nonempty, also print a diagnostic message to standard error and exit with status 4; otherwise leave standard error empty and exit with status 0. The wording of messages on standard error is not checked. Print nothing else and do not create, remove, rewrite, or otherwise change anything in `/work`, including on usage errors.",
+  "variants": [
+    "public",
+    "missing-counters",
+    "malformed",
+    "empty",
+    "no-args",
+    "extra-args",
+    "missing-root",
+    "file-root"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "api:json.encode",
+    "method:List.len",
+    "method:Path.display",
+    "method:Path.read_text",
+    "method:Path.relative_to",
+    "method:Str.byte_at",
+    "method:Str.byte_len",
+    "method:Str.ends_with",
+    "method:Str.is_empty",
+    "language:core.print",
+    "language:stream.range",
+    "language:stream.sort",
+    "language:stream.sort-by"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:path"
+  ]
+}

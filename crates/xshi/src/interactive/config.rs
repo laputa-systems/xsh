@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::alias;
 use super::app::{expand_word_to_string, valid_env_name};
 use super::session::{Session, set_env_bytes};

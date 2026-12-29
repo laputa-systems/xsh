@@ -1,26 +1,28 @@
 const X86_64: &[&str] = &["aes", "pclmulqdq", "bmi1", "bmi2", "adx", "popcnt", "avx", "avx2"];
 const AARCH64: &[&str] = &["neon", "aes", "pmull", "sha2"];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MissingFeature(pub &'static str);
+/// The features Graviola needs and this processor lacks, separated by commas.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MissingFeatures(pub String);
 
-impl std::fmt::Display for MissingFeature {
+impl std::fmt::Display for MissingFeatures {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Graviola requires CPU feature {}", self.0)
+        write!(f, "Graviola requires missing CPU features: {}", self.0)
     }
 }
 
-impl std::error::Error for MissingFeature {}
+impl std::error::Error for MissingFeatures {}
 
-pub fn first_missing(required: &[&'static str], has: impl Fn(&str) -> bool) -> Option<&'static str> {
-    required.iter().copied().find(|feature| !has(feature))
+pub fn missing(required: &[&'static str], has: impl Fn(&str) -> bool) -> Option<String> {
+    let absent: Vec<_> = required.iter().copied().filter(|feature| !has(feature)).collect();
+    (!absent.is_empty()).then(|| absent.join(", "))
 }
 
-pub fn require() -> Result<(), MissingFeature> {
+pub fn require() -> Result<(), MissingFeatures> {
     let required = if cfg!(target_arch = "x86_64") { X86_64 } else if cfg!(target_arch = "aarch64") { AARCH64 } else {
-        return Err(MissingFeature("a supported processor architecture"));
+        return Err(MissingFeatures("a supported processor architecture".into()));
     };
-    first_missing(required, detected).map_or(Ok(()), |feature| Err(MissingFeature(feature)))
+    missing(required, detected).map_or(Ok(()), |features| Err(MissingFeatures(features)))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -54,14 +56,14 @@ fn detected(_: &str) -> bool { false }
 
 #[cfg(test)]
 mod tests {
-    use super::{AARCH64, X86_64, first_missing};
+    use super::{AARCH64, X86_64, missing};
 
     #[test]
-    fn reports_first_missing_feature() {
-        assert_eq!(first_missing(X86_64, |_| true), None);
-        assert_eq!(first_missing(X86_64, |_| false), Some("aes"));
-        assert_eq!(first_missing(X86_64, |feature| feature != "bmi2" && feature != "avx"), Some("bmi2"));
-        assert_eq!(first_missing(&[], |_| false), None);
+    fn reports_every_missing_feature() {
+        assert_eq!(missing(X86_64, |_| true), None);
+        assert_eq!(missing(X86_64, |_| false), Some(X86_64.join(", ")));
+        assert_eq!(missing(X86_64, |feature| feature != "bmi2" && feature != "avx").as_deref(), Some("bmi2, avx"));
+        assert_eq!(missing(&[], |_| false), None);
     }
 
     #[test]

@@ -32,7 +32,7 @@ test test_platform_archives_are_deterministic_executable_and_listed_for_sha256su
   ]
   for triple in targets.release_triples {
     let suffix = targets.release_suffix(triple)?
-    for product in targets.products {
+    for product in targets.programs {
       let name = f"{product}-{tag}-{suffix}"
       originals += [{name: name, payload: name}, {name: f"{name}.sha256", payload: "sidecar"}]
     }
@@ -51,8 +51,11 @@ test test_platform_archives_are_deterministic_executable_and_listed_for_sha256su
     let members = archive.list(archive_path, .Tar, compression: .Xz)? |> collect()
     assert [member.path.display() for member in members] == ["xsh", "xshi", "xsht"], f"{triple} members"
     for member in members {
-      assert member.kind == .File, f"{member.path} kind"
-      assert member.mode == 0o755, f"{member.path} mode"
+      if member.path == p"xshi" {
+        assert member.kind == .Symlink and member.mode == 0o777, f"{member.path} kind and mode"
+      } else {
+        assert member.kind == .File and member.mode == 0o755, f"{member.path} kind and mode"
+      }
       assert member.uid == 0 and member.gid == 0, f"{member.path} owner"
       assert member.modified == 0, f"{member.path} mtime"
     }
@@ -61,7 +64,8 @@ test test_platform_archives_are_deterministic_executable_and_listed_for_sha256su
     archive.extract(archive_path, fp"{extracted}/out", .Tar, compression: .Xz)
     for member in members {
       let product = member.path.display()
-      assert fp"{extracted}/out/{product}".read_text()? == f"{product}-{tag}-{suffix}", f"{triple} {product} content"
+      let program = if product == "xshi" { "xsh" } else { product }
+      assert fp"{extracted}/out/{product}".read_text()? == f"{program}-{tag}-{suffix}", f"{triple} {product} content"
     }
 
     expected_sums += f"{hash.sha256(archive_path)?.hex()}  xsh-{tag}-{triple}.tar.xz\n"
@@ -85,7 +89,7 @@ test test_archives_are_byte_identical_for_the_same_inputs { |ctx|
   for dist in [first, second] {
     for triple in targets.release_triples {
       let suffix = targets.release_suffix(triple)?
-      for product in targets.products {
+      for product in targets.programs {
         fp"{dist}/{product}-{tag}-{suffix}".write(f"{product}-{suffix}")
       }
     }
@@ -103,7 +107,7 @@ test test_linux_subset_and_full_release_list_the_same_linux_archives { |ctx|
   let linux = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
   for triple in targets.release_triples {
     let suffix = targets.release_suffix(triple)?
-    for product in targets.products {
+    for product in targets.programs {
       let name = f"{product}-{tag}-{suffix}"
       fp"{full}/{name}".write(name)
       if triple in linux { fp"{subset}/{name}".write(name) }
@@ -144,7 +148,7 @@ test test_a_target_subset_validates_and_archives_only_those_targets { |ctx|
   let linux = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
   for triple in linux {
     let suffix = targets.release_suffix(triple)?
-    for product in targets.products {
+    for product in targets.programs {
       let artifact = fp"{dist}/{product}-{tag}-{suffix}"
       artifact.write(f"{product}-{suffix}", mode: 0o755)
       fp"{artifact}.sha256".write(release.checksum_line(artifact)?)
@@ -170,14 +174,14 @@ test test_linux_runner_relaxes_apparmor_only_when_the_kernel_has_it { |ctx|
     let flag = fp"{root}/apparmor_restrict_unprivileged_userns"
     flag.write("1\n") when present
     fake_tool(tools, "sudo", "echo \"sudo $*\" >> \"$LOG\"")
-    fake_tool(tools, "cargo", "echo \"cargo $*\" >> \"$LOG\"")
+    fake_tool(tools, "cargo", r"""echo "cargo $* DIST_PROFILE=${DIST_PROFILE-}" >> "$LOG" """)
     let lifecycle = fixtures.linux_aarch64_context(root)?
 
     env ({PATH: tools.display(), LOG: log.display()}) {
       release.test_runner_linux(lifecycle, apparmor_flag: flag)
     }
 
-    let cargo = "cargo dev test linux --ci --target aarch64-unknown-linux-musl"
+    let cargo = "cargo dev test linux --ci --target aarch64-unknown-linux-musl DIST_PROFILE=dist"
     let sudo = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
     let expected = if present { [sudo, cargo] } else { [cargo] }
     assert log.read_text()?.trim().split("\n") == expected, f"apparmor present: {present}"

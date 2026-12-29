@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     Checker, Diagnostic, Label, MethodReceiver, Span, Type, api_spec, call_arg_span_arena,
     common_module_overload_expected_arena, module_overload_matches_arena,
@@ -8,6 +6,8 @@ use super::{
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::check::{ApiArgCheck, MethodSig, ModuleFnSig};
 use crate::syntax::arena::{ArenaCallArg, ArenaCallArgKind, ArenaProgram};
+use crate::syntax::grouping;
+use crate::syntax::node::BinaryOp;
 
 mod host_obligations;
 pub(super) use host_obligations::HostObligations;
@@ -127,11 +127,38 @@ impl Checker {
                 })
         {
             self.membership_migration_spans.insert(span);
-            self.error(
-                span,
-                "standard membership method was removed; use `in` or `not in`",
-                DiagnosticCode::CheckRemovedMembership,
-            );
+            let message = "standard membership method was removed; use `in` or `not in`";
+            let operand = |value, slot, follow| {
+                let text = source
+                    .get(arena.arena.expr_span(value).range())
+                    .filter(|text| !text.contains('\n'))?;
+                let context = grouping::Context { slot, ..grouping::Context::open(follow) };
+                Some(if grouping::needs_parens(&arena.arena, source, value, context) {
+                    format!("({text})")
+                } else {
+                    text.to_string()
+                })
+            };
+            let item = args.first().and_then(|arg| match arg.kind {
+                ArenaCallArgKind::Positional(value) => operand(
+                    value,
+                    grouping::Slot::Left(BinaryOp::In),
+                    grouping::Follow::spaced(grouping::FollowToken::WordOperator),
+                ),
+                _ => None,
+            });
+            let container = operand(base, grouping::Slot::Right(BinaryOp::In), grouping::Follow::END);
+            let note = match (item, container) {
+                (Some(item), Some(container)) => {
+                    format!("write `{item} in {container}`, or `{item} not in {container}` for the opposite test")
+                }
+                _ => "write `ITEM in CONTAINER`, or `ITEM not in CONTAINER` for the opposite test".to_string(),
+            };
+            if matches!(base_ty, Type::Module(_)) {
+                self.error(span, message, DiagnosticCode::CheckRemovedMembership);
+            } else {
+                self.error_with_note(span, message, DiagnosticCode::CheckRemovedMembership, note);
+            }
             let key_ty = match &base_ty {
                 Type::Map(key, _) => Some(key.as_ref()),
                 _ => None,
@@ -281,8 +308,8 @@ impl Checker {
         {
             self.require_set_element_type(item, span);
         }
-        if matches!(base_ty, Type::List(_)) {
-            return self.check_registered_method_arena(
+        if let Type::List(item) = &base_ty {
+            let result = self.check_registered_method_arena(
                 arena,
                 source,
                 call_source.clone(),
@@ -295,6 +322,17 @@ impl Checker {
                 expected,
                 self.schema_expectation_for_expr(arena, base),
             );
+            if item.as_ref() == &Type::Unknown {
+                if matches!(name, "push" | "extend")
+                    && matches!(&result, Type::List(_)) && !result.contains_recovery() && !result.contains_inference()
+                    && matches!(arena.arena.expr_kind(base), crate::syntax::arena::ArenaExprKind::List(_))
+                {
+                    self.record_expr_type(arena.arena.expr_span(base), result.clone());
+                } else {
+                    self.query_untyped_lists();
+                }
+            }
+            return result;
         }
         if matches!(base_ty, Type::Set(_)) {
             return self.check_registered_method_arena(
@@ -468,6 +506,8 @@ impl Checker {
             Type::TcpListener => Some(MethodReceiver::TcpListener),
             Type::TcpConnection => Some(MethodReceiver::TcpConnection),
             Type::UdpSocket => Some(MethodReceiver::UdpSocket),
+            Type::HttpStream => Some(MethodReceiver::HttpStream),
+            Type::Http2Connection => Some(MethodReceiver::Http2Connection),
             _ => None,
         };
         if let Some(receiver) = socket_receiver {
@@ -515,12 +555,57 @@ impl Checker {
                 self.schema_expectation_for_expr(arena, base),
             );
         }
+        if base_ty == Type::FsFile {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                MethodReceiver::FsFile,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
+        if base_ty == Type::SharedMap {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                MethodReceiver::SharedMap,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
         if base_ty == Type::Digest {
             return self.check_registered_method_arena(
                 arena,
                 source,
                 call_source.clone(),
                 MethodReceiver::Digest,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
+        if base_ty == Type::FsTree {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                MethodReceiver::FsTree,
                 name,
                 args,
                 span,
@@ -919,7 +1004,7 @@ impl Checker {
         }
     }
 
-    fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
+    pub(super) fn uninstantiated_generic_callable(&self, arena: &ArenaProgram, expression: crate::syntax::arena::ExprId) -> Option<(String, Vec<String>, String)> {
         let callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
         if let Some(target) = self.resolve_callable_alias_target(arena, expression)
             && let Some((quantifiers, rendered)) = super::callable_contract::generic_scheme_parameters(target.signature.scheme(), &callables)
@@ -948,23 +1033,13 @@ impl Checker {
         checked_argument: Option<&super::args::CheckedCallArgument<'_>>,
         sig: &ModuleFnSig,
     ) {
-        fn admits_stream(ty: &Type) -> bool {
-            match ty.unvalidated() {
-                Type::Stream(_) => true,
-                Type::Union(members) => members.iter().any(admits_stream),
-                _ => false,
-            }
-        }
-        if matches!(sig.return_ty.unvalidated(), Type::Result(_, error) if matches!(error.unvalidated(), Type::Error)) {
+        if !(0..sig.params.len()).any(|position| sig.pull_fails_beyond_result(position)) {
             return;
         }
         let params = crate::sema::builtin_templates::callable_parameters(sig);
-        if !params.iter().any(|parameter| admits_stream(&parameter.ty)) {
-            return;
-        }
         if let Some(argument) = checked_argument {
-            if params.first().is_some_and(|parameter| admits_stream(&parameter.ty))
-                && matches!(argument.ty.unvalidated(), Type::Stream(_))
+            if sig.pull_fails_beyond_result(0)
+                && argument.ty.admits_stream()
             {
                 self.check_stream_pull_failure(argument.span);
             }
@@ -979,14 +1054,14 @@ impl Checker {
             return;
         };
         for (argument, &slot) in expanded.iter().zip(&binding.argument_slots) {
-            if !admits_stream(&params[slot].ty) {
+            if !sig.pull_fails_beyond_result(slot) {
                 continue;
             }
             match argument.value {
                 crate::sema::arguments::ArgumentValueSource::Expression(expression) => {
                     self.check_stream_pull_arena(arena, expression, &argument.ty);
                 }
-                _ if matches!(argument.ty.unvalidated(), Type::Stream(_)) => {
+                _ if argument.ty.admits_stream() => {
                     self.check_stream_pull_failure(argument.span);
                 }
                 _ => {}
@@ -1070,6 +1145,22 @@ impl Checker {
         if receiver == MethodReceiver::List && matches!(name, "append" | "add") {
             diagnostic = diagnostic.with_note("lists are values: append to a `var` with `items += [value]`, or build a new list with `.push(value)`");
             candidates.clear();
+        }
+        if receiver == MethodReceiver::Str {
+            let note = match name {
+                "slice" | "substring" | "substr" | "char_at" => {
+                    Some("`text[start..end]` slices by character")
+                }
+                "chars" => Some("`for character in text` visits each character"),
+                "index_of" | "index" => Some(
+                    "`text.find(needle)` returns the byte offset as `Int?`; cut at byte offsets with `text.byte_slice(offset, length)`",
+                ),
+                _ => None,
+            };
+            if let Some(note) = note {
+                diagnostic = diagnostic.with_note(note);
+                candidates.clear();
+            }
         }
         // A method that only a validated form of the receiver has: say how
         // the value gets that type.

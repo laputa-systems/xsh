@@ -357,7 +357,7 @@ impl Analyzer<'_> {
                     | ArenaExprKind::ValuePipelineCall { .. }
                     | ArenaExprKind::Pipeline { .. }
                     | ArenaExprKind::StructuredPipeline { .. }
-                    | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                    | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                     | ArenaExprKind::Convert { .. }
             ) {
                 return None;
@@ -371,12 +371,16 @@ impl Analyzer<'_> {
             Type::ProcessHandle => ManagedResource::ProcessHandle,
             Type::NetJob => ManagedResource::NetJob,
             Type::FsRoot => ManagedResource::FsRoot,
+            Type::FsFile => ManagedResource::FsFile,
+            Type::SharedMap => ManagedResource::SharedMap,
             Type::FsLock => ManagedResource::FsLock,
             Type::SshSession => ManagedResource::SshSession,
             Type::SqliteDb => ManagedResource::SqliteDb,
             Type::TcpListener => ManagedResource::TcpListener,
             Type::TcpConnection => ManagedResource::TcpConnection,
             Type::UdpSocket => ManagedResource::UdpSocket,
+            Type::HttpStream => ManagedResource::HttpStream,
+            Type::Http2Connection => ManagedResource::Http2Connection,
             _ => return None,
         };
         if resource == ManagedResource::Stream {
@@ -742,7 +746,7 @@ impl Analyzer<'_> {
                 | ArenaExprKind::Wait(_)
                 | ArenaExprKind::Try(_)
                 | ArenaExprKind::Capture(_)
-                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::Require { .. }
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. }
                 | ArenaExprKind::Convert { .. }
                 | ArenaExprKind::Collect { .. }
                 | ArenaExprKind::Retry { .. }
@@ -793,8 +797,11 @@ impl Analyzer<'_> {
                 {
                     let id = self.checker.resolved_bindings.expressions.get(&base).copied()?;
                     let kind = locals.get(&id)?;
-                    let op = ResourceConsumption::Operation(api.sig.op);
-                    if kind.rule().consuming.contains(&op) {
+                    let op = api.sig.op;
+                    if kind.rule().consuming.iter().any(|consumption| {
+                        matches!(consumption, ResourceConsumption::Operation(consuming)
+                            | ResourceConsumption::Conversion(consuming) if *consuming == op)
+                    }) {
                         Some((id, self.program.arena.expr_span(base)))
                     } else {
                         None

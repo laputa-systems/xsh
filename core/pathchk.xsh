@@ -76,7 +76,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       continue
     }
     var parent_dir = if name.starts_with(b"/") { p"/" } else { p"." }
-    var path_max = 256
+    # _POSIX_PATH_MAX includes the terminating NUL.
+    var path_max = 255
     var name_max = 14
     if ! portable {
       let limits = fs.path_limits(parent_dir)?
@@ -104,7 +105,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
         parent_dir = candidate
       }
     }
-    if valid {
+    if valid and ! portable {
       if let Err(failure) = fs.stat(name as Path, follow_symlinks: false) {
         if failure.errno != 2 { gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}"); failed = true }
       }

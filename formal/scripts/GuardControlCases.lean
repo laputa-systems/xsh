@@ -125,6 +125,18 @@ def cases : List Case :=
       [.block, .loop, .callable] .continueLoop true
   ]
 
+private def patternLoopCases : List Case :=
+  let int : Ty := .primitive .integer
+  [
+    pattern "pattern-catch-all-while-int"
+      "while let _ = 1 { break }" int true,
+    pattern "pattern-catch-all-list-rest"
+      "if let [..tail] = [1] { let _ = tail }" (.list int) true,
+    pattern "pattern-catch-all-while-optional"
+      "pure choose(input: Int?) -> Int { while let item = input { return item }; 0 }"
+      (.optional int) true (some "item")
+  ]
+
 private def optionalSource := "pure choose(input: Int?) -> Int { guard let item = input else { return 31 }; item }\n"
 
 private def optionalOutcome (subject : SpecValue) : Option Nat :=
@@ -160,9 +172,91 @@ private def spelling : Ty → Option String
   | .result (.primitive .integer) (.primitive .error) => some "Result[Int, Error]"
   | _ => none
 
+private def cleanupLoopCases : List Case := [
+  transfer "defer-break-cannot-target-outer-loop"
+    "proc bad() [] { while true { defer { break }; break } }"
+    [.block, .cleanup, .block, .loop, .callable] .breakLoop,
+  transfer "defer-continue-cannot-target-outer-loop"
+    "proc bad() [] { while true { defer { continue }; break } }"
+    [.block, .cleanup, .block, .loop, .callable] .continueLoop,
+  transfer "defer-break-targets-inner-loop"
+    "proc fine() [] { defer { while true { break } } }"
+    [.block, .loop, .block, .cleanup, .callable] .breakLoop]
+
+private def cleanupReturnCases : List Case := [
+  transfer "defer-return-cannot-leave-cleanup"
+    "proc bad() [] { defer { return } }" [.block, .cleanup, .callable] .returnValue,
+  transfer "defer-return-at-script-scope"
+    "defer { return }" [.block, .cleanup] .returnValue,
+  transfer "return-stays-in-callable"
+    "proc fine() [] { return }" [.block, .callable] .returnValue]
+
+private def explicitExitCases : List Case :=
+  let bool : Ty := .primitive .boolean
+  let int : Ty := .primitive .integer
+  [
+    { (condition "guard-script-explicit-exit" "guard false else { exit 17 }\n19" bool .exitScript []) with status := some 17 },
+    { (condition "guard-script-skip-explicit-exit" "guard true else { exit 17 }\n19" bool .exitScript []) with status := some 19 },
+    condition "guard-script-fallthrough" "guard false else { let _ = 17 }\n19" bool .ordinary [],
+    { label := "guard-let-script-explicit-exit",
+      source := "let value: Int? = null\nguard let found = value else { exit 23 }\nfound + 0",
+      errors := checkGuardLet [] (.optional int) none 0 .exitScript, status := some 23 },
+    { label := "guard-let-script-skip-explicit-exit",
+      source := "let value: Int? = 7\nguard let found = value else { exit 23 }\nfound + 0",
+      errors := checkGuardLet [] (.optional int) none 0 .exitScript, status := some 7 }
+  ]
+
+private def exitCase (label source : String) (context : ExitContext)
+    (excluded : List Xsh.Syntax.Effect) (statusType : Ty) (status : Option Nat := none) : Case :=
+  { label, source, errors := checkExplicitExit context excluded statusType, status }
+
+private def exitTypingCases : List Case :=
+  let int : Ty := .primitive .integer
+  let uint : Ty := .primitive .unsignedInteger
+  let str : Ty := .primitive .string
+  let bool : Ty := .primitive .boolean
+  [
+    exitCase "exit-checked-script" "exit 17" .script [] int (some 17),
+    exitCase "exit-checked-inferred-proc" "proc finish() { exit 19 }\nfinish()"
+      .inferredProcedure [] int (some 19),
+    exitCase "exit-checked-declared-process" "proc finish() [process] { exit 23 }\nfinish()"
+      (.declaredProcedure [.process]) [] int (some 23),
+    exitCase "exit-checked-io-clause" "proc finish() [io] { exit 33 }\nfinish()"
+      (.declaredProcedure [.io]) [] int (some 33),
+    exitCase "exit-wrong-clause" "proc finish() [fs] { exit 37 }"
+      (.declaredProcedure [.fs]) [] int,
+    exitCase "exit-missing-process" "proc finish() [] { exit 23 }"
+      (.declaredProcedure []) [] int,
+    exitCase "exit-pure-function" "pure finish() -> Int { exit 23 }"
+      .pureFunction [] int,
+    exitCase "exit-without-process" "proc finish() [process] { without process { exit 23 } }"
+      (.declaredProcedure [.process]) [.process] int,
+    exitCase "exit-without-process-at-script" "without process { exit 23 }"
+      .script [.process] int,
+    exitCase "exit-without-process-inferred-proc" "proc finish() { without process { exit 23 } }"
+      .inferredProcedure [.process] int,
+    exitCase "exit-pure-without-process" "pure finish() -> Int { without process { exit 23 } }"
+      .pureFunction [.process] int,
+    exitCase "exit-without-fs" "proc finish() [process] { without fs { exit 29 } }\nfinish()"
+      (.declaredProcedure [.process]) [.fs] int (some 29),
+    exitCase "exit-without-io" "proc finish() [process] { without io { exit 35 } }\nfinish()"
+      (.declaredProcedure [.process]) [.io] int (some 35),
+    exitCase "exit-missing-clause-and-bound" "proc finish() [] { without process { exit 23 } }"
+      (.declaredProcedure []) [.process] int,
+    exitCase "exit-string-status" "exit \"no\"" .script [] str,
+    exitCase "exit-bool-status" "exit true" .script [] bool,
+    exitCase "exit-dynamic-status" "let code: Any = 1\nexit code" .script [] (.primitive .any),
+    exitCase "exit-optional-status" "let code: Int? = null\nexit code" .script [] (.optional int),
+    exitCase "exit-result-status" "let code: Result[Int] = Ok(1)\nexit code"
+      .script [] (.result int (.primitive .error)),
+    exitCase "exit-fits-uint-status" "let code: UInt = 31\nexit code" .script [] uint (some 31),
+    exitCase "exit-pure-and-bad-type" "pure finish() -> Int { exit \"no\" }"
+      .pureFunction [] str
+  ]
+
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type, optional script status"
-  for c in cases ++ optionalCases do
+  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases ++ cleanupReturnCases ++ explicitExitCases ++ exitTypingCases do
     let (expression, type) ← match c.observed with
       | none => pure ("-", "-")
       | some (text, ty) =>

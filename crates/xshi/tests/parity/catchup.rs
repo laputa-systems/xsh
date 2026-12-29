@@ -3,7 +3,7 @@
 //! the script is adapted to the driver's prompt/Oscilloscope synchronization.
 
 use super::scenarios::parity;
-use super::{Fixture, Live, key, run_scenario};
+use super::{Fixture, Live, key, paste, run_scenario};
 
 const READY_SLEEP: &str = "#!/bin/sh\necho ready\nsleep 60\n";
 
@@ -375,6 +375,20 @@ parity!(
 );
 
 parity!(
+    commands_sent_with_a_paste_in_one_write_all_run,
+    Fixture::new(),
+    |sh: &mut Live| {
+        let mut input = paste("echo pasted > first");
+        input.extend_from_slice(b"\recho second > second\recho $((12345+67890))\r");
+        sh.send_raw(&input);
+        sh.wait_screen_contains("80235");
+        sh.frame_rows_containing("output", "80235");
+        sh.effect_file("first", "first");
+        sh.effect_file("second", "second");
+    }
+);
+
+parity!(
     ctrl_p_dump_is_private_and_omits_typed_text,
     Fixture::new(),
     |sh: &mut Live| {
@@ -614,7 +628,7 @@ fn read_home(sh: &Live, relative: &str) -> Vec<u8> {
 fn shells_to_check() -> Vec<(super::ShellKind, std::path::PathBuf)> {
     let mut shells = vec![(
         super::ShellKind::Xshi,
-        std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi")),
+        super::program::xshi().to_path_buf(),
     )];
     if let Some(ish) = super::ish_binary() {
         shells.push((super::ShellKind::Ish, ish));
@@ -710,7 +724,7 @@ fn stopped_child_in_raw_mode_restores_baseline_then_fg_restores_its_own_mode() {
 
 #[test]
 fn command_mode_matches_the_reference_shell() {
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let outputs = |binary: &std::path::Path| {
         let run = |args: &[&str], stdin: Option<&[u8]>| {
             let mut command = std::process::Command::new(binary);
@@ -793,7 +807,7 @@ fn command_mode_matches_the_reference_shell() {
 
 #[test]
 fn script_mode_refused() {
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let output = std::process::Command::new(&xshi)
         .arg("script.sh")
         .env("HOME", std::env::temp_dir())
@@ -822,7 +836,7 @@ fn script_mode_refused() {
 
 #[test]
 fn delegated_ish_c_emits_no_osc133_markers() {
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let output = std::process::Command::new(&xshi)
         .args(["-c", "echo hi"])
         .output()
@@ -918,5 +932,74 @@ parity!(
             sh.effects.push((format!("outer_{mode}"), words.contains(&mode).to_string()));
         }
         sh.effects.push(("child_gone".to_owned(), gone_else_killed(child).to_string()));
+    }
+);
+
+parity!(
+    ulimit_is_refused_at_the_prompt,
+    Fixture::new(),
+    |sh: &mut Live| {
+        sh.line("ulimit -n");
+        sh.frame("refused");
+        sh.line("command -V ulimit");
+        sh.frame("lookup");
+    }
+);
+
+#[test]
+fn combined_output_operators_are_an_addition() {
+    super::run_xshi_only(&Fixture::new(), |sh| {
+        sh.line("sh -c 'echo out; echo err >&2' |& cat > piped");
+        sh.line("sh -c 'echo out; echo err >&2' &> both");
+        sh.line("sh -c 'echo more >&2' &>> both");
+        assert_eq!(read_home(sh, "piped"), b"out\nerr\n");
+        assert_eq!(read_home(sh, "both"), b"out\nerr\nmore\n");
+    });
+}
+
+parity!(
+    unquoted_expansions_split_on_ifs,
+    Fixture::new().executable("bin/count", "#!/bin/sh\necho $#\n"),
+    |sh: &mut Live| {
+        sh.line("export EMPTY=");
+        sh.line("export WORDS='a b'");
+        for (label, line) in [
+            ("default", "./bin/count $EMPTY $WORDS \"$EMPTY\""),
+            ("set_null", "IFS="),
+            ("null", "./bin/count $EMPTY $WORDS \"$EMPTY\""),
+            ("null_joined", "./bin/count x$EMPTY $EMPTY$EMPTY"),
+            ("set_comma", "IFS=,"),
+            ("comma", "./bin/count $WORDS"),
+            ("set_mixed", "IFS=' ,'"),
+            ("mixed", "set LIST ' a , b,,c, '"),
+            ("mixed_fields", "./bin/count $LIST"),
+            ("printed", "printf '<%s>' $LIST"),
+            ("unset", "unset IFS"),
+            ("after_unset", "./bin/count $EMPTY $WORDS"),
+        ] {
+            sh.line(line);
+            sh.frame(label);
+        }
+    }
+);
+
+parity!(
+    moves_and_copies_enter_a_final_symlink_to_a_directory,
+    // BusyBox `ls` colors its terminal output unless `LS_COLORS` is empty.
+    Fixture::new()
+        .env("LS_COLORS", "")
+        .dir("real")
+        .file("moved", "moved\n")
+        .file("copied", "copied\n")
+        .symlink("link", "real"),
+    |sh: &mut Live| {
+        sh.line("mv moved link");
+        sh.frame("move");
+        sh.line("cp copied link");
+        sh.frame("copy");
+        sh.line("ls real; ls -d link");
+        sh.frame("after");
+        sh.effect_file("moved", "real/moved");
+        sh.effect_file("copied", "real/copied");
     }
 );

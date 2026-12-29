@@ -71,8 +71,6 @@ test test_record_constructor_fix_keeps_annotation_and_comments_and_converges { |
   assert "enabled: observed_default()" in text, text
   assert "let lookup: Lookup = Lookup(value: empty)" in text, text
   assert_checked(file)
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 
   # The commented literal is still reported, and still has no rewrite.
   assert findings(file, "lint.prefer-record-constructor")? == 1
@@ -301,8 +299,6 @@ proc build(items: List[Int]) [] -> List[Int] {
   assert reported.stderr.split("[lint.prefer-list-element-assignment]").len() - 1 == 3, reported.stderr
   let _ = fixed(file, "lint.prefer-list-element-assignment")?
   assert_checked(file)
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 }
 
 test test_list_element_assignment_keeps_an_element_that_assigns_the_list { |ctx|

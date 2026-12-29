@@ -410,8 +410,8 @@ proc send_release(link: client.Link, lease: machine.Lease, xid: Int) [fs, proces
 }
 
 ## Releases the lease of an interface that has no running client: sends
-## DHCPRELEASE to the server, withdraws the owned addresses and routes, removes
-## the interface's resolver contribution and forgets the lease. Nothing else
+## DHCPRELEASE to the server, withdraws the owned addresses and routes, restores
+## an MTU the lease changed, removes the interface's resolver contribution and forgets the lease. Nothing else
 ## on the interface is touched. Returns a one-line description of what was done.
 export proc release_offline(settings: client.Settings) [fs, process, net, time, error] -> Result[Str, Error] {
   let link = resolve(settings.interface)?

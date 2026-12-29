@@ -1,6 +1,8 @@
 use crate::budget::Budget;
 use crate::entry::EntryMeta;
 use crate::error::{Error, Result};
+use crate::sparse::SparseBody;
+use std::fs::File;
 use std::io::{self, Read};
 use std::sync::Arc;
 
@@ -34,16 +36,37 @@ pub struct Finish {
     pub checksum_verified: bool,
 }
 
+enum EntryBody<'a> {
+    Reader(Box<dyn Read + 'a>),
+    Sparse(Box<SparseBody<'a>>),
+}
+
 pub struct Entry<'a> {
     meta: EntryMeta,
-    body: Box<dyn Read + 'a>,
+    body: EntryBody<'a>,
 }
 
 impl<'a> Entry<'a> {
     pub fn new(meta: EntryMeta, body: impl Read + 'a) -> Self {
         Self {
             meta,
-            body: Box::new(body),
+            body: EntryBody::Reader(Box::new(body)),
+        }
+    }
+
+    pub(crate) fn sparse(meta: EntryMeta, body: SparseBody<'a>) -> Self {
+        Self { meta, body: EntryBody::Sparse(Box::new(body)) }
+    }
+
+    pub(crate) fn write_sparse_to(
+        &mut self,
+        file: &mut File,
+        buffer: &mut [u8],
+        stage_budget: &Budget,
+    ) -> Result<Option<u64>> {
+        match &mut self.body {
+            EntryBody::Reader(_) => Ok(None),
+            EntryBody::Sparse(body) => body.write_to(file, buffer, stage_budget).map(Some),
         }
     }
 
@@ -58,12 +81,25 @@ impl<'a> Entry<'a> {
 
 impl Read for Entry<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.body.read(buffer)
+        match &mut self.body {
+            EntryBody::Reader(reader) => reader.read(buffer),
+            EntryBody::Sparse(body) => match body.read(buffer) {
+                Err(error) if error.kind() != io::ErrorKind::Interrupted => {
+                    Err(Error::from_read(&error).with_entry(&self.meta.name).into())
+                }
+                result => result,
+            },
+        }
     }
 }
 
 pub trait Cursor: Send {
     fn next_entry(&mut self) -> Result<Option<Entry<'_>>>;
+
+    fn next_meta(&mut self) -> Result<Option<EntryMeta>> {
+        Ok(self.next_entry()?.map(|entry| entry.meta))
+    }
+
     fn finish(&mut self) -> Result<Finish>;
 }
 

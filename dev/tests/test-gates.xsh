@@ -121,7 +121,7 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 """
   let result = test.expect(ctx, source, status: 0, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing", DIST_PROFILE: "verification"})?
   assert "docs/staged.md" in result.stdout, result.stdout
   assert "docs/line\\nbreak.md" in result.stdout, result.stdout
   let update = run.capture --text git -C $root update-index --assume-unchanged docs/staged.md
@@ -129,7 +129,7 @@ proc main() [fs, process, env, time, error, io] {{
   let flags = run.capture --text git -C $root ls-files -v
   assert flags.stdout.starts_with("h "), flags.stdout + flags.stderr
   let flagged = test.expect(ctx, source, status: 2, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing", DIST_PROFILE: "verification"})?
   assert "assume-unchanged" in flagged.stdout, flagged.stdout + flagged.stderr
   let explicit = f"""
 use gates
@@ -139,14 +139,14 @@ proc main() [fs, process, env, time, error, io] {{
 }}
 """
   let explicit_plan = test.expect(ctx, explicit, status: 0, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", GIT_DIR: f"{root}/missing", DIST_PROFILE: "verification"})?
   assert "verification/results" in explicit_plan.stdout
   let _ = run.capture --text git -C $root update-index --no-assume-unchanged docs/staged.md
   let opaque = fp"{root}/docs/{b"\xff.md" as Path}"
   let created = opaque.write("")
   if created is Ok {
     let invalid = test.expect(ctx, source, status: 2, args: [],
-      env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
+      env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", DIST_PROFILE: "verification"})?
     assert "UTF-8" in invalid.stderr or "UTF-8" in invalid.stdout, f"stdout={invalid.stdout} stderr={invalid.stderr}"
     opaque.remove()
   } else {
@@ -155,7 +155,7 @@ proc main() [fs, process, env, time, error, io] {{
   }
   let _ = run.capture --text git -C $root update-ref -d HEAD
   let unborn = test.expect(ctx, source, status: 0, args: [],
-    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev"})?
+    env: {XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", DIST_PROFILE: "verification"})?
   assert "docs/staged.md" in unborn.stdout, unborn.stdout
 }
 
@@ -331,11 +331,11 @@ proc main() [fs, process, env, time, error, io] {{
   test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
-  fp"{root}/tests/xsh/required.xsh".write("test required { assert (true) }\n")
+  fp"{root}/tests/xsh/required.xsh".write("test required { assert true + 1 }\n")
   let invalid = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
-  assert "check.redundant-parens" in invalid.stdout or "check.redundant-parens" in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
+  assert "err[check." in invalid.stdout or "err[check." in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
   assert "tests/xsh/required.xsh:1:" in invalid.stdout or "tests/xsh/required.xsh:1:" in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
   fp"{root}/tests/xsh/line\nbreak.xsh".write("test required { assert true }\n")
   let newline_id = json.encode("native-tests/xsh/line\nbreak.xsh")?
@@ -806,7 +806,7 @@ test test_cargo_callers_select_their_exact_native_tests_and_products {
   assert broad.native_files.is_empty()
   let broad_plan = gates.lane_plan(ctx, tests.Verification, broad)?
   assert [spec.stage for spec in broad_plan] == ["test-products", "native-dev/tests"]
-  assert "xshi" in broad_plan[0].argv
+  assert broad_plan[0].argv[broad_plan[0].argv.len() - 7..] == ["-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht"]
 }
 
 test test_ratchet_changes_select_both_native_contracts {
@@ -857,7 +857,7 @@ test test_route_witness_leaf_selects_its_direct_unit_cli_and_native_cases {
   let builds = [spec.argv for spec in plan |> where .stage == "test-products"]
   let build = ["cargo", "build", "--locked", "--profile", "verification", "--target", ctx.target.triple]
   assert builds == [
-    [@build, "-p", "xsh", "--bins", "-p", "xshi", "--bin", "xshi"],
+    [@build, "-p", "xsh", "--bins"],
     [@build, "-p", "xsht", "--bin", "xsht"],
   ]
 
@@ -974,6 +974,7 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "src/trace.rs", stage: "test-trace-unit", words: ["-p", "xsh", "--lib", "trace::"], debug: true},
     {path: "src/stdlib.rs", stage: "test-stdlib-unit", words: ["-p", "xsh", "--lib", "stdlib::", "--skip", "stdlib::tests::cold_start_phase_profile"], debug: true},
     {path: "src/loader.rs", stage: "test-loader-unit", words: ["-p", "xsh", "--lib", "loader::"], debug: true},
+    {path: "src/loader/module_graph.rs", stage: "test-loader-unit", words: ["-p", "xsh", "--lib", "loader::"], debug: true},
     {path: "tests/sema_bundle_view.rs", stage: "test-sema-bundle-view", words: ["-p", "xsh", "--test", "integration", "sema_bundle_view::"], debug: false},
     {path: "tests/stdlib_port.rs", stage: "test-stdlib-port", words: ["-p", "xsh", "--test", "integration", "stdlib_port::"], debug: false},
     {path: "src/diagnostic.rs", stage: "test-core-unit", words: ["-p", "xsh", "--lib", "--skip", "sema::"], debug: true},
@@ -983,6 +984,13 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-allocator/global.rs", stage: "test-allocator-global", words: ["-p", "xsh-allocator", "--test", "global"], debug: false},
     {path: "crates/xsh-root/src/lib.rs", stage: "test-root-security", words: ["-p", "xsh-root", "--test", "security"], debug: true},
     {path: "crates/xsh-root/src/transfer.rs", stage: "test-fs-transfer", words: ["-p", "xsh", "--test", "fs_transfer"], debug: false},
+    {path: "crates/xsh-fs/src/discover.rs", stage: "test-fs-engine-discover", words: ["-p", "xsh-fs", "--test", "discover"], debug: true},
+    {path: "crates/xsh-fs/src/remove.rs", stage: "test-fs-engine-remove", words: ["-p", "xsh-fs", "--test", "remove"], debug: true},
+    {path: "crates/xsh-fs/tests/newest.rs", stage: "test-fs-engine-newest", words: ["-p", "xsh-fs", "--test", "newest"], debug: true},
+    {path: "crates/xsh-fs/src/stale.rs", stage: "test-fs-engine-stale", words: ["-p", "xsh-fs", "--test", "stale"], debug: true},
+    {path: "crates/xsh-fs/src/planned.rs", stage: "test-fs-engine-planned", words: ["-p", "xsh-fs", "--test", "planned"], debug: true},
+    {path: "crates/xsh-fs/src/scan.rs", stage: "test-fs-engine-scan", words: ["-p", "xsh-fs", "--test", "indexed_scan"], debug: true},
+    {path: "crates/xsh-fs/src/tree.rs", stage: "test-fs-engine-unit", words: ["-p", "xsh-fs", "--lib"], debug: true},
     {path: "crates/xsh-net/src/lib.rs", stage: "test-net-unit", words: ["-p", "xsh-net", "--lib"], debug: true},
     {path: "crates/xsh-net/tests/explicit_dns.rs", stage: "test-net-explicit-dns", words: ["-p", "xsh-net", "--test", "explicit_dns"], debug: true},
     {path: "crates/graviola-cpu/src/lib.rs", stage: "test-graviola-cpu-unit", words: ["-p", "graviola-cpu", "--lib"], debug: true},
@@ -991,9 +999,9 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-registry/src/errors.rs", stage: "test-registry-runtime-codes", words: ["-p", "xsh", "--lib", "trace::lean::"], debug: true},
     {path: "crates/xsh-fuzz/src/driver.rs", stage: "test-effect-oracle", words: ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true},
     {path: "crates/xsht/src/lint.rs", stage: "test-tooling-unit", words: ["-p", "xsht", "--lib", "--skip", "sugar_expansion_tests", "--skip", "desugar_tests"], debug: true},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-unit", words: ["-p", "xshi", "--features", "laputa-asterinas", "--lib"], debug: true},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-cli", words: ["-p", "xshi", "--features", "laputa-asterinas", "--test", "cli"], debug: false},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-parity", words: ["-p", "xshi", "--features", "laputa-asterinas", "--test", "parity", "--test-threads=4"], debug: false},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-unit", words: ["-p", "xshi", "--lib"], debug: true},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-cli", words: ["-p", "xsh", "--test", "xshi_cli"], debug: false},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-parity", words: ["-p", "xsh", "--test", "xshi_parity", "--test-threads=4"], debug: false},
   ]
   for owner in owners {
     let plan = gates.lane_plan(ctx, tests.Verification, gates.select([owner.path])?)?
@@ -1010,33 +1018,18 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
   assert gates.select(["tests/stdlib_port.rs"])?.areas == [gates.Stdlib, gates.Api]
 }
 
-test test_interactive_feature_harnesses_do_not_share_the_product_target {
+# The harnesses and the products build one `xsh` library: a test build of `xshi`
+# selects `xsh/default` through its development dependency.
+test test_interactive_harnesses_run_in_the_product_target {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.lane_plan(ctx, tests.Verification, gates.select(["crates/xshi/src/lib.rs"])?)?
-  let featured = [spec for spec in plan |> where "laputa-asterinas" in .argv]
-  assert featured.len() == 4
-  let separate = gates.asterinas_xshi_target_dir(ctx).display()
-  assert separate != ctx.target_dir.display()
-  for spec in featured {
-    var at = -1
-    var separator = spec.argv.len()
-    for index in range(spec.argv.len()) {
-      at = index when spec.argv[index] == "--target-dir"
-      separator = index when spec.argv[index] == "--" and index < separator
-    }
-    assert at > 0 and at < separator and spec.argv[at + 1] == separate, spec.stage
+  let harnesses = [spec for spec in plan |> where .stage.starts_with("test-xshi-")]
+  assert harnesses.len() == 4
+  for spec in harnesses {
+    assert "--target-dir" not in spec.argv, spec.stage
   }
-  let parity = [spec for spec in featured |> where .stage == "test-xshi-parity"][0]
-  let build = gates.harness_build_argv(parity.argv)
-  var kept = false
-  for index in range(build.len() - 1) {
-    kept = true when build[index] == "--target-dir" and build[index + 1] == separate
-  }
-  assert kept, build.join(" ")
+  let parity = [spec for spec in harnesses |> where .stage == "test-xshi-parity"][0]
   assert gates.harness_arguments(parity.argv) == ["--test-threads=4"]
-  let stub = [spec for spec in plan |> where .stage == "test-xshi-stub"]
-  assert stub.len() == 1
-  assert "--target-dir" not in stub[0].argv
 }
 
 test test_harness_selection_ignores_thread_count_options {
@@ -1056,6 +1049,47 @@ test test_harness_selection_matches_any_exact_filter_unless_skipped {
   assert gates.harness_selects("beta::two", argv)
   assert ! gates.harness_selects("alpha::one", argv)
   assert ! gates.harness_selects("beta::two_extra", argv)
+}
+
+proc ignored_library_tests(repository: Path) [fs, error] -> Result[List[Str], Error] {
+  let source_root = fp"{repository}/src"
+  let ids: List[Str] = collect {
+    for entry in fs.walk(source_root)? {
+      continue when entry.kind != "file" or ! entry.name.ends_with(".rs")
+      let text = entry.path.read_text()?
+      continue when "#[ignore" not in text
+      let owner = entry.path.relative_to(source_root).display().replace("/mod.rs", with: "").replace(".rs", with: "").replace("/", with: "::")
+      var ignored = false
+      for line in text.split("\n") {
+        if line.trim().starts_with("#[ignore") {
+          ignored = true
+        } else if ignored and line.trim().starts_with("fn ") {
+          let name = line.trim().split("(")[0].byte_slice(3)
+          yield if line.starts_with("fn ") { f"{owner}::{name}" } else { f"{owner}::tests::{name}" }
+          ignored = false
+        }
+      }
+    }
+  }
+  ids
+}
+
+test test_rust_cases_select_no_ignored_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.lane_plan(ctx, tests.Verification, gates.select([@harness_owner_paths, "formal/Xsh/Runtime/Codes.lean"])?)?
+  let library = ignored_library_tests(fs.cwd()?)?
+  assert "trace::lean::tests::write_lean_runtime_codes" in library
+  let selected: List[Str] = collect {
+    for spec in plan {
+      continue when spec.executable != "cargo" or spec.argv[1] != "test" or "xsh" not in spec.argv
+      let harness = [spec.stage, @gates.harness_arguments(spec.argv)]
+      for id in library {
+        yield f"{spec.stage} {id}" when "--lib" in spec.argv and gates.harness_selects(id, harness)
+      }
+      yield f"{spec.stage} writes the grammar corpus" when "integration" in spec.argv and gates.harness_selects("grammar::write_lean_grammar_corpus", harness)
+    }
+  }
+  assert selected.is_empty(), selected.join("\n")
 }
 
 test test_compile_residual_cases_skip_only_prefixes_another_case_runs {
@@ -1095,6 +1129,15 @@ test test_every_workspace_rust_harness_has_a_change_case {
     continue when harness in harnesses_run_outside_change_cases or harness in harnesses_without_tests
     assert harness in owned
   }
+}
+
+test test_the_shell_product_is_a_link_to_the_built_program {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let steps = tests.product_builds(ctx, tests.Verification, gates.laputa_products("laputa/pm.execute/reuse-count"))?
+  let directory = f"/repo/target/{ctx.target.triple}/verification"
+  assert steps.len() == 2
+  assert "xshi" not in steps[0].argv
+  assert steps[1].argv == ["ln", "-sf", "xsh", f"{directory}/xshi"]
 }
 
 test test_soundness_leaf_gates_skip_product_builds {
@@ -1153,6 +1196,9 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert unit in stages
       }
       assert "test-lib" in stages
+      let xsht_unit = [spec for spec in plan |> where .stage == "test-xsht-unit"]
+      assert xsht_unit.len() == 1
+      assert xsht_unit[0].argv[7..] == ["-p", "xsht", "--lib"]
       let allocator = [spec for spec in plan |> where .stage.starts_with("test-allocator-")]
       assert [spec.argv[7..] for spec in allocator] == [
         ["-p", "xsh-allocator", "--lib"],
@@ -1185,7 +1231,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage in ["test-lib", "test-allocator-unit", "test-ssh-unit"] {
+        if spec.stage == "test-lib" or spec.stage.ends_with("-unit") {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1194,7 +1240,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       let product_build = [spec for spec in plan |> where .stage == "test-products"][0]
       assert product_build.argv[1..] == [
         "build", "--locked", "--profile", tests.profile_name(profile), "--target", ctx.target.triple,
-        "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi",
+        "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht",
       ]
       let xsht_integration = [spec for spec in plan |> where .stage == "test-xsht"][0]
       assert xsht_integration.argv[xsht_integration.argv.len() - 4..] == [
@@ -1227,7 +1273,7 @@ test test_lane_native_selection_never_requests_a_full_native_suite {
   assert [spec.stage for spec in native_file] == ["test-products", "native-tests/xsh/retry.xsh"]
   assert native_file[0].argv[1..] == [
     "build", "--locked", "--profile", "verification", "--target", ctx.target.triple,
-    "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi",
+    "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht",
   ]
 }
 
@@ -1256,7 +1302,7 @@ test test_core_test_files_select_one_file_and_shared_paths_keep_core_coverage {
 }
 
 test test_explicit_unsupported_test_profiles_fail_instead_of_using_a_default {
-  for requested in ["dist", "dev", "", "custom"] {
+  for requested in ["dev", "", "custom"] {
     env ({DIST_PROFILE: requested}) {
       match tests.execution_profile() {
         Ok(_) => test.fail(f"unsupported profile {requested} was accepted")
@@ -1266,6 +1312,12 @@ test test_explicit_unsupported_test_profiles_fail_instead_of_using_a_default {
   }
   env ({DIST_PROFILE: "verification"}) { assert tests.execution_profile()? == .Verification }
   env ({DIST_PROFILE: "release"}) { assert tests.execution_profile()? == .Release }
+  env ({DIST_PROFILE: "dist"}) { assert tests.execution_profile()? == .Dist }
+  let ctx = fixtures.linux_context(p"/repo")?
+  assert tests.profile_name(tests.Dist) == "dist"
+  assert tests.product_path(ctx, tests.Dist, tests.Xsht) == fp"/repo/target/{ctx.target.triple}/dist/xsht"
+  assert tests.product_builds(ctx, tests.Dist, tests.all_products()) is Err(_)
+  assert tests.product_builds(ctx, tests.Dist, []) == Ok([])
 }
 
 
@@ -1345,17 +1397,41 @@ test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_librar
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
       }
-      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client"]]
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client", "xsht", "xshi"]]
       for spec in plan |> where .argv[1] == "test" {
         let package = cargo_flag_values(spec.argv, "-p")[0]
         let target = cargo_flag_values(spec.argv, "--test")
-        let covering = if target.is_empty() {
+        let covering = if package in [library.package for library in tests.library_crates] {
+          [build for build in prebuilds |> where "--tests" in .argv and cargo_flag_values(.argv, "-p") == [package]]
+        } else if target.is_empty() {
           [build for build in prebuilds |> where "--lib" in .argv and package in cargo_flag_values(.argv, "-p")]
         } else {
           [build for build in prebuilds |> where package in cargo_flag_values(.argv, "-p") and target[0] in cargo_flag_values(.argv, "--test")]
         }
         assert covering.len() == 1 or (package == "xsh-allocator" and target.is_empty())
       }
+    }
+  }
+}
+
+test test_ci_skip_extends_only_the_xsh_package_test_units {
+  let plan = tests.rust_plan(fixtures.linux_aarch64_context(p"/repo")?, tests.Verification, privileged: true)?
+  let skips = ["--skip", "runtime::process::port", "--skip", "other"]
+  env ({XSH_CI_SKIP: " runtime::process::port  other "}) {
+    for spec in plan {
+      let adjusted = tests.with_ci_skips(spec)?
+      if spec.stage in ["test-lib", "test-xshi-cli"] {
+        assert adjusted == {...spec, argv: [@spec.argv, "--", @skips]}
+      } else if spec.stage == "test-xshi-parity" or spec.stage.starts_with("test-rust-") or spec.stage.starts_with("test-linux-priv-") {
+        assert adjusted == {...spec, argv: [@spec.argv, @skips]}
+      } else {
+        assert adjusted == spec
+      }
+    }
+  }
+  env ({XSH_CI_SKIP: ""}) {
+    for spec in plan {
+      assert tests.with_ci_skips(spec)? == spec
     }
   }
 }
@@ -1384,9 +1460,11 @@ p"{observed}".write(args.join("|"))?
     "test-products",
     "test-rust-integration", "test-rust-ambient_fs_policy", "test-rust-symbol_plateau", "test-rust-core_compat_boundaries",
     "test-rust-core_compat_extra", "test-rust-fs_transfer",
-    "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
+    "test-soundness", "test-lib", "test-xsht-unit", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
     @ci_shards.lint_slice_units(), "test-xsht",
     "test-ssh-unit", @[f"test-ssh-{harness}" for harness in tests.ssh_offline_harnesses],
+    "test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation",
+    @[library.stage for library in tests.library_tests()],
     "test-linux-priv-core_compat_extra", "test-linux-priv-linux_priv",
   ]
 
@@ -1552,6 +1630,7 @@ main()?
 """, status: 0, stdout: ["every request was invalid"], args: [], env: {{
     PATH: f"{tools}:{inherited}",
     XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+    DIST_PROFILE: "verification",
     XSH_TOKEI_REFERENCE: "",
     XSH_TOKEI_CORPUS_ROOT: "",
   }})?
@@ -1575,6 +1654,7 @@ main()?
       TMPDIR: tools.display(),
       PATH: f"{tools}:{inherited}",
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+      DIST_PROFILE: "verification",
       XSH_TOKEI_REFERENCE: "",
       XSH_TOKEI_CORPUS_ROOT: "",
     }})?
@@ -1791,6 +1871,31 @@ test test_other_platform_tests_do_not_leave_linux_scope_unresolved {
   assert by_case.unresolved.is_empty()
   assert [entry.id for entry in by_path.cases] == [f"native-{file}"]
   assert [entry.id for entry in by_case.cases] == [f"native-{file}"]
+}
+
+test test_macos_only_native_tests_are_outside_the_linux_lane {
+  let repository = fs.cwd()?
+  var other_platform = []
+  for exclusion in gate_lane.lane_exclusions {
+    other_platform += exclusion.tests when exclusion.missing == gate_lane.other_platform
+  }
+  let macos_only: List[Str] = collect {
+    for folder in ["core/tests", "tests/xsh"] {
+      for entry in fs.walk(fp"{repository}/{folder}")? {
+        continue when entry.kind != "file" or ! entry.name.ends_with(".xsh")
+        let lines = entry.path.read_text()?.split("\n")
+        var name = ""
+        for index in range(lines.len() - 1) {
+          name = lines[index].fields()[1] when lines[index].starts_with("test ")
+          let leaves_linux = lines[index].starts_with("  guard system.uname()?.sysname == \"Darwin\" else {") or lines[index].starts_with("  if system.uname()?.sysname != \"Darwin\"")
+          yield f"{entry.path.relative_to(repository)}::{name}" when leaves_linux and lines[index + 1].starts_with("    test.skip(")
+        }
+      }
+    }
+  }
+  assert macos_only.len() >= 7
+  let selected = [id for id in macos_only if id not in other_platform]
+  assert selected.is_empty(), selected.join("\n")
 }
 
 test test_evidence_is_current_only_for_the_target_and_profile_it_ran_on { |ctx|
@@ -2155,6 +2260,17 @@ proc main(checkout: Path, ...argv: List[Str]) [fs, process, env, time, error, io
   assert retained.exists()?
   assert hash.sha256(harness)? == hash.sha256(retained)?
 
+  # Kache's collection obeys its switch: the first step of a run collects, and
+  # no later step removes a harness the run prepared.
+  cargo_calls.write("")
+  cargo.write(cargo.read_text()?.replace(f"    p\"{harness}\".remove()",
+    with: f"    p\"{harness}\".remove() when env.get_or(\"KACHE_CARGO_GC\", \"1\")? != \"0\""), mode: 0o755)
+  test.expect(ctx, invocation, status: 0, args: [root, @scope, "--case", "test-route-witness-inherited-env"], env: environment)?
+  assert (cargo_calls.read_lines()? |> where .starts_with("test ")).len() == 2
+  test.expect(ctx, invocation, status: 0, args: [root, "--case", "test-ambient-fs-policy"], env: environment)?
+  assert ! harness.exists()?
+  harness.write(first_program, mode: 0o755)
+
   cargo.write(usual_cargo, mode: 0o755)
   let second = test.temp_dir(ctx, name: "gate-second-checkout")?
   for name in ["Cargo.toml", "rust-toolchain.toml", "xsht-config.ini"] { fp"{second}/{name}".write("") }
@@ -2272,8 +2388,10 @@ test test_cargo_harness_reports_required_results { |ctx|
   let mode_file = fp"{root}/tools/mode"
   let harness = fp"{root}/target/prepared-test"
   harness.write(f"""#!{ctx.xsh_bin}
-let mode = p"{mode_file}".read_text()?.trim()
-let name = if mode == "outside" {{ "unrelated" }} else if mode == "excluded" {{ "runtime::coverage::selected" }} else {{ "runtime::eval::route_witness::tests::selected" }}
+let inherited = "runtime_env_route_witness_tests" in args
+let requested = p"{mode_file}".read_text()?.trim()
+let mode = if requested not in ["skip-then-pass", "skip-then-fail"] {{ requested }} else if ! inherited {{ "skip" }} else if requested == "skip-then-pass" {{ "pass" }} else {{ "fail" }}
+let name = if inherited {{ "runtime_env_route_witness_tests::selected" }} else if mode == "outside" {{ "unrelated" }} else if mode == "excluded" {{ "runtime::coverage::selected" }} else {{ "runtime::eval::route_witness::tests::selected" }}
 if "--list" in args {{
   print json.encode({{type: "suite", event: "discovery"}})?
   print json.encode({{type: "test", event: "discovered", name: name, ignore: false}})?
@@ -2312,6 +2430,17 @@ main()?
     test.expect(ctx, request, status: case.status, args: [], env: {{
       PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
     }})?
+  }
+  let both = request.replace("\"test-route-witness-unit\"", with: "\"test-route-witness-unit\", \"--case\", \"test-route-witness-inherited-env\"")
+  for case in [{mode: "skip-then-pass", status: 2}, {mode: "skip-then-fail", status: 1}] {
+    mode_file.write(case.mode)
+    let result = test.expect(ctx, both, status: case.status, args: [], env: {
+      PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
+    })?
+    assert "incomplete: test-route-witness-unit raw_status=2" in result.stdout, result.stdout
+    let evidence = fp"{root}/.work/gate/cases"
+    assert ! fp"{evidence}/test-route-witness-unit.json".exists()?
+    assert fp"{evidence}/test-route-witness-inherited-env.json".exists()? == (case.mode == "skip-then-pass")
   }
   mode_file.write("excluded")
   test.expect(ctx, f"""
@@ -2518,6 +2647,7 @@ main()?
 """, status:, stdout: [f"raw_status={status}"], args: [], env: {{
       PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home,
       XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
+      DIST_PROFILE: "verification",
       XSH_TEST_IMAGE_BUILD: "0", XSH_TEST_IMAGE: "xsh-test:status-fixture",
     }})?
     assert "--source-digest" in invocation.read_lines()?
@@ -2539,7 +2669,7 @@ proc main() [fs, process, env, time, error, io] {{
 main()?
 """
   let image_env = {PATH: f"{tools}:{inherited}", CARGO_HOME: cargo_home.display(),
-    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_TEST_IMAGE_BUILD: "0"}
+    XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", DIST_PROFILE: "verification", XSH_TEST_IMAGE_BUILD: "0"}
   for scenario in [{inspect: "1", identity: "0", expected: "unavailable 1"}, {inspect: "0", identity: "1", expected: "unavailable 1"}, {inspect: "130", identity: "0", expected: "cancelled 130"}, {inspect: "0", identity: "130", expected: "cancelled 130"}] {
     test.expect(ctx, inspect, status: 0, stdout: [scenario.expected], args: [], env: {
       ...image_env, INSPECT_STATUS: scenario.inspect, IDENTITY_STATUS: scenario.identity, XSH_TEST_IMAGE: "xsh-test:status-fixture",
@@ -3204,6 +3334,17 @@ run $executable (Path(args[1])) -- (Path(args[2]))
   }?
   assert observed.status.exited_with(0), observed.stderr
   assert hash.sha256(ctx.xsh_bin)?.hex() in observed.stdout, observed.stdout
+}
+
+test test_product_observer_binds_the_program_a_linked_product_names { |ctx|
+  let repo = fs.cwd()?
+  let scratch = test.temp_dir(ctx, name: "gate-observer-link")?
+  let program = fp"{scratch}/xsh"
+  program.write("fixture\n", mode: 0o755)
+  fp"{scratch}/xshi".symlink(to: p"xsh")
+  let observed = run.capture --text $ctx.xsh_bin fp"{repo}/dev/gate_product.xsh" -- fp"{scratch}/xshi"
+  assert observed.status.exited_with(0), observed.stderr
+  assert hash.sha256(program)?.hex() in observed.stdout, observed.stdout
 }
 
 test test_focused_json_n_binds_prepared_product_and_rejects_incomplete_report { |ctx|

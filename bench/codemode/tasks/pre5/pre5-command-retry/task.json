@@ -1,0 +1,48 @@
+{
+  "id": "pre5-command-retry",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "process-control",
+    "filesystem",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Run a command with a fresh time limit on each attempt. The arguments are `ATTEMPTS SECONDS COMMAND [ARG ...]`. `ATTEMPTS` must be one or more ASCII decimal digits with a value from 0 through 20. For `SECONDS`, strip surrounding ASCII spaces and tabs, then strip one leading `+` if present. The remaining text must be one or more ASCII decimal digits with a value from 0 through 10. Leading zeroes do not change the base. A `SECONDS` value of 0 means use a one-second limit. Fewer than three arguments or an invalid numeric argument is a usage error: do not run a command, leave `/work` unchanged, print nothing to standard output, print a nonempty diagnostic to standard error, and exit with status 2.\n\nOn a valid invocation, `COMMAND` is the absolute path of an executable that can be started. Run it in `/work`, passing each remaining argument unchanged as a separate argument, including any empty arguments. The supplied commands do not read standard input or start other processes. They either exit normally or must be killed at the time limit. Set `RETRY_ATTEMPT` in the command's environment to the current attempt number as a decimal string without leading zeroes, starting at `1`.\n\nRun attempts one at a time. For attempt N, save both command output streams into the single regular file `/work/attempt-N.log`, using the unpadded decimal number for N. Combine the streams in the order the command writes to them, preserving the bytes exactly, even if they are not UTF-8 or do not end in a newline. Create the file even for empty output. These output paths do not exist initially. Each attempt gets its own full time limit. If it does not exit within the limit, terminate it, wait for it to stop, and keep the bytes it wrote before termination. Finish the attempt's log before starting another attempt; the command may read completed logs from earlier attempts. Commands may also write their own start-marker files; leave those alone. The timeout check uses coarse elapsed intervals between those markers, not absolute timestamps. A timeout or nonzero exit is a failed attempt. Stop at the first exit with status 0 or when `ATTEMPTS` attempts have run, whichever comes first. With a limit of zero attempts, run nothing and create no logs.\n\nFor a valid invocation, print one JSON object to standard output, with only the key `attempts`. Its value is an array in increasing attempt number, with one object per attempt actually run. Each object has exactly these keys: `attempt` (the number N), `log` (the basename `attempt-N.log`), `result` (`ok` for exit 0, `failed` for a nonzero exit, or `timeout` when the limit is reached), and `code` (the integer exit status for a normal exit, or null for a timeout). With zero attempts the array is empty. Exit with status 0 if an attempt succeeded, or 4 if no attempt succeeded. Print nothing to standard error on a valid invocation. Print nothing else and make no other changes in `/work`, including to pre-existing files.",
+  "variants": [
+    "public",
+    "timeout",
+    "empty",
+    "malformed-count",
+    "count-too-high",
+    "malformed-limit",
+    "limit-too-high",
+    "missing-command"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 30,
+  "xsh_api": [
+    "api:json.encode",
+    "method:Str.byte_len",
+    "method:Str.byte_at",
+    "method:List.len",
+    "method:Bytes.is_empty",
+    "method:Status.exit_code",
+    "language:stream.range",
+    "language:run.capture---bytes",
+    "language:effect.env",
+    "language:core.print",
+    "language:core.exit",
+    "language:core.pure-functions",
+    "language:core.command-interpolation",
+    "language:core.postfix-question"
+  ],
+  "ts_modules": [
+    "node:child_process",
+    "node:fs"
+  ]
+}

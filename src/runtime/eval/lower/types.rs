@@ -35,7 +35,7 @@ pub(super) fn compact_type_check(
     // unchecked value arrives.
     super::super::driver_annotation_requires_validation(kind, checked).then(|| LoweredTypeCheck {
         schema: None,
-        ty: checked.clone(),
+        ty: Arc::new(checked.clone()),
         name,
     })
 }
@@ -242,11 +242,10 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
         }
         Type::Int | Type::UInt => {
             (name == "float" && arg_count == 0)
-                || (matches!(name.as_str().as_str(), "bit_and" | "bit_or" | "clear_bits")
-                    && arg_count == 1)
+                || (arg_count == 1 && crate::runtime::eval::lowered_ops::BitOp::method(name.as_str().as_str()).is_some())
         }
         Type::Float => match name.as_str().as_str() {
-            "floor" | "ceil" | "round" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "abs" => {
+            "floor" | "ceil" | "round" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" => {
                 arg_count == 0
             }
             "format" => arg_count <= 1,
@@ -300,6 +299,12 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::Digest => matches!(name.as_str().as_str(), "hex" | "base64") && arg_count == 0,
+        Type::FsTree => match name.as_str().as_str() {
+            "summary" => arg_count == 0,
+            "nodes" | "ancestors" | "removal" => arg_count == 1,
+            "children" => (2..=3).contains(&arg_count),
+            _ => false,
+        },
         Type::Regex => match name.as_str().as_str() {
             "matches" | "find" | "captures" => arg_count == 1,
             "replace" => arg_count == 2,
@@ -311,14 +316,15 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::Path => match name.as_str().as_str() {
-            "display" | "name" | "basename" | "dirname" | "ext" | "normalize" | "parent"
-            | "lines" | "bytes_lines" | "read_text" | "read_bytes" | "exists" | "executable"
-            | "du" | "metadata" | "readlink" | "resolve" | "remove_dir" | "unlink"
-            | "read_lines" | "components" | "bytes" => arg_count == 0,
-            "ext_or" => arg_count == 1,
-            "with_ext" | "strip_prefix" | "relative_to" | "touch_from" | "truncate"
-            | "hardlink" | "write" | "write_new" | "write_atomic" | "starts_with" | "ends_with"
-            | "write_lines" | "glob" | "rglob" => arg_count == 1,
+            "display" | "name" | "name_bytes" | "basename" | "basename_bytes" | "dirname"
+            | "ext" | "ext_bytes" | "normalize" | "parent" | "lines" | "bytes_lines"
+            | "read_text" | "read_bytes" | "exists" | "executable" | "du" | "metadata"
+            | "readlink" | "resolve" | "remove_dir" | "unlink" | "read_lines" | "components"
+            | "bytes" => arg_count == 0,
+            "ext_or" | "ext_bytes_or" => arg_count == 1,
+            "with_ext" | "with_ext_bytes" | "strip_prefix" | "relative_to" | "touch_from"
+            | "truncate" | "hardlink" | "write" | "write_new" | "write_atomic" | "starts_with"
+            | "ends_with" | "write_lines" | "glob" | "rglob" => arg_count == 1,
             "copy" | "rename" | "mkdir" | "remove" => arg_count == 1 || arg_count == 2,
             "touch" => arg_count <= 1,
             _ => false,
@@ -346,9 +352,19 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             "set" | "push" => arg_count == 2,
             _ => false,
         },
-        Type::ProcessHandle => name == "cancel" && arg_count <= 2,
-        Type::FsRoot | Type::SqliteDb => api_spec()
-            .method_overloads(if *ty == Type::FsRoot { crate::modules::MethodReceiver::FsRoot } else { crate::modules::MethodReceiver::SqliteDb }, &name.as_str())
+        Type::ProcessHandle => match name.as_str().as_str() {
+            "cancel" => arg_count <= 2,
+            "close_stdin" => arg_count == 0,
+            "read_stdout" | "read_stdout_line" | "read_stderr" | "write_stdin" => matches!(arg_count, 1 | 2),
+            _ => false,
+        },
+        Type::FsRoot | Type::FsFile | Type::SharedMap | Type::SqliteDb => api_spec()
+            .method_overloads(match *ty {
+                Type::FsRoot => crate::modules::MethodReceiver::FsRoot,
+                Type::FsFile => crate::modules::MethodReceiver::FsFile,
+                Type::SharedMap => crate::modules::MethodReceiver::SharedMap,
+                _ => crate::modules::MethodReceiver::SqliteDb,
+            }, &name.as_str())
             .is_some_and(|methods| {
                 methods.iter().any(|method| {
                     arg_count <= method.sig.params.len()
@@ -435,7 +451,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return value;
         }
         let check = LoweredTypeCheck {
-            ty: ty.clone(),
+            ty: Arc::new(ty.clone()),
             name: Arc::from(ty.to_string()),
             schema: None,
         };
@@ -455,7 +471,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return self.fatal_uint_key(value, span);
         }
         let check = LoweredTypeCheck {
-            ty: Type::UInt,
+            ty: Arc::new(Type::UInt),
             name: Arc::from("UInt"),
             schema: None,
         };
@@ -477,7 +493,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if self.bodies.checked_control_flow.key_validation_boundaries.get(&span) != Some(&crate::sema::check::GroundKeyValidationBoundary::ProcCompletion) {
             return self.require_uint_key(value, span);
         }
-        let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
+        let check = LoweredTypeCheck { ty: Arc::new(Type::UInt), name: Arc::from("UInt"), schema: None };
         let checked = push_build_row!(self, expr, BuildExprRow::Require { value, check, span, unknown_fields: crate::syntax::arena::UnknownFields::Preserve });
         let success_slot = slots.reserve("map key");
         let error_slot = slots.reserve("map key error");
@@ -538,7 +554,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if super::super::driver_annotation_requires_validation(kind, annotation) {
             let check = LoweredTypeCheck {
                 schema: None,
-                ty: self.canonicalize_checked_type(annotation.clone()),
+                ty: Arc::new(self.canonicalize_checked_type(annotation.clone())),
                 name: compact_type_expr_name(&self.program.arena, ty),
             };
             Some(push_build_row!(

@@ -24,8 +24,24 @@ impl Checker {
         stages: crate::syntax::arena::ArenaRange,
         expected: Option<&Type>,
     ) -> Type {
-        let pipeline_input = input;
         let input_ty = self.check_expr_arena(arena, source, input, None);
+        let enclosing_items = self.enter_untyped_items(arena, input, &input_ty);
+        let output = self.check_pipeline_stages_arena(arena, source, input, input_ty, stages, expected);
+        self.untyped_items = enclosing_items;
+        output
+    }
+
+    fn check_pipeline_stages_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        input: ExprId,
+        input_ty: Type,
+        stages: crate::syntax::arena::ArenaRange,
+        expected: Option<&Type>,
+    ) -> Type {
+        let pipeline_input = input;
+        let mut pulled = None;
         let Some((first, rest)) = arena.arena.stream_stages(stages).split_first() else {
             return input_ty;
         };
@@ -40,7 +56,8 @@ impl Checker {
             );
             output
         } else {
-            match self.check_pipeline_input_type(arena, Some(input), input_ty, arena.arena.expr_span(input)) {
+            pulled = Some(input_ty.clone());
+            match self.check_pipeline_input_type(input_ty, arena.arena.expr_span(input)) {
                 Err(Type::Any) => {
                     self.reject_dynamic_use("a pipeline source", None, arena.arena.expr_span(input));
                     Type::Stream(Box::new(Type::Unknown))
@@ -99,6 +116,10 @@ impl Checker {
                 },
             );
         }
+        if let Some(ty) = pulled {
+            let pulls = !self.stream_pipeline_never_pulls(arena, stages);
+            self.check_pipeline_input_pull(arena, Some(pipeline_input), &ty, arena.arena.expr_span(pipeline_input), pulls);
+        }
         // A final map constructs a fresh list. Check its module at the item
         // boundary, as for a list literal, without widening a stored list or
         // changing the types recorded for intermediate stages.
@@ -118,7 +139,7 @@ impl Checker {
         }
     }
 
-    fn check_pipeline_input_type(&mut self, arena: &ArenaProgram, source: Option<ExprId>, ty: Type, span: Span) -> Result<Type, Type> {
+    fn check_pipeline_input_type(&mut self, ty: Type, span: Span) -> Result<Type, Type> {
         let ty = match self.type_constraints.resolve(&ty) {
             Ok(ty) => ty,
             Err(error) => {
@@ -127,21 +148,14 @@ impl Checker {
             }
         };
         let direct = match ty.unvalidated() { Type::Result(ok, _) => ok.unvalidated(), source => source };
-        if !matches!(direct, Type::Inference(_)) {
-            match source {
-                Some(source) => self.check_stream_pull_arena(arena, source, &ty),
-                None if matches!(direct, Type::Stream(_)) => self.check_stream_pull_failure(span),
-                None => {}
-            }
-            return stream_type_from_input(ty);
-        }
+        if !matches!(direct, Type::Inference(_)) { return stream_type_from_input(ty); }
         let item = self.type_constraints.fresh_at_level(span, self.callable_solver_level());
         let required = crate::sema::schemes::IterationRequirement {
             item: item.clone(),
-            policy: crate::sema::schemes::IterationPolicy::PipelineTransport,
+            policy: self.inferred_pipeline_policy(span),
             source_kind: crate::sema::schemes::IterationSourceKind::DirectOrResult,
         };
-        match self.type_constraints.require_iteration(&ty, &required, span) {
+        match self.require_inferred_pull(&ty, required, span) {
             Ok(()) => Ok(Type::Stream(Box::new(item))),
             Err(conflict) => {
                 self.report_inferred_type_conflict(conflict);
@@ -295,6 +309,7 @@ impl Checker {
         }
         let arguments = named_stage_arguments
             .unwrap_or_else(|| self.check_stage_arguments_arena(arena, source, stage));
+        if matches!(stage.kind, StreamStageKind::Range | StreamStageKind::Repeat) { self.record_captured_failure(stage_span); }
         match stage.kind {
             StreamStageKind::Where => {
                 self.check_stage_no_args_arena(arena, stage);
@@ -330,10 +345,13 @@ impl Checker {
             }
             StreamStageKind::ParMap => {
                 self.check_stage_no_args_arena(arena, stage);
+                let settled = arena.arena.settled_capture(stage);
+                self.settled_captures
+                    .extend(settled.map(|capture| arena.arena.expr_span(capture)));
                 self.boundary.parallel_callback_depth += 1;
-                let actual = self.check_required_stream_block_arena(arena, source, stage, &item_ty);
+                let output_ty =
+                    self.check_required_stream_block_arena(arena, source, stage, &item_ty);
                 self.boundary.parallel_callback_depth -= 1;
-                let output_ty = actual;
                 if output_ty == Type::Unit {
                     self.error(
                         stage_span,
@@ -448,7 +466,8 @@ impl Checker {
                     crate::sema::arguments::ArgumentValueSource::Expression(expression) => Some(expression),
                     _ => None,
                 });
-                let other_item = match self.check_pipeline_input_type(arena, other_source, other_ty, stage_span) {
+                self.check_pipeline_input_pull(arena, other_source, &other_ty, stage_span, true);
+                let other_item = match self.check_pipeline_input_type(other_ty, stage_span) {
                     Ok(Type::Stream(item)) => *item,
                     Err(Type::Any) => {
                         self.reject_dynamic_use("a zip source", None, arguments.first().and_then(Option::as_ref).map(|argument| argument.span).unwrap_or(stage_span));
@@ -800,9 +819,9 @@ impl Checker {
             Ok(key) => key,
             Err(error) => { self.error(span, &format!("pipeline key cannot be resolved: {error:?}"), DiagnosticCode::CheckLocalInference); return; }
         };
-        let code = match domain { crate::sema::sealed_operation::TypeDomain::SortKey => DiagnosticCode::CheckStreamSort, crate::sema::sealed_operation::TypeDomain::CountKey => DiagnosticCode::CheckStreamCountKey, crate::sema::sealed_operation::TypeDomain::CollectItem => DiagnosticCode::CheckYieldStream, crate::sema::sealed_operation::TypeDomain::MinMaxItem => DiagnosticCode::CheckDynamicBoundary, crate::sema::sealed_operation::TypeDomain::OrderingOperand | crate::sema::sealed_operation::TypeDomain::NegationOperand => DiagnosticCode::CheckOperatorType };
+        let code = match domain { crate::sema::sealed_operation::TypeDomain::SortKey => DiagnosticCode::CheckStreamSort, crate::sema::sealed_operation::TypeDomain::CountKey => DiagnosticCode::CheckStreamCountKey, crate::sema::sealed_operation::TypeDomain::CollectItem => DiagnosticCode::CheckYieldStream, crate::sema::sealed_operation::TypeDomain::MinMaxItem => DiagnosticCode::CheckDynamicBoundary, crate::sema::sealed_operation::TypeDomain::OrderingOperand | crate::sema::sealed_operation::TypeDomain::NegationOperand => DiagnosticCode::CheckOperatorType, crate::sema::sealed_operation::TypeDomain::CacheCallback => DiagnosticCode::CheckCallableMismatch };
         if key.contains_any() {
-            self.reject_dynamic_use(match domain { crate::sema::sealed_operation::TypeDomain::SortKey => "a sort key", crate::sema::sealed_operation::TypeDomain::CountKey => "a count key", crate::sema::sealed_operation::TypeDomain::CollectItem => "a collected item", crate::sema::sealed_operation::TypeDomain::MinMaxItem | crate::sema::sealed_operation::TypeDomain::OrderingOperand => "an ordering operand", crate::sema::sealed_operation::TypeDomain::NegationOperand => "a negation operand" }, None, span);
+            self.reject_dynamic_use(match domain { crate::sema::sealed_operation::TypeDomain::SortKey => "a sort key", crate::sema::sealed_operation::TypeDomain::CountKey => "a count key", crate::sema::sealed_operation::TypeDomain::CollectItem => "a collected item", crate::sema::sealed_operation::TypeDomain::MinMaxItem | crate::sema::sealed_operation::TypeDomain::OrderingOperand => "an ordering operand", crate::sema::sealed_operation::TypeDomain::NegationOperand => "a negation operand", crate::sema::sealed_operation::TypeDomain::CacheCallback => "a cache callback" }, None, span);
             return;
         }
         if !domain.may_accept(&key) {
@@ -1137,6 +1156,22 @@ impl Checker {
                 },
                 _ => None,
             };
+        for (argument, parameter) in values.iter().zip(contract) {
+            if let Some(argument) = argument
+                && parameter.validation == StageParameterValidation::Literal
+                && argument.ty == Type::Bool
+                && literal_bool(argument).is_none()
+            {
+                self.error(
+                    argument.span,
+                    &format!(
+                        "write `{0}: true` or `{0}: false`; `{0}` decides the item type, so it must be a literal",
+                        parameter.name
+                    ),
+                    DiagnosticCode::CheckStreamSettle,
+                );
+            }
+        }
         if stage.kind == StreamStageKind::ReduceBy {
             let modes = &values[..3];
             let enabled = modes

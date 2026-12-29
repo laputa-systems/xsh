@@ -1785,24 +1785,17 @@ proc gobble(ctx: Ctx, name: Bytes, dir: Bytes, arg: Bool, hint: Str) [fs, proces
   {file: file, status: max_of(canonical_status, if failed { 1 } else { 0 })}
 }
 
-# The name a hyperlink points at: symlinks in every directory are resolved, and
-# only the last component may be missing. canonicalization works on text, so a
-# non-UTF-8 final name is kept as its raw bytes beside the canonical parent; a
-# non-UTF-8 parent has no canonical text and keeps its lexical absolute name.
+# The name a hyperlink points at: symlinks in every directory are resolved,
+# including raw bytes reached through an otherwise UTF-8 name. For raw
+# operands, retain the existing canonical-parent/lexical fallback.
 proc canonical_name(ctx: Ctx, full: Bytes) [fs, error] -> Result[Bytes, Error] {
-  if let Ok(text) = full.utf8() {
-    match fs_misc.canonical(text, "missing") {
-      Ok(found) => Ok(bytes.from_text(found))
-      Err(problem) => Err(problem)
-    }
+  if full.utf8() is Ok(_) {
+    fs_misc.canonical_bytes(full, "missing")
   } else {
     let parent = base_dir(full)
-  
-    if let Ok(text) = parent.utf8() {
-      match fs_misc.canonical(text, "missing") {
-        Ok(found) => Ok(bytes.concat([bytes.from_text(if found == "/" { "" } else { found }), b"/", base_raw(full)]))
-        Err(problem) => Err(problem)
-      }
+    if parent.utf8() is Ok(_) {
+      let found = fs_misc.canonical_bytes(parent, "missing")?
+      Ok(bytes.concat([if found == b"/" { b"" } else { found }, b"/", base_raw(full)]))
     } else {
       Ok(lexical_absolute(ctx, full))
     }

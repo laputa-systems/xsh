@@ -45,8 +45,8 @@ Binary prefixes can be used, too: KiB=K, MiB=M, and so on.
 """
 
 type TailOptions = {
-  lines: Str,
-  bytes: Str,
+  lines: Str?,
+  bytes: Str?,
   follow: Str,
   big_f: Bool,
   retry: Bool,
@@ -310,7 +310,7 @@ proc prepare(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, process, 
 
       yield chunk
       offset += chunk.len()
-      break when source.mode == "device" and spec.bytes and ! spec.from_start and offset >= spec.value
+      break when source.kind == 2 and spec.bytes and ! spec.from_start and offset >= spec.value
     }
   }
 
@@ -335,7 +335,7 @@ proc followed_fifo_data(fifo: Path, spec: Spec, zero: Bool, pid: Int, interval: 
         }
       }
 
-      let alive = pid == 0 or ! [entry for entry in process.list()? if entry.pid == pid].is_empty()
+      let alive = pid == 0 or gnu.process_exists(pid)
       break when ! alive
       time.sleep(interval)
     }
@@ -348,8 +348,8 @@ proc followed_fifo_data(fifo: Path, spec: Spec, zero: Bool, pid: Int, interval: 
 
 # Polling hangup only applies to pipes and sockets; regular output files never
 # become readable just because their reader closed.
-proc stdout_pollable() [fs, error] -> Result[Bool] {
-  let metadata = fs.stat(fp"/dev/fd/1", follow_symlinks: true)?
+proc stdout_pollable() [process, error] -> Result[Bool] {
+  let metadata = unix.fd_stat(1)?
   Ok(metadata.kind in ["fifo", "socket"])
 }
 
@@ -390,8 +390,8 @@ proc warn(message: Str) [process, env, io] {
 
 # Whether the regular file behind `fd` is now shorter than the `offset` already
 # read from it. Other kinds (such as /dev/null) have no size to shrink below.
-proc descriptor_truncated(fd: Int, offset: Int) [fs, error] -> Bool {
-  let entry = fs.stat(fp"/dev/fd/{fd}", follow_symlinks: true)?
+proc descriptor_truncated(fd: Int, offset: Int) [process, error] -> Bool {
+  let entry = unix.fd_stat(fd)?
   entry.kind == "file" and entry.size < offset
 }
 
@@ -476,7 +476,7 @@ proc follow_descriptors(files: List[FollowFile], waiting: List[Str], pid: Int, i
 
     active = next
     break when active.is_empty() and pending.is_empty()
-    let alive = pid == 0 or ! [entry for entry in process.list()? if entry.pid == pid].is_empty()
+    let alive = pid == 0 or gnu.process_exists(pid)
     break when ! alive and ! produced
     if ! produced {
       if poll_stdout {
@@ -672,7 +672,7 @@ proc follow_names(files: List[NameFile], headers: Bool, retrying: Bool, pid: Int
       break
     }
 
-    let alive = pid == 0 or ! [entry for entry in process.list()? if entry.pid == pid].is_empty()
+    let alive = pid == 0 or gnu.process_exists(pid)
     break when ! alive
     io.flush_stderr()
     time.sleep(poll_pause(interval))
@@ -687,10 +687,10 @@ proc follow_names(files: List[NameFile], headers: Bool, retrying: Bool, pid: Int
 # How an operand is classed for the --debug report. GNU chooses the follow
 # implementation from all operands together. Standard input that is a pipe is
 # never followed, so it returns "pipe" and is left out of that choice.
-proc classify_operand(name: Str, source: tio.Source) [fs] -> Str {
+proc classify_operand(name: Str, source: tio.Source) [fs, process] -> Str {
   if name == "-" {
     # An unstattable standard input cannot be watched, so it counts as unwatchable.
-    guard let entry = fs.stat(fp"/dev/fd/0", follow_symlinks: true) else {
+    guard let entry = unix.fd_stat(0) else {
       return "unwatchable"
     }
 
@@ -735,8 +735,8 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
     args,
     {
       gnu: {status: 1},
-      lines: {form: "-n --lines N", default: "", conflicts: ["bytes"]},
-      bytes: {form: "-c --bytes N", default: "", conflicts: ["lines"]},
+      lines: {form: "-n --lines N", conflicts: ["bytes"]},
+      bytes: {form: "-c --bytes N", conflicts: ["lines"]},
       follow: {form: "-f --follow[=HOW]", default: "", optional_default: "descriptor"},
       big_f: {form: "-F", default: false},
       retry: {form: "--retry", default: false},
@@ -763,10 +763,10 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
     return
   }
 
-  let spec = if opts.bytes != "" {
-    parse_spec(opts.bytes, true)
+  let spec = if let count = opts.bytes {
+    parse_spec(count, true)
   } else {
-    parse_spec(if opts.lines == "" { "10" } else { opts.lines }, false)
+    parse_spec(opts.lines ?? "10", false)
   }
   let follow_mode = if opts.big_f {
     "name"

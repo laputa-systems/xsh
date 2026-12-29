@@ -143,10 +143,7 @@ pub(super) fn checked_local_annotation_facts_from_output(
     if checked
         .diagnostics
         .iter()
-        .any(|diagnostic| {
-            diagnostic.severity == Severity::Error
-                && diagnostic.code != Some(xsh::diagnostic::DiagnosticCode::CheckRedundantParens)
-        })
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
         return None;
     }
@@ -213,17 +210,9 @@ pub(super) fn standalone_checks_without_layout_errors(
     let parsed = xsh::frontend::syntax::parser::Parser::parse_source_arena_only(source_id, source);
     parsed.diagnostics.is_empty()
         && standalone_annotation_imports_available(&parsed.arena)
-        && checked_without_layout_diagnostics(&xsh::frontend::check::Checker::check_arena(
-            &parsed.arena, source,
-        ))
-}
-
-pub(super) fn checked_without_layout_diagnostics(
-    checked: &xsh::frontend::check::CheckOutput,
-) -> bool {
-    checked.diagnostics.iter().all(|diagnostic| {
-        diagnostic.code == Some(xsh::diagnostic::DiagnosticCode::CheckRedundantParens)
-    })
+        && xsh::frontend::check::Checker::check_arena(&parsed.arena, source)
+            .diagnostics
+            .is_empty()
 }
 
 pub(super) fn checked_return_removal_facts_from_output(
@@ -238,14 +227,8 @@ pub(super) fn checked_return_removal_facts_from_output(
     if checked
         .diagnostics
         .iter()
-        .any(|diagnostic| {
-            diagnostic.severity == Severity::Error
-                && diagnostic.code != Some(xsh::diagnostic::DiagnosticCode::CheckRedundantParens)
-        })
-        || (source_diagnostics_forbidden
-            && checked.diagnostics.iter().any(|diagnostic| {
-                diagnostic.code != Some(xsh::diagnostic::DiagnosticCode::CheckRedundantParens)
-            }))
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+        || (source_diagnostics_forbidden && !checked.diagnostics.is_empty())
     {
         return None;
     }
@@ -348,11 +331,7 @@ pub(super) fn checked_source_body_contracts(
         .filter(|(id, _)| id.body.source_id == source_id)
         .collect::<Vec<_>>();
     let source_name = sources.get(source_id)?.name().to_owned();
-    let mut contract_input = checked.clone();
-    contract_input.diagnostics.retain(|diagnostic| {
-        diagnostic.code != Some(xsh::diagnostic::DiagnosticCode::CheckRedundantParens)
-    });
-    let contracts = checked_body_contracts(contract_input, program, sources, source_id).ok()?;
+    let contracts = checked_body_contracts(checked.clone(), program, sources, source_id).ok()?;
     program.symbol_owner().with_current(|| {
         let mut effect_body_count = 0;
         let mut source_contracts = BTreeMap::new();
@@ -720,7 +699,7 @@ impl<'a> Linter<'a> {
         let Some(checked) = snapshot.checked.as_ref() else {
             return false;
         };
-        if !checked_without_layout_diagnostics(checked) {
+        if !checked.diagnostics.is_empty() {
             return false;
         }
         snapshot.program.symbol_owner().with_current(|| {
@@ -891,9 +870,7 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(source_id, source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena(&parsed.arena, source);
-        assert!(checked.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == Some(xsh::diagnostic::DiagnosticCode::CheckRedundantParens)
-        }));
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         let (_, effect_bodies) = checked_source_effect_bodies(
             &parsed.arena,
             parsed.arena.statement_ids(),
@@ -918,11 +895,12 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(source_id, source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena(&parsed.arena, source);
-        assert!(checked.diagnostics.iter().any(|diagnostic| {
-            diagnostic.severity == xsh::diagnostic::Severity::Error
-                && diagnostic.code
-                    != Some(xsh::diagnostic::DiagnosticCode::CheckRedundantParens)
-        }));
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == xsh::diagnostic::Severity::Error)
+        );
         let (_, effect_bodies) = checked_source_effect_bodies(
             &parsed.arena,
             parsed.arena.statement_ids(),

@@ -104,7 +104,7 @@ pub const EFFECT_REFERENCES: &[EffectReference] = &[
     },
     EffectReference {
         name: "net",
-        covers: &["net.*", "NetJob.wait", "NetJob.cancel", "TcpListener.*", "TcpConnection.*", "UdpSocket.*", "dns.*"],
+        covers: &["net.*", "NetJob.wait", "NetJob.cancel", "TcpListener.*", "TcpConnection.*", "UdpSocket.*", "HttpStream.*", "Http2Connection.*", "dns.*"],
     },
     EffectReference {
         name: "process",
@@ -509,7 +509,7 @@ fn stream_doc(stage: &str) -> ReferenceDoc {
             "Transforms stream items with bounded parallel workers.",
             "The worker bound is explicit, output order is deterministic for the ordered form, and cancellation still runs stream cleanup.",
             &["stream", "parallel", "bounded", "ordered"],
-            "par-map(jobs: Int = default, block) -> Stream[U]",
+            "par-map(jobs: Int = default, settle: Bool = false, block) -> Stream[U]",
         ),
         "each" => (
             "Runs a side-effecting block for each stream item.",
@@ -803,7 +803,7 @@ fn cli_doc(form: &str) -> ReferenceDoc {
         ),
         "xsht fmt [--check] [FILE...]" => (
             "Formats or checks XSH source files.",
-            "fmt validates the checked program before writing and --check reports drift without rewriting files.",
+            "For a person laying out their own files; agents, checks and builds do not run it. fmt validates the checked program before writing and --check reports drift without rewriting files.",
         ),
         "xsht lint [--fix] [--runless] [FILE...]" => (
             "Reports XSH lint diagnostics and optional safe fixes.",
@@ -852,7 +852,7 @@ fn core_doc(item: &str) -> ReferenceDoc {
         ),
         "parentheses" => (
             "Groups expressions where parentheses change how the program parses.",
-            "Write `total += size + 1`. The checker rejects `total += (size + 1)` with `check.redundant-parens` and accepts `total += (size + 1) * 2` because the parentheses change precedence.",
+            "Write `total += size + 1`. `total += (size + 1)` means the same, and `xsht fmt` and `lint.redundant-parens` remove its parentheses. `total += (size + 1) * 2` keeps them because they change precedence.",
         ),
         "compatibility-vocabulary" => (
             "Exposes one canonical spelling for exact compatibility aliases.",

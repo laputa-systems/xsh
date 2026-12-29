@@ -17,7 +17,10 @@ pub struct Prompt {
 enum GitCache {
     Unknown,
     Repo { root: PathBuf, head: PathBuf },
-    NoRepo { from: PathBuf },
+    NoRepo {
+        from: PathBuf,
+        checked_markers: Vec<PathBuf>,
+    },
 }
 
 impl Default for Prompt {
@@ -33,10 +36,9 @@ impl Prompt {
 
     /// Create prompt state from values owned by the shell's variable store.
     pub fn with_identity(user: &str, home: &str) -> Self {
-        let user = display_identity(user);
         Self {
-            user_host: format!("{user}@{} ", hostname()),
-            user,
+            user: user.to_string(),
+            user_host: prompt_identity(user, &hostname()),
             home: home.to_string(),
             git: GitCache::Unknown,
             pwd_last: String::new(),
@@ -48,9 +50,9 @@ impl Prompt {
     /// Update identity values after the shell's variable store changes.
     pub fn set_identity(&mut self, user: &str, home: &str) {
         if self.user != user {
-            let user = display_identity(user);
-            self.user_host = format!("{user}@{} ", hostname());
-            self.user = user;
+            self.user.clear();
+            self.user.push_str(user);
+            self.user_host = prompt_identity(user, &hostname());
         }
         if self.home != home {
             self.home.clear();
@@ -60,9 +62,7 @@ impl Prompt {
         }
     }
 
-    /// Render the prompt into a caller-owned buffer (zero allocation steady-state).
     /// Layout: `user@host colored_pwd[*][ branch][ [Xs]] $ `
-    /// `pwd` and `denv_dirty` are passed in to avoid env var reads.
     pub fn render_into(&mut self, out: &mut String, last_status: i32, pwd: &str, denv_dirty: bool) {
         let color = if last_status == 0 {
             "\x1b[38;5;10m" // bright green
@@ -75,6 +75,9 @@ impl Prompt {
         if pwd != self.pwd_last {
             self.pwd_short.clear();
             shorten_pwd_into(pwd, &self.home, &mut self.pwd_short);
+            if self.pwd_short.chars().any(char::is_control) {
+                self.pwd_short = self.pwd_short.chars().map(super::line::display_char).collect();
+            }
             self.pwd_last.clear();
             self.pwd_last.push_str(pwd);
         }
@@ -97,21 +100,6 @@ impl Prompt {
         }
 
         out.push_str(" $ ");
-    }
-
-    /// Legacy render — allocates. Used by benchmarks and tests.
-    pub fn render(&mut self, last_status: i32) -> String {
-        let pwd = std::env::current_dir()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        self.render_with_state(last_status, &pwd, false)
-    }
-
-    /// Legacy render helper with explicit shell-owned prompt state.
-    pub fn render_with_state(&mut self, last_status: i32, pwd: &str, denv_dirty: bool) -> String {
-        let mut out = String::with_capacity(128);
-        self.render_into(&mut out, last_status, pwd, denv_dirty);
-        out
     }
 
     /// Compute the display length of the prompt (excluding ANSI escapes).
@@ -139,62 +127,57 @@ impl Prompt {
 
     /// Write git branch into self.branch_buf. Returns true if branch found.
     fn git_branch_into(&mut self, cwd: &Path) -> bool {
-        // Check cache first
         match &self.git {
             GitCache::Repo { root, head } if cwd.starts_with(root) => {
                 self.branch_buf.clear();
                 return read_head_into(head, &mut self.branch_buf);
             }
-            GitCache::NoRepo { from } if from.starts_with(cwd) => {
+            GitCache::NoRepo {
+                from,
+                checked_markers,
+            } if (from.starts_with(cwd) || cwd.starts_with(from))
+                && checked_markers
+                    .iter()
+                    .all(|marker| std::fs::symlink_metadata(marker).is_err()) =>
+            {
+                if from.starts_with(cwd) {
+                    return false;
+                }
+                if let Some(location) = find_git_dir(cwd, Some(from), None) {
+                    return self.cache_git_dir(location);
+                }
                 return false;
             }
             _ => {}
         }
 
-        // Walk up from cwd, using cached NoRepo as ceiling if applicable
-        let ceiling = match &self.git {
-            GitCache::NoRepo { from } if cwd.starts_with(from) => Some(from.clone()),
-            _ => None,
-        };
-        self.resolve_git(cwd, ceiling.as_ref())
+        self.resolve_git(cwd)
     }
 
-    fn resolve_git(&mut self, cwd: &Path, ceiling: Option<&PathBuf>) -> bool {
-        match find_git_dir(cwd, ceiling) {
-            Some(git_dir) => {
-                let root = git_dir.parent().unwrap_or(cwd).to_path_buf();
-                let head_path = git_dir.join("HEAD");
-                self.branch_buf.clear();
-                let found = read_head_into(&head_path, &mut self.branch_buf);
-                self.git = GitCache::Repo {
-                    root,
-                    head: head_path,
-                };
-                found
-            }
+    fn resolve_git(&mut self, cwd: &Path) -> bool {
+        let mut checked_markers = Vec::new();
+        match find_git_dir(cwd, None, Some(&mut checked_markers)) {
+            Some(location) => self.cache_git_dir(location),
             None => {
                 self.git = GitCache::NoRepo {
                     from: cwd.to_path_buf(),
+                    checked_markers,
                 };
                 false
             }
         }
     }
-}
 
-/// The prompt is a single line: control characters in an identity would move
-/// the cursor or start an escape sequence, so each one becomes a replacement
-/// character. Printable text, including private-use code points, is kept.
-fn display_identity(identity: &str) -> String {
-    let mut out = String::with_capacity(identity.len());
-    for ch in identity.chars() {
-        if ch.is_control() {
-            out.push('\u{fffd}');
-        } else {
-            out.push(ch);
-        }
+    fn cache_git_dir(&mut self, location: GitLocation) -> bool {
+        let head_path = location.git_dir.join("HEAD");
+        self.branch_buf.clear();
+        let found = read_head_into(&head_path, &mut self.branch_buf);
+        self.git = GitCache::Repo {
+            root: location.root,
+            head: head_path,
+        };
+        found
     }
-    out
 }
 
 // -- PWD shortening --
@@ -252,19 +235,40 @@ fn shorten_pwd_into(pwd: &str, home: &str, out: &mut String) {
 
 // -- Git helpers --
 
-fn find_git_dir(start: &Path, ceiling: Option<&PathBuf>) -> Option<PathBuf> {
+pub(crate) struct GitLocation {
+    root: PathBuf,
+    pub(crate) git_dir: PathBuf,
+}
+
+pub(crate) fn find_git_dir(
+    start: &Path,
+    ceiling: Option<&Path>,
+    mut checked_markers: Option<&mut Vec<PathBuf>>,
+) -> Option<GitLocation> {
     let mut dir = start.to_path_buf();
     loop {
         let dot_git = dir.join(".git");
         if let Ok(meta) = std::fs::symlink_metadata(&dot_git) {
             if meta.is_dir() {
-                return Some(dot_git);
+                return Some(GitLocation {
+                    root: dir,
+                    git_dir: dot_git,
+                });
             }
             if meta.is_file() {
-                return resolve_gitdir_file(&dot_git);
+                let git_dir = resolve_gitdir_file(&dot_git);
+                if git_dir.is_none()
+                    && let Some(markers) = checked_markers.as_deref_mut()
+                {
+                    markers.push(dot_git);
+                }
+                return git_dir.map(|git_dir| GitLocation { root: dir, git_dir });
             }
         }
-        if ceiling.is_some_and(|c| dir == *c) {
+        if let Some(markers) = checked_markers.as_deref_mut() {
+            markers.push(dot_git);
+        }
+        if ceiling.is_some_and(|c| dir == c) {
             return None;
         }
         if !dir.pop() {
@@ -273,10 +277,24 @@ fn find_git_dir(start: &Path, ceiling: Option<&PathBuf>) -> Option<PathBuf> {
     }
 }
 
+fn read_regular_file_prefix(path: &Path, buf: &mut [u8]) -> Option<usize> {
+    use rustix::fs::{FileType, Mode, OFlags};
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let stat = rustix::fs::fstat(&fd).ok()?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return None;
+    }
+    rustix::io::read(&fd, buf).ok()
+}
+
 fn resolve_gitdir_file(path: &Path) -> Option<PathBuf> {
-    use std::io::Read;
     let mut buf = [0u8; 512];
-    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    let n = read_regular_file_prefix(path, &mut buf)?;
     let raw = std::str::from_utf8(&buf[..n]).ok()?.trim();
     let target = Path::new(raw.strip_prefix("gitdir: ")?);
     Some(if target.is_absolute() {
@@ -286,13 +304,10 @@ fn resolve_gitdir_file(path: &Path) -> Option<PathBuf> {
     })
 }
 
-/// Read HEAD into `out`. Returns true if branch found. Zero allocation.
 fn read_head_into(head_path: &Path, out: &mut String) -> bool {
-    use std::io::Read;
     let mut buf = [0u8; 256];
-    let n = match std::fs::File::open(head_path).and_then(|mut f| f.read(&mut buf)) {
-        Ok(n) => n,
-        Err(_) => return false,
+    let Some(n) = read_regular_file_prefix(head_path, &mut buf) else {
+        return false;
     };
     let line = match std::str::from_utf8(&buf[..n]) {
         Ok(s) => s.trim_end(),
@@ -303,19 +318,50 @@ fn read_head_into(head_path: &Path, out: &mut String) -> bool {
     } else if let Some(b) = line.strip_prefix("ref: ") {
         b
     } else {
-        // Detached HEAD — show short hash
-        &line[..line.len().min(8)]
+        let Some(abbreviation) = detached_head_abbreviation(line) else {
+            return false;
+        };
+        abbreviation
     };
     if branch.is_empty() {
         return false;
     }
-    out.push_str(branch);
+    out.extend(branch.chars().map(super::line::display_char));
     true
 }
 
-/// The host label in the prompt: the machine's short name, or `XSHI_HOSTNAME`
-/// when set (the differential tests pin it so screen layouts do not depend on
-/// the machine).
+fn detached_head_abbreviation(object_id: &str) -> Option<&str> {
+    let bytes = object_id.as_bytes();
+    if !matches!(bytes.len(), 40 | 64) || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    Some(&object_id[..8])
+}
+
+/// Append `bytes` percent-encoded byte-wise: only URI unreserved bytes (and
+/// `/` when `keep_slash`) pass through.
+pub fn push_percent_encoded(out: &mut String, bytes: &[u8], keep_slash: bool) {
+    for &b in bytes {
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'.' | b'_' | b'~')
+            || (keep_slash && b == b'/')
+        {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+}
+
+fn prompt_identity(user: &str, host: &str) -> String {
+    user.chars()
+        .chain(['@'])
+        .chain(host.chars())
+        .chain([' '])
+        .map(super::line::display_char)
+        .collect()
+}
+
 fn hostname() -> String {
     let name = std::env::var("XSHI_HOSTNAME")
         .ok()
@@ -332,6 +378,14 @@ fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_replaces_host_controls() {
+        assert_eq!(
+            prompt_identity("Zoë", "h\n\r\t\x1b]52;c;x\x07\x7f\u{0085}"),
+            "Zoë@h����]52;c;x��� "
+        );
+    }
 
     #[test]
     fn pwd_shortens_middle() {
@@ -359,6 +413,167 @@ mod tests {
     #[test]
     fn pwd_outside_home() {
         assert_eq!(shorten_pwd("/var/log/syslog", "/home/u"), "/v/l/syslog");
+    }
+
+    #[test]
+    fn prompt_neutralizes_control_characters() {
+        let mut prompt = Prompt::with_identity("u", "/home/u");
+        let pwd = "/tmp/a\x1b]52;c;aGk=\x07b";
+        let mut out = String::new();
+        prompt.render_into(&mut out, 0, pwd, false);
+        assert!(!out.contains('\x07'));
+        assert!(!out.contains("\x1b]"));
+    }
+
+    #[test]
+    fn head_with_escape_is_sanitized() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".work/tmp")
+            .join(format!("head-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let head = dir.join("HEAD");
+        std::fs::write(&head, "ref: refs/heads/main\x1b]52;c;aGk=\x07\x1b[2J").unwrap();
+        let mut out = String::new();
+        assert!(read_head_into(&head, &mut out));
+        assert!(!out.chars().any(char::is_control));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_detached_head_is_unavailable() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".work/tmp")
+            .join(format!("head-malformed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let head = dir.join("HEAD");
+        for (value, expected) in [
+            ("ééé€x", None),
+            ("0123456789abcdef0123456789abcdef01234567", Some("01234567")),
+            (
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                Some("01234567"),
+            ),
+        ] {
+            std::fs::write(&head, value).unwrap();
+            let mut out = String::new();
+            assert_eq!(read_head_into(&head, &mut out), expected.is_some());
+            assert_eq!(out.as_str(), expected.unwrap_or(""));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".work/tmp")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fifo_head_returns_without_branch() {
+        let dir = scratch_dir("head-fifo");
+        let head = dir.join("HEAD");
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(head.as_os_str().as_bytes()).unwrap();
+            // rustix excludes mknodat on Apple, so this fixture uses the system FIFO API.
+            // SAFETY: path is a valid NUL-terminated path and remains live for the call.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+        }
+        #[cfg(not(target_os = "macos"))]
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &head,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = head.clone();
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            let found = read_head_into(&reader, &mut out);
+            let _ = tx.send((found, out));
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+        if result.is_err() {
+            drop(std::fs::OpenOptions::new().write(true).open(&head));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(result.expect("read_head_into blocked on a FIFO"), (false, String::new()));
+    }
+
+    #[test]
+    fn symlinked_head_is_unavailable() {
+        let dir = scratch_dir("head-symlink");
+        std::fs::write(dir.join("real"), "ref: refs/heads/main\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("HEAD")).unwrap();
+        let mut out = String::new();
+        assert!(!read_head_into(&dir.join("HEAD"), &mut out));
+        assert!(out.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_gitdir_file_hits_cache_below_repo_root() {
+        let dir = scratch_dir("worktree-cache");
+        let store = dir.join("main/.git/worktrees/wt");
+        let repo = dir.join("wt");
+        let cwd = repo.join("src/deep");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(store.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        let dot_git = repo.join(".git");
+        std::fs::write(&dot_git, format!("gitdir: {}\n", store.display())).unwrap();
+
+        let mut prompt = Prompt::with_identity("u", "/home/u");
+        assert!(prompt.git_branch_into(&cwd));
+        assert_eq!(prompt.branch_buf, "feature");
+
+        std::fs::remove_file(&dot_git).unwrap();
+        assert!(prompt.git_branch_into(&cwd));
+        assert_eq!(prompt.branch_buf, "feature");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_repo_cache_reuses_same_directory_until_invalidated() {
+        let dir = scratch_dir("no-repo-cache");
+        let cwd = dir.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let mut prompt = Prompt::with_identity("u", "/home/u");
+        prompt.git = GitCache::NoRepo {
+            from: cwd.clone(),
+            checked_markers: Vec::new(),
+        };
+        let mut out = String::new();
+        prompt.render_into(&mut out, 0, cwd.to_str().unwrap(), false);
+        assert!(!out.contains(" main $ "));
+
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        prompt.render_into(&mut out, 0, cwd.to_str().unwrap(), false);
+        assert!(!out.contains(" main $ "));
+
+        prompt.invalidate_git();
+        prompt.render_into(&mut out, 0, cwd.to_str().unwrap(), false);
+        assert!(out.contains(" main $ "));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn osc7_path_is_percent_encoded_bytewise() {
+        let mut out = String::new();
+        push_percent_encoded(&mut out, "/a b\x07\u{e9}".as_bytes(), true);
+        assert_eq!(out, "/a%20b%07%C3%A9");
     }
 
     #[test]

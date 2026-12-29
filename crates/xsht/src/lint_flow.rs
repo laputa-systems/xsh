@@ -554,6 +554,7 @@ fn expr_flow(arena: &AstArena, facts: &FlowFacts, expr: ExprId) -> FlowSummary {
         | ArenaExprKind::Ident(_)
         | ArenaExprKind::Item
         | ArenaExprKind::EnvString(_)
+        | ArenaExprKind::JsonSchema(_)
         | ArenaExprKind::EnvPathList => FlowSummary::fallthrough(),
     }
 }

@@ -53,3 +53,38 @@ export proc stable_atime(ctx: TestContext) [fs, time, error] -> Result[Unit, Err
   }
   Ok(())
 }
+
+## Whether a namespace launch failed because the kernel refused its setup. The
+## setup is a typed spawn error with EPERM or EACCES; a launched child's exit
+## status or output is never an unavailable namespace.
+export pure namespace_refused(failure: Error) -> Bool {
+  failure is ProcessError.Spawn and (failure.errno ?? 0) in [1, 13]
+}
+
+## Whether a mapped user namespace launch failed because the kernel refused it.
+export pure mapped_user_namespace_refused(outcome: Result[Status, Error]) -> Bool {
+  if let Err(failure) = outcome { return namespace_refused(failure) }
+  false
+}
+
+## Probe the mapped user namespace used by `unshare -r` without running
+## the applet under test. On a capable host an applet failure must fail.
+export proc mapped_user_namespace(ctx: TestContext) [fs, process, env, error] -> Result[Bool, Error] {
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the kernel refuses unprivileged user namespaces")
+    return false
+  }
+  let root = test.temp_dir(ctx, name: "mapped-user-namespace")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let plan = process.command_argv("true", ["true"], root, {LC_ALL: "C"}, b"", out, err, timeout: 20s)
+  let outcome = linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true, propagation: "unchanged")
+  if mapped_user_namespace_refused(outcome) {
+    test.skip("the kernel refuses unprivileged user namespaces")
+    return false
+  }
+
+  let status = outcome?
+  assert status.exited_with(0) and out.read_text()? == "" and err.read_text()? == "", f"mapped user namespace probe failed ({status.shell_code()?}): {out.read_text()?}{err.read_text()?}"
+  true
+}

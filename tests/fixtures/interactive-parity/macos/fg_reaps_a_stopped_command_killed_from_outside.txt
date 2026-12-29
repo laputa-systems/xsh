@@ -1,0 +1,35 @@
+== frame reaped cursor=2,20
+|
+|testuser@<HOST> ~ $ fg
+|testuser@<HOST> ~ $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame after_fg cursor=5,20
+|
+|testuser@<HOST> ~ $ fg
+|testuser@<HOST> ~ $ echo after-fg-$?
+|after-fg-137
+|
+|testuser@<HOST> ~ $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame no_job cursor=7,20
+|
+|testuser@<HOST> ~ $ fg
+|testuser@<HOST> ~ $ echo after-fg-$?
+|after-fg-137
+|
+|testuser@<HOST> ~ $ fg
+|<SHELL>: fg: no suspended job
+|testuser@<HOST> ~ $
+@1 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@1 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fg
+@7 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

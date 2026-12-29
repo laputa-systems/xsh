@@ -1,0 +1,19 @@
+== frame refused cursor=2,20
+|testuser@<HOST> ~ $ ulimit -n
+|<SHELL>: `ulimit` is not supported
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ulimit
+@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame lookup cursor=5,20
+|testuser@<HOST> ~ $ ulimit -n
+|<SHELL>: `ulimit` is not supported
+|testuser@<HOST> ~ $ command -V ulimit
+|ulimit: not found
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ulimit
+@2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@5 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

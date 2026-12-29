@@ -21,6 +21,55 @@ and its invariants. [`DESIGN.md`](DESIGN.md) explains syntax choices;
 [`TESTING.md`](TESTING.md) owns build and test procedures; `xsht help COMMAND`,
 `xsht help config` and [`XSHT-FMT.md`](XSHT-FMT.md) own tool behavior.
 
+## Platform policy
+
+XSH targets the Linux ABI on amd64 and arm64, with musl as its production
+baseline and Crabc as its strategic native libc. Linux and Asterinas constitute
+its primary optimization domain. Other platforms may be supported incidentally
+but must not constrain Tier 1 architecture, performance or implementation
+decisions.
+
+| Tier | Platforms | Standing |
+| --- | --- | --- |
+| 1 | Linux amd64 and arm64 (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`) | Qualified. Design, optimization and release decisions are made here. |
+| 1, strategic target | Asterinas amd64; AArch64 later | Part of the optimization domain through the Linux ABI, but not yet qualified. It becomes a qualified platform when an XSH product passes its suite on Asterinas; until then, no claim of support. |
+| 2 | macOS arm64 | Supported incidentally. macOS amd64 builds only as a side effect. |
+| none | everything else | Unclassified: no code paths, CI or support. A Tier 3 is defined only when a concrete platform and consumer exist. |
+
+| C library | Standing |
+| --- | --- |
+| Crabc | Strategic native libc. Linux `dist` products link it ([C library](RELENG.md#c-library)). |
+| musl | Production baseline and fallback. Tests, CI and every non-`dist` Linux build link it. |
+| libSystem | Tier 2, macOS only. |
+| glibc | Out of scope. A static musl binary that runs on a glibc host is Tier 1 Linux, not glibc support. |
+
+What the tiers decide:
+
+- **Tier 2 has no architectural veto.** Where Linux and Darwin differ, the
+  Linux backend uses the best Linux mechanism, and Darwin gets a thin backend
+  behind a narrow boundary at the OS seam. The shared core stays
+  platform-neutral only where that costs Tier 1 nothing.
+- **Page size is a runtime value.** Linux arm64 runs 4 KiB, 16 KiB and 64 KiB
+  pages and Apple silicon 16 KiB; no code assumes 4 KiB.
+- **Tier 1 measurements decide.** macOS benchmarks are never authoritative,
+  and a Darwin performance regression does not block a release.
+- **Correctness has no tier.** Undefined behavior, memory unsafety or a wrong
+  result on Tier 2 is a defect, never excused as incidental.
+
+Out of bounds: a generalized portability framework for Tier 2; a slower Tier 1
+algorithm chosen for portability; competing implementations kept indefinitely,
+allocators included; glibc work; Tier 3 work before a concrete platform exists.
+
+The allocator is the first subsystem held to this boundary: one shared core, a
+Linux backend free to use `mmap`, `mremap`, `madvise`, rseq, huge pages and
+address-space reservation, and a thin Darwin backend. The 2026-12-20 audit
+found the core and the Linux backend compliant, page size read at run time,
+and no glibc code. Two parts are unproven: the Darwin backend has never run in a
+product, since macOS uses the system allocator, and the 16 and 64 KiB page
+geometry is covered by a model and not by such a kernel. The same rule governs
+threading, async I/O, process spawning, filesystem traversal, JIT and AOT
+compilation, executable loading and sandboxing.
+
 ## Packages
 
 The Cargo workspace and its members are listed in `Cargo.toml`. Put a Rust
@@ -52,7 +101,10 @@ journal before `RENAME_EXCHANGE` and retires the displaced object only after
 capturing and revalidating it. The journal format is the versioned
 `.fdu-quarantine-v2-*` protocol (header, stage, retirement and replacement
 intent records) with a nonblocking root lock; recovery restores only verified
-captures and never replays a publication or deletion. Directories owned by the
+captures and never replays a publication. It finishes a deletion in one case: a
+`mv --replace` within one directory whose destination still holds the published
+object. When the destination is another directory, which the record names only by
+identity, recovery keeps both files and reports the swapped name. Directories owned by the
 journal are `fsync`ed at each record and namespace boundary, and a synchronous
 destination parent is available for durable callers. Linux only.
 
@@ -226,9 +278,9 @@ containers and every selected storage check.
 Generic body verification uses an explicit obligation stack and an arena of
 lexical frames linked by parent indices. Child obligations finish before a
 parent continuation can publish later bindings. The existing indexed return
-analysis supplies reachable loop exits, including bare `Unit` exits, even
-when ordinary producer demand is absent. Preparation retains no frontend tree
-for execution and performs no runtime type solving.
+analysis supplies reachable loop exits, including bare `Unit` exits.
+Preparation retains no frontend tree for execution and performs no runtime type
+solving.
 
 Retained method arguments may establish a receiver type through the selected
 registered signature. The verifier reconstructs the receiver from independently
@@ -692,10 +744,9 @@ that shape's symbol owner for later materialization. Open typed callable paramet
 result proofs do not require a caller to supply a concrete function identity.
 
 Closed Result constructor contracts use the existing ground producer proof for
-payloads, including contextual collections and lexical writers. Verification
-derives producer demand from selected operations, constructor facts, and mutable
-storage reads. Its owner indexes and loop analysis share that transient demand.
-Context proofs preserve body values, completing tail-less Unit bodies, and
+payloads, including contextual collections and lexical writers. Every program
+runs that proof. It also proves the arguments of every ground call, whether or not
+anything reads the call's result. Context proofs preserve body values, completing tail-less Unit bodies, and
 return transfers; noncompleting blocks do not acquire a Unit result. Process
 capture proofs share the checker's RunKind result shapes;
 a pipeline takes its capture shape from the head segment.
@@ -1438,7 +1489,7 @@ operation's solved result before they can supply stream item evidence.
 
 Bare `range` checks its bounds and produces items through a live Stream. The
 pipeline Range stage materializes its values. Range and captured Stream-result
-facts activate the existing producer proof for bounds, writers, success values,
+facts use the existing producer proof for bounds, writers, success values,
 and captured errors. Callable declaration kind decides
 whether a call suspends a producer; a Pure function returning a Stream executes
 its body immediately.
@@ -1473,7 +1524,7 @@ images from being substituted. Verification does not detect substitution.
 Every hit runs the structural verifier, which re-establishes each invariant an
 `unsafe` read of prepared IR relies on, so memory safety never depends on cache
 contents. A unit test fails when an `unsafe` site in `src/runtime/eval` names
-no structural invariant. The first hit of an entry image runs the full verifier
+no structural invariant. The first hit of an entry, module or unit image runs the full verifier
 and stores the semantic proof it derives beside the image, bound to the proof
 format, the executable's BLAKE3 and the image's BLAKE3. Later hits check that
 every row, block, statement, instruction, node, branch, arm, lazy row, range and
@@ -1482,11 +1533,20 @@ the largest slot count of any function or driver step, then install it instead
 of running the full verifier. A refused proof is replaced by the one the hit
 derives, except a proof of another executable or proof format, which stays: two
 executables with one ELF build-id and different bytes share entries and would
-otherwise rewrite them on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
+otherwise replace it on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
 full verifier on every hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each
-trusted or derived proof with the full verifier's. Module and unit images keep
-the full verifier on every hit. Off Linux no executable digest binds a proof, so
-entry images keep it too.
+trusted or derived proof with the full verifier's. Linux and macOS bind a
+proof to the BLAKE3 of the running executable, read from `/proc/self/exe` and
+the executable path and memoized by its stat stamp; on a platform without a
+qualified digest every hit keeps the full verifier. A trusted module or
+unit is still held to its source and its importers: every hit derives the
+contract of each function from the parsed declaration and the program's own
+signature and schemas, both fixed by the image bytes the proof binds, and
+compares each link's contract before installing it. The hit that derives an
+entry's proof also parses the entry source and holds the script driver and the
+command line to it. Both the driver and the digest of that source are image
+bytes, so a hit that trusts the proof does not parse the entry again; the oracle
+still does.
 
 The full verifier guarantees that running a program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at
@@ -1523,7 +1583,9 @@ ground signature. Anything else is a miss.
 Decoding an image costs no more than a fresh build of a source of the same
 size. Work a fresh build does on the same descriptor, such as normalizing a
 stored CLI plan or compiling a stored regex once under regex-lite's default
-size limit, is not an image defect. Payload scans charge a word budget and
+size limit, is not an image defect. A decode bound linear in image bytes was
+rejected: its shared regex budget refused honest images with several large
+patterns. Payload scans charge a word budget and
 refuse named shapes nested deeper than twice the parser's nesting limit, and
 decoders that recurse do so through a depth-limited reader or a loop.
 
@@ -1539,12 +1601,12 @@ A dynamic module hit parses the source for its
 exported names, export forms and implicit `pure` effects. It derives each
 exported function's signature from the verified program, and each callable
 `export let` from the value it evaluates to and that value's verified signature.
-A hit without a bound tail runs the checker. It is a miss unless each exported
+A hit whose interface does not bind runs the checker. It is a miss unless each exported
 function's checked signature equals the verified one, or the function is
-generic; the verified program checks each generic instance when it is bound.
-The image tail carries only facts the verified program cannot express: tag
-variants and error families, which bind by order only, because execution never
-reads them. A bound hit derives each ground function's checked contract and
+generic; the verified program checks each generic instance when it is bound. It
+is also a miss when the image lacks an exported function of its source, generic
+or not.
+A bound hit derives each ground function's checked contract and
 each exported qualified scheme from the verified signature and schemas and the
 parsed definition, through the checker's own declaration and generalization
 steps. Every function in the image must be a top-level definition of the
@@ -1565,7 +1627,14 @@ A dynamic load links each imported module whose closure has no module state
 (`src/runtime/eval/lowered_run/units.rs`). Such a module is lowered and
 verified once per process and load workspace as a unit: a program holding the
 module's functions, keyed by the text and import resolution of every module in
-its closure, and stored in the prepared cache as a `.unit.xshprep` image. A
+its closure, and stored in the prepared cache as a `.unit.xshprep` image.
+Building a unit reads the module, the imports it copies and its linked imports,
+not the modules below a linked import, and its image lists the modules the
+program names, so a chain of units costs its length. The roots of one
+`xsht check` share units the same way, without the prepared cache: a module's
+functions are lowered in its unit, a module that has none is lowered whole in
+every root that loads it, and a root whose linked build fails is lowered again
+with its own copy of every import, so its diagnostics are those of that build. A
 unit is obtained only for an import the importer calls into, and only when
 the checker's declaration of every function it calls there could be offered
 and the importer's reachable code never names the module as a value, such as
@@ -1578,8 +1647,7 @@ row holding the callee's verified signature and the schema expectations of its
 parameters and result, interned in the importer's own pools. The verifier
 types the call, its error flow and its result's schema provenance by that
 contract, and proves the call's arguments against its parameters, exactly as
-it would from the inlined callee's verified header (a link row alone demands
-that producer proof, so a program needs no other trigger for it);
+it would from the inlined callee's verified header;
 installing the importer resolves every link to a direct handle on the unit's
 function after comparing kind, signature and schemas with the unit's verified
 ones, and the identity both programs record for each schema those name. Both
@@ -1678,14 +1746,24 @@ waits, cancellation, and detached reaping. `src/runtime/signal.rs` records
 signals in the handler; the evaluator interprets them at checkpoints. Process
 groups are the unit of cancellation.
 
-Top-level statements read indexed frame slots. Name scopes resolve through
-binding identities to the published values. A root assignment publishes its
-result before the next instruction, including cleanup or unwind. When a
-capture writes through the store, the root frame refreshes its slots before
-resuming. Procedure captures, script stream pulls and cancellation read the
-same published bindings. A signal hook snapshots bindings at registration.
-Workers and dynamically loaded modules start with a shared binding map and
-copy it on a write.
+The binding store owns the value of every script variable. A frame that names
+script variables (a top-level statement, a signal hook, a function or a
+stream producer) binds them to its slots through one table, and each slot
+shares the stored value. An assignment to a bound slot writes the store
+before the next instruction, including cleanup or unwind. When another frame
+has written the store, the running frame refreshes its slots before resuming.
+Before a frame calls a `proc` or pulls a stream, it gives up the
+collections its slots share, so the code it runs can change them in place;
+the store stays complete, since a cancelled stream or a `defer` can read it
+at any cleanup. A signal hook snapshots bindings at registration. Workers and
+dynamically loaded modules start with a shared binding map and copy it on a
+write.
+
+`s = step(s)` hands the callee the only reference to `s`, also when `s`
+is a script variable. The binding then has no value until the assignment, so
+`hand_over.rs` allows this only where nothing can read it in between: no
+function captures the variable and the script registers no top-level
+`defer`. An interactive session never does it.
 
 A root list assignment keeps the evaluated prefix alive while its arguments
 run. A self-append computes the suffix through ordinary list dispatch and
@@ -1744,6 +1822,11 @@ exit. Normal completion transfers release into the scope's capture, where the
 first failed release determines its Result. Ordinary user defers retain their
 existing failure priority. The defer purpose shares the packed registration
 word with its bounded instruction index.
+
+A fast route decides whether it can finish before it evaluates any child.
+Abandoning it after a child ran and restarting on frames would repeat that
+child's effects. The answer is stored once per verified instruction, because
+walking the expression on every execution cost the JSON workloads 8 to 10%.
 
 Network workers receive plain Rust requests. They do not own evaluator values,
 source spans, or trace buffers. The evaluator owns job lifetimes and trace

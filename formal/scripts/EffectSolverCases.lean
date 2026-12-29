@@ -1,5 +1,6 @@
 import Xsh.Effects.JointSolver
 import Xsh.Effects.Bounds
+import Xsh.Effects.PrimitiveClassification
 
 /-!
 Writes the effect solver and effect bound corpus that
@@ -16,6 +17,8 @@ committed as `formal/corpora/EffectSolverCases.txt`; CI regenerates it and compa
   `Callee.declared`, as `Bounds.declaredCall` reads it.
 * `bounds` rows give `Bounds.scopedCheck` for a caller clause, a path of nested
   `without` lists and a callee with a declared clause.
+* `form` rows combine `classifyPrimitive` with the same scoped bound check
+  for concrete run, spawn, cd and ordinary wait-until source forms.
 -/
 
 open Xsh.Core (EffectExpression EffectBound SymbolicContract)
@@ -183,6 +186,30 @@ def boundsLines : List String := Id.run do
         lines := lines ++ [s!"bounds {optionText clause} {pathText path} {callee} {if verdict clause path callee then "ok" else "reject"}"]
   return lines
 
+/-! Concrete syntax fixtures use otherwise effect-free operands and bodies.
+An ordinary wait-until statement propagates failure to its proc. -/
+
+def forms : List (String × PrimitiveOperation) :=
+  [("run-status", .run), ("spawn", .spawn), ("cd", .cdScope),
+   ("wait-until", .waitUntilStatement)]
+
+def formClauses : List (Option Nat) :=
+  [none, some 0, some 4, some 8, some 16, some 32, some 48, some 64,
+   some 112, some 12]
+
+def formPaths : List (List (List Effect)) :=
+  [[], [[.process]], [[.env]], [[.time]], [[.io]], [[.fs]],
+   [[.net], [.env]], [[.env], [.time]]]
+
+def formLines : List String := Id.run do
+  let mut lines := []
+  for (name, form) in forms do
+    let required := bits (Xsh.Core.EffectSet.ofList (classifyPrimitive form))
+    for clause in formClauses do
+      for path in formPaths do
+        lines := lines ++ [s!"form {name} {optionText clause} {pathText path} {if verdict clause path required then "ok" else "reject"}"]
+  return lines
+
 def graphCount : Nat := 400
 
 def main : IO Unit := do
@@ -191,3 +218,4 @@ def main : IO Unit := do
   for (spec, index) in specs.zipIdx do
     for line in graphLines index spec do IO.println line
   for line in boundsLines do IO.println line
+  for line in formLines do IO.println line

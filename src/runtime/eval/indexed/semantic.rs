@@ -129,6 +129,7 @@ pub(super) enum TypeTag {
     Str,
     Bytes,
     Digest,
+    FsTree,
     Regex,
     Path,
     List,
@@ -149,6 +150,8 @@ pub(super) enum TypeTag {
     ProcessHandle,
     NetJob,
     FsRoot,
+    FsFile,
+    SharedMap,
     Unit,
     Tag,
     Optional,
@@ -181,6 +184,8 @@ pub(super) enum TypeTag {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
+    Http2Connection,
 }
 
 impl TypeTag {
@@ -199,6 +204,7 @@ impl TypeTag {
                 | Self::Str
                 | Self::Bytes
                 | Self::Digest
+                | Self::FsTree
                 | Self::Regex
                 | Self::Path
                 | Self::Status
@@ -209,12 +215,15 @@ impl TypeTag {
                 | Self::ProcessHandle
                 | Self::NetJob
                 | Self::FsRoot
+                | Self::FsFile
+                | Self::SharedMap
                 | Self::FsLock
                 | Self::SshSession
                 | Self::SqliteDb
                 | Self::TcpListener
                 | Self::TcpConnection
                 | Self::UdpSocket
+                | Self::HttpStream| Self::Http2Connection
                 | Self::Unit
         )
     }
@@ -348,6 +357,96 @@ impl SemanticPools {
             .get(id.index())
             .copied()
             .ok_or_else(|| IrVerifyError::new("type id is out of bounds"))
+    }
+    pub(super) fn type_payload(&self, id: TypeId) -> Result<IrData, IrVerifyError> {
+        self.type_data
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("type id is out of bounds"))
+    }
+
+    /// Whether a type carries the `UInt` constraint anywhere without
+    /// materializing its tree. Wrapped, module and callable tags validate
+    /// their payloads only while materializing, so those materialize; the
+    /// rest walk the type ids under the same depth and work bounds
+    /// `to_type` applies.
+    pub(super) fn type_has_unsigned_constraint(&self, id: TypeId) -> Result<bool, IrVerifyError> {
+        let mut budget = TypeMaterializationBudget::default();
+        match self.unsigned_constraint_by_ids(id, 0, &mut budget)? {
+            Some(found) => Ok(found),
+            None => Ok(self.to_type(id)?.has_unsigned_constraint()),
+        }
+    }
+
+    /// `Some(found)` when the walk covered the whole type, `None` when a tag
+    /// whose payload a materialized type validates was reached.
+    fn unsigned_constraint_by_ids(
+        &self, id: TypeId, depth: usize, budget: &mut TypeMaterializationBudget,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        budget.enter(depth)?;
+        let tag = self.type_tag(id)?;
+        let data = self.type_payload(id)?;
+        let mut found = false;
+        match tag {
+            TypeTag::UInt => found = true,
+            TypeTag::List | TypeTag::Stream | TypeTag::Optional | TypeTag::Set => {
+                let Some(inner) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = inner;
+            }
+            TypeTag::Map | TypeTag::Result => {
+                let Some(left) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                let Some(right) = self.unsigned_constraint_child(data.rhs, depth, budget)? else { return Ok(None) };
+                found = left || right;
+            }
+            TypeTag::Union => {
+                for raw in self.union_members(id)? {
+                    let Some(member) = self.unsigned_constraint_child(*raw, depth, budget)? else { return Ok(None) };
+                    found |= member;
+                }
+            }
+            TypeTag::Record => {
+                let (_, types) = self.record_fields(id)?;
+                for raw in types {
+                    let Some(field) = self.unsigned_constraint_child(*raw, depth, budget)? else { return Ok(None) };
+                    found |= field;
+                }
+            }
+            TypeTag::Validated => {
+                if crate::sema::validated::Validation::from_code(data.rhs).is_none() { return Ok(None); }
+                let Some(base) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = base;
+            }
+            TypeTag::Nominal => {
+                let base = TypeId::from_raw(data.lhs).ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+                if self.type_tag(base)? != TypeTag::Record { return Ok(None); }
+                let Some(inner) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = inner;
+            }
+            TypeTag::Bounded => {
+                let base = TypeId::from_raw(data.lhs).ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+                if !matches!(self.type_tag(base)?, TypeTag::Int | TypeTag::UInt) { return Ok(None); }
+                if crate::sema::validated::IntRange::new(self.bounds(id)?.0, self.bounds(id)?.1).is_none() { return Ok(None); }
+                let Some(inner) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = inner;
+            }
+            TypeTag::Function => {
+                if data.rhs != 0 || crate::sema::types::CallableKind::from_encoded(data.lhs).is_none() {
+                    return Err(IrVerifyError::new("function marker kind is invalid"));
+                }
+            }
+            TypeTag::Module | TypeTag::ExactModule | TypeTag::Callable | TypeTag::SchemeCallable => {
+                return Ok(None);
+            }
+            _ => {}
+        }
+        Ok(Some(found))
+    }
+
+    fn unsigned_constraint_child(
+        &self, raw: u32, depth: usize, budget: &mut TypeMaterializationBudget,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        let id = TypeId::from_raw(raw).ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+        self.unsigned_constraint_by_ids(id, depth + 1, budget)
     }
 
     pub(super) fn unvalidated_type_id(&self, mut id: TypeId) -> Result<TypeId, IrVerifyError> {
@@ -710,7 +809,7 @@ impl SemanticPools {
     }
 
     /// The member type ids of a union, in the order the union lists them.
-    fn union_members(&self, id: TypeId) -> Result<&[u32], IrVerifyError> {
+    pub(super) fn union_members(&self, id: TypeId) -> Result<&[u32], IrVerifyError> {
         if self.type_tag(id)? != TypeTag::Union {
             return Err(IrVerifyError::new("type id does not denote a union"));
         }
@@ -725,7 +824,7 @@ impl SemanticPools {
     }
 
     /// The bounds of a bounded integer type, lower and then upper.
-    fn bounds(&self, id: TypeId) -> Result<(i64, i64), IrVerifyError> {
+    pub(super) fn bounds(&self, id: TypeId) -> Result<(i64, i64), IrVerifyError> {
         if self.type_tag(id)? != TypeTag::Bounded {
             return Err(IrVerifyError::new("type id does not denote a bounded type"));
         }
@@ -862,6 +961,7 @@ impl SemanticPools {
             TypeTag::Str => Type::Str,
             TypeTag::Bytes => Type::Bytes,
             TypeTag::Digest => Type::Digest,
+            TypeTag::FsTree => Type::FsTree,
             TypeTag::Regex => Type::Regex,
             TypeTag::Path => Type::Path,
             TypeTag::List => Type::List(Box::new(self.to_type_child(data.lhs, depth, budget)?)),
@@ -952,12 +1052,16 @@ impl SemanticPools {
             TypeTag::ProcessHandle => Type::ProcessHandle,
             TypeTag::NetJob => Type::NetJob,
             TypeTag::FsRoot => Type::FsRoot,
+            TypeTag::FsFile => Type::FsFile,
+            TypeTag::SharedMap => Type::SharedMap,
             TypeTag::FsLock => Type::FsLock,
             TypeTag::SshSession => Type::SshSession,
             TypeTag::SqliteDb => Type::SqliteDb,
             TypeTag::TcpListener => Type::TcpListener,
             TypeTag::TcpConnection => Type::TcpConnection,
             TypeTag::UdpSocket => Type::UdpSocket,
+            TypeTag::HttpStream => Type::HttpStream,
+            TypeTag::Http2Connection => Type::Http2Connection,
             TypeTag::Unit => Type::Unit,
             TypeTag::Tag => Type::Tag(Name::from_symbol(Symbol::from_raw(data.lhs))),
             TypeTag::Optional => {
@@ -1084,6 +1188,7 @@ impl SemanticPools {
             TypeTag::Str => Some("Str"),
             TypeTag::Bytes => Some("Bytes"),
             TypeTag::Digest => Some("Digest"),
+            TypeTag::FsTree => Some("FsTree"),
             TypeTag::Regex => Some("Regex"),
             TypeTag::Path => Some("Path"),
             TypeTag::Record => Some("Record"),
@@ -1097,12 +1202,16 @@ impl SemanticPools {
             TypeTag::ProcessHandle => Some("ProcessHandle"),
             TypeTag::NetJob => Some("NetJob"),
             TypeTag::FsRoot => Some("FsRoot"),
+            TypeTag::FsFile => Some("FsFile"),
+            TypeTag::SharedMap => Some("SharedMap"),
             TypeTag::FsLock => Some("FsLock"),
             TypeTag::SshSession => Some("SshSession"),
             TypeTag::SqliteDb => Some("SqliteDb"),
             TypeTag::TcpListener => Some("TcpListener"),
             TypeTag::TcpConnection => Some("TcpConnection"),
             TypeTag::UdpSocket => Some("UdpSocket"),
+            TypeTag::HttpStream => Some("HttpStream"),
+            TypeTag::Http2Connection => Some("Http2Connection"),
             TypeTag::Unit => Some("Unit"),
             _ => None,
         };
@@ -1352,7 +1461,9 @@ impl SemanticPools {
                 // simplify, and the runtime tries members in order, so a
                 // pool whose union has one member, repeats one, or lists a
                 // type that accepts every value, `null`, or another union's
-                // values was not produced by lowering.
+                // values was not produced by lowering. The one stream member is
+                // the archive source of the registry, which a function that
+                // passes its parameter on as that source takes as its type.
                 TypeTag::Union => {
                     let id =
                         TypeId::new(index).map_err(|_| IrVerifyError::new("type id overflows"))?;
@@ -1369,7 +1480,9 @@ impl SemanticPools {
                                 | TypeTag::Optional
                                 | TypeTag::Stream
                                 | TypeTag::Union
-                        ) {
+                        ) && !(self.type_tags[member.index()] == TypeTag::Stream
+                            && self.to_type(id)? == crate::modules::signature::convert_type(&xsh_registry::signature::archive_source_type()))
+                        {
                             return Err(IrVerifyError::new(
                                 "union member type cannot be a member of a union",
                             ));
@@ -1655,6 +1768,7 @@ impl SemanticPoolBuilder {
             Type::Str => scalar(TypeTag::Str),
             Type::Bytes => scalar(TypeTag::Bytes),
             Type::Digest => scalar(TypeTag::Digest),
+            Type::FsTree => scalar(TypeTag::FsTree),
             Type::Regex => scalar(TypeTag::Regex),
             Type::Path => scalar(TypeTag::Path),
             Type::List(inner) => self.unary(pools, TypeTag::List, inner)?,
@@ -1736,12 +1850,16 @@ impl SemanticPoolBuilder {
             Type::ProcessHandle => scalar(TypeTag::ProcessHandle),
             Type::NetJob => scalar(TypeTag::NetJob),
             Type::FsRoot => scalar(TypeTag::FsRoot),
+            Type::FsFile => scalar(TypeTag::FsFile),
+            Type::SharedMap => scalar(TypeTag::SharedMap),
             Type::FsLock => scalar(TypeTag::FsLock),
             Type::SshSession => scalar(TypeTag::SshSession),
             Type::SqliteDb => scalar(TypeTag::SqliteDb),
             Type::TcpListener => scalar(TypeTag::TcpListener),
             Type::TcpConnection => scalar(TypeTag::TcpConnection),
             Type::UdpSocket => scalar(TypeTag::UdpSocket),
+            Type::HttpStream => scalar(TypeTag::HttpStream),
+            Type::Http2Connection => scalar(TypeTag::Http2Connection),
             Type::Unit => scalar(TypeTag::Unit),
             Type::Tag(name) => named(TypeTag::Tag, *name),
             Type::Optional(inner) => self.unary(pools, TypeTag::Optional, inner)?,
@@ -2650,6 +2768,26 @@ mod tests {
             let mut bad_member = pools.clone();
             bad_member.type_extra[data.rhs as usize] = member;
             assert!(bad_member.verify().is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_archive_source_union_lists_a_stream() {
+        let bytes = || Type::Stream(Box::new(Type::Bytes));
+        let verifies = |members: Vec<Type>| {
+            let mut pools = SemanticPools::default();
+            SemanticPoolBuilder::default().intern_type(&mut pools, &Type::Union(members)).unwrap();
+            pools.verify()
+        };
+        verifies(vec![Type::Path, Type::Bytes, bytes()]).unwrap();
+        for members in [
+            vec![Type::Path, bytes()],
+            vec![Type::Bytes, Type::Path, bytes()],
+            vec![Type::Path, Type::Bytes, Type::Str, bytes()],
+            vec![Type::Path, Type::Bytes, Type::Stream(Box::new(Type::Str))],
+            vec![Type::Path, Type::Bytes, bytes(), bytes()],
+        ] {
+            assert_eq!(verifies(members).unwrap_err().message, "union member type cannot be a member of a union");
         }
     }
 

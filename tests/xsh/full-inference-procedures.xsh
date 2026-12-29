@@ -975,3 +975,52 @@ print "ran"
     stderr: ["[check.type-mismatch]"],
   )?
 }
+
+test test_generic_match_completes_failure_arm_from_result_join { |ctx|
+  let source = r"""error WireError = Truncated
+error MessageError = Wire(error: WireError)
+pure lift_result(result) {
+  match result {
+    Ok(v) => Ok(v),
+    Err(e) => Err(MessageError.Wire(error: e))
+  }
+}
+let a: Result[Int, WireError] = Ok(42)
+let b: Result[Str, WireError] = Ok("yes")
+let x: Result[Int, Error] = lift_result(a)
+let y: Result[Str, Error] = lift_result(b)
+assert x is Ok(42)
+assert y is Ok("yes")
+let failed: Result[Int, WireError] = Err(WireError.Truncated())
+assert lift_result(failed) is Err(_)
+"""
+  test.expect(ctx, source, status: 0)?
+  for rejected in [
+    "let narrow: Result[Int, MessageError] = lift_result(a)",
+    "let wrong: Result[Str, Error] = lift_result(a)",
+  ] {
+    test.expect(ctx, source + rejected, status: 2, stderr: ["[check.type-mismatch]"])?
+  }
+}
+
+test test_generic_failure_join_respects_concrete_error_returns { |ctx|
+  test.expect(
+    ctx,
+    r"""error Failure = Missing
+pure select_value(ok: Bool, value) {
+  if ok { Ok(value) } else { Err(Failure.Missing()) }
+}
+let a: Result[Int, Error] = select_value(true, 43)
+let b: Result[Str, Error] = select_value(false, "other")
+assert a is Ok(43)
+assert b is Err(_)
+pure precise(ok: Bool, value) {
+  if ! ok { return Err(Failure.Missing()) }
+  value
+}
+let result: Result[Int, Failure] = precise(false, 12)
+assert result is Err(_)
+""",
+    status: 0,
+  )?
+}

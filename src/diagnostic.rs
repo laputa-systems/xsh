@@ -65,6 +65,8 @@ pub struct FixHint {
     pub message: String,
     pub replacement: Option<String>,
     pub dangerous: bool,
+    /// This individual edit is the only supported meaning of rejected source.
+    pub exact: bool,
 }
 
 impl FixHint {
@@ -74,6 +76,7 @@ impl FixHint {
             message: message.into(),
             replacement: None,
             dangerous: false,
+            exact: false,
         }
     }
 
@@ -87,6 +90,7 @@ impl FixHint {
             message: message.into(),
             replacement: Some(replacement.into()),
             dangerous: false,
+            exact: false,
         }
     }
 
@@ -96,7 +100,13 @@ impl FixHint {
             message: message.into(),
             replacement: Some(String::new()),
             dangerous: false,
+            exact: false,
         }
+    }
+
+    pub fn exact(mut self) -> Self {
+        self.exact = true;
+        self
     }
 
     pub fn dangerous(mut self) -> Self {
@@ -365,7 +375,6 @@ pub struct MachineLabel {
 }
 
 impl MachineLabel {
-    #[allow(clippy::single_call_fn)]
     fn from_label(sources: &SourceMap, label: &Label) -> Option<Self> {
         Some(Self {
             style: match label.style {
@@ -749,7 +758,6 @@ fn highlight_xsh_line(line: &str, output: &mut String) {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn underline_width(
     file: &crate::source::SourceFile,
     span: Span,

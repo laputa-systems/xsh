@@ -73,6 +73,15 @@ impl CompactLowerConstructProbe<'_, '_> {
         false
     }
 
+    /// The slot that an expression reads at the type of its storage.
+    pub(super) fn stored_slot_read(&self, expr: &BuildExprId) -> Option<usize> {
+        let scratch = self.scratch.borrow();
+        match scratch.expressions[expr.index()] {
+            BuildExprRow::Param(slot) if !scratch.narrowed_slot_reads.contains(&expr.index()) => Some(slot),
+            _ => None,
+        }
+    }
+
     pub(super) fn lower_int_expr_candidate(&self, expr: &BuildExprId) -> Option<BuildIntId> {
         if self
             .scratch
@@ -92,7 +101,7 @@ impl CompactLowerConstructProbe<'_, '_> {
             | BuildExprRow::PreparedConstant(super::super::PreparedConstantValue(LoweredValue::Int(value), None)) => {
                 Some(push_build_row!(self, int, BuildIntRow::Int(*value)))
             }
-            BuildExprRow::Param(slot) => Some(push_build_row!(self, int, BuildIntRow::Slot(*slot))),
+            BuildExprRow::Param(_) => Some(push_build_row!(self, int, BuildIntRow::Slot(self.stored_slot_read(expr)?))),
             BuildExprRow::Field { base, name, span }
                 if self.scratch.borrow().int_record_slot_field_reads.contains(&expr.index()) =>
             {
@@ -143,18 +152,8 @@ impl CompactLowerConstructProbe<'_, '_> {
                 ))
             }
             BuildExprRow::StrByteLen { receiver, span } => {
-                let receiver_row = {
-                    let scratch = self.scratch.borrow();
-                    scratch.expressions[receiver.index()].clone()
-                };
-                match receiver_row {
-                    BuildExprRow::Param(slot) => Some(push_build_row!(
-                        self,
-                        int,
-                        BuildIntRow::StrByteLenSlot { slot, span: *span }
-                    )),
-                    _ => None,
-                }
+                let slot = self.stored_slot_read(receiver)?;
+                Some(push_build_row!(self, int, BuildIntRow::StrByteLenSlot { slot, span: *span }))
             }
             BuildExprRow::Method {
                 receiver,
@@ -162,18 +161,8 @@ impl CompactLowerConstructProbe<'_, '_> {
                 args,
                 span,
             } if name.as_str() == "count_lines" && args.is_empty() => {
-                let receiver_row = {
-                    let scratch = self.scratch.borrow();
-                    scratch.expressions[receiver.index()].clone()
-                };
-                match receiver_row {
-                    BuildExprRow::Param(slot) => Some(push_build_row!(
-                        self,
-                        int,
-                        BuildIntRow::StrCountLinesSlot { slot, span: *span }
-                    )),
-                    _ => None,
-                }
+                let slot = self.stored_slot_read(receiver)?;
+                Some(push_build_row!(self, int, BuildIntRow::StrCountLinesSlot { slot, span: *span }))
             }
             BuildExprRow::MatchExpr { value, arms, .. } => {
                 // Optional fallback lowers to an exhaustive null/present match.
@@ -209,10 +198,8 @@ impl CompactLowerConstructProbe<'_, '_> {
                 else {
                     return None;
                 };
-                let BuildExprRow::Param(slot) = scratch.expressions[receiver.index()] else {
-                    return None;
-                };
                 drop(scratch);
+                let slot = self.stored_slot_read(&receiver)?;
                 let default = self.lowered_inert_int_literal(*fallback)?;
                 Some(push_build_row!(
                     self,
@@ -252,8 +239,8 @@ impl CompactLowerConstructProbe<'_, '_> {
             | BuildExprRow::PreparedConstant(super::super::PreparedConstantValue(LoweredValue::Bool(value), None)) => {
                 Some(push_build_row!(self, bool, BuildBoolRow::Bool(*value)))
             }
-            BuildExprRow::Param(slot) => {
-                Some(push_build_row!(self, bool, BuildBoolRow::Slot(*slot)))
+            BuildExprRow::Param(_) => {
+                Some(push_build_row!(self, bool, BuildBoolRow::Slot(self.stored_slot_read(expr)?)))
             }
             BuildExprRow::Binary {
                 op,
@@ -302,9 +289,7 @@ impl CompactLowerConstructProbe<'_, '_> {
                             return Some(if *op == BinaryOp::NotIn { push_build_row!(self, bool, BuildBoolRow::Not(result)) } else { result });
                         }
                     }
-                    let BuildExprRow::Param(slot) = receiver_row else {
-                        return None;
-                    };
+                    let slot = self.stored_slot_read(right)?;
                     let needle_row = self.scratch.borrow().expressions[left.index()].clone();
                     let candidate = if let BuildExprRow::Str(needle) = needle_row {
                         push_build_row!(
@@ -368,10 +353,7 @@ impl CompactLowerConstructProbe<'_, '_> {
                             let BuildExprRow::StrByteAt { receiver, index, span } = byte_row else {
                                 continue;
                             };
-                            let receiver_row = self.scratch.borrow().expressions[receiver.index()].clone();
-                            let BuildExprRow::Param(slot) = receiver_row else {
-                                continue;
-                            };
+                            let Some(slot) = self.stored_slot_read(&receiver) else { continue };
                             let index = self.lower_int_expr_candidate(&index)?;
                             let byte = push_build_row!(self, int, BuildIntRow::StrByteAtSlot {
                                 slot, index, default: None, span,
@@ -491,8 +473,7 @@ impl CompactLowerConstructProbe<'_, '_> {
                 span,
             } => {
                 let needle = self.lowered_needle_bytes(needle)?;
-                let receiver_row = self.scratch.borrow().expressions[receiver.index()].clone();
-                if let BuildExprRow::Param(slot) = receiver_row {
+                if let Some(slot) = self.stored_slot_read(receiver) {
                     return Some(push_build_row!(
                         self,
                         bool,
@@ -610,11 +591,7 @@ impl CompactLowerConstructProbe<'_, '_> {
         if name.as_str() != "trim" || !args.is_empty() {
             return None;
         }
-        let receiver = self.scratch.borrow().expressions[receiver.index()].clone();
-        let BuildExprRow::Param(slot) = receiver else {
-            return None;
-        };
-        Some((slot, *span))
+        Some((self.stored_slot_read(receiver)?, *span))
     }
 
     fn lowered_bool_literal(&self, expr: &BuildExprId) -> Option<bool> {
@@ -651,11 +628,7 @@ impl CompactLowerConstructProbe<'_, '_> {
         body: &[BuildStmtId],
         span: Span,
     ) -> Option<BuildStmtId> {
-        let text_row = self.scratch.borrow().expressions[text.index()].clone();
-        let text_slot = match text_row {
-            BuildExprRow::Param(slot) => slot,
-            _ => return None,
-        };
+        let text_slot = self.stored_slot_read(text)?;
         let (if_stmt, trimmed_slot) = match body {
             [if_stmt] => (*if_stmt, None),
             [trim_stmt, if_stmt] => {

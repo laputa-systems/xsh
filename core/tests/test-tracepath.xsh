@@ -1,3 +1,6 @@
+use core.lib.icmp
+use core.lib.tracepath as pathlib
+
 # tracepath over loopback: the destination answers with ICMP port unreachable
 # from the first hop. The layouts are the ones iputils prints; round-trip
 # times vary and are compared by shape.
@@ -67,9 +70,34 @@ test test_tracepath_only_skips_for_an_unavailable_udp_family_or_loopback_address
   }
 }
 
+test test_tracepath_clock_does_not_receive_its_own_probes {
+  need_loopback("inet")
+
+  let original = icmp.open_clock()?
+  assert original.fd >= 0
+  let port = linux.getsockname(original.fd)?.port
+  let safe_base = if port > 64 { 1 } else { port + 1 }
+  let same = pathlib.clock_outside_probe_ports(original, safe_base)?
+  assert same == original
+
+  let replacement = pathlib.clock_outside_probe_ports(same, port)?
+  defer { if replacement.fd >= 0 { unix.close_fd(replacement.fd) } }
+  # Descriptor numbers are process-wide and may already have been reused by
+  # a sibling test. Check the live replacement's port and usable clock instead.
+  if replacement.fd >= 0 {
+    let replacement_port = linux.getsockname(replacement.fd)?.port
+    assert replacement_port < port or replacement_port >= port + 64
+    assert icmp.clock_ns(replacement)? > 0
+  }
+
+  let coarse = icmp.Clock(-1, b"")
+  assert pathlib.clock_outside_probe_ports(coarse, 65535)? == coarse
+}
+
 test test_tracepath_reaches_the_loopback_destination_in_one_hop { |ctx|
   need_loopback("inet")
-  let ran = tracepath(ctx, ["-n", "127.0.0.1"])?
+  # Keep the fixture's probes outside Linux's usual ephemeral port range.
+  let ran = tracepath(ctx, ["-n", "-p", "5100", "127.0.0.1"])?
   assert ran.status == 0, ran.stderr
   assert ran.stderr == ""
   let lines = ran.stdout.split("\n")
@@ -83,7 +111,7 @@ test test_tracepath_reaches_the_loopback_destination_in_one_hop { |ctx|
 
 test test_tracepath_packet_length_sets_the_path_mtu { |ctx|
   need_loopback("inet")
-  let ran = tracepath(ctx, ["-n", "-l", "100", "127.0.0.1"])?
+  let ran = tracepath(ctx, ["-n", "-p", "5200", "-l", "100", "127.0.0.1"])?
   assert ran.status == 0, ran.stderr
   assert ran.stdout.split("\n")[1] == "     Resume: pmtu 100 hops 1 back 1 "
 }
@@ -107,7 +135,7 @@ test test_tracepath_stops_at_the_hop_limit { |ctx|
 
 test test_tracepath_discovers_the_ipv6_loopback_mtu { |ctx|
   need_loopback("inet6")
-  let ran = tracepath(ctx, ["-n", "::1"])?
+  let ran = tracepath(ctx, ["-n", "-p", "5300", "::1"])?
   assert ran.status == 0, ran.stderr
   let lines = ran.stdout.split("\n")
   # The first probe is larger than the interface MTU: the local stack reports

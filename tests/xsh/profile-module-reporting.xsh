@@ -146,3 +146,49 @@ test test_profile_warm_dynamic_module_omits_check_phase { |ctx|
     assert warm_phases.len() == 2 and "lower" in warm_phases and "parse" in warm_phases, name
   }
 }
+
+type DenseModuleBytes = {check: Int, lower: Int}
+proc dense_module_prepare_bytes(ctx: TestContext, count: Int, body: Str) -> Result[DenseModuleBytes] {
+  let root = test.temp_dir(ctx)?
+  let globals = [f"let bump_{i} = {i}\n" for i in range(count)].join("")
+  let functions = [
+    f"## Compute an amount.\nexport proc case_{i}(input: Int) [] -> Int {{\n" +
+      "  let items = [input + offset for offset in [0, 1, 2, 3]]\n" + body +
+      f"\n  let row = {{value: total + {i}}}\n  row.value\n}}\n"
+    for i in range(count)
+  ].join("")
+  fp"{root}/large.xsh".write("##! Generated compound procedures.\n" + globals + functions)
+  let script = fp"{root}/probe.xsh"
+  script.write(
+    "type Cases = module {\n export proc case_0(input: Int) [] -> Int\n" +
+      f" export proc case_{count - 1}(input: Int) [] -> Int\n}}\n" +
+      "let cases = module.load(p\"large.xsh\")?.require(Cases)?\nprint (cases.case_0(9))\n" +
+      f"print (cases.case_{count - 1}(9))\n",
+  )
+  let actual = collect_profile(ctx, root, root, script, "off")?
+  assert actual.report.complete
+  assert actual.stdout as Str == f"42\n{42 + count - 1}\n"
+  let check_index = site_index(actual.report, "check", "prepare-phase")
+  let lower_index = site_index(actual.report, "lower", "prepare-phase")
+  assert check_index >= 0 and lower_index >= 0
+  let check = actual.report.sites[check_index]
+  let lower = actual.report.sites[lower_index]
+  assert check.calls == 1 and check.alloc_bytes > 0
+  assert lower.calls == 1 and lower.alloc_bytes > 0
+  Ok({check: check.alloc_bytes, lower: lower.alloc_bytes})
+}
+
+test test_dense_module_preparation_allocation_traffic_scales_with_declarations { |ctx|
+  let bodies = [
+    "  let total = items[0] + items[1] + items[2] + items[3]",
+    "  var total = 0\n  total = items[0] + items[1] + items[2] + items[3]",
+    "  let total = items[0] + items[1] + items[2] + items[3]\n  for item in items { let seen = item + total }",
+    "  var total = 0\n  for item in items { total += item }",
+  ]
+  for body in bodies {
+    let small = dense_module_prepare_bytes(ctx, 128, body)?
+    let large = dense_module_prepare_bytes(ctx, 512, body)?
+    assert large.check < small.check * 6, f"checker allocation bytes: 128={small.check}, 512={large.check}"
+    assert large.lower < small.lower * 6, f"lowering allocation bytes: 128={small.lower}, 512={large.lower}"
+  }
+}

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 //! Target-typed variants: `.Name` and `.Name(args)` select a variant of the
 //! one enum or error family the expected type names. Stream stages and
 //! implicit item callbacks use `.` for their item, so `.name` there stays a
@@ -7,7 +5,7 @@
 
 use super::{
     Checker, Diagnostic, InferredVariant, InferredVariantPattern, Label, Name, Span,
-    TagVariantInfo, Type,
+    Type,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::syntax::arena::{ArenaCallArg, ArenaExprKind, ArenaPatternKind, ArenaProgram, ExprId};
@@ -46,6 +44,96 @@ impl Checker {
         matches!(arena.arena.expr_kind(member), ArenaExprKind::Field { base, .. }
             if matches!(arena.arena.expr_kind(base), ArenaExprKind::Item))
             && !self.item_shorthand_in_scope()
+    }
+
+    /// The enum that `base` names, when `base` is no value.
+    pub(super) fn enum_qualifier(&self, arena: &ArenaProgram, base: ExprId) -> Option<Name> {
+        let ArenaExprKind::Ident(name) = arena.arena.expr_kind(base) else {
+            return None;
+        };
+        (self.lookup_value_binding_for_expr(arena, base).binding().is_none()
+            && !self.error_families.contains_key(&name)
+            && !self.bare_variants(name).is_empty())
+        .then_some(name)
+    }
+
+    /// The variants of `qualifier` in scope by their own names, sorted.
+    fn bare_variants(&self, qualifier: Name) -> Vec<String> {
+        let mut variants: Vec<String> = self
+            .tag_variants
+            .iter()
+            .filter(|(spelling, info)| info.type_name == qualifier && !spelling.as_str().contains('.'))
+            .map(|(spelling, _)| spelling.to_string())
+            .collect();
+        variants.sort();
+        variants
+    }
+
+    /// Reports `Shape.Dot` where `Shape` is an enum in scope and a value
+    /// or call was expected. Returns the bare variant's type, or `None`
+    /// when `qualifier` names no enum.
+    pub(super) fn reject_enum_qualifier(
+        &mut self,
+        source: &str,
+        qualifier: Name,
+        variant: Name,
+        span: Span,
+    ) -> Option<Type> {
+        // Removing the qualifier would make expression lookup select a lexical
+        // value (even one of the same enum type) instead of the variant.
+        let shadowed = self.lookup(variant).is_some();
+        self.reject_enum_qualifier_impl(source, qualifier, variant, span, shadowed)
+    }
+
+    pub(super) fn reject_enum_pattern_qualifier(
+        &mut self,
+        source: &str,
+        qualifier: Name,
+        variant: Name,
+        span: Span,
+    ) -> Option<Type> {
+        // Constructor patterns resolve bare variants independently of value
+        // bindings, so their existing bare-name repair remains valid.
+        self.reject_enum_qualifier_impl(source, qualifier, variant, span, false)
+    }
+
+    fn reject_enum_qualifier_impl(
+        &mut self,
+        source: &str,
+        qualifier: Name,
+        variant: Name,
+        span: Span,
+        shadowed: bool,
+    ) -> Option<Type> {
+        let variants = self.bare_variants(qualifier);
+        if variants.is_empty() || self.error_families.contains_key(&qualifier) {
+            return None;
+        }
+        let declared = variants.contains(&variant.to_string());
+        let shadowed = declared && shadowed;
+        let label = Span::new(span.source_id, span.start(), span.start() + qualifier.as_str().len());
+        let mut diagnostic = Diagnostic::error(if shadowed {
+            format!("enum variant `{qualifier}.{variant}` cannot be qualified here")
+        } else if declared {
+            format!("write the variant `{variant}` without its enum `{qualifier}`")
+        } else {
+            format!("enum `{qualifier}` has no variant `{variant}`")
+        })
+        .with_code(DiagnosticCode::CheckUnresolvedName)
+        .with_label(Label::primary(label, "an enum is a type, not a value"));
+        let written = Span::new(label.source_id, label.start(), label.end() + 1);
+        if !declared {
+            let listed = variants.iter().map(|variant| format!("`{variant}`")).collect::<Vec<_>>().join(", ");
+            diagnostic = diagnostic.with_note(format!("its variants, written bare, are {listed}"));
+        } else if shadowed {
+            diagnostic = diagnostic.with_note(format!(
+                "the bare name `{variant}` is bound here; use `.{variant}` with an expected `{qualifier}` type, or rename the binding"
+            ));
+        } else if source.get(written.range()) == Some(format!("{qualifier}.").as_str()) {
+            diagnostic = diagnostic.with_note("the rule: an enum's variants are in scope by their own names").with_edit(source, super::FixHint::deletion(written, format!("write `{variant}`")).exact());
+        }
+        self.diagnostics.push(diagnostic);
+        Some(if declared { Type::Tag(qualifier) } else { Type::Unknown })
     }
 
     /// An equality operand spelled `module.Variant` whose other operand has
@@ -120,35 +208,39 @@ impl Checker {
                 // Every visible spelling of one variant shares its declaration;
                 // the unqualified spelling, then the first qualified one, is chosen
                 // only so the published field types are deterministic.
-                let mut spellings: Vec<(&Name, &TagVariantInfo)> = self
-                    .tag_variants
-                    .iter()
-                    .filter(|(_, info)| info.type_name == *type_name)
-                    .collect();
-                if spellings.is_empty() {
-                    return Err(VariantMiss::NotVisible(expected.clone()));
-                }
-                spellings.sort_by_key(|(spelling, _)| {
-                    let spelling = spelling.as_str();
-                    (spelling.contains('.'), spelling.to_string())
-                });
-                let selected = spellings.iter().find(|(spelling, _)| {
-                    let spelling = spelling.as_str();
-                    spelling.rsplit('.').next() == Some(name.as_str().as_str())
-                });
+                let selected = match self.tag_variants.get(&name) {
+                    Some(info) if info.type_name == *type_name => Some(info),
+                    _ => self
+                        .tag_variants
+                        .iter()
+                        .filter(|(spelling, info)| {
+                            info.type_name == *type_name
+                                && spelling.as_str().rsplit('.').next() == Some(name.as_str().as_str())
+                        })
+                        .min_by_key(|(spelling, _)| {
+                            let spelling = spelling.as_str();
+                            (spelling.contains('.'), spelling.to_string())
+                        })
+                        .map(|(_, info)| info),
+                };
                 match selected {
-                    Some((_, info)) => Ok(InferredVariant::Tag {
+                    Some(info) => Ok(InferredVariant::Tag {
                         type_name: *type_name,
                         variant: name,
                         field_types: info.field_types.clone(),
                     }),
                     None => {
-                        let mut variants: Vec<String> = spellings
+                        let mut variants: Vec<String> = self
+                            .tag_variants
                             .iter()
+                            .filter(|(_, info)| info.type_name == *type_name)
                             .filter_map(|(spelling, _)| {
                                 spelling.as_str().rsplit('.').next().map(str::to_string)
                             })
                             .collect();
+                        if variants.is_empty() {
+                            return Err(VariantMiss::NotVisible(expected.clone()));
+                        }
                         variants.sort();
                         variants.dedup();
                         Err(VariantMiss::UnknownVariant {

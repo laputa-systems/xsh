@@ -857,3 +857,69 @@ proc choose(flag: Bool) [error] {
     ],
   )
 }
+
+test test_dynamic_loop_projections_keep_conservative_stream_origins { |ctx|
+  let original = test.expect(
+    ctx,
+    r"""pure get(value: Any, keys: List[Str]) -> Any {
+  var current: Any = value
+  for key in keys {
+    current = match current {
+      record is Record => record.get(key) ?? null
+      entries is List[Any] => {
+        let index = key.parse_int() ?? -1
+        if index >= 0 and index < entries.len() { entries[index] } else { null }
+      }
+      else => null
+    }
+  }
+  current
+}
+let found = get({data: [[17]]}, ["data", "0", "0"])
+if found is Int { print $found }
+let missing = get({data: [[17]]}, ["data", "9"])
+assert missing == null
+""",
+    status: 0,
+  )?
+  assert original.stdout == "17\n", original.stdout
+  let ran = test.expect(
+    ctx,
+    r"""pure walk(value: Any, indices: List[Int]) -> Any {
+  var current: Any = value
+  for index in indices {
+    if current is List[Any] {
+      current = current[index]
+    }
+  }
+  current
+}
+let found = walk([[17]], [0, 0])
+if found is Int { print $found }
+""",
+    status: 0,
+  )?
+  assert ran.stdout == "17\n", ran.stdout
+  expect_flow_cases(
+    ctx,
+    [
+      {
+        name: "dynamic-index-loop-fallible-pull",
+        source: r"""proc consume(value: Any, indices: List[Int]) [] -> Int {
+  var current: Any = value
+  for index in indices {
+    if current is List[Any] {
+      current = current[index]
+    }
+  }
+  if current is Stream[Int] {
+    for n in current { return n }
+  }
+  0
+}
+""",
+        diagnostics: ["check.effect-violation"],
+      },
+    ],
+  )
+}

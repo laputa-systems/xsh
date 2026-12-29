@@ -3,6 +3,15 @@
 ## A ready TLS peer and the process its caller must stop.
 export type TlsFixture = {url: Str, ca: Path, handle: ProcessHandle}
 
+## What an unverified request must report where an administrator installed a
+## Laputa trust policy: the network layer refuses to turn verification off.
+export const UNVERIFIED_REFUSED = "TLS verification cannot be disabled while a Laputa trust policy is installed"
+
+## Whether this system has a Laputa trust policy.
+export proc trust_policy_installed() [fs, error] -> Result[Bool, Error] {
+  p"/etc/laputa/trust-policy".exists()
+}
+
 ## Starts a peer and verifies its certificate and response before returning it.
 ## A peer that exits before it is ready fails at once with its status and stderr.
 ## The readiness probe trusts only the fixture's CA.

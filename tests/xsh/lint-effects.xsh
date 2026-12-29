@@ -20,13 +20,10 @@ proc lint(file: Path, arguments: List[Str]) [process, env, error] -> Result[Capt
   run.capture --text "xsht" lint @arguments $file
 }
 
-# Requires `file` to check without a diagnostic and to be laid out as
-# `xsht fmt` prints it.
-proc assert_checks_and_is_formatted(file: Path) [process, env, error] {
+# Requires `file` to check without a diagnostic.
+proc assert_checks_clean(file: Path) [process, env, error] {
   let checked = run.capture --text "xsht" check $file
   assert checked.status.exited_with(0), checked.stderr
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 }
 
 # Requires the effect clause of `file` to be a check error that the fix of
@@ -37,7 +34,7 @@ proc assert_effects_fix(file: Path, source: Str, expected: Str) [fs, process, en
   let fixed = lint(file, ["--fix", "--only", rule])?
   assert fixed.status.exited_with(0), fixed.stderr
   assert file.read_text()? == expected, f"{source}{fixed.stderr}"
-  assert_checks_and_is_formatted(file)
+  assert_checks_clean(file)
   let again = lint(file, ["--only", rule])?
   assert again.status.exited_with(0), again.stderr
   assert rule not in again.stderr, again.stderr

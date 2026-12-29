@@ -214,3 +214,158 @@ assert failing() is Err(_)
 """
   assert findings(script(ctx, earlier)?, code)? == 0
 }
+
+test test_try_result_match_reports_discarded_returned_errors { |ctx|
+  let code = "lint.try-result-match"
+  let setup = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+"""
+  let source = setup + """match try {
+  let _ = "1".parse_int()?
+  failing()
+} {
+  Ok(_) => print "outer"
+  Err(_) => print "error"
+}
+"""
+  let candidate = script(ctx, source)?
+  let checked = lint(candidate, ["--only", code])?
+  assert checked.status.exited_with(0), checked.stderr
+  assert "this `Ok(_)` arm discards the final call's Result" in checked.stderr, checked.stderr
+  assert "a returned Err reaches this match inside Ok" in checked.stderr
+  assert "add `?` to the call inside `try`" in checked.stderr
+  assert fixed(candidate, code)? == source
+  let ran = run.capture --text "xsh" $candidate
+  assert ran.status.exited_with(0), ran.stderr
+  assert ran.stdout == "outer\n"
+
+  let propagated = script(ctx, source.replace("  failing()\n", with: "  failing()?\n"))?
+  assert findings(propagated, code)? == 0
+  let corrected = run.capture --text "xsh" $propagated
+  assert corrected.status.exited_with(0), corrected.stderr
+  assert corrected.stdout == "error\n"
+
+  let write = """let file = p"state/item"
+match try {
+  file.parent().mkdir()?
+  file.write_atomic(json.encode(42)?)
+} {
+  Err(e) => eprint $e.message
+  Ok(_) => ()
+}
+"""
+  assert findings(script(ctx, write)?, code)? == 1
+
+  let inferred = """proc publish(tmp: Path, dest: Path) {
+  tmp.rename(to: dest, overwrite: true)?
+}
+match try { publish(p"tmp", p"live") } {
+  Ok(_) => exit 0
+  Err(e) => eprint $e.message
+}
+exit 3
+"""
+  assert findings(script(ctx, inferred)?, code)? == 1
+
+  let intentional = setup + """match try { failing() } {
+  Ok(inner) => assert inner is Err(_)
+  Err(_) => ()
+}
+match failing() {
+  Ok(_) => ()
+  Err(_) => ()
+}
+match try { 1 } {
+  Ok(_) => ()
+  Err(_) => ()
+}
+match try { Ok(1) } {
+  Ok(_) => ()
+  Err(_) => ()
+}
+"""
+  assert findings(script(ctx, intentional)?, code)? == 0
+}
+
+test test_try_result_match_follows_only_a_single_immutable_use { |ctx|
+  let code = "lint.try-result-match"
+  let header = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+"""
+  let binding = "let result = try { failing() }\n"
+  let dispatch = """match result {
+  Ok(_) => print "outer"
+  Err(_) => print "error"
+}
+"""
+  let source = header + binding + dispatch
+  let candidate = script(ctx, source)?
+  let focused = lint(candidate, ["--only", code])?
+  assert focused.status.exited_with(0), focused.stderr
+  assert focused.stderr.split(f"[{code}]").len() == 2, focused.stderr
+  assert "add `?` to the call inside `try`" in focused.stderr
+  assert findings(candidate, code)? == 1
+  assert fixed(candidate, code)? == source
+  let before = run.capture --text "xsh" $candidate
+  assert before.status.exited_with(0), before.stderr
+  assert before.stdout == "outer\n"
+
+  let repaired = script(ctx, source.replace("failing() }", with: "failing()? }"))?
+  assert findings(repaired, code)? == 0
+  let after = run.capture --text "xsh" $repaired
+  assert after.status.exited_with(0), after.stderr
+  assert after.stdout == "error\n"
+
+  let nested = header + "proc exercise() {\n" + binding + dispatch + "}\nexercise()\n"
+  assert findings(script(ctx, nested)?, code)? == 1
+  for other in [
+    binding.replace("let ", with: "var ") + dispatch,
+    binding + "print 1\n" + dispatch,
+    binding + dispatch + "assert result is Ok(_)\n",
+    binding + dispatch + "let saved = {result}\nassert saved.result is Ok(_)\n",
+    binding + dispatch.replace("Ok(_)", with: "Ok(inner)"),
+    binding + dispatch.replace("Ok(_)", with: "Ok(_) if true"),
+  ] {
+    let quiet = script(ctx, header + other)?
+    assert findings(quiet, code)? == 0, other
+    let alone = lint(quiet, ["--only", code])?
+    assert f"[{code}]" not in alone.stderr, alone.stderr
+  }
+}
+
+test test_try_result_pattern_tests_report_the_unread_inner_result { |ctx|
+  let code = "lint.try-result-match"
+  let setup = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+proc sync() { failing()? }
+"""
+  for source in [
+    "if let Err(failure) = try { failing() } { print \${failure.message} }\n",
+    "if let Err(failure) = try { sync() } { print \${failure.message} }\n",
+    "if try { failing() } is Err(_) { print lost }\n",
+    "if ! (try { failing() } is Ok(_)) { print lost }\n",
+    "let lost = try { failing() } is Err(_)\nprint \$lost\n",
+    "let outcome = try { failing() }\nif outcome is Err(_) { print lost }\n",
+    "let outcome = try { failing() }\nif let Err(failure) = outcome { print \${failure.message} }\n",
+    "let outcome = try { failing() }\nassert outcome is Err(_)\n",
+  ] {
+    let candidate = script(ctx, setup + source)?
+    let checked = lint(candidate, ["--only", code])?
+    assert checked.status.exited_with(0), checked.stderr
+    assert findings(candidate, code)? == 1, source + checked.stderr
+    assert "a returned Err reaches this test inside Ok" in checked.stderr, checked.stderr
+    assert "add `?` to the call inside `try`" in checked.stderr, checked.stderr
+    let repaired = script(ctx, setup + source.replace("failing() }", with: "failing()? }").replace("sync() }", with: "sync()? }"))?
+    assert findings(repaired, code)? == 0, source
+  }
+
+  for source in [
+    "if let Ok(Err(failure)) = try { failing() } { print \${failure.message} }\n",
+    "if let Ok(inner) = try { failing() } { assert inner is Err(_) }\n",
+    "if let Err(failure) = failing() { print \${failure.message} }\n",
+    "if let Err(failure) = try { Ok(1) } { print \${failure.message} }\n",
+    "if let Err(failure) = try { 1 } { print \${failure.message} }\n",
+    "let _ = try { failing() }\n",
+    "let outcome = try { failing() }\nif outcome is Err(_) { print lost } else if outcome is Ok(Err(_)) { print kept }\n",
+    "let outcome = try { failing() }\nif outcome is Ok(_) { assert outcome? is Err(_) }\n",
+  ] {
+    assert findings(script(ctx, setup + source)?, code)? == 0, source
+  }
+}

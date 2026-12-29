@@ -1,0 +1,39 @@
+#!/bin/sh
+# Runs the container half of dev/ci_container.xsh directly: the guest is the
+# pinned XSH test image, so the commands GitHub runs inside Docker run here.
+set -eu
+cd "$(dirname -- "$0")/.."
+started=$(date +%s)
+
+# Docker starts the test container in a child cgroup with the cpu, memory and
+# pids controllers; the VM job starts in the root cgroup, which has no cpu.max.
+enter_child_cgroup() {
+    root=/sys/fs/cgroup
+    [ "$(cat /proc/self/cgroup)" = "0::/" ] || return 0
+    [ -f "$root/cgroup.controllers" ] || mount -t cgroup2 cgroup2 "$root"
+    printf '+cpu +memory +pids\n' > "$root/cgroup.subtree_control"
+    mkdir -p "$root/xsh-ci"
+    printf '%s\n' "$$" > "$root/xsh-ci/cgroup.procs"
+}
+
+case "${1:?lint or test}" in
+    lint) /opt/xsh/xsh dev/ci_container.xsh -- --lint-container ;;
+    test)
+        # GitHub gives the checkout to the test user before the privileged run.
+        mkdir -p .work/tmp
+        chown -R "$HOST_UID:$HOST_GID" .
+        enter_child_cgroup
+        # The Rust plan only. The native corpus needs what the guest lacks:
+        # libkrun's socket proxy hides sockets from ss, nc, sock_diag and the
+        # DHCP tests, and /proc/modules and /sys/kernel/profiling are absent.
+        # It and the build-xsh part also read the commit from .git, which the
+        # sealed checkout does not have.
+        for part in build-lib rust; do
+            XSH_CI_TEST_PART=$part /opt/xsh/xsh dev/ci_container.xsh -- --test-container
+        done
+        ;;
+    *) exit 2 ;;
+esac
+printf 'gate: %s took %ss\n' "$1" "$(($(date +%s) - started))"
+# The build outputs are not cached, so they leave the job's final checkpoint.
+rm -rf target .work/lexer-corpus.jsonl .work/grammar-corpus.jsonl

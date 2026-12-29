@@ -285,8 +285,11 @@ pub const PROCESS_ERROR_VARIANTS: &[ErrorVariant] = &[
 /// response the request asked to treat as a failure (`status` carries its
 /// code), `Redirect` for a redirect that was not followed, `Unsupported` for
 /// a scheme or method the module does not send, `Write` for a failure on the
-/// destination file, `Io` for a failure on an established connection, and
-/// `Other` for the rest, such as a request refused before it was sent.
+/// destination file, `Io` for a failure on an established connection,
+/// `MalformedHead` and `HeadTooLarge` for a request head that
+/// `net.parse_request_head` refuses, `MalformedUrl` for an address that
+/// `net.parse_url` refuses, and `Other` for the rest, such as a request
+/// refused before it was sent.
 pub fn net_error_family() -> ErrorFamily {
     ErrorFamily {
         name: "NetError",
@@ -370,6 +373,18 @@ pub const NET_ERROR_VARIANTS: &[ErrorVariant] = &[
     },
     ErrorVariant {
         name: "Io",
+        facets: &[],
+    },
+    ErrorVariant {
+        name: "MalformedHead",
+        facets: &[],
+    },
+    ErrorVariant {
+        name: "HeadTooLarge",
+        facets: &[],
+    },
+    ErrorVariant {
+        name: "MalformedUrl",
         facets: &[],
     },
     ErrorVariant {
@@ -485,6 +500,7 @@ pub const SQLITE_ERROR_VARIANTS: &[ErrorVariant] = &[
     ErrorVariant { name: "Canceled", facets: &[ErrorFacet::Canceled] },
     ErrorVariant { name: "Limit", facets: &[ErrorFacet::CaptureLimit] },
     ErrorVariant { name: "Engine", facets: &[ErrorFacet::HostIo] },
+    ErrorVariant { name: "Newer", facets: &[] },
 ];
 
 pub const SSH_ERROR_VARIANTS: &[ErrorVariant] = &[

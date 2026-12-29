@@ -145,10 +145,10 @@ pub enum Error {
         /// The stream that exceeded the limit.
         stream: &'static str,
     },
-    /// The processor lacks a feature the cryptographic provider requires.
+    /// The processor lacks features the cryptographic provider requires.
     UnsupportedHardware {
-        /// The missing feature.
-        feature: &'static str,
+        /// The missing features, separated by commas.
+        features: String,
     },
     /// An earlier failure left the connection in an unknown state.
     Unusable,
@@ -204,8 +204,8 @@ impl fmt::Display for Error {
             Self::OutputLimit { stream } => {
                 write!(formatter, "{stream} exceeded the capture limit")
             }
-            Self::UnsupportedHardware { feature } => {
-                write!(formatter, "this processor lacks {feature}, which the SSH cryptography requires")
+            Self::UnsupportedHardware { features } => {
+                write!(formatter, "this processor lacks {features}, which the SSH cryptography requires")
             }
             Self::Unusable => write!(
                 formatter,

@@ -58,12 +58,84 @@ type Wrong = module { export pure r(x: Int) -> Union[other.Row[Int], Str] }
 type Reordered = module { export pure u(x: Int) -> Union[rows.Row[Int], Str] }
 """
 
+const METHOD_NAMES = """##! Exports with the names of value methods.
+
+stream numbers(count: Int) [] -> Stream[Int] {
+  for n in range(count) { yield n }
+}
+
+## Returns its argument.
+export pure wrap(f) { f }
+
+## Yields the numbers below a count.
+export proc lines(count: Int) -> Stream[Int] { numbers(count) }
+
+## Two streams.
+export proc split(count: Int) -> List[Stream[Int]] { [numbers(count), numbers(count + 1)] }
+
+## A database with one row.
+export proc context(value: Int) [fs, error] -> Result[SqliteDb, Error] {
+  let db = sqlite.memory()?
+  let _ = db.execute("CREATE TABLE t (n INTEGER)")?
+  let _ = db.execute("INSERT INTO t VALUES (?)", [value])?
+  Ok(db)
+}
+
+## A directory handle.
+export proc parent(dir: Path) [fs, error] -> Result[FsRoot, Error] { fs.open_root(dir) }
+
+## Joins two numbers.
+export pure format(left: Int, right: Int = 1) -> Int { left * 10 + right }
+"""
+
+const PROPAGATED = r"""type Kept = module {
+  export pure wrap(f: Int) -> Int
+  export proc lines(count: Int) -> Stream[Int]
+  export proc split(count: Int) -> List[Stream[Int]]
+  export proc context(value: Int) [fs, error] -> Result[SqliteDb, Error]
+  export proc parent(dir: Path) [fs, error] -> Result[FsRoot, Error]
+  export pure format(left: Int, right: Int = 1) -> Int
+}
+proc loaded(file: Path) -> Result[Kept] { module.load(file)?.require(Kept) }
+proc in_proc(file: Path) -> Int { loaded(file)?.wrap(4) }
+let file = Path(args[0])
+print ${loaded(file)?.wrap(3)} ${in_proc(file)}
+let numbers = loaded(file)?.lines(3)
+print ${numbers.collect().len()}
+let parts = loaded(file)?.split(2)
+for part in parts { print ${part.collect().len()} }
+let pair = loaded(file)?.split(4)
+print ${pair[0].collect().len()} ${pair[-1].collect().len()} ${loaded(file)?.split(6)[1].collect().len()}
+let db = loaded(file)?.context(7)?
+print ${db.query("SELECT n FROM t")?.rows.len()}
+let root = loaded(file)?.parent(Path(args[1]))?
+print ${root.read_text(p"marker")? == "kept"}
+print ${loaded(file)?.format(3)} ${loaded(file)?.format(right: 5, left: 4)}
+let captured = try { loaded(file)?.wrap(5) }
+let missing = try { loaded(p"missing.xsh")?.wrap(5) }
+print ${captured?} ${missing is Err(_)}
+"""
+
 test test_generalized_export_satisfies_concrete_contracts { |ctx|
   let root = test.temp_dir(ctx, name: "module-generalized-export")?
   let wrapper = fp"{root}/wrapper.xsh"
   wrapper.write(WRAPPER)
   let output = test.expect(ctx, INSTANCES, status: 0, args: [f"{wrapper}"], env: {XSH_MODULE_PATH: root})?
   assert output.stdout == "3 s 2 10\nproc 42\n", output.stdout
+}
+
+test test_an_export_named_like_a_value_method_is_called_on_a_propagated_module { |ctx|
+  let root = test.temp_dir(ctx, name: "module-method-names")?
+  let exports = fp"{root}/exports.xsh"
+  exports.write(METHOD_NAMES)
+  fp"{root}/marker".write("kept")
+  let script = fp"{root}/propagated.xsh"
+  script.write(PROPAGATED)
+  let direct = run.capture --text XSH_PREPARED_CACHE=off ${ctx.xsh_bin} $script $exports $root
+  assert direct.status.exited_with(0), direct.stderr
+  assert direct.stdout == "3 4\n3\n2\n3\n4 5 7\n1\ntrue\n31 45\n5 true\n", direct.stdout
+  let frames = run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 ${ctx.xsh_bin} $script $exports $root
+  assert frames.stdout == direct.stdout, frames.stderr
 }
 
 test test_generalized_export_rejects_a_contract_it_cannot_instantiate { |ctx|
@@ -578,6 +650,46 @@ print "accepted"
       ["check.type-mismatch", "mismatched export `inferred.f`", "schema declarations"]
     } else { ["check.type-mismatch", "found module `holders`"] }
     test.expect(ctx, f"use holders\n{contract}pure need(m: K) -> Int {{ 1 }}\nprint need(holders)\n", status: 2, stderr: mismatch, env: vars)?
+  }
+}
+
+const COMPOSITE_HOLDER_EXPORTS = """##! Composite holders.
+use rows
+use other
+use hs
+pure keep(r: rows.Row[Int]) -> rows.Row[Int] { r }
+pure alternate(r: other.Row[Str]) -> other.Row[Str] { r }
+pure mk() -> hs.H { {f: keep} }
+let h: hs.H = {f: keep}
+let g: hs.G = {f: alternate}
+## A list.
+export let ul = [h]
+## A join.
+export let uj = if true { h } else { mk() }
+## A list of two distinct declared schemas.
+export let mixed = [h, g]
+"""
+
+test test_static_module_compares_list_and_joined_holder_schemas { |ctx|
+  let root = test.temp_dir(ctx, name: "module-static-composite-holder")?
+  fp"{root}/rows.xsh".write(ROWS)
+  fp"{root}/other.xsh".write(OTHER)
+  fp"{root}/hs.xsh".write(HOLDER_SHAPES)
+  let plugin = fp"{root}/holders.xsh"
+  plugin.write(COMPOSITE_HOLDER_EXPORTS)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  for entry in ["ul: List[hs.H]", "uj: hs.H"] {
+    let contract = f"use hs\ntype K = module {{ export let {entry} }}\n"
+    let static_result = test.expect(ctx, "use holders\n" + contract + "pure need(m: K) -> Int { 1 }\nprint need(holders)\n", status: 0, env: vars)?
+    assert static_result.stdout == "1\n", static_result.stdout
+    let loaded = test.expect(ctx, contract + "let m = module.load(Path(args[0]))?.require(K)?\nprint \"accepted\"\n", status: 0, args: [f"{plugin}"], env: vars)?
+    assert loaded.stdout == "accepted\n", loaded.stdout
+  }
+  for entry in ["ul: List[hs.G]", "uj: hs.G", "mixed: List[hs.H]", "mixed: List[hs.G]"] {
+    let contract = f"use hs\ntype K = module {{ export let {entry} }}\n"
+    test.expect(ctx, "use holders\n" + contract + "pure need(m: K) -> Int { 1 }\nprint need(holders)\n", status: 2, stderr: ["check.type-mismatch", "schema declarations"], env: vars)?
+    let loaded = test.expect(ctx, contract + "match module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(error) => { assert error is MismatchedExport; print \"refused\" } }\n", status: 0, args: [f"{plugin}"], env: vars)?
+    assert loaded.stdout == "refused\n", loaded.stdout
   }
 }
 

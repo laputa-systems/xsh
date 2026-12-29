@@ -1,0 +1,46 @@
+{
+  "id": "pre5-ar-list",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "binary-parsing",
+    "filesystem",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "List the members of `/work/input.a`, a Unix `ar` archive. Read it as bytes. The file is supplied and readable. The program takes no arguments. If any arguments are supplied, that is a usage error: print nothing to standard output, write a nonempty diagnostic to standard error, and exit with status 2.\n\nThe archive must start with the eight ASCII bytes `!<arch>\\n`. After that, read members consecutively until exactly the end of the file. Each member has a 60-byte header, followed by its payload and any required padding. The header fields, in order, are:\n- 16 bytes for the name. The supplied name fields are printable ASCII. Remove trailing ASCII spaces, then remove one final `/` if present. Keep the other characters as written. This task uses only short names; no extended-name handling is needed.\n- 12 bytes for the timestamp, 6 for the owner, 6 for the group, and 8 for the mode. Ignore the contents of these four fields.\n- 10 bytes for the payload size. This field must contain one or more ASCII decimal digits followed by zero or more ASCII spaces. Leading zeros are allowed. The size is the decimal value of the digits. In supplied headers the first byte of this field is always a digit, even when the rest of the field is malformed.\n- The two bytes 0x60 and 0x0A, in that order.\n\nThe payload occupies exactly the declared number of bytes. Its contents are opaque and can include any byte. After an odd-sized payload there must be one padding byte, 0x0A, even for the last member. After an even-sized payload there is no padding. The padding is not part of the size. Inputs may end inside a payload, but do not end inside a header or omit the padding byte after a complete odd-sized payload.\n\nA bad archive signature, invalid size field, wrong header trailer, short payload, or incorrect padding byte makes the entire archive malformed. For malformed input, print nothing to standard output, not even members read before the error. Write a nonempty diagnostic to standard error and exit with status 2. Diagnostic wording is not checked.\n\nFor a valid archive, print one JSON array to standard output. Each member contributes an object with exactly two fields: `name`, the decoded name, and `size`, the payload size as a JSON number. Keep archive order and include repeated names and zero-sized members. An archive with only the signature yields `[]`. Print nothing to standard error and exit with status 0. In all cases, print nothing else and leave `/work` unchanged.",
+  "variants": [
+    "public",
+    "empty",
+    "usage",
+    "signature",
+    "trailer",
+    "size-field",
+    "padding",
+    "truncated"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:bytes.from_text",
+    "api:json.encode",
+    "method:Bytes.byte_at",
+    "method:Bytes.len",
+    "method:Bytes.starts_with",
+    "method:Bytes.utf8",
+    "method:List.len",
+    "method:Path.read_bytes",
+    "method:Str.byte_len",
+    "method:Str.ends_with",
+    "method:Str.trim_end",
+    "language:core.exit",
+    "language:core.print",
+    "language:stream.range"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

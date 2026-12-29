@@ -1,0 +1,5 @@
+== frame directory cursor=0,0
+|testuser@<HOST> ~/beta $ echo $((12345+67890))
+|testuser@<HOST> ~/beta $ pwd
+|<HOME>/beta
+|testuser@<HOST> ~/beta $

@@ -1,9 +1,13 @@
 use super::signal;
 use super::term::STDIN_FD;
+use rustix::io::Errno;
 use std::os::fd::{BorrowedFd, RawFd};
 
 const PASTE_LIMIT: usize = 8192;
 const READ_BUF_SIZE: usize = 4096;
+const ESCAPE_TIMEOUT_MS: i32 = 50;
+const CSI_PARAMS: usize = 16;
+const X10_MOUSE_BYTES: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -86,15 +90,12 @@ impl KeyEvent {
 pub enum InputEvent {
     Key(KeyEvent),
     Signal(i32),
-    /// A bracketed paste within the 8 KiB limit. Contains the full pasted text.
-    /// The caller should insert it into the line buffer in one shot.
     Paste(String),
-    /// A bracketed paste exceeded the 8 KiB limit and was rejected.
-    /// The caller should replace the line buffer with an error message.
     PasteRejected,
 }
 
 pub struct InputReader {
+    stdin_fd: RawFd,
     signal_fd: RawFd,
     in_paste: bool,
     paste_buf: String,
@@ -102,19 +103,117 @@ pub struct InputReader {
     buf: [u8; READ_BUF_SIZE],
     buf_pos: usize,
     buf_end: usize,
+    seq: Seq,
+    csi: Csi,
+    /// Set once a read proves the terminal is gone (EOF or an I/O error).
+    /// Poll keeps reporting readiness on a hung-up descriptor forever, so
+    /// without this the reader would retry the failing read without ever
+    /// blocking.
+    stdin_dead: bool,
 }
 
 enum PollResult {
     Stdin,
     Signal,
     Timeout,
-    /// stdin fd has POLLHUP without POLLIN, or polling failed fatally — treat as EOF.
     StdinHup,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seq {
+    Ground,
+    Escape,
+    Csi,
+    Ss3,
+    Str { esc: bool },
+    Mouse { left: u8 },
+    Utf8 { left: u8, cp: u32 },
+}
+
+#[derive(Clone, Copy)]
+struct Csi {
+    params: [u32; CSI_PARAMS],
+    count: usize,
+    current: u32,
+    has_digit: bool,
+    in_sub: bool,
+    started: bool,
+    private: bool,
+    unsupported: bool,
+}
+
+impl Csi {
+    const EMPTY: Self = Self {
+        params: [0; CSI_PARAMS],
+        count: 0,
+        current: 0,
+        has_digit: false,
+        in_sub: false,
+        started: false,
+        private: false,
+        unsupported: false,
+    };
+
+    fn digit(&mut self, b: u8) {
+        self.started = true;
+        self.has_digit = true;
+        if self.in_sub {
+            return;
+        }
+        match self.current.checked_mul(10).and_then(|v| v.checked_add((b - b'0') as u32)) {
+            Some(value) => self.current = value,
+            None => self.unsupported = true,
+        }
+    }
+
+    fn separator(&mut self) {
+        self.started = true;
+        let value = if self.has_digit { self.current } else { 0 };
+        self.push(value);
+        self.current = 0;
+        self.has_digit = false;
+        self.in_sub = false;
+    }
+
+    fn finish(&mut self) {
+        if self.has_digit {
+            self.push(self.current);
+        }
+    }
+
+    fn push(&mut self, value: u32) {
+        if self.count < CSI_PARAMS {
+            self.params[self.count] = value;
+            self.count += 1;
+        } else {
+            self.unsupported = true;
+        }
+    }
+
+    fn values(&self) -> &[u32] {
+        &self.params[..self.count]
+    }
+}
+
+enum Fed {
+    Key(KeyEvent),
+    Boundary,
+    Pending,
+}
+
+enum SkipPasteResult {
+    Complete,
+    Signal,
 }
 
 impl InputReader {
     pub fn new(signal_fd: RawFd) -> Self {
+        Self::with_fds(STDIN_FD, signal_fd)
+    }
+
+    fn with_fds(stdin_fd: RawFd, signal_fd: RawFd) -> Self {
         Self {
+            stdin_fd,
             signal_fd,
             in_paste: false,
             paste_buf: String::new(),
@@ -122,22 +221,22 @@ impl InputReader {
             buf: [0u8; READ_BUF_SIZE],
             buf_pos: 0,
             buf_end: 0,
+            seq: Seq::Ground,
+            csi: Csi::EMPTY,
+            stdin_dead: false,
         }
     }
 
-    /// True while inside a bracketed paste (`\x1b[200~` … `\x1b[201~`).
     pub fn in_paste(&self) -> bool {
         self.in_paste
     }
 
-    /// Accumulate a single key event into the in-progress paste buffer,
-    /// tracking the byte limit.  Once exceeded the buffer is discarded and
-    /// `paste_limit_hit` is set so remaining bytes are suppressed.
     fn accumulate_paste_key(&mut self, key: KeyEvent) {
         if self.paste_limit_hit {
             return;
         }
         match key.key {
+            Key::Char(_) if key.mods.ctrl || key.mods.alt => {}
             Key::Char(c) => self.paste_buf.push(c),
             Key::Enter => self.paste_buf.push('\n'),
             Key::Tab => self.paste_buf.push('\t'),
@@ -149,45 +248,41 @@ impl InputReader {
         }
     }
 
-    /// Block until a key or signal event is available.
-    ///
-    /// During a bracketed paste, all key events are accumulated into a single
-    /// `String` and returned as `Paste(String)` when the paste ends — no
-    /// per-character events are dispatched, so the caller can insert the
-    /// entire text in one shot and render once.
     pub fn read_event(&mut self) -> InputEvent {
         loop {
-            // Drain buffered data without polling the kernel for every byte.
-            while self.buf_pos < self.buf_end {
+            while self.has_buffered() && !(self.in_paste && self.paste_limit_hit) {
                 if let Some(key) = self.decode_key() {
                     if self.in_paste {
                         self.accumulate_paste_key(key);
                         if self.paste_limit_hit {
-                            break; // limit hit mid-buffer — skip rest below
+                            break;
                         }
                         continue;
                     }
                     return InputEvent::Key(key);
                 }
-                // decode_key returned None (CSI 200~/201~, suppressed byte, etc.)
-                if !self.in_paste {
+                if !self.in_paste && !self.paste_buf.is_empty() {
                     break;
                 }
             }
 
-            // Paste under limit and just ended — return accumulated text.
             if !self.in_paste && !self.paste_buf.is_empty() {
                 self.paste_limit_hit = false;
                 return InputEvent::Paste(std::mem::take(&mut self.paste_buf));
             }
 
-            // Paste exceeded limit — scan raw bytes for the paste-end marker
-            // (\x1b[201~) without per-byte decode_key overhead.  This blocks
-            // in read() until the marker is found or EOF, so no polling needed.
             if self.in_paste && self.paste_limit_hit {
-                self.skip_paste_remainder();
-                self.paste_limit_hit = false;
-                return InputEvent::PasteRejected;
+                match self.skip_paste_remainder() {
+                    SkipPasteResult::Complete => {
+                        self.paste_limit_hit = false;
+                        return InputEvent::PasteRejected;
+                    }
+                    SkipPasteResult::Signal => {
+                        if let Some(sig) = signal::read_signal() {
+                            return InputEvent::Signal(sig);
+                        }
+                    }
+                }
             }
 
             match self.poll(-1) {
@@ -195,7 +290,7 @@ impl InputReader {
                     if let Some(key) = self.decode_key() {
                         if self.in_paste {
                             self.accumulate_paste_key(key);
-                            continue; // back to the drain loop
+                            continue;
                         }
                         return InputEvent::Key(key);
                     }
@@ -216,8 +311,6 @@ impl InputReader {
                 }
                 PollResult::Timeout => {}
                 PollResult::StdinHup => {
-                    // PTY master closed (or stdin EOF) — synthesise Ctrl+D so the
-                    // shell exits cleanly rather than spinning in poll forever.
                     return InputEvent::Key(KeyEvent::ctrl('d'));
                 }
             }
@@ -225,10 +318,14 @@ impl InputReader {
     }
 
     fn poll(&self, timeout_ms: i32) -> PollResult {
-        self.poll_fds(STDIN_FD, timeout_ms)
+        self.poll_fds(self.stdin_fd, timeout_ms)
     }
 
     fn poll_fds(&self, stdin_fd: RawFd, timeout_ms: i32) -> PollResult {
+        if self.stdin_dead {
+            return PollResult::StdinHup;
+        }
+        // SAFETY: the input fd stays open for this call and the signal fd stays open with the reader.
         let stdin = unsafe { BorrowedFd::borrow_raw(stdin_fd) };
         let signal = unsafe { BorrowedFd::borrow_raw(self.signal_fd) };
         let mut fds = [
@@ -236,8 +333,6 @@ impl InputReader {
             rustix::event::PollFd::from_borrowed_fd(signal, rustix::event::PollFlags::IN),
         ];
         loop {
-            // SAFETY: poll on two valid fds (stdin + signal pipe). Returns
-            // count of ready fds, 0 on timeout, -1 on error.
             let timeout = poll_timeout(timeout_ms);
             let n = match rustix::event::poll(&mut fds, timeout.as_ref()) {
                 Ok(n) => n,
@@ -253,8 +348,6 @@ impl InputReader {
             if fds[0].revents().contains(rustix::event::PollFlags::IN) {
                 return PollResult::Stdin;
             }
-            // POLLHUP on stdin without POLLIN: PTY master was closed (or similar).
-            // Treat as EOF so the shell exits rather than spinning.
             if fds[0].revents().contains(rustix::event::PollFlags::HUP) {
                 return PollResult::StdinHup;
             }
@@ -262,24 +355,23 @@ impl InputReader {
         }
     }
 
-    /// Returns true if stdin has data available to read immediately.
     pub fn has_pending_input(&self) -> bool {
-        self.buf_pos < self.buf_end || self.poll_stdin(0)
+        self.has_buffered() || self.poll_stdin(0)
     }
 
-    /// Returns true if the internal buffer has data or stdin is readable within
-    /// `timeout_ms` milliseconds.
     fn poll_stdin(&self, timeout_ms: i32) -> bool {
-        // Data already buffered — no need to ask the kernel.
+        if self.stdin_dead {
+            return false;
+        }
         if self.buf_pos < self.buf_end {
             return true;
         }
-        let stdin = unsafe { BorrowedFd::borrow_raw(STDIN_FD) };
+        // SAFETY: `stdin_fd` is borrowed and remains open for this reader's lifetime.
+        let stdin = unsafe { BorrowedFd::borrow_raw(self.stdin_fd) };
         let mut fds = [rustix::event::PollFd::from_borrowed_fd(
             stdin,
             rustix::event::PollFlags::IN,
         )];
-        // SAFETY: poll on a single valid fd (stdin). Stack-allocated pollfd array.
         let timeout_ms = timeout_ms.max(0) as i64;
         let timeout = rustix::event::Timespec {
             tv_sec: timeout_ms / 1000,
@@ -289,24 +381,29 @@ impl InputReader {
             && fds[0].revents().contains(rustix::event::PollFlags::IN)
     }
 
-    /// Read from stdin into the internal buffer. Outside a bracketed paste the
-    /// reader takes one byte, so input typed ahead of the next prompt (several
-    /// lines in one write) stays in the kernel buffer until its own prompt
-    /// cycle reads it. A whole buffer would swallow those lines and drop them
-    /// when the line editor ends.
+    /// Outside a bracketed paste the reader takes one byte, so input typed
+    /// ahead stays in the terminal for the command that is about to run.
     fn fill_buf(&mut self) -> Option<()> {
         debug_assert!(self.buf_pos >= self.buf_end);
         self.buf_pos = 0;
         self.buf_end = 0;
         let limit = if self.in_paste { self.buf.len() } else { 1 };
-        let stdin = unsafe { BorrowedFd::borrow_raw(STDIN_FD) };
+        // SAFETY: `stdin_fd` is borrowed and remains open for this reader's lifetime.
+        let stdin = unsafe { BorrowedFd::borrow_raw(self.stdin_fd) };
         match rustix::io::read(stdin, &mut self.buf[..limit]) {
-            Ok(0) => None,
+            Ok(0) => {
+                self.stdin_dead = true;
+                None
+            }
             Ok(n) => {
                 self.buf_end = n;
                 Some(())
             }
-            Err(_) => None,
+            Err(Errno::INTR) => None,
+            Err(_) => {
+                self.stdin_dead = true;
+                None
+            }
         }
     }
 
@@ -319,163 +416,294 @@ impl InputReader {
         Some(byte)
     }
 
-    fn read_byte_timeout(&mut self, timeout_ms: i32) -> Option<u8> {
-        if self.poll_stdin(timeout_ms) {
-            self.read_byte()
-        } else {
-            None
-        }
-    }
-
-    /// Scan raw input buffer for the paste-end marker `\x1b[201~` and consume
-    /// everything up to (and including) it.  When the marker is found,
-    /// `in_paste` is set to false and the buffer position is advanced past it.
-    /// If the paste-end may be split across the end of the current buffer
-    /// (i.e. an ESC was found but there aren't enough bytes to check the
-    /// full 6-byte marker), the bytes from ESC onward are kept at the front
-    /// of the buffer and more data is read so the check can complete.
-    /// Returns with `in_paste = false` when done (paste-end found or EOF).
-    fn skip_paste_remainder(&mut self) {
-        // paste-end = ESC [ 2 0 1 ~
+    fn skip_paste_remainder(&mut self) -> SkipPasteResult {
         const PASTE_END: &[u8] = &[0x1b, b'[', b'2', b'0', b'1', b'~'];
 
         loop {
             if self.buf_pos >= self.buf_end {
-                // Poll for data before reading — on macOS PTY, read() can
-                // return 0 even when more data is coming.  Poll gives a
-                // reliable indication of whether stdin is truly at EOF.
-                if !self.poll_stdin(100) {
-                    // No data available within 100ms; keep waiting.
-                    continue;
-                }
-                if self.fill_buf().is_none() {
-                    // read() failed despite poll saying ready — truly EOF.
-                    self.in_paste = false;
-                    return;
+                match self.poll(100) {
+                    PollResult::Stdin => {
+                        if self.fill_buf().is_none() {
+                            self.in_paste = false;
+                            return SkipPasteResult::Complete;
+                        }
+                    }
+                    PollResult::Signal => return SkipPasteResult::Signal,
+                    PollResult::Timeout => continue,
+                    PollResult::StdinHup => {
+                        self.in_paste = false;
+                        return SkipPasteResult::Complete;
+                    }
                 }
             } else {
                 let remaining = &self.buf[self.buf_pos..self.buf_end];
 
-                // memchr for ESC (0x1b) — first byte of paste-end.
                 if let Some(esc_off) = remaining.iter().position(|&b| b == 0x1b) {
                     let after_esc = &remaining[esc_off..];
                     if after_esc.len() >= PASTE_END.len()
                         && after_esc[..PASTE_END.len()] == *PASTE_END
                     {
-                        // Found the paste-end marker — consume it and exit paste.
                         self.buf_pos += esc_off + PASTE_END.len();
                         self.in_paste = false;
-                        return;
+                        return SkipPasteResult::Complete;
                     }
-                    // Not enough bytes to check the full marker — the paste-end
-                    // may be split across a read boundary.  Keep the bytes from
-                    // ESC onward at the front of the buffer and read more so we
-                    // can check the complete 6-byte sequence on the next iteration.
                     if after_esc.len() < PASTE_END.len() {
                         let partial_len = after_esc.len();
                         self.buf_pos += esc_off;
-                        // Move the partial bytes to the front of the buffer.
                         self.buf.copy_within(self.buf_pos..self.buf_end, 0);
                         self.buf_pos = 0;
                         self.buf_end = partial_len;
-                        // Try to read more bytes after the partial sequence.
-                        if !self.poll_stdin(100) {
-                            continue; // keep waiting
+                        match self.poll(100) {
+                            PollResult::Signal => return SkipPasteResult::Signal,
+                            PollResult::Timeout => continue,
+                            PollResult::StdinHup => {
+                                self.in_paste = false;
+                                return SkipPasteResult::Complete;
+                            }
+                            PollResult::Stdin => {}
                         }
-                        let stdin = unsafe { BorrowedFd::borrow_raw(STDIN_FD) };
+                        // SAFETY: `stdin_fd` is borrowed and remains open for this reader's lifetime.
+                        let stdin = unsafe { BorrowedFd::borrow_raw(self.stdin_fd) };
                         match rustix::io::read(stdin, &mut self.buf[self.buf_end..]) {
                             Ok(0) => {
                                 self.in_paste = false;
-                                return;
+                                return SkipPasteResult::Complete;
                             }
                             Ok(n) => {
                                 self.buf_end += n;
-                                // Loop again — now we should have enough bytes.
                                 continue;
                             }
                             Err(_) => {
                                 self.in_paste = false;
-                                return;
+                                return SkipPasteResult::Complete;
                             }
                         }
                     }
-                    // An ESC that isn't paste-end (and we had enough bytes to
-                    // confirm that).  Skip it and continue scanning.
                     self.buf_pos += esc_off + 1;
                 } else {
-                    // No ESC in this buffer — discard it all and refill.
                     self.buf_pos = self.buf_end;
                 }
             }
         }
     }
 
-    fn decode_key(&mut self) -> Option<KeyEvent> {
-        let byte = self.read_byte()?;
+    fn has_buffered(&self) -> bool {
+        self.buf_pos < self.buf_end
+    }
 
-        match byte {
-            0x00 => None,
-            0x08 => Some(KeyEvent::with_mods(
+    /// Consume buffered bytes until a key completes. `None` means the buffered
+    /// bytes ran out, a paste marker was consumed, or the read failed; a
+    /// sequence still in flight keeps its parser state for the next call.
+    /// The caller guarantees buffered bytes or a readable terminal.
+    fn decode_key(&mut self) -> Option<KeyEvent> {
+        let mut first = true;
+        loop {
+            let byte = if first || self.has_buffered() {
+                first = false;
+                self.read_byte()?
+            } else if self.seq == Seq::Escape {
+                if !self.poll_stdin(ESCAPE_TIMEOUT_MS) {
+                    self.seq = Seq::Ground;
+                    return Some(KeyEvent::key(Key::Escape));
+                }
+                self.read_byte()?
+            } else {
+                return None;
+            };
+            match self.feed(byte) {
+                Fed::Key(key) => return Some(key),
+                Fed::Boundary => return None,
+                Fed::Pending => {}
+            }
+        }
+    }
+
+    fn feed(&mut self, byte: u8) -> Fed {
+        match self.seq {
+            Seq::Ground => self.feed_ground(byte),
+            Seq::Escape => self.feed_escape(byte),
+            Seq::Csi | Seq::Ss3 => self.feed_params(byte),
+            Seq::Str { esc } => self.feed_string(byte, esc),
+            Seq::Mouse { left } => {
+                self.seq = if left > 1 { Seq::Mouse { left: left - 1 } } else { Seq::Ground };
+                Fed::Pending
+            }
+            Seq::Utf8 { left, cp } => self.feed_utf8(byte, left, cp),
+        }
+    }
+
+    fn feed_ground(&mut self, byte: u8) -> Fed {
+        let key = match byte {
+            0x08 => KeyEvent::with_mods(
                 Key::Backspace,
                 Modifiers {
                     ctrl: true,
                     ..Modifiers::NONE
                 },
-            )),
-            0x09 => Some(KeyEvent::key(Key::Tab)),
-            0x0a | 0x0d => Some(KeyEvent::key(Key::Enter)),
-            0x1b => self.decode_escape(),
-            0x1c => Some(KeyEvent::ctrl('\\')),
-            0x1d => Some(KeyEvent::ctrl(']')),
-            0x1e => Some(KeyEvent::ctrl('^')),
-            0x1f => Some(KeyEvent::ctrl('_')),
-            0x7f => Some(KeyEvent::key(Key::Backspace)),
-            // Ctrl+a through Ctrl+z (0x01-0x1a, excluding above)
-            b @ 0x01..=0x1a => Some(KeyEvent::ctrl((b - 1 + b'a') as char)),
-            b if b < 0x20 => None,
-            b if b < 0x80 => Some(KeyEvent::char(b as char)),
-            b => self.decode_utf8(b),
-        }
-    }
-
-    fn decode_escape(&mut self) -> Option<KeyEvent> {
-        match self.read_byte_timeout(50) {
-            None => Some(KeyEvent::key(Key::Escape)),
-            Some(b'[') => self.decode_csi(),
-            Some(b'O') => self.decode_ss3(),
-            Some(b'b') => Some(KeyEvent::alt('b')),
-            Some(b'f') => Some(KeyEvent::alt('f')),
-            Some(b'd') => Some(KeyEvent::alt('d')),
-            Some(b) if (0x20..0x7f).contains(&b) => Some(KeyEvent::alt(b as char)),
-            _ => Some(KeyEvent::key(Key::Escape)),
-        }
-    }
-
-    fn decode_csi(&mut self) -> Option<KeyEvent> {
-        let mut params = Vec::new();
-        let mut current = 0u32;
-        let mut has_digit = false;
-
-        loop {
-            let b = self.read_byte_timeout(50)?;
-            match b {
-                b'0'..=b'9' => {
-                    current = current * 10 + (b - b'0') as u32;
-                    has_digit = true;
-                }
-                b';' => {
-                    params.push(if has_digit { current } else { 0 });
-                    current = 0;
-                    has_digit = false;
-                }
-                0x40..=0x7e => {
-                    if has_digit {
-                        params.push(current);
-                    }
-                    return self.csi_to_key(b, &params);
-                }
-                _ => return None,
+            ),
+            0x09 => KeyEvent::key(Key::Tab),
+            0x0a | 0x0d => KeyEvent::key(Key::Enter),
+            0x1b => {
+                self.seq = Seq::Escape;
+                return Fed::Pending;
             }
+            0x1c => KeyEvent::ctrl('\\'),
+            0x1d => KeyEvent::ctrl(']'),
+            0x1e => KeyEvent::ctrl('^'),
+            0x1f => KeyEvent::ctrl('_'),
+            0x7f => KeyEvent::key(Key::Backspace),
+            b @ 0x01..=0x1a => KeyEvent::ctrl((b - 1 + b'a') as char),
+            b if b < 0x20 => return Fed::Pending,
+            b if b < 0x80 => KeyEvent::char(b as char),
+            b => {
+                let (left, cp) = if b & 0xE0 == 0xC0 {
+                    (1, (b & 0x1F) as u32)
+                } else if b & 0xF0 == 0xE0 {
+                    (2, (b & 0x0F) as u32)
+                } else if b & 0xF8 == 0xF0 {
+                    (3, (b & 0x07) as u32)
+                } else {
+                    return Fed::Pending;
+                };
+                self.seq = Seq::Utf8 { left, cp };
+                return Fed::Pending;
+            }
+        };
+        Fed::Key(key)
+    }
+
+    fn feed_utf8(&mut self, byte: u8, left: u8, cp: u32) -> Fed {
+        if byte & 0xC0 != 0x80 {
+            self.seq = Seq::Ground;
+            return self.feed_ground(byte);
+        }
+        let cp = (cp << 6) | (byte & 0x3F) as u32;
+        if left > 1 {
+            self.seq = Seq::Utf8 { left: left - 1, cp };
+            return Fed::Pending;
+        }
+        self.seq = Seq::Ground;
+        match char::from_u32(cp) {
+            Some(c) => Fed::Key(KeyEvent::char(c)),
+            None => Fed::Pending,
+        }
+    }
+
+    fn feed_escape(&mut self, byte: u8) -> Fed {
+        self.seq = Seq::Ground;
+        match byte {
+            b'[' => {
+                self.csi = Csi::EMPTY;
+                self.seq = Seq::Csi;
+                Fed::Pending
+            }
+            b'O' => {
+                self.csi = Csi::EMPTY;
+                self.seq = Seq::Ss3;
+                Fed::Pending
+            }
+            b']' | b'P' | b'_' | b'^' | b'X' => {
+                self.seq = Seq::Str { esc: false };
+                Fed::Pending
+            }
+            b if (0x20..0x7f).contains(&b) => Fed::Key(KeyEvent::alt(b as char)),
+            _ => Fed::Key(KeyEvent::key(Key::Escape)),
+        }
+    }
+
+    fn feed_string(&mut self, byte: u8, esc: bool) -> Fed {
+        if esc {
+            return match byte {
+                b'\\' => {
+                    self.seq = Seq::Ground;
+                    Fed::Pending
+                }
+                0x1b => Fed::Pending,
+                _ => {
+                    self.seq = Seq::Ground;
+                    self.feed_escape(byte)
+                }
+            };
+        }
+        match byte {
+            0x07 | 0x18 | 0x1a => self.seq = Seq::Ground,
+            0x03 => {
+                self.seq = Seq::Ground;
+                return self.feed_ground(byte);
+            }
+            0x1b => self.seq = Seq::Str { esc: true },
+            _ => {}
+        }
+        Fed::Pending
+    }
+
+    fn feed_params(&mut self, byte: u8) -> Fed {
+        let csi = &mut self.csi;
+        match byte {
+            b'0'..=b'9' => {
+                csi.digit(byte);
+                return Fed::Pending;
+            }
+            b';' => {
+                csi.separator();
+                return Fed::Pending;
+            }
+            b':' => {
+                csi.started = true;
+                csi.in_sub = true;
+                csi.unsupported = true;
+                return Fed::Pending;
+            }
+            0x3c..=0x3f => {
+                if csi.started {
+                    csi.unsupported = true;
+                } else {
+                    csi.private = true;
+                }
+                csi.started = true;
+                return Fed::Pending;
+            }
+            0x20..=0x2f => {
+                csi.started = true;
+                csi.unsupported = true;
+                return Fed::Pending;
+            }
+            0x40..=0x7e => {}
+            0x18 | 0x1a => {
+                self.seq = Seq::Ground;
+                return Fed::Pending;
+            }
+            0x1b => {
+                self.seq = Seq::Escape;
+                return Fed::Pending;
+            }
+            _ => {
+                self.seq = Seq::Ground;
+                return self.feed_ground(byte);
+            }
+        }
+        csi.finish();
+        let ss3 = self.seq == Seq::Ss3;
+        self.seq = Seq::Ground;
+        let csi = self.csi;
+        if csi.unsupported || csi.private {
+            return Fed::Pending;
+        }
+        if ss3 {
+            return match self.ss3_to_key(byte, csi.values()) {
+                Some(key) => Fed::Key(key),
+                None => Fed::Pending,
+            };
+        }
+        if byte == b'M' && csi.count == 0 {
+            self.seq = Seq::Mouse { left: X10_MOUSE_BYTES };
+            return Fed::Pending;
+        }
+        let was_paste = self.in_paste;
+        match self.csi_to_key(byte, csi.values()) {
+            Some(key) => Fed::Key(key),
+            None if self.in_paste != was_paste => Fed::Boundary,
+            None => Fed::Pending,
         }
     }
 
@@ -530,40 +758,20 @@ impl InputReader {
         }
     }
 
-    fn decode_ss3(&mut self) -> Option<KeyEvent> {
-        let b = self.read_byte_timeout(50)?;
-        match b {
-            b'A' => Some(KeyEvent::key(Key::Up)),
-            b'B' => Some(KeyEvent::key(Key::Down)),
-            b'C' => Some(KeyEvent::key(Key::Right)),
-            b'D' => Some(KeyEvent::key(Key::Left)),
-            b'H' => Some(KeyEvent::key(Key::Home)),
-            b'F' => Some(KeyEvent::key(Key::End)),
-            _ => None,
-        }
-    }
-
-    fn decode_utf8(&mut self, first: u8) -> Option<KeyEvent> {
-        let (len, mut cp) = if first & 0xE0 == 0xC0 {
-            (2, (first & 0x1F) as u32)
-        } else if first & 0xF0 == 0xE0 {
-            (3, (first & 0x0F) as u32)
-        } else if first & 0xF8 == 0xF0 {
-            (4, (first & 0x07) as u32)
-        } else {
-            return None;
+    fn ss3_to_key(&self, final_byte: u8, params: &[u32]) -> Option<KeyEvent> {
+        let mods = params.first().map_or(Modifiers::NONE, |&p| modifier_from_param(p));
+        let key = match final_byte {
+            b'A' => Key::Up,
+            b'B' => Key::Down,
+            b'C' => Key::Right,
+            b'D' => Key::Left,
+            b'H' => Key::Home,
+            b'F' => Key::End,
+            _ => return None,
         };
-
-        for _ in 1..len {
-            let b = self.read_byte()?;
-            if b & 0xC0 != 0x80 {
-                return None;
-            }
-            cp = (cp << 6) | (b & 0x3F) as u32;
-        }
-
-        char::from_u32(cp).map(KeyEvent::char)
+        Some(KeyEvent::with_mods(key, mods))
     }
+
 }
 
 fn poll_timeout(timeout_ms: i32) -> Option<rustix::event::Timespec> {
@@ -589,20 +797,71 @@ pub fn modifier_from_param(param: u32) -> Modifiers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::time::{Duration, Instant};
 
     #[test]
     fn modifier_parsing() {
-        let m = modifier_from_param(5); // 1 + ctrl(4)
+        let m = modifier_from_param(5);
         assert!(m.ctrl);
         assert!(!m.alt);
         assert!(!m.shift);
 
-        let m = modifier_from_param(3); // 1 + alt(2)
+        let m = modifier_from_param(3);
         assert!(!m.ctrl);
         assert!(m.alt);
         assert!(!m.shift);
+    }
+
+    #[test]
+    fn eof_on_stdin_marks_the_terminal_dead() {
+        let (stdin_read, stdin_write) = rustix::pipe::pipe().unwrap();
+        drop(stdin_write);
+        let (signal_read, _signal_write) = rustix::pipe::pipe().unwrap();
+        let mut reader =
+            InputReader::with_fds(stdin_read.as_raw_fd(), signal_read.as_raw_fd());
+        assert!(reader.fill_buf().is_none());
+        assert!(reader.stdin_dead);
+        assert!(matches!(
+            reader.poll_fds(stdin_read.as_raw_fd(), -1),
+            PollResult::StdinHup
+        ));
+        assert!(!reader.poll_stdin(0));
+    }
+
+    #[test]
+    fn hung_up_terminal_reads_as_eof_without_spinning() {
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty writes both descriptors before it succeeds and accepts null options.
+        let opened = unsafe {
+            libc::openpty(&raw mut master, &raw mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+        };
+        assert_eq!(opened, 0, "openpty failed");
+        // SAFETY: openpty returned these descriptors and nothing else owns them.
+        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        drop(master);
+        let (signal_read, signal_write) = rustix::pipe::pipe().expect("signal pipe");
+        let slave = Box::leak(Box::new(slave));
+        let signal_read = Box::leak(Box::new(signal_read));
+        let _signal_write = Box::leak(Box::new(signal_write));
+        let (done, waited) = std::sync::mpsc::sync_channel(1);
+        // Detached: a regression spins here forever, so the test must not
+        // join this thread to report the failure.
+        std::thread::spawn(move || {
+            let mut reader =
+                InputReader::with_fds(slave.as_raw_fd(), signal_read.as_raw_fd());
+            let _ = done.send(reader.read_event());
+        });
+        match waited.recv_timeout(Duration::from_secs(10)) {
+            Ok(InputEvent::Key(key)) => assert!(
+                key.key == Key::Char('d') && key.mods.ctrl,
+                "hung-up terminal must read as Ctrl+D, got {key:?}"
+            ),
+            Ok(InputEvent::Signal(_)) => panic!("hung-up terminal read as a signal"),
+            Ok(InputEvent::Paste(_)) => panic!("hung-up terminal read as a paste"),
+            Ok(InputEvent::PasteRejected) => panic!("hung-up terminal read as a rejected paste"),
+            Err(_) => panic!("read_event spun on a hung-up terminal instead of returning"),
+        }
     }
 
     #[test]
@@ -624,18 +883,26 @@ mod tests {
     }
 
     #[test]
+    fn oversized_csi_parameter_is_discarded_through_its_final_byte() {
+        let (stdin_read, stdin_write) = rustix::pipe::pipe().unwrap();
+        rustix::io::write(&stdin_write, b"\x1b[4294967296Ax").unwrap();
+        let mut reader = InputReader::with_fds(stdin_read.as_raw_fd(), -1);
+
+        let key = std::iter::repeat_with(|| reader.decode_key()).flatten().next();
+        assert_eq!(key.unwrap().key, Key::Char('x'));
+    }
+
+    #[test]
     fn paste_start_end_resets_state() {
         let mut reader = InputReader::new(-1);
 
         assert!(!reader.in_paste());
 
-        // CSI 200~ starts a paste and clears the accumulated buffer.
         assert!(reader.csi_to_key(b'~', &[200]).is_none());
         assert!(reader.in_paste());
         assert!(reader.paste_buf.is_empty());
         assert!(!reader.paste_limit_hit);
 
-        // CSI 201~ ends the paste.
         assert!(reader.csi_to_key(b'~', &[201]).is_none());
         assert!(!reader.in_paste());
         assert!(!reader.paste_limit_hit);
@@ -645,23 +912,19 @@ mod tests {
     fn paste_accumulation_stops_at_limit() {
         let mut reader = InputReader::new(-1);
 
-        // Start paste.
         reader.csi_to_key(b'~', &[200]);
         assert!(reader.in_paste());
 
-        // Accumulate characters up to PASTE_LIMIT — flag stays clear.
         for c in "a".repeat(PASTE_LIMIT).chars() {
             reader.accumulate_paste_key(KeyEvent::char(c));
         }
         assert_eq!(reader.paste_buf.len(), PASTE_LIMIT);
         assert!(!reader.paste_limit_hit);
 
-        // One more character pushes us over.
         reader.accumulate_paste_key(KeyEvent::char('x'));
         assert!(reader.paste_buf.is_empty());
         assert!(reader.paste_limit_hit);
 
-        // End paste — flag stays set until consumed by read_event.
         reader.csi_to_key(b'~', &[201]);
         assert!(!reader.in_paste());
         assert!(reader.paste_limit_hit);
@@ -685,4 +948,304 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(25));
         writer.join().unwrap();
     }
+
+    #[test]
+    fn oversized_paste_drain_returns_when_signal_pipe_is_ready() {
+        let (stdin_read, stdin_write) = rustix::pipe::pipe().unwrap();
+        let (signal_read, signal_write) = rustix::pipe::pipe().unwrap();
+        let mut reader = InputReader::with_fds(stdin_read.as_raw_fd(), signal_read.as_raw_fd());
+        reader.in_paste = true;
+        reader.paste_limit_hit = true;
+        let (send_result, receive_result) = std::sync::mpsc::sync_channel(1);
+        let signal_sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            rustix::io::write(&signal_write, b"x").unwrap();
+        });
+        let started = Instant::now();
+        let worker = std::thread::spawn(move || {
+            let result = reader.skip_paste_remainder();
+            send_result.send(()).unwrap();
+            result
+        });
+        let observed = receive_result.recv_timeout(Duration::from_secs(1));
+        drop(stdin_write);
+        let returned = worker.join().unwrap();
+        signal_sender.join().unwrap();
+
+        observed.expect("paste drain should observe the signal");
+        assert!(matches!(returned, SkipPasteResult::Signal));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Key(Key, bool, bool, bool),
+        Paste(String),
+    }
+
+    fn key(key: Key) -> Seen {
+        Seen::Key(key, false, false, false)
+    }
+
+    fn ch(c: char) -> Seen {
+        key(Key::Char(c))
+    }
+
+    fn mod_key(key: Key, ctrl: bool, alt: bool, shift: bool) -> Seen {
+        Seen::Key(key, ctrl, alt, shift)
+    }
+
+    /// Write each part to a reader's terminal after `gap`, then a sentinel
+    /// `Z`, and return every event decoded before the sentinel.
+    fn decode_parts(parts: &[&[u8]], gap: Duration) -> Vec<Seen> {
+        let (stdin_read, stdin_write) = rustix::pipe::pipe().unwrap();
+        let (signal_read, signal_write) = rustix::pipe::pipe().unwrap();
+        let parts: Vec<Vec<u8>> = parts.iter().map(|part| part.to_vec()).collect();
+        let writer = std::thread::spawn(move || {
+            for (index, part) in parts.iter().enumerate() {
+                if index > 0 {
+                    std::thread::sleep(gap);
+                }
+                let mut rest = part.as_slice();
+                while !rest.is_empty() {
+                    let n = rustix::io::write(&stdin_write, rest).unwrap();
+                    rest = &rest[n..];
+                }
+            }
+            std::thread::sleep(gap);
+            rustix::io::write(&stdin_write, b"Z").unwrap();
+            stdin_write
+        });
+        let (done, observed) = std::sync::mpsc::sync_channel(1);
+        let reader = std::thread::spawn(move || {
+            let mut reader =
+                InputReader::with_fds(stdin_read.as_raw_fd(), signal_read.as_raw_fd());
+            let mut seen = Vec::new();
+            loop {
+                match reader.read_event() {
+                    InputEvent::Key(event) => {
+                        if event.key == Key::Char('Z') {
+                            break;
+                        }
+                        seen.push(Seen::Key(
+                            event.key,
+                            event.mods.ctrl,
+                            event.mods.alt,
+                            event.mods.shift,
+                        ));
+                    }
+                    InputEvent::Paste(text) => seen.push(Seen::Paste(text)),
+                    InputEvent::PasteRejected | InputEvent::Signal(_) => panic!("unexpected event"),
+                }
+            }
+            let _ = done.send(seen);
+            drop(signal_write);
+        });
+        let seen = await_decoded(observed, reader, Duration::from_secs(20));
+        let _ = writer.join();
+        seen
+    }
+
+    fn await_decoded(
+        observed: std::sync::mpsc::Receiver<Vec<Seen>>,
+        reader: std::thread::JoinHandle<()>,
+        timeout: Duration,
+    ) -> Vec<Seen> {
+        match observed.recv_timeout(timeout) {
+            Ok(seen) => seen,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("decoder must reach the sentinel instead of stalling")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let reason = reader
+                    .join()
+                    .err()
+                    .map(panic_text)
+                    .unwrap_or_else(|| "reader exited without a result".to_owned());
+                panic!("decoder reader stopped before the sentinel: {reason}")
+            }
+        }
+    }
+
+    fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(text) = payload.downcast_ref::<&str>() {
+            (*text).to_owned()
+        } else if let Some(text) = payload.downcast_ref::<String>() {
+            text.clone()
+        } else {
+            "reader panicked".to_owned()
+        }
+    }
+
+    #[test]
+    fn a_dead_reader_is_reported_as_a_panic_instead_of_a_stall() {
+        let (done, observed) = std::sync::mpsc::sync_channel(1);
+        let reader = std::thread::spawn(move || {
+            drop(done);
+            panic!("reader thread failed");
+        });
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            await_decoded(observed, reader, Duration::from_secs(1))
+        }))
+        .expect_err("a dead reader must not report decoded events");
+        let message = panic_text(failure);
+        assert!(message.contains("reader thread failed"), "{message}");
+        assert!(!message.contains("stalling"), "{message}");
+    }
+
+    fn assert_framed_at_every_boundary(name: &str, sequence: &[u8], expected: fn() -> Vec<Seen>) {
+        let whole = decode_parts(&[sequence], Duration::from_millis(0));
+        assert_eq!(whole, expected(), "{name}: unsplit");
+        // An ESC that opens a sequence and then stays alone past the timeout
+        // is the Escape key by design, so any real pause right after it races
+        // that timeout on a loaded machine; the unsplit case covers it. An ESC
+        // inside a string is the start of its terminator and may be split.
+        let failures: Vec<String> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (1..sequence.len())
+                .flat_map(|at| [(at, 10u64), (at, 80u64)])
+                .filter(|&(at, _)| !(sequence[at - 1] == 0x1b && sequence[at] != b'\\'))
+                .map(|(at, gap)| {
+                    scope.spawn(move || {
+                        let parts = [&sequence[..at], &sequence[at..]];
+                        let got = decode_parts(&parts, Duration::from_millis(gap));
+                        (got != expected()).then(|| {
+                            format!("{name}: split at {at}, gap {gap}ms: {got:?}")
+                        })
+                    })
+                })
+                .collect();
+            workers.into_iter().filter_map(|worker| worker.join().unwrap()).collect()
+        });
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
+    fn reply_and_report_sequences_are_consumed_whole_at_every_split() {
+        let ignored: &[(&str, &[u8])] = &[
+            ("primary device attributes", b"\x1b[?1;2c"),
+            ("secondary device attributes", b"\x1b[>0;276;0c"),
+            ("tertiary device attributes", b"\x1b[=0c"),
+            ("cursor position report", b"\x1b[12;40R"),
+            ("mode report with intermediate", b"\x1b[?2004;1$y"),
+            ("intermediate before final", b"\x1b[0 q"),
+            ("sgr mouse press", b"\x1b[<0;12;8M"),
+            ("sgr mouse release", b"\x1b[<0;120;80m"),
+            ("sgr mouse wheel", b"\x1b[<64;1;1M"),
+            ("urxvt mouse", b"\x1b[32;12;8M"),
+            ("x10 mouse", b"\x1b[M #!"),
+            ("focus in", b"\x1b[I"),
+            ("focus out", b"\x1b[O"),
+            ("stray paste end", b"\x1b[201~"),
+            ("csi-u", b"\x1b[97;5u"),
+            ("csi-u with subparameters", b"\x1b[97:65;5:3u"),
+            ("csi-u with text subparameters", b"\x1b[97;2;65:66u"),
+            ("modified arrow with event type", b"\x1b[1;5:3A"),
+            ("unsupported function key", b"\x1b[15~"),
+            ("unsupported ss3 key", b"\x1bOP"),
+            ("ss3 key with parameters", b"\x1bO2P"),
+            ("osc bel", b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07"),
+            ("osc st", b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\"),
+            ("osc clipboard", b"\x1b]52;c;SGVsbG8=\x1b\\"),
+            ("osc with printable text", b"\x1b]0;a b [c] d\x07"),
+            ("dcs", b"\x1bP>|terminal 1.0\x1b\\"),
+            ("dcs request reply", b"\x1bP1$r0m\x1b\\"),
+            ("apc", b"\x1b_Gi=31;OK\x1b\\"),
+            ("pm", b"\x1b^private\x1b\\"),
+            ("sos", b"\x1bXstring\x1b\\"),
+        ];
+        for (name, sequence) in ignored {
+            assert_framed_at_every_boundary(name, sequence, Vec::new);
+        }
+    }
+
+    #[test]
+    fn supported_keys_still_decode_at_every_split() {
+        type KeyCase = (&'static str, &'static [u8], fn() -> Vec<Seen>);
+        let keys: &[KeyCase] = &[
+            ("up", b"\x1b[A", || vec![key(Key::Up)]),
+            ("ctrl right", b"\x1b[1;5C", || vec![mod_key(Key::Right, true, false, false)]),
+            ("alt left", b"\x1b[1;3D", || vec![mod_key(Key::Left, false, true, false)]),
+            ("home", b"\x1b[H", || vec![key(Key::Home)]),
+            ("end tilde", b"\x1b[4~", || vec![key(Key::End)]),
+            ("delete", b"\x1b[3~", || vec![key(Key::Delete)]),
+            ("ctrl delete", b"\x1b[3;5~", || vec![mod_key(Key::Delete, true, false, false)]),
+            ("shift tab", b"\x1b[Z", || vec![mod_key(Key::Tab, false, false, true)]),
+            ("ss3 home", b"\x1bOH", || vec![key(Key::Home)]),
+            ("ss3 shift up", b"\x1bO2A", || vec![mod_key(Key::Up, false, false, true)]),
+            ("alt b", b"\x1bb", || vec![mod_key(Key::Char('b'), false, true, false)]),
+            ("two byte char", "\u{e9}".as_bytes(), || vec![ch('\u{e9}')]),
+            ("three byte char", "\u{20ac}".as_bytes(), || vec![ch('\u{20ac}')]),
+            ("four byte char", "\u{1f600}".as_bytes(), || vec![ch('\u{1f600}')]),
+            ("bracketed paste", b"\x1b[200~ab\ncd\x1b[201~", || vec![Seen::Paste("ab\ncd".into())]),
+        ];
+        for (name, sequence, expected) in keys {
+            assert_framed_at_every_boundary(name, sequence, *expected);
+        }
+    }
+
+    #[test]
+    fn replies_between_typed_keys_leave_the_typing_intact() {
+        let stream = b"a\x1b[?1;2c\x1b[Ib\x1b]11;rgb:0/0/0\x07c\x1b[<0;1;1Md\x1bP>|x\x1b\\e";
+        for gap in [0u64, 70] {
+            let mut parts: Vec<&[u8]> = Vec::new();
+            let mut start = 0;
+            for end in 1..=stream.len() {
+                let after_escape = stream[end - 1] == 0x1b;
+                if end == stream.len() || (end - start >= 3 && !after_escape) {
+                    parts.push(&stream[start..end]);
+                    start = end;
+                }
+            }
+            let got = decode_parts(&parts, Duration::from_millis(gap));
+            assert_eq!(got, vec![ch('a'), ch('b'), ch('c'), ch('d'), ch('e')], "gap {gap}ms");
+        }
+    }
+
+    #[test]
+    fn lone_escape_after_the_timeout_is_still_the_escape_key() {
+        let got = decode_parts(&[b"\x1b", b"x"], Duration::from_millis(120));
+        assert_eq!(got, vec![key(Key::Escape), ch('x')]);
+    }
+
+    #[test]
+    fn escape_inside_a_string_or_a_cancel_byte_ends_the_sequence() {
+        let got = decode_parts(&[b"\x1b]0;title\x1b[A"], Duration::from_millis(0));
+        assert_eq!(got, vec![key(Key::Up)]);
+        let got = decode_parts(&[b"\x1b]0;title\x18a"], Duration::from_millis(0));
+        assert_eq!(got, vec![ch('a')]);
+        let got = decode_parts(&[b"\x1b]0;unterminated\x03"], Duration::from_millis(0));
+        assert_eq!(got, vec![Seen::Key(Key::Char('c'), true, false, false)]);
+        let got = decode_parts(&[b"\x1b[1\r"], Duration::from_millis(0));
+        assert_eq!(got, vec![key(Key::Enter)]);
+        let got = decode_parts(&[b"\x1b[1\x1b[B"], Duration::from_millis(0));
+        assert_eq!(got, vec![key(Key::Down)]);
+    }
+
+    #[test]
+    fn oversized_sequences_are_discarded_whole() {
+        let mut osc = b"\x1b]52;c;".to_vec();
+        osc.extend(std::iter::repeat_n(b'A', 100_000));
+        osc.push(0x07);
+        let got = decode_parts(&[&osc], Duration::from_millis(0));
+        assert!(got.is_empty(), "{} events leaked", got.len());
+
+        let mut csi = b"\x1b[".to_vec();
+        csi.extend(std::iter::repeat_n(b'1', 5_000));
+        csi.extend_from_slice(b";2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20A");
+        let got = decode_parts(&[&csi], Duration::from_millis(0));
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    #[test]
+    fn buffered_bytes_after_a_consumed_sequence_are_not_stranded() {
+        let (stdin_read, stdin_write) = rustix::pipe::pipe().unwrap();
+        let (signal_read, _signal_write) = rustix::pipe::pipe().unwrap();
+        rustix::io::write(&stdin_write, b"\x1b[I\x1b[201~\x1b[?1;2cx").unwrap();
+        let mut reader = InputReader::with_fds(stdin_read.as_raw_fd(), signal_read.as_raw_fd());
+        match reader.read_event() {
+            InputEvent::Key(event) => assert_eq!(event.key, Key::Char('x')),
+            _ => panic!("expected the typed key"),
+        }
+    }
+
 }

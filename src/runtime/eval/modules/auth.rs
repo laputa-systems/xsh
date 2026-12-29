@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use std::env;
 use std::ffi::CString;
 use std::fs::File;

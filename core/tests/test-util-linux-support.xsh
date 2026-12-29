@@ -45,6 +45,86 @@ test test_util_linux_comparison_rejects_observable_mutants { |_|
   assert ! ul.equal(reference, reference, reference_state: b"owned=101", candidate_state: b"owned=102")
 }
 
+test test_util_linux_reference_root_selects_the_staged_layout { |ctx|
+  let s = uu.scene(ctx)?
+  let root = fp"{s.root}/oracle tree"
+  fp"{root}/bin".mkdir()
+  fp"{root}/usr/bin".mkdir()
+  let paths = [
+    {command: "mountpoint", relative: "bin/mountpoint"},
+    {command: "namei", relative: "usr/bin/namei"},
+    {command: "lsipc", relative: "usr/bin/lsipc"},
+    {command: "lslocks", relative: "usr/bin/lslocks"},
+    {command: "lsmem", relative: "usr/bin/lsmem"},
+  ]
+  # A harmless argv probe, not an applet parity oracle.
+  let probe = "#!/bin/sh\nprintf 'staged:%s\\n' \"$1\"\n"
+  for row in paths {
+    fp"{root}/{row.relative}".write(probe, mode: 0o700)
+  }
+  let decoy = fp"{s.root}/path decoy"
+  decoy.mkdir()
+  fp"{decoy}/namei".write("#!/bin/sh\nprintf 'PATH decoy\\n'\n", mode: 0o700)
+  let real = root.resolve()?
+  env ({XSH_UTIL_LINUX_REFERENCE_ROOT: root, PATH: decoy}) {
+    for row in paths {
+      assert ul.reference_executable(row.command)? == fp"{real}/{row.relative}"
+      let selected = ul.reference(s, row.command, ["one operand"])?
+      assert selected.status == 0, selected.stderr as Str
+      assert selected.stdout == b"staged:one operand\n"
+      assert selected.stderr == b""
+    }
+  }
+}
+
+proc require_bad_reference_root(root: Path, message: Str) [fs, env, error] {
+  env ({XSH_UTIL_LINUX_REFERENCE_ROOT: root}) {
+    if let Err(failure) = ul.reference_executable("lsipc") {
+      assert message in failure.message, failure.message
+    } else {
+      assert false, "invalid configured reference root was accepted"
+    }
+  }
+}
+
+test test_util_linux_reference_root_rejects_missing_and_bad_inputs { |ctx|
+  let root = test.temp_dir(ctx, name: "reference-inputs")?
+  require_bad_reference_root(p"", "must be an absolute oracle directory")
+  require_bad_reference_root(p"relative", "must be an absolute oracle directory")
+  require_bad_reference_root(p"/", "must name a separate oracle directory")
+  require_bad_reference_root(fp"{root}/missing", "does not exist")
+  let single = fp"{root}/file"
+  single.write(b"")
+  require_bad_reference_root(single, "must name a separate oracle directory")
+  let decoy = fp"{root}/path decoy"
+  decoy.mkdir()
+  fp"{decoy}/lsipc".write("#!/bin/sh\nexit 0\n", mode: 0o700)
+  env ({PATH: decoy}) {
+    require_bad_reference_root(root, "configured util-linux reference is missing: lsipc")
+  }
+  fp"{root}/usr/bin".mkdir()
+  let oracle = fp"{root}/usr/bin/lsipc"
+  oracle.write(b"not executable", mode: 0o600)
+  require_bad_reference_root(root, "must be a regular executable inside the oracle root: lsipc")
+}
+
+test test_util_linux_reference_root_rejects_an_escaping_symlink { |ctx|
+  let scene = test.temp_dir(ctx, name: "reference-links")?
+  let root = fp"{scene}/oracle"
+  let outside = fp"{scene}/outside"
+  fp"{root}/usr/bin".mkdir()
+  outside.mkdir()
+  let external_file = fp"{outside}/lsipc"
+  external_file.write("#!/bin/sh\nexit 0\n", mode: 0o700)
+  let oracle = fp"{root}/usr/bin/lsipc"
+  oracle.symlink(to: external_file)
+  require_bad_reference_root(root, "must be a regular executable inside the oracle root: lsipc")
+  oracle.remove()
+  fp"{root}/usr/bin".remove()
+  fp"{root}/usr/bin".symlink(to: outside)
+  require_bad_reference_root(root, "must be a regular executable inside the oracle root: lsipc")
+}
+
 test test_util_linux_reference_preserves_raw_path_arguments { |ctx|
   requires.raw_filenames(ctx)
   let s = uu.scene(ctx)?
@@ -130,10 +210,9 @@ test test_util_linux_private_namespace_and_unprivileged_identity { |ctx|
 test test_util_linux_lock_fixture_preserves_kernel_holder_identity { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   for method in ["flock-ex", "posix--w", "ofd--w", "lease-w"] {
     let target = uu.at(s, method)
-    let keeper = ul.start_keeper(s, script, ["hold", method, target.display(), "none"])?
+    let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, target.display(), "none"])?
     defer ul.stop_keeper(keeper)
     let held = json.decode(keeper.ready)?.require(LockReady)?
     let metadata = fs.stat(target)?
@@ -170,12 +249,11 @@ test test_util_linux_rooted_memory_reference_cannot_use_host_sysfs { |ctx|
 test test_util_linux_blocked_ofd_reference_preserves_kernel_and_holder_ids { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let target = uu.at(s, "blocked-ofd")
-  let owner = ul.start_keeper(s, script, ["hold", "ofd--w", target.display(), "none"])?
+  let owner = ul.start_helper(s, "lock-keeper", ["hold", "ofd--w", target.display(), "none"])?
   defer ul.stop_keeper(owner)
   let owner_ready = json.decode(owner.ready)?.require(LockReady)?
-  let waiter = ul.start_keeper(s, script, ["wait", "ofd--w", target.display(), f"{owner_ready.pid}"])?
+  let waiter = ul.start_helper(s, "lock-keeper", ["wait", "ofd--w", target.display(), f"{owner_ready.pid}"])?
   defer ul.stop_keeper(waiter)
   let waiter_ready = json.decode(waiter.ready)?.require(WaiterReady)?
   assert owner_ready.inode == waiter_ready.inode and owner_ready.pid != waiter_ready.pid

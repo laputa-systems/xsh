@@ -16,6 +16,9 @@ export const TRIAL_SCHEMA = "codemode-trial/1"
 const LUNA_TRIAL_SCHEMA = "codemode-luna-trial/1"
 const ALLOWED_CONTENT = ["text", "thinking"]
 
+## What marks the file of a program that was judged after its exact repairs; the submission keeps the unmarked name.
+export const REPAIRED = ".repaired"
+
 ## A task ready to run: what the prompt reads, what the judge reads, and the digest the run pinned.
 export type Ready = {task: tasks.Task, judged: evaluate.Task, digest: Str}
 
@@ -162,9 +165,9 @@ pure extension(arm: luna.Arm) -> Str {
 }
 
 ## trial.run_trial: resumes a record, asks for up to three programs, judges each. A Luna author's replies are attested; the
-## pilot route's are recorded as they came.
-export proc run_trial(cell: Cell, author: Author, synthetic: Bool) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
-  run_with(cell, author, synthetic, author_call, evaluate.containers())
+## pilot route's are recorded as they came. With `repair`, a rejected XSH program gets its exact repairs before it is judged.
+export proc run_trial(cell: Cell, author: Author, synthetic: Bool, repair = false) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
+  run_with(cell, author, synthetic, author_call, if repair { evaluate.repairing() } else { evaluate.containers() })
 }
 
 ## One turn of the author. The trial still owns attestation, budgets and program extraction.
@@ -264,9 +267,12 @@ export proc run_with(cell: Cell, author: Author, synthetic: Bool, ask: Ask, engi
     fp"{directory}/{code_name}".write(extracted.code + "\n")
     let evaluation = evaluate.evaluate_with(engine, cell.judge, arm_text, cell.judged, extracted.code, fp"{directory}/attempt-{index}")?
     let evaluated: Any = evaluation
+    let judged = fp"{directory}/attempt-{index}/program/main{extension(condition.arm)}".read_text()?
+    let judged_name = if judged.trim() == extracted.code.trim() { code_name } else { f"code-{index}{REPAIRED}{extension(condition.arm)}" }
+    fp"{directory}/{judged_name}".write(judged) unless judged_name == code_name
     record.attempts += [luna.Attempt(
       index:, prompt_file: prompt_file.name(), prompt_chars: prompt.count_chars(), prompt_sections: sections,
-      reply_file: reply_file.name(), reply: reply_data, interruptions:, extraction: extracted.rule, code_file: code_name,
+      reply_file: reply_file.name(), reply: reply_data, interruptions:, extraction: extracted.rule, code_file: judged_name,
       evaluation: evaluated, status: evaluation.status, detail: evaluation.detail, feedback: evaluation.feedback, started:,
       finished: now_seconds(),
     )]

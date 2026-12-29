@@ -2,7 +2,8 @@ pub use crate::api_docs::ApiDocs;
 use crate::records::{
     archive_entry_type, diff_result_type, dns_host_type, dns_lookup_type, elf_info_type,
     env_entry_type, env_path_entry_type, env_raw_entry_type, fs_copy_tree_result_type, fs_entry_type,
-    fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
+    fs_filesystem_stats_type, fs_file_identity_type, fs_file_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
+    fs_shared_map_type,
     fs_root_children_result_type, fs_root_filesystem_stats_type, fs_root_read_result_type,
     fs_root_regular_read_type, fs_root_readlink_result_type, fs_root_type, group_record_type,
     hash_check_line_type,
@@ -11,7 +12,7 @@ use crate::records::{
     linux_modinfo_type, linux_module_type, linux_network_dump_type, linux_open_file_type,
     linux_partition_table_type, linux_rfkill_type, linux_uevent_type,
     measured_command_type, mime_info_type, mime_parse_type, net_pool_type, net_response_type,
-    patch_result_type, process_entry_type, process_port_type, process_stats_type,
+    patch_result_type, process_capture_type, process_entry_type, process_port_type, process_stats_type,
     process_thread_type, process_wait_any_type, regex_match_type, signal_record_type,
     spawn_record_type, system_execution_units_type, system_memory_type, system_os_release_type,
     uname_record_type, unix_child_event_type, unix_id_type, unix_kill_all_result_type,
@@ -38,7 +39,7 @@ pub(in crate::signature) use builders::command_callable;
 pub use docs::{associated_module_functions, method_api_id, module_api_id, receiver_name};
 pub(in crate::signature) use methods::value_methods;
 pub(in crate::signature) use modules::build_api_spec;
-pub use modules::record_docs;
+pub use modules::{archive_source_type, record_docs};
 
 pub struct ApiSpec {
     pub modules: Vec<ModuleEntry>,
@@ -514,6 +515,8 @@ pub enum ImplBinding {
     /// An embedded XSH implementation function.
     Script(ScriptImpl),
     Schema(CodecSchemaIntrinsic),
+    /// The only operand is a type, and lowering replaces the call with a constant.
+    TypeConstant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -550,7 +553,7 @@ impl ModuleFnSig {
     /// The embedded implementation this entry routes to, if any.
     pub fn script_impl(&self) -> Option<ScriptImpl> {
         match self.binding {
-            ImplBinding::Native | ImplBinding::Schema(_) => None,
+            ImplBinding::Native | ImplBinding::Schema(_) | ImplBinding::TypeConstant => None,
             ImplBinding::Script(script) => Some(script),
         }
     }
@@ -647,10 +650,13 @@ pub enum MethodReceiver {
     Bytes,
     Status,
     Digest,
+    FsTree,
     Regex,
     ProcessHandle,
     NetJob,
     FsRoot,
+    FsFile,
+    SharedMap,
     /// A `NonEmpty[T]` value: the operations the validation guarantees or
     /// survives. Every other method of the value is a `List` method.
     NonEmpty,
@@ -662,6 +668,8 @@ pub enum MethodReceiver {
     TcpListener,
     TcpConnection,
     UdpSocket,
+    HttpStream,
+    Http2Connection,
 }
 
 #[derive(Clone, Debug)]

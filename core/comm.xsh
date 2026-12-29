@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.text_a2 as text
 
 const USAGE = """Usage: comm [OPTION]... FILE1 FILE2
 Compare sorted files FILE1 and FILE2 line by line.
@@ -45,11 +46,7 @@ type CommOptions = {
   files: List[Str],
 }
 
-# Records of `data` separated by `sep`; a final unterminated record counts.
-pure split_records(data: Bytes, sep: Int) -> List[Bytes] {
-  let parts = data.split(if sep == 0 { b"\0" } else { b"\n" })
-  if parts[-1].is_empty() { parts[..parts.len() - 1] } else { parts }
-}
+type Input = {source: text.TextSource, name: Bytes, records: List[Bytes], pending: Bytes, ended: Bool}
 
 # -1, 0 or 1 by unsigned byte order, shorter first.
 pure order(left: Bytes, right: Bytes) -> Int {
@@ -61,18 +58,48 @@ pure order(left: Bytes, right: Bytes) -> Int {
   1
 }
 
-proc read_input(name: Str) [fs, process, env, error, io] -> Bytes {
-  guard let data = gnu.read_operand(name) else { |failure|
-    gnu.name_error(name, failure)
-    exit 1
+proc input_error(name: Bytes, failure: Error) [process, env, error] -> Unit {
+  if let Ok(label) = name.utf8() {
+    gnu.name_error(label, failure)
+  } else {
+    text.name_error_bytes(name, failure)
   }
-
-  data
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
+proc open_input(name: Bytes) -> Input {
+  guard let source = text.open_source_bytes(name) else { |failure| input_error(name, failure); exit 1 }
+  Input(source:, name:, records: [], pending: b"", ended: false)
+}
+
+# Batch-split each bounded read. Its final segment may continue into the
+# next chunk. Accumulate pieces of a long record without recopying them.
+proc refill(input: Input, mark: Bytes) -> Input {
+  var pieces = []
+  if ! input.pending.is_empty() { pieces += [input.pending] }
+  loop {
+    let chunk = if input.ended { b"" } else { text.read_source(input.source, 32768) ?? { |failure| input_error(input.name, failure); exit 1 } }
+    if chunk.is_empty() {
+      let records = if pieces.is_empty() { [] } else if pieces.len() == 1 { pieces } else { [bytes.concat(pieces)] }
+      return Input(source: input.source, name: input.name, records:, pending: b"", ended: true)
+    }
+    let segments = chunk.split(mark)
+    if segments.len() > 1 {
+      let limit = segments.len() - 1
+      let records = if pieces.is_empty() {
+        segments[..limit]
+      } else {
+        [bytes.concat([@pieces, segments[0]]), @segments[1..limit]]
+      }
+      return Input(source: input.source, name: input.name, records:, pending: segments[-1], ended: false)
+    }
+    pieces += [chunk]
+  }
+}
+
+proc main(...argv: List[Bytes]) {
+  let arguments = gnu.prepare_arguments(argv)
   let opts: CommOptions = cli.applet(
-    argv,
+    arguments.text,
     {
       gnu: {status: 1},
       hide1: {form: "-1", default: false},
@@ -104,42 +131,54 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
 
   if opts.files.len() == 1 {
-    gnu.missing_operand_after(opts.files[0])
+    let name = gnu.argument_bytes(opts.files[0], arguments.raw)
+    if let Ok(label) = name.utf8() {
+      gnu.missing_operand_after(label)
+    }
+    gnu.usage_error(f"missing operand after {gnu.quote_value_bytes(name)}")
   }
 
   if opts.files.len() > 2 {
-    gnu.extra_operand(opts.files[2])
+    let name = gnu.argument_bytes(opts.files[2], arguments.raw)
+    if let Ok(label) = name.utf8() {
+      gnu.extra_operand(label)
+    }
+    gnu.usage_error(f"extra operand {gnu.quote_value_bytes(name)}")
   }
 
-  var delim = "\t"
-
-  for index in range(opts.delimiter.len()) {
-    guard opts.delimiter[index] == opts.delimiter[0] else {
+  let requested_delimiter = gnu.argument_bytes(opts.delimiter.get(0) ?? "\t", arguments.raw)
+  for option in opts.delimiter {
+    guard gnu.argument_bytes(option, arguments.raw) == requested_delimiter else {
       gnu.error("multiple output delimiters specified")
       exit 1
     }
-
-    delim = opts.delimiter[0]
   }
-
-  if ! opts.delimiter.is_empty() and opts.delimiter[0] == "" {
-    delim = "\0"
-  }
+  let delim = if requested_delimiter.is_empty() { b"\0" } else { requested_delimiter }
 
   let sep = if opts.zero { 0 } else { 10 }
   let mark = bytes.from_ints([sep])?
-  let left = read_input(opts.files[0]) |> split_records(_, sep)
-  let right = read_input(opts.files[1]) |> split_records(_, sep)
-
-  let lead1 = if opts.hide1 { "" } else { delim }
-  let lead2 = if opts.hide2 { "" } else { delim }
-  let tab2 = bytes.from_text(lead1)
-  let tab3 = bytes.from_text(lead1 + lead2)
-  let mode = if opts.check_order { "always" } else if opts.nocheck_order { "never" } else { "default" }
-
-  var out = []
+  let left_name = gnu.argument_bytes(opts.files[0], arguments.raw)
+  let right_name = gnu.argument_bytes(opts.files[1], arguments.raw)
+  var left = open_input(left_name)
+  defer text.close_source(left.source)
+  # Read the first input before opening the second, as GNU does.
+  left = refill(left, mark)
+  var right = open_input(right_name)
+  defer text.close_source(right.source)
+  # A second "-" used to see the exhausted stdin; retain that behavior.
+  if left_name != b"-" or right_name != b"-" { right = refill(right, mark) }
+  var left_previous = null
+  var right_previous = null
   var first = 0
   var second = 0
+  var left_records = left.records
+  var right_records = right.records
+
+  let tab2 = if opts.hide1 { b"" } else { delim }
+  let tab3 = if opts.hide2 { tab2 } else { bytes.concat([tab2, delim]) }
+
+  var out = []
+  var written = 0
   var only1 = 0
   var only2 = 0
   var both = 0
@@ -149,77 +188,91 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
 
   # Check newly read records after outputting the merge row. Default checking
   # starts with the first unpairable row; earlier pairable disorder is ignored.
-  # Advancing both inputs checks file 1 first, and EOF rechecks its final pair.
-  while first < left.len() or second < right.len() {
-    let step = if first >= left.len() {
-      1
-    } else if second >= right.len() {
-      -1
-    } else {
-      order(left[first], right[second])
-    }
-
-    if step != 0 {
-      unpairable = true
-    }
-
+  # Advancing both inputs checks file 1 first.
+  while first < left_records.len() or second < right_records.len() {
+    let step = if first >= left_records.len() { 1 } else if second >= right_records.len() { -1 } else { order(left_records[first], right_records[second]) }
+    if step != 0 { unpairable = true }
     if step < 0 {
-      if ! opts.hide1 {
-        out += [left[first], mark]
-      }
-
       only1 += 1
+      if ! opts.hide1 {
+        let row = left_records[first]
+        out += [row, mark]
+        written += row.len() + 1
+      }
     } else if step > 0 {
-      if ! opts.hide2 {
-        out += [tab2, right[second], mark]
-      }
-
       only2 += 1
-    } else {
-      if ! opts.hide3 {
-        out += [tab3, left[first], mark]
+      if ! opts.hide2 {
+        let row = right_records[second]
+        out += [tab2, row, mark]
+        written += tab2.len() + row.len() + 1
       }
-
+    } else {
       both += 1
+      if ! opts.hide3 {
+        let row = left_records[first]
+        out += [tab3, row, mark]
+        written += tab3.len() + row.len() + 1
+      }
     }
 
-    let checking = mode == "always" or (mode == "default" and unpairable)
+    if written >= 8192 {
+      gnu.write_bytes(bytes.concat(out))
+      out = []; written = 0
+    }
 
+    let checking = opts.check_order or (! opts.nocheck_order and unpairable)
     if step <= 0 {
       first += 1
-      let current = if first < left.len() { first } else { first - 1 }
-
-      if checking and current > 0 and order(left[current - 1], left[current]) > 0 and ! bad1 {
+      let descending = if first < left_records.len() {
+        checking and ! bad1 and order(left_records[first - 1], left_records[first]) > 0
+      } else {
+        let last = left_records[-1]
+        let previous: Bytes? = if first > 1 { left_records[-2] } else { left_previous }
+        # Flush before refilling: output rows may retain views of this chunk.
+        if written > 0 { gnu.write_bytes(bytes.concat(out)); out = []; written = 0 }
+        left = refill(left, mark)
+        left_records = left.records
+        left_previous = last
+        first = 0
+        # At EOF recheck the final pair, even when it crossed a chunk boundary.
+        checking and ! bad1 and (if left_records.is_empty() {
+          previous != null and order(previous, last) > 0
+        } else { order(last, left_records[0]) > 0 })
+      }
+      if descending {
         gnu.error("file 1 is not in sorted order")
         bad1 = true
-
-        if mode == "always" {
-          gnu.write_bytes(bytes.concat(out))
-          exit 1
-        }
+        if opts.check_order { gnu.write_bytes(bytes.concat(out)); exit 1 }
       }
     }
-
     if step >= 0 {
       second += 1
-      let current = if second < right.len() { second } else { second - 1 }
-
-      if checking and current > 0 and order(right[current - 1], right[current]) > 0 and ! bad2 {
+      let descending = if second < right_records.len() {
+        checking and ! bad2 and order(right_records[second - 1], right_records[second]) > 0
+      } else {
+        let last = right_records[-1]
+        let previous: Bytes? = if second > 1 { right_records[-2] } else { right_previous }
+        # Flush before refilling: output rows may retain views of this chunk.
+        if written > 0 { gnu.write_bytes(bytes.concat(out)); out = []; written = 0 }
+        right = refill(right, mark)
+        right_records = right.records
+        right_previous = last
+        second = 0
+        checking and ! bad2 and (if right_records.is_empty() {
+          previous != null and order(previous, last) > 0
+        } else { order(last, right_records[0]) > 0 })
+      }
+      if descending {
         gnu.error("file 2 is not in sorted order")
         bad2 = true
-
-        if mode == "always" {
-          gnu.write_bytes(bytes.concat(out))
-          exit 1
-        }
+        if opts.check_order { gnu.write_bytes(bytes.concat(out)); exit 1 }
       }
     }
   }
 
   if opts.total {
-    out += [bytes.from_text(f"{only1}{delim}{only2}{delim}{both}{delim}total"), mark]
+    out += [bytes.from_text(f"{only1}"), delim, bytes.from_text(f"{only2}"), delim, bytes.from_text(f"{both}"), delim, b"total", mark]
   }
-
   gnu.write_bytes(bytes.concat(out))
 
   if bad1 or bad2 {

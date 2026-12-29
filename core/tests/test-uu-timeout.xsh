@@ -100,7 +100,7 @@ test test_uu_timeout_foreground_signal0_kill_after { |ctx|
 # origin: uutils test_timeout::test_forward_sigint_to_child
 test test_uu_timeout_forward_sigint_to_child { |ctx|
   let s = uu.scene(ctx)?
-  let r = interrupt(s, ["10", "sh", "-c", "trap 'echo got_int; exit 42' INT; : > .child-ready; sleep 5"], "INT")?
+  let r = interrupt(s, ["10", "sh", "-c", "trap 'echo got_int; kill \"$sleeper\"; exit 42' INT; sleep 5 & sleeper=$!; : > .child-ready; wait \"$sleeper\""], "INT")?
   uu.stdout_contains(r, "got_int")
 }
 
@@ -215,7 +215,9 @@ test test_uu_timeout_subcommand_return_code { |ctx|
 # origin: uutils test_timeout::test_terminate_child_on_receiving_terminate
 test test_uu_timeout_terminate_child_on_receiving_terminate { |ctx|
   let s = uu.scene(ctx)?
-  let r = interrupt(s, ["10", "sh", "-c", "trap 'echo child received TERM' TERM; : > .child-ready; sleep 5"], "TERM")?
+  # The wait builtin lets the shell run its trap without waiting for a
+  # foreground command to return.
+  let r = interrupt(s, ["10", "sh", "-c", "trap 'echo child received TERM' TERM; sleep 5 & sleeper=$!; : > .child-ready; wait \"$sleeper\""], "TERM")?
   uu.fails_with_code(r, 143)
   uu.stdout_contains(r, "child received TERM")
 }

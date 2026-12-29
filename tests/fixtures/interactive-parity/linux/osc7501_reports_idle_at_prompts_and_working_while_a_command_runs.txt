@@ -1,0 +1,26 @@
+== effect out_file
+|hi
+== effect reports
+|133;A
+|7501;state=idle:app=<SHELL>
+|133;B
+|133;C
+|7501;state=working:app=<SHELL>
+|133;D;0
+|133;A
+|7501;state=idle:app=<SHELL>
+|133;B
+|133;D;130
+|133;A
+|7501;state=idle:app=<SHELL>
+|133;B
+|133;D;2
+|133;A
+|7501;state=idle:app=<SHELL>
+|133;B
+|133;C
+|7501;state=working:app=<SHELL>
+|133;D;0
+|133;A
+|7501;state=idle:app=<SHELL>
+|133;B

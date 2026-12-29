@@ -149,6 +149,25 @@ test test_tail_counts_accept_gnu_suffixes_and_reject_others { |ctx|
   assert bare_option_end.stderr == "tail: invalid number of bytes: '-'\n", bare_option_end.stderr
 }
 
+test test_tail_rejects_an_explicit_empty_count { |ctx|
+  let root = test.temp_dir(ctx, name: "tail-empty-count")?
+  let input = b"one\ntwo\n"
+
+  for args in [["-n", ""], ["--lines="], ["--li="], ["-c2", "--lines="]] {
+    let result = tail_run(ctx, root, args, input)?
+    assert result.status == 1
+    assert result.stdout == b""
+    assert result.stderr == "tail: invalid number of lines: ''\n", result.stderr
+  }
+
+  for args in [["-c", ""], ["--bytes="], ["--by="], ["-n2", "--bytes="]] {
+    let result = tail_run(ctx, root, args, input)?
+    assert result.status == 1
+    assert result.stdout == b""
+    assert result.stderr == "tail: invalid number of bytes: ''\n", result.stderr
+  }
+}
+
 test test_tail_invalid_sleep_intervals_report_only_the_error { |ctx|
   let root = test.temp_dir(ctx, name: "tail-sleep-interval")?
   let invalid = [
@@ -814,4 +833,14 @@ test test_tail_write_error_is_reported_and_fails { |ctx|
 
   assert status.exit_code()? == 1
   assert err.read_text()? == "tail: write error: No space left on device\n", err.read_text()?
+}
+
+test test_tail_rejects_multiline_counts_without_internal_error { |ctx|
+  let root = test.temp_dir(ctx, name: "tail-count-multiline")?
+  fp"{root}/file".write(b"a\nb\nc")
+  for row in [{count: "1\n2", message: "1\\n2"}, {count: "1\n", message: "1\\n"}] {
+    let result = tail_run(ctx, root, ["-n", row.count, "file"])?
+    assert result.status == 1 and result.stdout == b""
+    assert result.stderr == f"tail: invalid number of lines: '{row.message}'\n", result.stderr
+  }
 }

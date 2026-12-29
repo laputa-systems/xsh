@@ -1,5 +1,3 @@
-#![allow(clippy::module_inception)]
-
 #[cfg(test)]
 mod tests {
     use xsh_archive::Codec;
@@ -14,7 +12,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     use crate::modules::linux::process::open_files_impl;
     use crate::modules::linux::{
-        BTRFS_FSID_OFFSET, BTRFS_MAGIC_OFFSET, BTRFS_SUPER_OFFSET, BTRFS_SUPER_SIZE,
+        BTRFS_FSID_OFFSET, BTRFS_LABEL_OFFSET, BTRFS_MAGIC_OFFSET, BTRFS_SUPER_OFFSET,
+        BTRFS_SUPER_SIZE,
         EXT_FEATURE_INCOMPAT_OFFSET, EXT_LABEL_OFFSET, EXT_MAGIC_OFFSET, EXT_SUPER_OFFSET,
         EXT_SUPER_SIZE, EXT_UUID_OFFSET, EXT4_FEATURE_INCOMPAT_EXTENTS, ISO9660_LABEL_OFFSET,
         ISO9660_PVD_OFFSET, ISO9660_PVD_SIZE, ModuleIndex, VFAT_BOOT_SIZE, VFAT_LABEL32_OFFSET,
@@ -84,12 +83,10 @@ mod tests {
         }
     }
 
-    #[allow(clippy::single_call_fn)]
     fn write_bytes_at(bytes: &mut [u8], offset: usize, value: &[u8]) {
         bytes[offset..offset + value.len()].copy_from_slice(value);
     }
 
-    #[allow(clippy::single_call_fn)]
     fn unique_bytes() -> [u8; 16] {
         [
             0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
@@ -159,7 +156,6 @@ mod tests {
         ])
     }
 
-    #[allow(clippy::single_call_fn)]
     fn partition_record(fields: &[(&str, Value)]) -> Value {
         Value::Record(
             fields
@@ -227,6 +223,7 @@ mod tests {
         let mut btrfs_super = [0_u8; BTRFS_SUPER_SIZE];
         write_bytes_at(&mut btrfs_super, BTRFS_FSID_OFFSET, &uuid);
         write_bytes_at(&mut btrfs_super, BTRFS_MAGIC_OFFSET, b"_BHRfS_M");
+        write_bytes_at(&mut btrfs_super, BTRFS_LABEL_OFFSET, b"BTRFSVOL\0");
         write_sparse(
             &btrfs,
             BTRFS_SUPER_OFFSET + BTRFS_SUPER_SIZE as u64,
@@ -268,7 +265,7 @@ mod tests {
                 "01020304-0506-0708-090a-0b0c0d0e0f10",
             ),
             (&vfat, "vfat", "SEEDVOL", "1234-ABCD"),
-            (&btrfs, "btrfs", "", "01020304-0506-0708-090a-0b0c0d0e0f10"),
+            (&btrfs, "btrfs", "BTRFSVOL", "01020304-0506-0708-090a-0b0c0d0e0f10"),
             (&iso, "iso9660", "ISO_LABEL", ""),
             (&squash, "squashfs", "", ""),
         ];

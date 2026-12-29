@@ -4,6 +4,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 exit
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == frame non_numeric cursor=7,20
 |testuser@<HOST> ~ $ exit abc; echo status=$?
@@ -16,6 +18,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 exit
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 exit
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -37,6 +41,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 exit
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 exit
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -67,6 +73,8 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 exit
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @2 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 exit
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

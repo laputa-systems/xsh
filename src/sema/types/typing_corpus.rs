@@ -211,8 +211,8 @@ impl Encoder {
 
     fn ty(&mut self, ty: &Type, out: &mut String) -> Option<()> {
         let primitive = match ty {
-            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::SqliteDb
-            | Type::TcpListener | Type::TcpConnection | Type::UdpSocket => {
+            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::SqliteDb | Type::FsTree
+            | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection => {
                 return None;
             }
             Type::Any => "Any",
@@ -237,6 +237,8 @@ impl Encoder {
             Type::ProcessHandle => "ProcessHandle",
             Type::NetJob => "NetJob",
             Type::FsRoot => "FsRoot",
+            Type::FsFile => "FsFile",
+            Type::SharedMap => "SharedMap",
             Type::FsLock => "FsLock",
             Type::SshSession => "SshSession",
             Type::Unit => "Unit",
@@ -468,6 +470,8 @@ pub(crate) fn generated_types() -> Vec<Type> {
         Type::ProcessHandle,
         Type::NetJob,
         Type::FsRoot,
+        Type::FsFile,
+        Type::SharedMap,
         Type::FsLock,
         Type::SshSession,
         Type::Error,

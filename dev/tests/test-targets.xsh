@@ -75,14 +75,14 @@ test test_host_classification {
 
 test test_target_flags_native_selection_and_coverage_backend_policy {
   let x86_env = target_policy.distribution_env(
-    "x86_64-unknown-linux-musl",
+    target_policy.resolve("x86_64-unknown-linux-musl")?,
     "-C debuginfo=1",
     "-O2",
     "26.0",
   )?
-  let arm_env = target_policy.distribution_env("aarch64-unknown-linux-musl", "", "", "26.0")?
+  let arm_env = target_policy.distribution_env(target_policy.resolve("aarch64-unknown-linux-musl")?, "", "", "26.0")?
   let darwin_env = target_policy.distribution_env(
-    "aarch64-apple-darwin",
+    target_policy.resolve("aarch64-apple-darwin")?,
     "-C debuginfo=1",
     "",
     "27.0",
@@ -92,12 +92,20 @@ test test_target_flags_native_selection_and_coverage_backend_policy {
   assert "-C debuginfo=1" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
   assert "target-cpu=x86-64-v3" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
   assert "-march=x86-64-v3" in x86_env.CFLAGS_x86_64_unknown_linux_musl.require(Str)?
-  assert "target-feature=-sve,-sve2" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "target-cpu=generic -C target-feature=+aes,+sha2" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
   assert "-C link-arg=--build-id=sha1" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
   assert "-C link-arg=--build-id=sha1" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-C link-arg=--icf=safe" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-C link-arg=--icf=safe" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-Cforce-unwind-tables=no" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-fno-unwind-tables" in x86_env.CFLAGS_x86_64_unknown_linux_musl.require(Str)?
+  assert "-Cforce-unwind-tables=no" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-fno-unwind-tables" in arm_env.CFLAGS_aarch64_unknown_linux_musl.require(Str)?
+  assert "unwind" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
+  assert "icf" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   assert "build-id" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   let driver_flags = target_policy.mold_driver_rustflags(x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require()?)
-  assert "-C link-arg=-Wl,--build-id=sha1" in driver_flags and "link-arg=--" not in driver_flags, driver_flags
+  assert "-C link-arg=-Wl,--build-id=sha1" in driver_flags and "-C link-arg=-Wl,--icf=safe" in driver_flags and "link-arg=--" not in driver_flags, driver_flags
   assert darwin_env.MACOSX_DEPLOYMENT_TARGET == "27.0"
   assert "linker=rust-lld" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   assert target_policy.native_execution(x86_target, target_policy.Linux, target_policy.X86_64)
@@ -107,6 +115,38 @@ test test_target_flags_native_selection_and_coverage_backend_policy {
   assert coverage_workflow.docker_target_triple(target_policy.Aarch64, "") == "aarch64-unknown-linux-musl"
   assert coverage_workflow.docker_target_triple(target_policy.X86_64, "") == "x86_64-unknown-linux-musl"
   assert coverage_workflow.docker_target_triple(target_policy.Aarch64, "x86_64-unknown-linux-musl") == "x86_64-unknown-linux-musl"
+}
+
+test test_portable_build_changes_only_the_processor_flags_and_the_cargo_target_directory {
+  let standard = target_policy.resolve("x86_64-unknown-linux-musl")?
+  let portable = target_policy.portable(standard)?
+  assert {...portable, cpu_rustflags: standard.cpu_rustflags, cpu_cflags: standard.cpu_cflags} == standard
+  let standard_env = target_policy.distribution_env(standard, "", "", "")?.require(Map[Str])?
+  let portable_env = target_policy.distribution_env(portable, "", "", "")?.require(Map[Str])?
+  assert portable_env == {
+    CFLAGS_x86_64_unknown_linux_musl: standard_env["CFLAGS_x86_64_unknown_linux_musl"]
+      .replace("-march=x86-64-v3", with: "-march=x86-64"),
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: standard_env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"]
+      .replace("target-cpu=x86-64-v3", with: "target-cpu=x86-64"),
+  }.require(Map[Str])?
+  match target_policy.portable(target_policy.resolve("aarch64-unknown-linux-musl")?) {
+    Ok(_) => test.fail("an ARM target has a portable x86-64 build")
+    Err(cause) => assert cause.message == "TargetError.Unsupported"
+  }
+
+  let root = fs.cwd()?
+  env ({TARGET: standard.triple, CARGO_TARGET_DIR: "", XSH_PORTABLE: ""}) {
+    let selected = lifecycle.create()?
+    assert selected.target == standard and selected.target_dir == fp"{root}/target"
+    let argv = docker_workflows.internal_argv(selected, "xsh-test", "linux/amd64", "dist", false, 501, 20, "", [])?
+    assert [word for word in argv if "XSH_PORTABLE" in word] == []
+  }
+  env ({TARGET: standard.triple, CARGO_TARGET_DIR: "", XSH_PORTABLE: "1"}) {
+    let selected = lifecycle.create()?
+    assert selected.target == portable and selected.target_dir == fp"{root}/target/portable"
+    let argv = docker_workflows.internal_argv(selected, "xsh-test", "linux/amd64", "dist", false, 501, 20, "", [])?
+    assert "XSH_PORTABLE=1" in argv and f"{root}/target/portable:/work/target" in argv
+  }
 }
 
 test test_musl_c_compiler_selection_covers_the_native_linux_targets {
@@ -196,7 +236,7 @@ test test_docker_argv_passes_the_dist_source_identity_into_the_container {
   let ctx = fixtures.linux_aarch64_context(p"/repo", "dist")?
   let revision = "0123456789abcdef0123456789abcdef01234567"
   let with_identity = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [],
-    source_identity: [f"XSH_SOURCE_REVISION={revision}", "XSH_SOURCE_DIRTY=1"])?
+    assignments: [f"XSH_SOURCE_REVISION={revision}", "XSH_SOURCE_DIRTY=1"])?
   assert f"XSH_SOURCE_REVISION={revision}" in with_identity
   assert "XSH_SOURCE_DIRTY=1" in with_identity
   let without = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [])?
@@ -261,6 +301,83 @@ test test_docker_argv_applies_split_resource_limits_before_the_image { |ctx|
   assert status.ok
   assert log.read_lines()? == ["update", "--cpus=0.01", "fake-id"]
   assert fp"{root}/go".exists()?
+}
+
+test test_dist_native_tests_run_the_shipped_xsh_from_the_host_target_mount {
+  let ctx = fixtures.linux_context(p"/repo", "dist")?
+  let argv = docker_workflows.internal_argv(ctx, "xsh-test", "linux/amd64", "test-linux-ci", true, 1000, 1000, "", [])?
+  assert "/repo/target:/work/target" in argv
+  assert "/repo/target/linux-test:/work/target" not in argv
+  assert "DIST_PROFILE=dist" in argv
+  assert argv[argv.len() - 5..] == [
+    "/work/target/x86_64-unknown-linux-musl/dist/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "test-linux-ci",
+  ]
+  assert "cargo" not in argv
+  let split = fixtures.linux_context(p"/repo", "verification")?
+  let split_argv = docker_workflows.internal_argv(split, "xsh-test", "linux/amd64", "test-linux-ci-split", true, 1000, 1000, "", [])?
+  assert "/repo/target/linux-test:/work/target" in split_argv
+  assert split_argv[split_argv.len() - 5..] == [
+    "/work/target/x86_64-unknown-linux-musl/verification/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "test-linux-ci-split",
+  ]
+  let prepare_argv = docker_workflows.internal_argv(split, "xsh-test", "linux/amd64", "test-linux-ci-split-build", false, 1000, 1000, "", [])?
+  assert "/repo/target:/work/dist-target:ro" in prepare_argv
+  assert "/repo/target/linux-test:/work/target" in prepare_argv
+  assert prepare_argv[prepare_argv.len() - 5..] == [
+    "/work/dist-target/x86_64-unknown-linux-musl/dist/xsh",
+    "dev/main.xsh",
+    "--",
+    "internal",
+    "test-linux-ci-split-build",
+  ]
+}
+
+test test_linux_dist_tests_run_shipped_products_and_prepare_only_split { |ctx|
+  let root = test.temp_dir(ctx, name: "dist-linux-sequence")?
+  install_split_wrapper(root)
+  fp"{root}/dev/musl-linker.sh".write(fp"{fs.cwd()?}/dev/musl-linker.sh".read_bytes()?, mode: 0o755)
+  let tools = fp"{root}/tools"
+  tools.mkdir()
+  let log = fp"{root}/docker.log"
+  fp"{tools}/docker".write(
+    f"""#!{ctx.xsh_bin}
+let previous = if p"{log}".exists()? {{ p"{log}".read_text()? }} else {{ "" }}
+p"{log}".write(previous + args.join("|") + "\\n")?
+""",
+    mode: 0o755,
+  )
+  let workflow = {...fixtures.linux_context(root, "dist")?, target_dir: fp"{root}/target"}
+  let inherited_path = env.get_or("PATH", "")?
+  env ({
+    PATH: f"{tools}:{inherited_path}",
+    XSH_TEST_IMAGE_BUILD: "0",
+    XSH_TEST_IMAGE: "fixture",
+    XSH_CODEGEN: "llvm",
+    DIST_PROFILE: "dist",
+  }) {
+    workflows.linux_test(workflow, true)
+  }
+  let runs = [line.split("|") for line in log.read_lines()? if line.starts_with("run|")]
+  assert runs.len() == 3
+  let target = workflow.target_dir.display()
+  assert "DIST_PROFILE=verification" in runs[0]
+  assert f"{target}/linux-test:/work/target" in runs[0]
+  assert f"{target}:/work/dist-target:ro" in runs[0]
+  assert runs[0][-1] == "test-linux-ci-split-build"
+  assert "DIST_PROFILE=dist" in runs[1]
+  assert f"{target}:/work/target" in runs[1]
+  assert runs[1][-1] == "test-linux-ci"
+  assert runs[1][-5] == "/work/target/x86_64-unknown-linux-musl/dist/xsh"
+  assert "DIST_PROFILE=verification" in runs[2]
+  assert f"{target}/linux-test:/work/target" in runs[2]
+  assert runs[2][-1] == "test-linux-ci-split"
 }
 
 test test_linux_test_docker_argv_isolates_products_and_keeps_registry_cache {
@@ -410,10 +527,11 @@ test test_core_archive_stages_command_and_library_paths { |ctx|
   let archive_path = fp"{root}/dist/core-fixture.tar.xz"
   let entries = archive.list(archive_path, .Tar)?.collect()
   let members = entries |> map .path.display()
-  assert members.len() == 3
+  assert members.len() == 4
   assert "core/bin/report.xsh-helper" in members
   assert "core/lib/report.xsh-helper.xsh" in members
   assert "core/applets.json" in members
+  assert "core/xsht-config.ini" in members
   assert ((entries |> where .path == "core/bin/report.xsh-helper")[0].mode ?? 0).bit_and(0o777) == 0o755
   assert ((entries |> where .path == "core/lib/report.xsh-helper.xsh")[0].mode ?? 0).bit_and(0o777) == 0o644
   assert ((entries |> where .path == "core/applets.json")[0].mode ?? 0).bit_and(0o777) == 0o644
@@ -570,7 +688,7 @@ test test_release_checksum_sidecars_keep_a_sibling_artifact_name { |ctx|
 """ in checksum, checksum
 }
 
-test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
+test test_release_validation_requires_exactly_the_expected_programs { |ctx|
   let root = test.temp_dir(ctx, name: "release-validation")?
   let artifact_dir = fp"{root}/dist"
   artifact_dir.mkdir()
@@ -584,7 +702,7 @@ test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
   ] {
     let suffix = target_policy.release_suffix(triple)?
 
-    for product in target_policy.products {
+    for product in target_policy.programs {
       let artifact = fp"{artifact_dir}/{product}-{tag}-{suffix}"
       artifact.write("release artifact", mode: 0o755)
       fp"{artifact}.sha256".write(releases.checksum_line(artifact)?)
@@ -592,11 +710,14 @@ test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
   }
 
   releases.validate_artifacts(release_ctx, tag)
-  fp"{artifact_dir}/unexpected-file".write("not a release artifact")
-
-  match releases.validate_artifacts(release_ctx, tag) {
-    Ok(_) => test.fail("unexpected artifact passed validation")
-    Err(error) => assert "StageError.Failed" in error.message, error.message
+  for name in ["unexpected-file", f"xshi-{tag}-x86_64-linux-musl"] {
+    let unexpected = fp"{artifact_dir}/{name}"
+    unexpected.write("not a release artifact", mode: 0o755)
+    match releases.validate_artifacts(release_ctx, tag) {
+      Ok(_) => test.fail(f"{name} passed validation")
+      Err(error) => assert "StageError.Failed" in error.message, error.message
+    }
+    unexpected.remove()
   }
 }
 
@@ -610,7 +731,7 @@ test test_a_validated_target_subset_treats_other_targets_as_unexpected { |ctx|
 
   for triple in linux {
     let suffix = target_policy.release_suffix(triple)?
-    for product in target_policy.products {
+    for product in target_policy.programs {
       let artifact = fp"{artifact_dir}/{product}-{tag}-{suffix}"
       artifact.write("release artifact", mode: 0o755)
       fp"{artifact}.sha256".write(releases.checksum_line(artifact)?)
@@ -756,7 +877,7 @@ test test_dev_main_target_override_reaches_context { |ctx|
   let root = fs.cwd()?
   let output = test.temp_path(ctx, name: "dev-target.stdout")
   let stderr = test.temp_path(ctx, name: "dev-target.stderr")
-  let status = run.status ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- gate --plan --json --target \
+  let status = run.status DIST_PROFILE=verification ${ctx.xsh_bin} fp"{root}/dev/main.xsh" -- gate --plan --json --target \
     aarch64-unknown-linux-musl crates/xsht/src/cli/grep.rs > $output 2> $stderr
   let exited_successfully = status.exited_with(0)
   let diagnostic = stderr.read_text()?
@@ -1071,17 +1192,12 @@ test test_musl_linker_translates_direct_linker_arguments_and_preserves_others { 
   let tools = fp"{root}/tools"
   tools.mkdir()
   let args_path = fp"{root}/clang-args"
-  fp"{tools}/clang-23".write(
-    """#!/bin/sh
-printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
-""",
-    mode: 0o755,
-  )
   let repository = fs.cwd()?
+  fp"{tools}/clang-23".symlink(to: fp"{repository}/dev/tests/fixtures/musl-linker-clang.sh")
   let adapter = fp"{repository}/dev/musl-linker.sh"
   let command = process.command_argv(
     adapter,
-    [adapter, "--defsym=__isoc23_sscanf=sscanf", "--build-id=sha1", "a path with spaces", "-Wl,--defsym=already=passed"],
+    [adapter, "--defsym=__isoc23_sscanf=sscanf", "--build-id=sha1", "--icf=safe", "a path with spaces", "-Wl,--defsym=already=passed"],
     cwd: root,
     env: {
       PATH: tools,
@@ -1095,6 +1211,7 @@ printf '%s\\n' "$@" > "$XSH_LINKER_ARGS"
     "--target=x86_64-unknown-linux-musl",
     "-Wl,--defsym=__isoc23_sscanf=sscanf",
     "-Wl,--build-id=sha1",
+    "-Wl,--icf=safe",
     "a path with spaces",
     "-Wl,--defsym=already=passed",
   ]

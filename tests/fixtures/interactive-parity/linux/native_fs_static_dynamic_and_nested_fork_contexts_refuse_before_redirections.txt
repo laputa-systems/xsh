@@ -9,6 +9,9 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -32,12 +35,17 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -68,16 +76,22 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cp
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @4 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@16 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(cp source nested-copy > nested-redirection)"
 @20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -110,14 +124,18 @@
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 export
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 /bin/echo
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @6 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(cp source nested-copy > nested-redirection)"
 @13 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@16 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(echo $(cp source deep-copy > deep-redirection))"
 @20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

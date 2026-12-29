@@ -22,6 +22,13 @@ test test_gnu_nice_nice_fail_log { |ctx|
   uu.fails_with_code(uu.invoke(s, "nice", ["no_such"])?, 127)
 }
 
+pure clamp(value: Int) -> Int {
+  return -20 when value < -20
+  return 19 when value > 19
+
+  value
+}
+
 # origin: gnu nice/nice.log
 test test_gnu_nice_nice_log { |ctx|
   guard system.uname()?.sysname == "Linux" else {
@@ -29,9 +36,10 @@ test test_gnu_nice_nice_log { |ctx|
     return
   }
   let s = uu.scene(ctx)?
+  let base = process.priority()?
   let baseline = uu.invoke(s, "nice", [])?
   uu.succeeds(baseline)
-  uu.stdout_only(baseline, "0\n")
+  uu.stdout_only(baseline, f"{base}\n")
   for case in [
     {options: [], expected: 10},
     {options: ["-1"], expected: 1},
@@ -56,11 +64,12 @@ test test_gnu_nice_nice_log { |ctx|
   ] {
     let r = nested(s, case.options)?
     uu.succeeds(r)
-    uu.stdout_is(r, f"{case.expected}\n")
+    uu.stdout_is(r, f"{clamp(base + case.expected)}\n")
   }
   let lowering = nested(s, ["-n", "-1"])?
   uu.succeeds(lowering)
-  if lowering.stdout == b"0\n" {
+  let lowered = clamp(base - 1)
+  if lowered != base and lowering.stdout == bytes.from_text(f"{base}\n") {
     let advisory = nested(s, ["-n", "-1"], "true")?
     uu.succeeds(advisory)
     assert ! advisory.stderr.is_empty()
@@ -75,11 +84,11 @@ test test_gnu_nice_nice_log { |ctx|
   } else {
     let permitted = nested(s, ["-n", "-1"])?
     uu.succeeds(permitted)
-    uu.stdout_only(permitted, "-1\n")
+    uu.stdout_only(permitted, f"{lowered}\n")
     for options in [["-n", "-1"], ["--1"]] {
       let r = nested(s, options)?
       uu.succeeds(r)
-      uu.stdout_is(r, "-1\n")
+      uu.stdout_is(r, f"{lowered}\n")
     }
   }
   let clamped = nested(s, ["-n", "18446744073709551616"])?

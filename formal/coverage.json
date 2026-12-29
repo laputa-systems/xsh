@@ -140,7 +140,7 @@
         "ExprListBuild=48|BuildExprRow:ExprView:Expr|ListBuild(values:tokens:[\"Vec\",\"<\",\"(\",\"bool\",\",\",\"BuildExprId\",\",\",\"Span\",\")\",\">\"])|tokens:[\"0\"]|Operands|FrameApply",
         "ExprEmptyMap=49|BuildExprRow:ExprView:Expr|EmptyMap()|tokens:[\"0\"]|Scheduled|FrameApply",
         "ExprRange=51|BuildExprRow:ExprView:Expr|Range(start:tokens:[\"BuildExprId\"],end:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameApply",
-        "ExprTag=52|BuildExprRow:ExprView:Expr|Tag(type_name:tokens:[\"Name\"],name:tokens:[\"Arc\",\"<\",\"str\",\">\"],fields:tokens:[\"Vec\",\"<\",\"BuildExprId\",\">\"],wire:tokens:[\"Option\",\"<\",\"Arc\",\"<\",\"crate\",\"::\",\"sema\",\"::\",\"wire_enums\",\"::\",\"WireEnumMapping\",\">\",\">\"])|tokens:[\"0\"]|Scheduled|FrameApply",
+        "ExprTag=52|BuildExprRow:ExprView:Expr|Tag(type_name:tokens:[\"Name\"],name:tokens:[\"Arc\",\"<\",\"str\",\">\"],fields:tokens:[\"Vec\",\"<\",\"BuildExprId\",\">\"],wire:tokens:[\"Option\",\"<\",\"Arc\",\"<\",\"crate\",\"::\",\"sema\",\"::\",\"wire_enums\",\"::\",\"WireEnumMapping\",\">\",\">\"])|tokens:[\"0\"]|Operands|FrameApply",
         "ExprListComp=53|BuildExprRow:ExprView:Expr|ListComp(value:tokens:[\"BuildExprId\"],qualifiers:tokens:[\"LoweredCompQualifiers\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
         "ExprMapComp=54|BuildExprRow:ExprView:Expr|MapComp(key:tokens:[\"BuildExprId\"],value:tokens:[\"BuildExprId\"],qualifiers:tokens:[\"LoweredCompQualifiers\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
         "ExprPipeline=55|BuildExprRow:ExprView:Expr|ListPipeline(input:tokens:[\"BuildExprId\"],stages:tokens:[\"Vec\",\"<\",\"LoweredPipelineStage\",\">\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
@@ -286,7 +286,7 @@
         "Fold|struct|acc_slot:tokens:[\"usize\"],item_slot:tokens:[\"usize\"],initial:tokens:[\"BuildExprId\"],body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"],value:tokens:[\"BuildExprId\"]",
         "ReduceBy|struct|item_slot:tokens:[\"usize\"],body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"],value:tokens:[\"BuildExprId\"],op:tokens:[\"ReduceByOp\"],jobs:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"]",
         "ReduceByConfigured|struct|item_slot:tokens:[\"usize\"],body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"],value:tokens:[\"BuildExprId\"],configuration:tokens:[\"BuildExprId\"]",
-        "ParMap|struct|slot:tokens:[\"usize\"],jobs:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],value:tokens:[\"BuildExprId\"]",
+        "ParMap|struct|slot:tokens:[\"usize\"],jobs:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],value:tokens:[\"BuildExprId\"],settle:tokens:[\"bool\"]",
         "ParMapBlock|struct|slot:tokens:[\"usize\"],body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"],jobs:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],value:tokens:[\"BuildExprId\"]",
         "ParMapFlatMapReduceBy|struct|slot:tokens:[\"usize\"],body:tokens:[\"Option\",\"<\",\"Vec\",\"<\",\"BuildStmtId\",\">\",\">\"],jobs:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],value:tokens:[\"BuildExprId\"],flatten:tokens:[\"bool\"],reduce_item_slot:tokens:[\"usize\"],reduce_body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"],reduce_value:tokens:[\"BuildExprId\"],op:tokens:[\"ReduceByOp\"]",
         "Tee|struct|slot:tokens:[\"usize\"],body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"]",
@@ -341,6 +341,7 @@
         "Map=16|value:tokens:[\"BTreeMap\",\"<\",\"crate\",\"::\",\"map_key\",\"::\",\"MapKey\",\",\",\"LoweredValue\",\">\"]",
         "Tag=17|type_name:tokens:[\"Name\"],wire:tokens:[\"Option\",\"<\",\"Arc\",\"<\",\"crate\",\"::\",\"sema\",\"::\",\"wire_enums\",\"::\",\"WireEnumMapping\",\">\",\">\"],name:tokens:[\"Arc\",\"<\",\"str\",\">\"],fields:tokens:[\"Vec\",\"<\",\"LoweredValue\",\">\"]",
         "ResultOk=18|value:tokens:[\"LoweredValue\"]",
+        "DenseList=20|value:tokens:[\"DenseListPayload\"]",
         "alias:tokens:[\"Self\",\"::\",\"StrView\",\"(\",\"value\",\")\"]=>Str|tokens:[\"Arc\",\"::\",\"<\",\"str\",\">\",\"::\",\"from\",\"(\",\"value\",\".\",\"as_str\",\"(\",\")\",\")\"]",
         "alias:tokens:[\"Self\",\"::\",\"BytesView\",\"(\",\"value\",\")\"]=>Bytes|tokens:[\"Arc\",\"::\",\"<\",\"[\",\"u8\",\"]\",\">\",\"::\",\"from\",\"(\",\"value\",\".\",\"as_slice\",\"(\",\")\",\")\"]",
         "alias:tokens:[\"Self\",\"::\",\"SharedList\",\"(\",\"value\",\")\"]=>List|tokens:[\"value\",\".\",\"as_ref\",\"(\",\")\"]",
@@ -348,6 +349,7 @@
         "reject:tokens:[\"Self\",\"::\",\"UnavailableBinding\"]",
         "reject:tokens:[\"Self\",\"::\",\"OmittedArgument\"]",
         "reject:tokens:[\"Self\",\"::\",\"Digest\",\"(\",\"_\",\")\"]",
+        "reject:tokens:[\"Self\",\"::\",\"FsTree\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"Status\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"EnvPathList\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"FsEntry\",\"(\",\"_\",\")\"]",
@@ -355,6 +357,8 @@
         "reject:tokens:[\"Self\",\"::\",\"ProcessHandle\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"NetJob\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"FsRoot\",\"(\",\"_\",\")\"]",
+        "reject:tokens:[\"Self\",\"::\",\"FsFile\",\"(\",\"_\",\")\"]",
+        "reject:tokens:[\"Self\",\"::\",\"SharedMap\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"FsLock\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"SshSession\",\"(\",\"_\",\")\"]",
         "reject:tokens:[\"Self\",\"::\",\"SqliteDb\",\"(\",\"_\",\")\"]",
@@ -374,6 +378,7 @@
       "items": [
         "Wait",
         "Operation(tokens:[\"RuntimeOp\"])",
+        "Conversion(tokens:[\"RuntimeOp\"])",
         "SelectedOperation(tokens:[\"RuntimeOp\"])",
         "Drain"
       ]
@@ -419,11 +424,15 @@
         "Stream|type=tokens:[\"Type\",\"::\",\"Stream\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"Type\",\"::\",\"Any\",\")\",\")\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Activity\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Drain\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"EmptyStream\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CancelStream\"],with_release=tokens:[\"None\"]",
         "FsRoot|type=tokens:[\"Type\",\"::\",\"FsRoot\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"FsCloseRoot\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"FsCloseRootIfOpen\",\")\"]",
         "FsLock|type=tokens:[\"Type\",\"::\",\"FsLock\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"FsUnlock\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"Unlock\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"FsUnlockIfHeld\",\")\"]",
+        "FsFile|type=tokens:[\"Type\",\"::\",\"FsFile\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"FsFileClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"FsFileCloseIfOpen\",\")\"]",
+        "SharedMap|type=tokens:[\"Type\",\"::\",\"SharedMap\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"FsMapClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"FsMapCloseIfOpen\",\")\"]",
         "SshSession|type=tokens:[\"Type\",\"::\",\"SshSession\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"SshClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"SshCloseIfOpen\",\")\"]",
         "SqliteDb|type=tokens:[\"Type\",\"::\",\"SqliteDb\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"SqliteClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"SqliteCloseIfOpen\",\")\"]",
         "TcpListener|type=tokens:[\"Type\",\"::\",\"TcpListener\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]",
-        "TcpConnection|type=tokens:[\"Type\",\"::\",\"TcpConnection\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]",
-        "UdpSocket|type=tokens:[\"Type\",\"::\",\"UdpSocket\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]"
+        "TcpConnection|type=tokens:[\"Type\",\"::\",\"TcpConnection\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\",\",\"ResourceConsumption\",\"::\",\"Conversion\",\"(\",\"RuntimeOp\",\"::\",\"NetHttp2Client\",\")\",\",\",\"ResourceConsumption\",\"::\",\"Conversion\",\"(\",\"RuntimeOp\",\"::\",\"NetHttp2Server\",\")\",\",\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]",
+        "UdpSocket|type=tokens:[\"Type\",\"::\",\"UdpSocket\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]",
+        "HttpStream|type=tokens:[\"Type\",\"::\",\"HttpStream\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]",
+        "Http2Connection|type=tokens:[\"Type\",\"::\",\"Http2Connection\"]|kind=tokens:[\"ResourceKind\",\"::\",\"Capability\"],consuming=tokens:[\"&\",\"[\",\"ResourceConsumption\",\"::\",\"Operation\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketClose\",\")\",\"]\"],repeat=tokens:[\"ResourceRepeat\",\"::\",\"Error\"],scope_release=tokens:[\"ResourceScopeRelease\",\"::\",\"CloseRoot\"],with_release=tokens:[\"Some\",\"(\",\"RuntimeOp\",\"::\",\"NetSocketCloseIfOpen\",\")\"]"
       ]
     },
     "syntax.arena.ArenaArmSpelling": {
@@ -585,6 +594,7 @@
         "Try(tokens:[\"ExprId\"])",
         "Capture(tokens:[\"BlockId\"])",
         "CodecSchema{kind:tokens:[\"xsh_registry\",\"::\",\"signature\",\"::\",\"CodecSchemaIntrinsic\"],format:tokens:[\"ExprId\"],input:tokens:[\"ExprId\"],schema:tokens:[\"TypeExprId\"]}",
+        "JsonSchema(tokens:[\"TypeExprId\"])",
         "Require{value:tokens:[\"ExprId\"],schema:tokens:[\"Option\",\"<\",\"TypeExprId\",\">\"],unknown_fields:tokens:[\"UnknownFields\"]}",
         "Convert{value:tokens:[\"ExprId\"],target:tokens:[\"TypeExprId\"]}",
         "Collect{block:tokens:[\"BlockId\"]}",
@@ -671,6 +681,7 @@
         "Try",
         "Capture",
         "CodecSchema",
+        "JsonSchema",
         "Require",
         "RequireExact",
         "RequireStripped",
@@ -1308,13 +1319,18 @@
         "NetJob:\"NetJob\"",
         "FsRoot:\"FsRoot\"",
         "FsLock:\"FsLock\"",
+        "FsFile:\"FsFile\"",
         "SshSession:\"SshSession\"",
         "RelPath:\"RelPath\"",
         "Result:\"Result\"",
         "SqliteDb:\"SqliteDb\"",
         "TcpListener:\"TcpListener\"",
         "TcpConnection:\"TcpConnection\"",
-        "UdpSocket:\"UdpSocket\""
+        "UdpSocket:\"UdpSocket\"",
+        "FsTree:\"FsTree\"",
+        "HttpStream:\"HttpStream\"",
+        "Http2Connection:\"Http2Connection\"",
+        "SharedMap:\"SharedMap\""
       ]
     },
     "types.indexed": {
@@ -1331,6 +1347,7 @@
         "Str",
         "Bytes",
         "Digest",
+        "FsTree",
         "Regex",
         "Path",
         "List",
@@ -1351,6 +1368,8 @@
         "ProcessHandle",
         "NetJob",
         "FsRoot",
+        "FsFile",
+        "SharedMap",
         "Unit",
         "Tag",
         "Optional",
@@ -1370,7 +1389,9 @@
         "SqliteDb",
         "TcpListener",
         "TcpConnection",
-        "UdpSocket"
+        "UdpSocket",
+        "HttpStream",
+        "Http2Connection"
       ]
     },
     "types.lowered": {
@@ -1387,6 +1408,7 @@
         "Str",
         "Bytes",
         "Digest",
+        "FsTree",
         "Regex",
         "Status",
         "Path",
@@ -1394,12 +1416,16 @@
         "ProcessHandle",
         "NetJob",
         "FsRoot",
+        "FsFile",
+        "SharedMap",
         "FsLock",
         "SshSession",
         "SqliteDb",
         "TcpListener",
         "TcpConnection",
         "UdpSocket",
+        "HttpStream",
+        "Http2Connection",
         "Stream",
         "Function(tokens:[\"CallableKind\"])",
         "SchemeCallable",
@@ -1420,17 +1446,17 @@
       "derivation": "TypeTag and TypeKey variants, pool fields, payload-classification helpers, and type interning layout are parsed from Rust.",
       "boundary": "Records the current pool encoding and classification source; it does not establish a verified round trip or semantic preservation.",
       "items": [
-        "TypeTag=Any,Null,Bool,Int,Float,Duration,Str,Bytes,Digest,Regex,Path,List,Map,Stream,Record,Module,Result,Status,EnvPathList,Error,ErrorFamily,ErrorVariant,ErrorFacet,ProcessError,Function,Command,ProcessHandle,NetJob,FsRoot,Unit,Tag,Optional,UInt,ErasedRecord,DynamicModule,ExactModule,Union,Callable,Validated,Nominal,Set,Bounded,FsLock,SchemeCallable,SshSession,SqliteDb,TcpListener,TcpConnection,UdpSocket",
-        "payload-buckets=no_payload:Any,ErasedRecord,DynamicModule,Null,Bool,Int,UInt,Float,Duration,Str,Bytes,Digest,Regex,Path,Status,EnvPathList,Error,ProcessError,Command,ProcessHandle,NetJob,FsRoot,FsLock,SshSession,SqliteDb,TcpListener,TcpConnection,UdpSocket,Unit;one_type:List,Stream,Optional,Set;one_name:ErrorFamily,ErrorFacet,Tag;other:Map,Record,Module,Result,ErrorVariant,Function,ExactModule,Union,Callable,Validated,Nominal,Bounded,SchemeCallable",
+        "TypeTag=Any,Null,Bool,Int,Float,Duration,Str,Bytes,Digest,FsTree,Regex,Path,List,Map,Stream,Record,Module,Result,Status,EnvPathList,Error,ErrorFamily,ErrorVariant,ErrorFacet,ProcessError,Function,Command,ProcessHandle,NetJob,FsRoot,FsFile,SharedMap,Unit,Tag,Optional,UInt,ErasedRecord,DynamicModule,ExactModule,Union,Callable,Validated,Nominal,Set,Bounded,FsLock,SchemeCallable,SshSession,SqliteDb,TcpListener,TcpConnection,UdpSocket,HttpStream,Http2Connection",
+        "payload-buckets=no_payload:Any,ErasedRecord,DynamicModule,Null,Bool,Int,UInt,Float,Duration,Str,Bytes,Digest,FsTree,Regex,Path,Status,EnvPathList,Error,ProcessError,Command,ProcessHandle,NetJob,FsRoot,FsFile,SharedMap,FsLock,SshSession,SqliteDb,TcpListener,TcpConnection,UdpSocket,HttpStream,Http2Connection,Unit;one_type:List,Stream,Optional,Set;one_name:ErrorFamily,ErrorFacet,Tag;other:Map,Record,Module,Result,ErrorVariant,Function,ExactModule,Union,Callable,Validated,Nominal,Bounded,SchemeCallable",
         "TypeKey=Scalar(tokens:[\"TypeTag\"]),Unary(tokens:[\"TypeTag\"],tokens:[\"TypeId\"]),Pair(tokens:[\"TypeTag\"],tokens:[\"TypeId\"],tokens:[\"TypeId\"]),Named(tokens:[\"TypeTag\"],tokens:[\"Name\"]),NamedPair(tokens:[\"TypeTag\"],tokens:[\"Name\"],tokens:[\"Name\"]),Aggregate(tokens:[\"TypeTag\"],tokens:[\"ShapeId\"],tokens:[\"Box\",\"<\",\"[\",\"u32\",\"]\",\">\"]),Union(tokens:[\"Box\",\"<\",\"[\",\"u32\",\"]\",\">\"]),Callable(tokens:[\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\"],tokens:[\"SignatureId\"]),SchemeCallable(tokens:[\"u32\"]),Function(tokens:[\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\"]),Validated(tokens:[\"u32\"],tokens:[\"TypeId\"]),Nominal(tokens:[\"Name\"],tokens:[\"TypeId\"]),Bounded(tokens:[\"i64\"],tokens:[\"i64\"],tokens:[\"TypeId\"])",
         "SemanticPools{scheme_callable_owner:tokens:[\"crate\",\"::\",\"sema\",\"::\",\"scheme_callable\",\"::\",\"SchemeCallableOwner\"],scheme_callable_count:tokens:[\"u32\"],type_tags:tokens:[\"Vec\",\"<\",\"TypeTag\",\">\"],type_data:tokens:[\"Vec\",\"<\",\"IrData\",\">\"],type_extra:tokens:[\"Vec\",\"<\",\"u32\",\">\"],signature_data:tokens:[\"Vec\",\"<\",\"IrData\",\">\"],signature_extra:tokens:[\"Vec\",\"<\",\"u32\",\">\"],shapes:tokens:[\"Vec\",\"<\",\"IrRange\",\">\"],shape_fields:tokens:[\"Vec\",\"<\",\"Name\",\">\"]}",
-        "TypeTag::has_no_payloadtokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"Any\",\"|\",\"Self\",\"::\",\"ErasedRecord\",\"|\",\"Self\",\"::\",\"DynamicModule\",\"|\",\"Self\",\"::\",\"Null\",\"|\",\"Self\",\"::\",\"Bool\",\"|\",\"Self\",\"::\",\"Int\",\"|\",\"Self\",\"::\",\"UInt\",\"|\",\"Self\",\"::\",\"Float\",\"|\",\"Self\",\"::\",\"Duration\",\"|\",\"Self\",\"::\",\"Str\",\"|\",\"Self\",\"::\",\"Bytes\",\"|\",\"Self\",\"::\",\"Digest\",\"|\",\"Self\",\"::\",\"Regex\",\"|\",\"Self\",\"::\",\"Path\",\"|\",\"Self\",\"::\",\"Status\",\"|\",\"Self\",\"::\",\"EnvPathList\",\"|\",\"Self\",\"::\",\"Error\",\"|\",\"Self\",\"::\",\"ProcessError\",\"|\",\"Self\",\"::\",\"Command\",\"|\",\"Self\",\"::\",\"ProcessHandle\",\"|\",\"Self\",\"::\",\"NetJob\",\"|\",\"Self\",\"::\",\"FsRoot\",\"|\",\"Self\",\"::\",\"FsLock\",\"|\",\"Self\",\"::\",\"SshSession\",\"|\",\"Self\",\"::\",\"SqliteDb\",\"|\",\"Self\",\"::\",\"TcpListener\",\"|\",\"Self\",\"::\",\"TcpConnection\",\"|\",\"Self\",\"::\",\"UdpSocket\",\"|\",\"Self\",\"::\",\"Unit\",\")\",\"}\"]",
+        "TypeTag::has_no_payloadtokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"Any\",\"|\",\"Self\",\"::\",\"ErasedRecord\",\"|\",\"Self\",\"::\",\"DynamicModule\",\"|\",\"Self\",\"::\",\"Null\",\"|\",\"Self\",\"::\",\"Bool\",\"|\",\"Self\",\"::\",\"Int\",\"|\",\"Self\",\"::\",\"UInt\",\"|\",\"Self\",\"::\",\"Float\",\"|\",\"Self\",\"::\",\"Duration\",\"|\",\"Self\",\"::\",\"Str\",\"|\",\"Self\",\"::\",\"Bytes\",\"|\",\"Self\",\"::\",\"Digest\",\"|\",\"Self\",\"::\",\"FsTree\",\"|\",\"Self\",\"::\",\"Regex\",\"|\",\"Self\",\"::\",\"Path\",\"|\",\"Self\",\"::\",\"Status\",\"|\",\"Self\",\"::\",\"EnvPathList\",\"|\",\"Self\",\"::\",\"Error\",\"|\",\"Self\",\"::\",\"ProcessError\",\"|\",\"Self\",\"::\",\"Command\",\"|\",\"Self\",\"::\",\"ProcessHandle\",\"|\",\"Self\",\"::\",\"NetJob\",\"|\",\"Self\",\"::\",\"FsRoot\",\"|\",\"Self\",\"::\",\"FsFile\",\"|\",\"Self\",\"::\",\"SharedMap\",\"|\",\"Self\",\"::\",\"FsLock\",\"|\",\"Self\",\"::\",\"SshSession\",\"|\",\"Self\",\"::\",\"SqliteDb\",\"|\",\"Self\",\"::\",\"TcpListener\",\"|\",\"Self\",\"::\",\"TcpConnection\",\"|\",\"Self\",\"::\",\"UdpSocket\",\"|\",\"Self\",\"::\",\"HttpStream\",\"|\",\"Self\",\"::\",\"Http2Connection\",\"|\",\"Self\",\"::\",\"Unit\",\")\",\"}\"]",
         "TypeTag::has_one_typetokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"List\",\"|\",\"Self\",\"::\",\"Stream\",\"|\",\"Self\",\"::\",\"Optional\",\"|\",\"Self\",\"::\",\"Set\",\")\",\"}\"]",
         "TypeTag::has_one_nametokens:[\"{\",\"matches\",\"!\",\"(\",\"self\",\",\",\"Self\",\"::\",\"ErrorFamily\",\"|\",\"Self\",\"::\",\"ErrorFacet\",\"|\",\"Self\",\"::\",\"Tag\",\")\",\"}\"]",
         "intern_typetokens:[\"{\",\"let\",\"Some\",\"(\",\"node\",\")\",\"=\",\"SharedTypeNode\",\"::\",\"of\",\"(\",\"ty\",\")\",\"else\",\"{\",\"return\",\"self\",\".\",\"intern_type_structure\",\"(\",\"pools\",\",\",\"ty\",\")\",\";\",\"}\",\";\",\"let\",\"address\",\"=\",\"node\",\".\",\"address\",\"(\",\")\",\";\",\"if\",\"let\",\"Some\",\"(\",\"(\",\"_\",\",\",\"id\",\")\",\")\",\"=\",\"self\",\".\",\"shared_types\",\".\",\"get\",\"(\",\"&\",\"address\",\")\",\"{\",\"return\",\"Ok\",\"(\",\"*\",\"id\",\")\",\";\",\"}\",\"let\",\"id\",\"=\",\"self\",\".\",\"intern_type_structure\",\"(\",\"pools\",\",\",\"ty\",\")\",\"?\",\";\",\"self\",\".\",\"shared_types\",\".\",\"insert\",\"(\",\"address\",\",\",\"(\",\"node\",\",\",\"id\",\")\",\")\",\";\",\"Ok\",\"(\",\"id\",\")\",\"}\"]",
         "verify_type_rawtokens:[\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"from_raw\",\"(\",\"raw\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"id\",\".\",\"index\",\"(\",\")\",\">=\",\"pools\",\".\",\"type_tags\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"if\",\"before\",\".\",\"is_some_and\",\"(\",\"|\",\"before\",\"|\",\"id\",\".\",\"index\",\"(\",\")\",\">=\",\"before\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type child does not precede its owning type\\\"\",\",\",\")\",\")\",\";\",\"}\",\"Ok\",\"(\",\"id\",\")\",\"}\"]",
-        "to_type_innertokens:[\"{\",\"budget\",\".\",\"enter\",\"(\",\"depth\",\")\",\"?\",\";\",\"let\",\"tag\",\"=\",\"self\",\".\",\"type_tag\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"data\",\"=\",\"self\",\".\",\"type_data\",\"[\",\"id\",\".\",\"index\",\"(\",\")\",\"]\",\";\",\"Ok\",\"(\",\"match\",\"tag\",\"{\",\"TypeTag\",\"::\",\"Any\",\"=>\",\"Type\",\"::\",\"Any\",\",\",\"TypeTag\",\"::\",\"ErasedRecord\",\"=>\",\"Type\",\"::\",\"ErasedRecord\",\",\",\"TypeTag\",\"::\",\"DynamicModule\",\"=>\",\"Type\",\"::\",\"DynamicModule\",\",\",\"TypeTag\",\"::\",\"Null\",\"=>\",\"Type\",\"::\",\"Null\",\",\",\"TypeTag\",\"::\",\"Bool\",\"=>\",\"Type\",\"::\",\"Bool\",\",\",\"TypeTag\",\"::\",\"Int\",\"=>\",\"Type\",\"::\",\"Int\",\",\",\"TypeTag\",\"::\",\"UInt\",\"=>\",\"Type\",\"::\",\"UInt\",\",\",\"TypeTag\",\"::\",\"Float\",\"=>\",\"Type\",\"::\",\"Float\",\",\",\"TypeTag\",\"::\",\"Duration\",\"=>\",\"Type\",\"::\",\"Duration\",\",\",\"TypeTag\",\"::\",\"Str\",\"=>\",\"Type\",\"::\",\"Str\",\",\",\"TypeTag\",\"::\",\"Bytes\",\"=>\",\"Type\",\"::\",\"Bytes\",\",\",\"TypeTag\",\"::\",\"Digest\",\"=>\",\"Type\",\"::\",\"Digest\",\",\",\"TypeTag\",\"::\",\"Regex\",\"=>\",\"Type\",\"::\",\"Regex\",\",\",\"TypeTag\",\"::\",\"Path\",\"=>\",\"Type\",\"::\",\"Path\",\",\",\"TypeTag\",\"::\",\"List\",\"=>\",\"Type\",\"::\",\"List\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Map\",\"=>\",\"Type\",\"::\",\"Map\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Stream\",\"=>\",\"Type\",\"::\",\"Stream\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Set\",\"=>\",\"Type\",\"::\",\"Set\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Record\",\"=>\",\"{\",\"let\",\"(\",\"names\",\",\",\"raw_types\",\")\",\"=\",\"self\",\".\",\"record_fields\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"raw\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"raw_types\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\")\",\"{\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Record\",\"(\",\"fields\",\".\",\"into\",\"(\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Module\",\"|\",\"TypeTag\",\"::\",\"ExactModule\",\"=>\",\"{\",\"let\",\"shape\",\"=\",\"ShapeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module shape id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"names\",\"=\",\"self\",\".\",\"shape_fields\",\"(\",\"shape\",\")\",\"?\",\";\",\"let\",\"start\",\"=\",\"data\",\".\",\"rhs\",\"as\",\"usize\",\";\",\"let\",\"len\",\"=\",\"names\",\".\",\"len\",\"(\",\")\",\".\",\"checked_mul\",\"(\",\"2\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"exports\",\"=\",\"self\",\".\",\"type_extra\",\".\",\"get\",\"(\",\"start\",\"..\",\"start\",\"+\",\"len\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload is out of bounds\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"export\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"exports\",\".\",\"as_chunks\",\"::\",\"<\",\"2\",\">\",\"(\",\")\",\".\",\"0\",\")\",\"{\",\"let\",\"value\",\"=\",\"match\",\"ModuleExportHeader\",\"::\",\"decode\",\"(\",\"export\",\"[\",\"0\",\"]\",\")\",\"?\",\"{\",\"ModuleExportHeader\",\"::\",\"Value\",\"{\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Value\",\"{\",\"ty\",\":\",\"self\",\".\",\"to_type_child\",\"(\",\"export\",\"[\",\"1\",\"]\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"SignatureId\",\"::\",\"from_raw\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module callable signature id is invalid\\\"\",\")\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"GenericCallable\",\"{\",\"optional\",\"}\",\"=>\",\"{\",\"let\",\"kind\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"generic module callable kind is invalid\\\"\",\")\",\")\",\"?\",\";\",\"ModuleExportType\",\"::\",\"GenericCallable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"}\",\"}\",\";\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"value\",\")\",\";\",\"}\",\"Type\",\"::\",\"Module\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleType\",\"{\",\"exports\",\":\",\"fields\",\",\",\"exact\",\":\",\"tag\",\"==\",\"TypeTag\",\"::\",\"ExactModule\",\",\",\"origin\",\":\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleOrigin\",\"::\",\"Unknown\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Result\",\"=>\",\"Type\",\"::\",\"Result\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Status\",\"=>\",\"Type\",\"::\",\"Status\",\",\",\"TypeTag\",\"::\",\"EnvPathList\",\"=>\",\"Type\",\"::\",\"EnvPathList\",\",\",\"TypeTag\",\"::\",\"Error\",\"=>\",\"Type\",\"::\",\"Error\",\",\",\"TypeTag\",\"::\",\"ErrorFamily\",\"=>\",\"{\",\"Type\",\"::\",\"ErrorFamily\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"ErrorVariant\",\"=>\",\"Type\",\"::\",\"ErrorVariant\",\"{\",\"family\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\",\",\"variant\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\",\",\"}\",\",\",\"TypeTag\",\"::\",\"ErrorFacet\",\"=>\",\"Type\",\"::\",\"ErrorFacet\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"ProcessError\",\"=>\",\"Type\",\"::\",\"ProcessError\",\",\",\"TypeTag\",\"::\",\"Function\",\"=>\",\"Type\",\"::\",\"Function\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"function kind is invalid\\\"\",\")\",\")\",\"?\",\")\",\",\",\"TypeTag\",\"::\",\"SchemeCallable\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"semantic scheme callable has invalid reserved data\\\"\",\")\",\")\",\";\",\"}\",\"Type\",\"::\",\"SchemeCallable\",\"(\",\"self\",\".\",\"scheme_callable_id\",\"(\",\"data\",\".\",\"lhs\",\")\",\"?\",\")\",\"}\",\"TypeTag\",\"::\",\"Callable\",\"=>\",\"{\",\"Type\",\"::\",\"Callable\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"TypedCallable\",\"{\",\"kind\",\":\",\"self\",\".\",\"typed_callable_kind\",\"(\",\"id\",\")\",\"?\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"self\",\".\",\"typed_callable_signature\",\"(\",\"id\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\",\",\")\",\"?\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Command\",\"=>\",\"Type\",\"::\",\"Command\",\",\",\"TypeTag\",\"::\",\"ProcessHandle\",\"=>\",\"Type\",\"::\",\"ProcessHandle\",\",\",\"TypeTag\",\"::\",\"NetJob\",\"=>\",\"Type\",\"::\",\"NetJob\",\",\",\"TypeTag\",\"::\",\"FsRoot\",\"=>\",\"Type\",\"::\",\"FsRoot\",\",\",\"TypeTag\",\"::\",\"FsLock\",\"=>\",\"Type\",\"::\",\"FsLock\",\",\",\"TypeTag\",\"::\",\"SshSession\",\"=>\",\"Type\",\"::\",\"SshSession\",\",\",\"TypeTag\",\"::\",\"SqliteDb\",\"=>\",\"Type\",\"::\",\"SqliteDb\",\",\",\"TypeTag\",\"::\",\"TcpListener\",\"=>\",\"Type\",\"::\",\"TcpListener\",\",\",\"TypeTag\",\"::\",\"TcpConnection\",\"=>\",\"Type\",\"::\",\"TcpConnection\",\",\",\"TypeTag\",\"::\",\"UdpSocket\",\"=>\",\"Type\",\"::\",\"UdpSocket\",\",\",\"TypeTag\",\"::\",\"Unit\",\"=>\",\"Type\",\"::\",\"Unit\",\",\",\"TypeTag\",\"::\",\"Tag\",\"=>\",\"Type\",\"::\",\"Tag\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Optional\",\"=>\",\"{\",\"Type\",\"::\",\"Optional\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Validated\",\"=>\",\"{\",\"let\",\"validation\",\"=\",\"Validation\",\"::\",\"from_code\",\"(\",\"data\",\".\",\"rhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type names no validation\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"validation\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type has a base its validation rejects\\\"\",\")\",\"}\",\")\",\"?\",\",\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Nominal\",\"=>\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"Validation\",\"::\",\"Nominal\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\")\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"nominal type is not over a record type\\\"\",\")\",\")\",\"?\",\",\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Bounded\",\"=>\",\"{\",\"let\",\"(\",\"low\",\",\",\"high\",\")\",\"=\",\"self\",\".\",\"bounds\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"range\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"validated\",\"::\",\"IntRange\",\"::\",\"new\",\"(\",\"low\",\",\",\"high\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type admits no value\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"bounded\",\"(\",\"range\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type has a base its bounds do not fit\\\"\",\")\",\"}\",\")\",\"?\",\"}\",\"TypeTag\",\"::\",\"Union\",\"=>\",\"{\",\"let\",\"mut\",\"members\",\"=\",\"Vec\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"raw\",\"in\",\"self\",\".\",\"union_members\",\"(\",\"id\",\")\",\"?\",\"{\",\"members\",\".\",\"push\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"*\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Union\",\"(\",\"members\",\")\",\"}\",\"}\",\")\",\"}\"]",
-        "SemanticPools::verifytokens:[\"{\",\"if\",\"self\",\".\",\"type_tags\",\".\",\"len\",\"(\",\")\",\"!=\",\"self\",\".\",\"type_data\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type tag and data columns have different lengths\\\"\",\",\",\")\",\")\",\";\",\"}\",\"for\",\"shape\",\"in\",\"&\",\"self\",\".\",\"shapes\",\"{\",\"if\",\"shape\",\".\",\"bounds\",\"(\",\"self\",\".\",\"shape_fields\",\".\",\"len\",\"(\",\")\",\")\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"shape field range is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"for\",\"index\",\"in\",\"0\",\"..\",\"self\",\".\",\"signature_data\",\".\",\"len\",\"(\",\")\",\"{\",\"let\",\"id\",\"=\",\"SignatureId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"payload\",\"=\",\"self\",\".\",\"signature_payload\",\"(\",\"id\",\")\",\"?\",\";\",\"if\",\"payload\",\".\",\"len\",\"(\",\")\",\"<\",\"3\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature payload ended early\\\"\",\")\",\")\",\";\",\"}\",\"verify_type_raw\",\"(\",\"self\",\",\",\"payload\",\"[\",\"0\",\"]\",\",\",\"None\",\")\",\"?\",\";\",\"let\",\"effects\",\"=\",\"signature_effect_count\",\"(\",\"payload\",\")\",\"?\",\";\",\"let\",\"params\",\"=\",\"payload\",\"[\",\"2\",\"]\",\"as\",\"usize\",\";\",\"let\",\"expected\",\"=\",\"3usize\",\".\",\"checked_add\",\"(\",\"effects\",\")\",\".\",\"and_then\",\"(\",\"|\",\"len\",\"|\",\"len\",\".\",\"checked_add\",\"(\",\"params\",\".\",\"checked_mul\",\"(\",\"3\",\")\",\"?\",\")\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"payload\",\".\",\"len\",\"(\",\")\",\"!=\",\"expected\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature parameter count does not match payload\\\"\",\",\",\")\",\")\",\";\",\"}\",\"if\",\"payload\",\"[\",\"1\",\"]\",\"!=\",\"IR_NONE\",\"&&\",\"payload\",\"[\",\"3\",\"..\",\"3\",\"+\",\"effects\",\"]\",\".\",\"iter\",\"(\",\")\",\".\",\"any\",\"(\",\"|\",\"effect\",\"|\",\"*\",\"effect\",\">\",\"EffectCode\",\"::\",\"Io\",\"as\",\"u32\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature effect is invalid\\\"\",\")\",\")\",\";\",\"}\",\"for\",\"param\",\"in\",\"payload\",\"[\",\"3\",\"+\",\"effects\",\"..\",\"]\",\".\",\"as_chunks\",\"::\",\"<\",\"3\",\">\",\"(\",\")\",\".\",\"0\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"param\",\"[\",\"1\",\"]\",\",\",\"None\",\")\",\"?\",\";\",\"if\",\"param\",\"[\",\"2\",\"]\",\"&\",\"!\",\"(\",\"PARAM_DEFAULTED\",\"|\",\"PARAM_REST\",\")\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature parameter flags are invalid\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"for\",\"(\",\"index\",\",\",\"(\",\"tag\",\",\",\"data\",\")\",\")\",\"in\",\"self\",\".\",\"type_tags\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"self\",\".\",\"type_data\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\")\",\".\",\"enumerate\",\"(\",\")\",\"{\",\"if\",\"tag\",\".\",\"has_no_payload\",\"(\",\")\",\"{\",\"if\",\"data\",\"!=\",\"IrData\",\"::\",\"ZERO\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"scalar type has nonzero data\\\"\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"if\",\"tag\",\".\",\"has_one_type\",\"(\",\")\",\"{\",\"let\",\"inner\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"unary type has invalid data\\\"\",\")\",\")\",\";\",\"}\",\"if\",\"tag\",\"==\",\"TypeTag\",\"::\",\"Set\",\"&&\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"inner\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Str\",\"|\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\"|\",\"TypeTag\",\"::\",\"Bool\",\"|\",\"TypeTag\",\"::\",\"Bytes\",\"|\",\"TypeTag\",\"::\",\"Path\",\"|\",\"TypeTag\",\"::\",\"Duration\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"Set element type is not an ordered scalar domain\\\"\",\",\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"if\",\"tag\",\".\",\"has_one_name\",\"(\",\")\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"named type has invalid data\\\"\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"match\",\"tag\",\"{\",\"TypeTag\",\"::\",\"Map\",\"|\",\"TypeTag\",\"::\",\"Result\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"rhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"tag\",\"==\",\"TypeTag\",\"::\",\"Map\",\"{\",\"let\",\"key\",\"=\",\"TypeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"expect\",\"(\",\"\\\"verified key type id\\\"\",\")\",\";\",\"if\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"key\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Str\",\"|\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\"|\",\"TypeTag\",\"::\",\"Bool\",\"|\",\"TypeTag\",\"::\",\"Bytes\",\"|\",\"TypeTag\",\"::\",\"Path\",\"|\",\"TypeTag\",\"::\",\"Duration\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"Map key type is not an ordered scalar domain\\\"\",\",\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"ErrorVariant\",\"=>\",\"{\",\"}\",\"TypeTag\",\"::\",\"Validated\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"self\",\".\",\"to_type\",\"(\",\"id\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Nominal\",\"=>\",\"{\",\"let\",\"base\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"self\",\".\",\"type_tags\",\"[\",\"base\",\".\",\"index\",\"(\",\")\",\"]\",\"!=\",\"TypeTag\",\"::\",\"Record\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"nominal type is not over a record type\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"Bounded\",\"=>\",\"{\",\"let\",\"base\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"base\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type is not over an integer type\\\"\",\",\",\")\",\")\",\";\",\"}\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"self\",\".\",\"to_type\",\"(\",\"id\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Union\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"members\",\"=\",\"self\",\".\",\"union_members\",\"(\",\"id\",\")\",\"?\",\";\",\"if\",\"members\",\".\",\"len\",\"(\",\")\",\"<\",\"2\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union type has fewer than two members\\\"\",\")\",\")\",\";\",\"}\",\"for\",\"(\",\"position\",\",\",\"raw\",\")\",\"in\",\"members\",\".\",\"iter\",\"(\",\")\",\".\",\"enumerate\",\"(\",\")\",\"{\",\"let\",\"member\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"*\",\"raw\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"member\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Null\",\"|\",\"TypeTag\",\"::\",\"Optional\",\"|\",\"TypeTag\",\"::\",\"Stream\",\"|\",\"TypeTag\",\"::\",\"Union\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union member type cannot be a member of a union\\\"\",\",\",\")\",\")\",\";\",\"}\",\"if\",\"members\",\"[\",\"..\",\"position\",\"]\",\".\",\"contains\",\"(\",\"raw\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union type repeats a member\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"Record\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"(\",\"_\",\",\",\"fields\",\")\",\"=\",\"self\",\".\",\"record_fields\",\"(\",\"id\",\")\",\"?\",\";\",\"for\",\"raw\",\"in\",\"fields\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"*\",\"raw\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"Module\",\"|\",\"TypeTag\",\"::\",\"ExactModule\",\"=>\",\"{\",\"let\",\"shape\",\"=\",\"ShapeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module shape id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"fields\",\"=\",\"self\",\".\",\"shape_fields\",\"(\",\"shape\",\")\",\"?\",\";\",\"let\",\"start\",\"=\",\"data\",\".\",\"rhs\",\"as\",\"usize\",\";\",\"let\",\"len\",\"=\",\"fields\",\".\",\"len\",\"(\",\")\",\".\",\"checked_mul\",\"(\",\"2\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"end\",\"=\",\"start\",\".\",\"checked_add\",\"(\",\"len\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload range overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"exports\",\"=\",\"self\",\".\",\"type_extra\",\".\",\"get\",\"(\",\"start\",\"..\",\"end\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload is out of bounds\\\"\",\")\",\")\",\"?\",\";\",\"for\",\"export\",\"in\",\"exports\",\".\",\"as_chunks\",\"::\",\"<\",\"2\",\">\",\"(\",\")\",\".\",\"0\",\"{\",\"match\",\"ModuleExportHeader\",\"::\",\"decode\",\"(\",\"export\",\"[\",\"0\",\"]\",\")\",\"?\",\"{\",\"ModuleExportHeader\",\"::\",\"GenericCallable\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"generic module callable kind is invalid\\\"\",\")\",\")\",\"?\",\";\",\"}\",\"ModuleExportHeader\",\"::\",\"Value\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"export\",\"[\",\"1\",\"]\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"}\",\"ModuleExportHeader\",\"::\",\"Callable\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"let\",\"signature\",\"=\",\"SignatureId\",\"::\",\"from_raw\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module export signature id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"signature\",\".\",\"index\",\"(\",\")\",\">=\",\"self\",\".\",\"signature_data\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module export signature id is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"Function\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"||\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"function marker kind is invalid\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"SchemeCallable\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"semantic scheme callable has invalid reserved data\\\"\",\")\",\")\",\";\",\"}\",\"self\",\".\",\"scheme_callable_id\",\"(\",\"data\",\".\",\"lhs\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Callable\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"signature\",\"=\",\"self\",\".\",\"typed_callable_signature\",\"(\",\"id\",\")\",\"?\",\";\",\"self\",\".\",\"typed_callable_kind\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"count\",\"=\",\"self\",\".\",\"signature_param_count\",\"(\",\"signature\",\")\",\"?\",\";\",\"let\",\"mut\",\"defaulted\",\"=\",\"false\",\";\",\"for\",\"param\",\"in\",\"0\",\"..\",\"count\",\"{\",\"let\",\"(\",\"_\",\",\",\"ty\",\",\",\"flags\",\")\",\"=\",\"self\",\".\",\"signature_param\",\"(\",\"signature\",\",\",\"param\",\")\",\"?\",\";\",\"if\",\"flags\",\"&\",\"PARAM_REST\",\"!=\",\"0\",\"{\",\"if\",\"param\",\"+\",\"1\",\"!=\",\"count\",\"||\",\"flags\",\"&\",\"PARAM_DEFAULTED\",\"!=\",\"0\",\"||\",\"self\",\".\",\"list_item_type_id\",\"(\",\"ty\",\")\",\"?\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"typed callable rest parameter has an invalid layout\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"else\",\"if\",\"flags\",\"&\",\"PARAM_DEFAULTED\",\"!=\",\"0\",\"{\",\"defaulted\",\"=\",\"true\",\";\",\"}\",\"else\",\"if\",\"defaulted\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"typed callable required parameter follows a default\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"_\",\"=>\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type tag has no verification schema\\\"\",\")\",\")\",\",\",\"}\",\"}\",\"Ok\",\"(\",\"(\",\")\",\")\",\"}\"]"
+        "to_type_innertokens:[\"{\",\"budget\",\".\",\"enter\",\"(\",\"depth\",\")\",\"?\",\";\",\"let\",\"tag\",\"=\",\"self\",\".\",\"type_tag\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"data\",\"=\",\"self\",\".\",\"type_data\",\"[\",\"id\",\".\",\"index\",\"(\",\")\",\"]\",\";\",\"Ok\",\"(\",\"match\",\"tag\",\"{\",\"TypeTag\",\"::\",\"Any\",\"=>\",\"Type\",\"::\",\"Any\",\",\",\"TypeTag\",\"::\",\"ErasedRecord\",\"=>\",\"Type\",\"::\",\"ErasedRecord\",\",\",\"TypeTag\",\"::\",\"DynamicModule\",\"=>\",\"Type\",\"::\",\"DynamicModule\",\",\",\"TypeTag\",\"::\",\"Null\",\"=>\",\"Type\",\"::\",\"Null\",\",\",\"TypeTag\",\"::\",\"Bool\",\"=>\",\"Type\",\"::\",\"Bool\",\",\",\"TypeTag\",\"::\",\"Int\",\"=>\",\"Type\",\"::\",\"Int\",\",\",\"TypeTag\",\"::\",\"UInt\",\"=>\",\"Type\",\"::\",\"UInt\",\",\",\"TypeTag\",\"::\",\"Float\",\"=>\",\"Type\",\"::\",\"Float\",\",\",\"TypeTag\",\"::\",\"Duration\",\"=>\",\"Type\",\"::\",\"Duration\",\",\",\"TypeTag\",\"::\",\"Str\",\"=>\",\"Type\",\"::\",\"Str\",\",\",\"TypeTag\",\"::\",\"Bytes\",\"=>\",\"Type\",\"::\",\"Bytes\",\",\",\"TypeTag\",\"::\",\"Digest\",\"=>\",\"Type\",\"::\",\"Digest\",\",\",\"TypeTag\",\"::\",\"FsTree\",\"=>\",\"Type\",\"::\",\"FsTree\",\",\",\"TypeTag\",\"::\",\"Regex\",\"=>\",\"Type\",\"::\",\"Regex\",\",\",\"TypeTag\",\"::\",\"Path\",\"=>\",\"Type\",\"::\",\"Path\",\",\",\"TypeTag\",\"::\",\"List\",\"=>\",\"Type\",\"::\",\"List\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Map\",\"=>\",\"Type\",\"::\",\"Map\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Stream\",\"=>\",\"Type\",\"::\",\"Stream\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Set\",\"=>\",\"Type\",\"::\",\"Set\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Record\",\"=>\",\"{\",\"let\",\"(\",\"names\",\",\",\"raw_types\",\")\",\"=\",\"self\",\".\",\"record_fields\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"raw\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"raw_types\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\")\",\"{\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Record\",\"(\",\"fields\",\".\",\"into\",\"(\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Module\",\"|\",\"TypeTag\",\"::\",\"ExactModule\",\"=>\",\"{\",\"let\",\"shape\",\"=\",\"ShapeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module shape id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"names\",\"=\",\"self\",\".\",\"shape_fields\",\"(\",\"shape\",\")\",\"?\",\";\",\"let\",\"start\",\"=\",\"data\",\".\",\"rhs\",\"as\",\"usize\",\";\",\"let\",\"len\",\"=\",\"names\",\".\",\"len\",\"(\",\")\",\".\",\"checked_mul\",\"(\",\"2\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"exports\",\"=\",\"self\",\".\",\"type_extra\",\".\",\"get\",\"(\",\"start\",\"..\",\"start\",\"+\",\"len\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload is out of bounds\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"mut\",\"fields\",\"=\",\"BTreeMap\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"(\",\"name\",\",\",\"export\",\")\",\"in\",\"names\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"exports\",\".\",\"as_chunks\",\"::\",\"<\",\"2\",\">\",\"(\",\")\",\".\",\"0\",\")\",\"{\",\"let\",\"value\",\"=\",\"match\",\"ModuleExportHeader\",\"::\",\"decode\",\"(\",\"export\",\"[\",\"0\",\"]\",\")\",\"?\",\"{\",\"ModuleExportHeader\",\"::\",\"Value\",\"{\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Value\",\"{\",\"ty\",\":\",\"self\",\".\",\"to_type_child\",\"(\",\"export\",\"[\",\"1\",\"]\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"=>\",\"ModuleExportType\",\"::\",\"Callable\",\"{\",\"kind\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"SignatureId\",\"::\",\"from_raw\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module callable signature id is invalid\\\"\",\")\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\")\",\"?\",\",\",\"optional\",\",\",\"}\",\",\",\"ModuleExportHeader\",\"::\",\"GenericCallable\",\"{\",\"optional\",\"}\",\"=>\",\"{\",\"let\",\"kind\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"generic module callable kind is invalid\\\"\",\")\",\")\",\"?\",\";\",\"ModuleExportType\",\"::\",\"GenericCallable\",\"{\",\"kind\",\",\",\"optional\",\"}\",\"}\",\"}\",\";\",\"fields\",\".\",\"insert\",\"(\",\"name\",\",\",\"value\",\")\",\";\",\"}\",\"Type\",\"::\",\"Module\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleType\",\"{\",\"exports\",\":\",\"fields\",\",\",\"exact\",\":\",\"tag\",\"==\",\"TypeTag\",\"::\",\"ExactModule\",\",\",\"origin\",\":\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"ModuleOrigin\",\"::\",\"Unknown\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Result\",\"=>\",\"Type\",\"::\",\"Result\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"rhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\",\",\")\",\",\",\"TypeTag\",\"::\",\"Status\",\"=>\",\"Type\",\"::\",\"Status\",\",\",\"TypeTag\",\"::\",\"EnvPathList\",\"=>\",\"Type\",\"::\",\"EnvPathList\",\",\",\"TypeTag\",\"::\",\"Error\",\"=>\",\"Type\",\"::\",\"Error\",\",\",\"TypeTag\",\"::\",\"ErrorFamily\",\"=>\",\"{\",\"Type\",\"::\",\"ErrorFamily\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"ErrorVariant\",\"=>\",\"Type\",\"::\",\"ErrorVariant\",\"{\",\"family\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\",\",\"variant\",\":\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\",\",\"}\",\",\",\"TypeTag\",\"::\",\"ErrorFacet\",\"=>\",\"Type\",\"::\",\"ErrorFacet\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"ProcessError\",\"=>\",\"Type\",\"::\",\"ProcessError\",\",\",\"TypeTag\",\"::\",\"Function\",\"=>\",\"Type\",\"::\",\"Function\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"function kind is invalid\\\"\",\")\",\")\",\"?\",\")\",\",\",\"TypeTag\",\"::\",\"SchemeCallable\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"semantic scheme callable has invalid reserved data\\\"\",\")\",\")\",\";\",\"}\",\"Type\",\"::\",\"SchemeCallable\",\"(\",\"self\",\".\",\"scheme_callable_id\",\"(\",\"data\",\".\",\"lhs\",\")\",\"?\",\")\",\"}\",\"TypeTag\",\"::\",\"Callable\",\"=>\",\"{\",\"Type\",\"::\",\"Callable\",\"(\",\"Composite\",\"::\",\"new\",\"(\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"TypedCallable\",\"{\",\"kind\",\":\",\"self\",\".\",\"typed_callable_kind\",\"(\",\"id\",\")\",\"?\",\",\",\"sig\",\":\",\"self\",\".\",\"to_signature_with_budget\",\"(\",\"self\",\".\",\"typed_callable_signature\",\"(\",\"id\",\")\",\"?\",\",\",\"depth\",\"+\",\"1\",\",\",\"budget\",\",\",\")\",\"?\",\",\",\"}\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Command\",\"=>\",\"Type\",\"::\",\"Command\",\",\",\"TypeTag\",\"::\",\"ProcessHandle\",\"=>\",\"Type\",\"::\",\"ProcessHandle\",\",\",\"TypeTag\",\"::\",\"NetJob\",\"=>\",\"Type\",\"::\",\"NetJob\",\",\",\"TypeTag\",\"::\",\"FsRoot\",\"=>\",\"Type\",\"::\",\"FsRoot\",\",\",\"TypeTag\",\"::\",\"FsFile\",\"=>\",\"Type\",\"::\",\"FsFile\",\",\",\"TypeTag\",\"::\",\"SharedMap\",\"=>\",\"Type\",\"::\",\"SharedMap\",\",\",\"TypeTag\",\"::\",\"FsLock\",\"=>\",\"Type\",\"::\",\"FsLock\",\",\",\"TypeTag\",\"::\",\"SshSession\",\"=>\",\"Type\",\"::\",\"SshSession\",\",\",\"TypeTag\",\"::\",\"SqliteDb\",\"=>\",\"Type\",\"::\",\"SqliteDb\",\",\",\"TypeTag\",\"::\",\"TcpListener\",\"=>\",\"Type\",\"::\",\"TcpListener\",\",\",\"TypeTag\",\"::\",\"TcpConnection\",\"=>\",\"Type\",\"::\",\"TcpConnection\",\",\",\"TypeTag\",\"::\",\"UdpSocket\",\"=>\",\"Type\",\"::\",\"UdpSocket\",\",\",\"TypeTag\",\"::\",\"HttpStream\",\"=>\",\"Type\",\"::\",\"HttpStream\",\",\",\"TypeTag\",\"::\",\"Http2Connection\",\"=>\",\"Type\",\"::\",\"Http2Connection\",\",\",\"TypeTag\",\"::\",\"Unit\",\"=>\",\"Type\",\"::\",\"Unit\",\",\",\"TypeTag\",\"::\",\"Tag\",\"=>\",\"Type\",\"::\",\"Tag\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Optional\",\"=>\",\"{\",\"Type\",\"::\",\"Optional\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Validated\",\"=>\",\"{\",\"let\",\"validation\",\"=\",\"Validation\",\"::\",\"from_code\",\"(\",\"data\",\".\",\"rhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type names no validation\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"validation\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"validated type has a base its validation rejects\\\"\",\")\",\"}\",\")\",\"?\",\",\",\")\",\")\",\"}\",\"TypeTag\",\"::\",\"Nominal\",\"=>\",\"Type\",\"::\",\"Validated\",\"(\",\"Box\",\"::\",\"new\",\"(\",\"ValidatedType\",\"::\",\"new\",\"(\",\"Validation\",\"::\",\"Nominal\",\"(\",\"Name\",\"::\",\"from_symbol\",\"(\",\"Symbol\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"rhs\",\")\",\")\",\")\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\",\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"nominal type is not over a record type\\\"\",\")\",\")\",\"?\",\",\",\")\",\")\",\",\",\"TypeTag\",\"::\",\"Bounded\",\"=>\",\"{\",\"let\",\"(\",\"low\",\",\",\"high\",\")\",\"=\",\"self\",\".\",\"bounds\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"range\",\"=\",\"crate\",\"::\",\"sema\",\"::\",\"validated\",\"::\",\"IntRange\",\"::\",\"new\",\"(\",\"low\",\",\",\"high\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type admits no value\\\"\",\")\",\")\",\"?\",\";\",\"Type\",\"::\",\"bounded\",\"(\",\"range\",\",\",\"self\",\".\",\"to_type_child\",\"(\",\"data\",\".\",\"lhs\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"{\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type has a base its bounds do not fit\\\"\",\")\",\"}\",\")\",\"?\",\"}\",\"TypeTag\",\"::\",\"Union\",\"=>\",\"{\",\"let\",\"mut\",\"members\",\"=\",\"Vec\",\"::\",\"new\",\"(\",\")\",\";\",\"for\",\"raw\",\"in\",\"self\",\".\",\"union_members\",\"(\",\"id\",\")\",\"?\",\"{\",\"members\",\".\",\"push\",\"(\",\"self\",\".\",\"to_type_child\",\"(\",\"*\",\"raw\",\",\",\"depth\",\",\",\"budget\",\")\",\"?\",\")\",\";\",\"}\",\"Type\",\"::\",\"Union\",\"(\",\"members\",\")\",\"}\",\"}\",\")\",\"}\"]",
+        "SemanticPools::verifytokens:[\"{\",\"if\",\"self\",\".\",\"type_tags\",\".\",\"len\",\"(\",\")\",\"!=\",\"self\",\".\",\"type_data\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type tag and data columns have different lengths\\\"\",\",\",\")\",\")\",\";\",\"}\",\"for\",\"shape\",\"in\",\"&\",\"self\",\".\",\"shapes\",\"{\",\"if\",\"shape\",\".\",\"bounds\",\"(\",\"self\",\".\",\"shape_fields\",\".\",\"len\",\"(\",\")\",\")\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"shape field range is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"for\",\"index\",\"in\",\"0\",\"..\",\"self\",\".\",\"signature_data\",\".\",\"len\",\"(\",\")\",\"{\",\"let\",\"id\",\"=\",\"SignatureId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"payload\",\"=\",\"self\",\".\",\"signature_payload\",\"(\",\"id\",\")\",\"?\",\";\",\"if\",\"payload\",\".\",\"len\",\"(\",\")\",\"<\",\"3\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature payload ended early\\\"\",\")\",\")\",\";\",\"}\",\"verify_type_raw\",\"(\",\"self\",\",\",\"payload\",\"[\",\"0\",\"]\",\",\",\"None\",\")\",\"?\",\";\",\"let\",\"effects\",\"=\",\"signature_effect_count\",\"(\",\"payload\",\")\",\"?\",\";\",\"let\",\"params\",\"=\",\"payload\",\"[\",\"2\",\"]\",\"as\",\"usize\",\";\",\"let\",\"expected\",\"=\",\"3usize\",\".\",\"checked_add\",\"(\",\"effects\",\")\",\".\",\"and_then\",\"(\",\"|\",\"len\",\"|\",\"len\",\".\",\"checked_add\",\"(\",\"params\",\".\",\"checked_mul\",\"(\",\"3\",\")\",\"?\",\")\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"payload\",\".\",\"len\",\"(\",\")\",\"!=\",\"expected\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature parameter count does not match payload\\\"\",\",\",\")\",\")\",\";\",\"}\",\"if\",\"payload\",\"[\",\"1\",\"]\",\"!=\",\"IR_NONE\",\"&&\",\"payload\",\"[\",\"3\",\"..\",\"3\",\"+\",\"effects\",\"]\",\".\",\"iter\",\"(\",\")\",\".\",\"any\",\"(\",\"|\",\"effect\",\"|\",\"*\",\"effect\",\">\",\"EffectCode\",\"::\",\"Io\",\"as\",\"u32\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature effect is invalid\\\"\",\")\",\")\",\";\",\"}\",\"for\",\"param\",\"in\",\"payload\",\"[\",\"3\",\"+\",\"effects\",\"..\",\"]\",\".\",\"as_chunks\",\"::\",\"<\",\"3\",\">\",\"(\",\")\",\".\",\"0\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"param\",\"[\",\"1\",\"]\",\",\",\"None\",\")\",\"?\",\";\",\"if\",\"param\",\"[\",\"2\",\"]\",\"&\",\"!\",\"(\",\"PARAM_DEFAULTED\",\"|\",\"PARAM_REST\",\")\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"signature parameter flags are invalid\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"for\",\"(\",\"index\",\",\",\"(\",\"tag\",\",\",\"data\",\")\",\")\",\"in\",\"self\",\".\",\"type_tags\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\".\",\"zip\",\"(\",\"self\",\".\",\"type_data\",\".\",\"iter\",\"(\",\")\",\".\",\"copied\",\"(\",\")\",\")\",\".\",\"enumerate\",\"(\",\")\",\"{\",\"if\",\"tag\",\".\",\"has_no_payload\",\"(\",\")\",\"{\",\"if\",\"data\",\"!=\",\"IrData\",\"::\",\"ZERO\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"scalar type has nonzero data\\\"\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"if\",\"tag\",\".\",\"has_one_type\",\"(\",\")\",\"{\",\"let\",\"inner\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"unary type has invalid data\\\"\",\")\",\")\",\";\",\"}\",\"if\",\"tag\",\"==\",\"TypeTag\",\"::\",\"Set\",\"&&\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"inner\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Str\",\"|\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\"|\",\"TypeTag\",\"::\",\"Bool\",\"|\",\"TypeTag\",\"::\",\"Bytes\",\"|\",\"TypeTag\",\"::\",\"Path\",\"|\",\"TypeTag\",\"::\",\"Duration\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"Set element type is not an ordered scalar domain\\\"\",\",\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"if\",\"tag\",\".\",\"has_one_name\",\"(\",\")\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"named type has invalid data\\\"\",\")\",\")\",\";\",\"}\",\"continue\",\";\",\"}\",\"match\",\"tag\",\"{\",\"TypeTag\",\"::\",\"Map\",\"|\",\"TypeTag\",\"::\",\"Result\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"rhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"tag\",\"==\",\"TypeTag\",\"::\",\"Map\",\"{\",\"let\",\"key\",\"=\",\"TypeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"expect\",\"(\",\"\\\"verified key type id\\\"\",\")\",\";\",\"if\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"key\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Str\",\"|\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\"|\",\"TypeTag\",\"::\",\"Bool\",\"|\",\"TypeTag\",\"::\",\"Bytes\",\"|\",\"TypeTag\",\"::\",\"Path\",\"|\",\"TypeTag\",\"::\",\"Duration\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"Map key type is not an ordered scalar domain\\\"\",\",\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"ErrorVariant\",\"=>\",\"{\",\"}\",\"TypeTag\",\"::\",\"Validated\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"self\",\".\",\"to_type\",\"(\",\"id\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Nominal\",\"=>\",\"{\",\"let\",\"base\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"self\",\".\",\"type_tags\",\"[\",\"base\",\".\",\"index\",\"(\",\")\",\"]\",\"!=\",\"TypeTag\",\"::\",\"Record\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"nominal type is not over a record type\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"Bounded\",\"=>\",\"{\",\"let\",\"base\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"data\",\".\",\"lhs\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"!\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"base\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Int\",\"|\",\"TypeTag\",\"::\",\"UInt\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"bounded type is not over an integer type\\\"\",\",\",\")\",\")\",\";\",\"}\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"self\",\".\",\"to_type\",\"(\",\"id\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Union\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"members\",\"=\",\"self\",\".\",\"union_members\",\"(\",\"id\",\")\",\"?\",\";\",\"if\",\"members\",\".\",\"len\",\"(\",\")\",\"<\",\"2\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union type has fewer than two members\\\"\",\")\",\")\",\";\",\"}\",\"for\",\"(\",\"position\",\",\",\"raw\",\")\",\"in\",\"members\",\".\",\"iter\",\"(\",\")\",\".\",\"enumerate\",\"(\",\")\",\"{\",\"let\",\"member\",\"=\",\"verify_type_raw\",\"(\",\"self\",\",\",\"*\",\"raw\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"if\",\"matches\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"member\",\".\",\"index\",\"(\",\")\",\"]\",\",\",\"TypeTag\",\"::\",\"Any\",\"|\",\"TypeTag\",\"::\",\"Null\",\"|\",\"TypeTag\",\"::\",\"Optional\",\"|\",\"TypeTag\",\"::\",\"Stream\",\"|\",\"TypeTag\",\"::\",\"Union\",\")\",\"&&\",\"!\",\"(\",\"self\",\".\",\"type_tags\",\"[\",\"member\",\".\",\"index\",\"(\",\")\",\"]\",\"==\",\"TypeTag\",\"::\",\"Stream\",\"&&\",\"self\",\".\",\"to_type\",\"(\",\"id\",\")\",\"?\",\"==\",\"crate\",\"::\",\"modules\",\"::\",\"signature\",\"::\",\"convert_type\",\"(\",\"&\",\"xsh_registry\",\"::\",\"signature\",\"::\",\"archive_source_type\",\"(\",\")\",\")\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union member type cannot be a member of a union\\\"\",\",\",\")\",\")\",\";\",\"}\",\"if\",\"members\",\"[\",\"..\",\"position\",\"]\",\".\",\"contains\",\"(\",\"raw\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"union type repeats a member\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"Record\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"(\",\"_\",\",\",\"fields\",\")\",\"=\",\"self\",\".\",\"record_fields\",\"(\",\"id\",\")\",\"?\",\";\",\"for\",\"raw\",\"in\",\"fields\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"*\",\"raw\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"Module\",\"|\",\"TypeTag\",\"::\",\"ExactModule\",\"=>\",\"{\",\"let\",\"shape\",\"=\",\"ShapeId\",\"::\",\"from_raw\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module shape id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"fields\",\"=\",\"self\",\".\",\"shape_fields\",\"(\",\"shape\",\")\",\"?\",\";\",\"let\",\"start\",\"=\",\"data\",\".\",\"rhs\",\"as\",\"usize\",\";\",\"let\",\"len\",\"=\",\"fields\",\".\",\"len\",\"(\",\")\",\".\",\"checked_mul\",\"(\",\"2\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload length overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"end\",\"=\",\"start\",\".\",\"checked_add\",\"(\",\"len\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload range overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"exports\",\"=\",\"self\",\".\",\"type_extra\",\".\",\"get\",\"(\",\"start\",\"..\",\"end\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module payload is out of bounds\\\"\",\")\",\")\",\"?\",\";\",\"for\",\"export\",\"in\",\"exports\",\".\",\"as_chunks\",\"::\",\"<\",\"2\",\">\",\"(\",\")\",\".\",\"0\",\"{\",\"match\",\"ModuleExportHeader\",\"::\",\"decode\",\"(\",\"export\",\"[\",\"0\",\"]\",\")\",\"?\",\"{\",\"ModuleExportHeader\",\"::\",\"GenericCallable\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"generic module callable kind is invalid\\\"\",\")\",\")\",\"?\",\";\",\"}\",\"ModuleExportHeader\",\"::\",\"Value\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"verify_type_raw\",\"(\",\"self\",\",\",\"export\",\"[\",\"1\",\"]\",\",\",\"Some\",\"(\",\"index\",\")\",\")\",\"?\",\";\",\"}\",\"ModuleExportHeader\",\"::\",\"Callable\",\"{\",\"..\",\"}\",\"=>\",\"{\",\"let\",\"signature\",\"=\",\"SignatureId\",\"::\",\"from_raw\",\"(\",\"export\",\"[\",\"1\",\"]\",\")\",\".\",\"ok_or_else\",\"(\",\"||\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module export signature id is invalid\\\"\",\")\",\")\",\"?\",\";\",\"if\",\"signature\",\".\",\"index\",\"(\",\")\",\">=\",\"self\",\".\",\"signature_data\",\".\",\"len\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"module export signature id is out of bounds\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"}\",\"}\",\"TypeTag\",\"::\",\"Function\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"||\",\"crate\",\"::\",\"sema\",\"::\",\"types\",\"::\",\"CallableKind\",\"::\",\"from_encoded\",\"(\",\"data\",\".\",\"lhs\",\")\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"function marker kind is invalid\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"TypeTag\",\"::\",\"SchemeCallable\",\"=>\",\"{\",\"if\",\"data\",\".\",\"rhs\",\"!=\",\"0\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"semantic scheme callable has invalid reserved data\\\"\",\")\",\")\",\";\",\"}\",\"self\",\".\",\"scheme_callable_id\",\"(\",\"data\",\".\",\"lhs\",\")\",\"?\",\";\",\"}\",\"TypeTag\",\"::\",\"Callable\",\"=>\",\"{\",\"let\",\"id\",\"=\",\"TypeId\",\"::\",\"new\",\"(\",\"index\",\")\",\".\",\"map_err\",\"(\",\"|\",\"_\",\"|\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type id overflows\\\"\",\")\",\")\",\"?\",\";\",\"let\",\"signature\",\"=\",\"self\",\".\",\"typed_callable_signature\",\"(\",\"id\",\")\",\"?\",\";\",\"self\",\".\",\"typed_callable_kind\",\"(\",\"id\",\")\",\"?\",\";\",\"let\",\"count\",\"=\",\"self\",\".\",\"signature_param_count\",\"(\",\"signature\",\")\",\"?\",\";\",\"let\",\"mut\",\"defaulted\",\"=\",\"false\",\";\",\"for\",\"param\",\"in\",\"0\",\"..\",\"count\",\"{\",\"let\",\"(\",\"_\",\",\",\"ty\",\",\",\"flags\",\")\",\"=\",\"self\",\".\",\"signature_param\",\"(\",\"signature\",\",\",\"param\",\")\",\"?\",\";\",\"if\",\"flags\",\"&\",\"PARAM_REST\",\"!=\",\"0\",\"{\",\"if\",\"param\",\"+\",\"1\",\"!=\",\"count\",\"||\",\"flags\",\"&\",\"PARAM_DEFAULTED\",\"!=\",\"0\",\"||\",\"self\",\".\",\"list_item_type_id\",\"(\",\"ty\",\")\",\"?\",\".\",\"is_none\",\"(\",\")\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"typed callable rest parameter has an invalid layout\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"else\",\"if\",\"flags\",\"&\",\"PARAM_DEFAULTED\",\"!=\",\"0\",\"{\",\"defaulted\",\"=\",\"true\",\";\",\"}\",\"else\",\"if\",\"defaulted\",\"{\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"typed callable required parameter follows a default\\\"\",\")\",\")\",\";\",\"}\",\"}\",\"}\",\"_\",\"=>\",\"return\",\"Err\",\"(\",\"IrVerifyError\",\"::\",\"new\",\"(\",\"\\\"type tag has no verification schema\\\"\",\")\",\")\",\",\",\"}\",\"}\",\"Ok\",\"(\",\"(\",\")\",\")\",\"}\"]"
       ]
     },
     "types.lowered_return": {
@@ -1473,6 +1499,7 @@
         "Str",
         "Bytes",
         "Digest",
+        "FsTree",
         "Regex",
         "Path",
         "List(tokens:[\"Box\",\"<\",\"Type\",\">\"])",
@@ -1494,11 +1521,15 @@
         "NetJob",
         "FsRoot",
         "FsLock",
+        "FsFile",
         "SshSession",
         "SqliteDb",
         "TcpListener",
         "TcpConnection",
         "UdpSocket",
+        "HttpStream",
+        "Http2Connection",
+        "SharedMap",
         "Unit",
         "Optional(tokens:[\"Box\",\"<\",\"Type\",\">\"])",
         "Union(tokens:[\"Vec\",\"<\",\"Type\",\">\"])",
@@ -1538,6 +1569,7 @@
         "Str",
         "Bytes",
         "Digest",
+        "FsTree",
         "Regex",
         "Path",
         "List(tokens:[\"Box\",\"<\",\"Type\",\">\"])",
@@ -1562,11 +1594,15 @@
         "NetJob",
         "FsRoot",
         "FsLock",
+        "FsFile",
+        "SharedMap",
         "SshSession",
         "SqliteDb",
         "TcpListener",
         "TcpConnection",
         "UdpSocket",
+        "HttpStream",
+        "Http2Connection",
         "Unit",
         "Tag(tokens:[\"Name\"])",
         "Optional(tokens:[\"Box\",\"<\",\"Type\",\">\"])",
@@ -1593,6 +1629,7 @@
         "Bytes(tokens:[\"Arc\",\"<\",\"[\",\"u8\",\"]\",\">\"])",
         "BytesView(tokens:[\"LoweredBytesView\"])",
         "Digest(tokens:[\"Box\",\"<\",\"DigestValue\",\">\"])",
+        "FsTree(tokens:[\"crate\",\"::\",\"runtime\",\"::\",\"value\",\"::\",\"FsTreeValue\"])",
         "Regex(tokens:[\"Box\",\"<\",\"RegexValue\",\">\"])",
         "Status(tokens:[\"Box\",\"<\",\"ProcessStatus\",\">\"])",
         "Path(tokens:[\"PathValue\"])",
@@ -1602,6 +1639,8 @@
         "ProcessHandle(tokens:[\"Box\",\"<\",\"ProcessHandleValue\",\">\"])",
         "NetJob(tokens:[\"Box\",\"<\",\"NetJobValue\",\">\"])",
         "FsRoot(tokens:[\"FsRootValue\"])",
+        "FsFile(tokens:[\"FsFileValue\"])",
+        "SharedMap(tokens:[\"SharedMapValue\"])",
         "FsLock(tokens:[\"Box\",\"<\",\"FsLockValue\",\">\"])",
         "SshSession(tokens:[\"SshSessionValue\"])",
         "SqliteDb(tokens:[\"SqliteDbValue\"])",
@@ -1616,9 +1655,10 @@
         "Module(tokens:[\"Arc\",\"<\",\"BTreeMap\",\"<\",\"Arc\",\"<\",\"str\",\">\",\",\",\"LoweredValue\",\">\",\">\"])",
         "List(tokens:[\"Vec\",\"<\",\"LoweredValue\",\">\"])",
         "SharedList(tokens:[\"Arc\",\"<\",\"Vec\",\"<\",\"LoweredValue\",\">\",\">\"])",
+        "DenseList(tokens:[\"DenseList\"])",
         "Map(tokens:[\"Arc\",\"<\",\"BTreeMap\",\"<\",\"MapKey\",\",\",\"LoweredValue\",\">\",\">\"])",
         "Set(tokens:[\"Arc\",\"<\",\"BTreeSet\",\"<\",\"MapKey\",\">\",\">\"])",
-        "Tag(tokens:[\"Box\",\"<\",\"LoweredTagValue\",\">\"])",
+        "Tag(tokens:[\"Arc\",\"<\",\"LoweredTagValue\",\">\"])",
         "ResultOk(tokens:[\"Box\",\"<\",\"LoweredValue\",\">\"])",
         "ResultErr(tokens:[\"Box\",\"<\",\"Value\",\">\"])",
         "UnavailableBinding"
@@ -1641,6 +1681,7 @@
         "Str(tokens:[\"Arc\",\"<\",\"str\",\">\"])",
         "Bytes(tokens:[\"Vec\",\"<\",\"u8\",\">\"])",
         "Digest(tokens:[\"Box\",\"<\",\"DigestValue\",\">\"])",
+        "FsTree(tokens:[\"FsTreeValue\"])",
         "Regex(tokens:[\"RegexValue\"])",
         "Path(tokens:[\"PathValue\"])",
         "List(tokens:[\"Vec\",\"<\",\"Value\",\">\"])",
@@ -1660,6 +1701,8 @@
         "ProcessHandle(tokens:[\"Box\",\"<\",\"ProcessHandleValue\",\">\"])",
         "NetJob(tokens:[\"Box\",\"<\",\"NetJobValue\",\">\"])",
         "FsRoot(tokens:[\"FsRootValue\"])",
+        "FsFile(tokens:[\"FsFileValue\"])",
+        "SharedMap(tokens:[\"SharedMapValue\"])",
         "FsLock(tokens:[\"Box\",\"<\",\"FsLockValue\",\">\"])",
         "SshSession(tokens:[\"SshSessionValue\"])",
         "SqliteDb(tokens:[\"SqliteDbValue\"])",
@@ -1766,6 +1809,12 @@
         "BytesPackBe",
         "BytesUnpackLe",
         "BytesUnpackBe",
+        "BytesReadLe",
+        "BytesReadBe",
+        "BytesReadSigned",
+        "BytesWithLe",
+        "BytesWithBe",
+        "BytesWithBytes",
         "BytesUnpackFloat",
         "BytesReadAt",
         "BytesResize",
@@ -1844,14 +1893,21 @@
         "FloatFormatNumber",
         "FloatAtan2",
         "UnixConnectStream",
+        "UnixListenStream",
+        "UnixAcceptStream",
         "UnixReadFd",
         "UnixWriteFd",
+        "UnixWriteAllFd",
         "UnixSeekFd",
         "UnixFadvise",
         "UnixCpuFeatures",
         "CompressionTransform",
         "CompressionGzipName",
+        "CompressionCompress",
+        "CompressionDecompress",
         "CryptoEd25519Verify",
+        "CryptoEd25519Public",
+        "CryptoEd25519Sign",
         "LinuxModulePlan",
         "LinuxBlockSignatures",
         "LinuxWipeBlockSignatures",
@@ -1917,6 +1973,14 @@
         "LinuxNetlinkRouteRequest",
         "LinuxGenlFamilyId",
         "LinuxIoctl",
+        "LinuxKvmSetMemory",
+        "LinuxKvmDirtyLog",
+        "LinuxKvmMapVcpu",
+        "LinuxKvmExitDescriptor",
+        "LinuxKvmRun",
+        "LinuxKvmTakeExit",
+        "LinuxKvmStop",
+        "LinuxSetSeccompFilter",
         "RegexCaptures",
         "RegexReplace",
         "SetEmpty",
@@ -1960,6 +2024,9 @@
         "FsDirs",
         "FsChildren",
         "FsScan",
+        "FsRemoveScanned",
+        "FsDiscover",
+        "FsTreeIsStale",
         "FsDu",
         "FsMetadata",
         "FsFilesystemStats",
@@ -2060,6 +2127,29 @@
         "FsUnlink",
         "FsReadlink",
         "FsLock",
+        "FsOpenFile",
+        "FsSetRange",
+        "FsRangeBlocked",
+        "FsFileClose",
+        "FsFileCloseIfOpen",
+        "FsFileReadAt",
+        "FsFileWriteAt",
+        "FsFileSize",
+        "FsFileIdentity",
+        "FsFileResize",
+        "FsFileSync",
+        "FsFileSyncData",
+        "FsMapShared",
+        "FsMapLen",
+        "FsMapReadAt",
+        "FsMapWriteAt",
+        "FsMapLoadU16",
+        "FsMapLoadU32",
+        "FsMapStoreU16",
+        "FsMapStoreU32",
+        "FsMapFence",
+        "FsMapClose",
+        "FsMapCloseIfOpen",
         "FsUnlock",
         "FsTempFile",
         "FsTempDir",
@@ -2442,6 +2532,11 @@
         "NetJobCancel",
         "DigestHex",
         "DigestBase64",
+        "FsTreeSummary",
+        "FsTreeNodes",
+        "FsTreeChildren",
+        "FsTreeAncestors",
+        "FsTreeRemoval",
         "UtilsCache",
         "ErrorFailure",
         "SqliteOpen",
@@ -2454,13 +2549,32 @@
         "SqliteInTransaction",
         "SqliteClose",
         "SqliteCloseIfOpen",
+        "SqliteRows",
+        "SqliteMigrate",
+        "SqliteCheck",
         "NetListen",
         "NetConnect",
         "NetTcpAccept",
         "NetTcpRecv",
         "NetTcpSend",
+        "NetTcpSendSome",
+        "NetWaitReady",
+        "NetWaitAny",
         "NetTcpShutdown",
         "NetTcpTlsAccept",
+        "NetTcpTlsConnect",
+        "NetTcpAlpn",
+        "NetHttp2Client",
+        "NetHttp2Server",
+        "NetHttp2NextEvent",
+        "NetHttp2Request",
+        "NetHttp2Respond",
+        "NetHttp2Send",
+        "NetHttp2SendSome",
+        "NetHttp2SendTrailers",
+        "NetHttp2Reset",
+        "NetHttp2Pause",
+        "NetHttp2Finish",
         "NetUdpBind",
         "NetUdpSendTo",
         "NetUdpRecvFrom",
@@ -2479,7 +2593,55 @@
         "ShlexSplit",
         "FsWatch",
         "PathResolveLenient",
-        "FsWriteNew"
+        "FsWriteNew",
+        "FsRewriteLocked",
+        "ProcessSpawnDuplex",
+        "ProcessHandleWriteStdin",
+        "ProcessHandleReadStdout",
+        "ProcessHandleReadStderr",
+        "ProcessHandleCloseStdin",
+        "JsonSchema",
+        "NetOpen",
+        "NetHttpRead",
+        "ProcessHandleReadStdoutLine",
+        "CryptoHmacSha256",
+        "CryptoHmacSha256Verify",
+        "CryptoPbkdf2HmacSha256",
+        "CryptoP256Public",
+        "CryptoP256EcdsaSign",
+        "CryptoP256EcdsaVerify",
+        "CryptoP256Ecdh",
+        "CryptoAes128GcmSeal",
+        "CryptoAes128GcmOpen",
+        "CryptoX25519Public",
+        "CryptoX25519Shared",
+        "CryptoChaCha20Poly1305Seal",
+        "CryptoChaCha20Poly1305Open",
+        "CryptoXChaCha20Poly1305Seal",
+        "CryptoXChaCha20Poly1305Open",
+        "CryptoHkdfSha256Extract",
+        "CryptoHkdfSha256Expand",
+        "CryptoRsaVerifyPkcs1Sha256",
+        "RandomSecureBytes",
+        "NetParseRequestHead",
+        "NetParseUrl",
+        "BytesPackSigned",
+        "BytesUnpackSigned",
+        "BytesPackFloat",
+        "IntWordAnd",
+        "IntWordOr",
+        "IntWordXor",
+        "IntWordShl",
+        "IntWordShr",
+        "IntWordSar",
+        "FloatAsin",
+        "FloatAcos",
+        "FloatAtan",
+        "ModulePath",
+        "ProcessCapture",
+        "ProcessWithCgroup",
+        "ProcessWithConfinement",
+        "ProcessWithCredentials"
       ]
     },
     "types.callable_contract": {
@@ -2524,10 +2686,10 @@
       "items": [
         "StageParameterType=Int,Bool,Value,Sequence,Columns",
         "StageParameterDefault=Required,Absent,False,WorkerLimit,Serial,Random",
-        "StageParameterValidation=None,Positive,Nonnegative,ReductionMode,BatchLimit",
+        "StageParameterValidation=None,Positive,Nonnegative,ReductionMode,BatchLimit,Literal",
         "StageParameter{name:tokens:[\"&\",\"'\",\"static\",\"str\"],ty:tokens:[\"StageParameterType\"],default:tokens:[\"StageParameterDefault\"],validation:tokens:[\"StageParameterValidation\"],positional:tokens:[\"bool\"]}",
         "DEFAULT_PAR_MAP_WORKERS=tokens:[\"6\"]",
-        "stage_parameterstokens:[\"{\",\"use\",\"StageParameterDefault\",\"::\",\"{\",\"Absent\",\",\",\"False\",\",\",\"Random\",\",\",\"Required\",\",\",\"Serial\",\",\",\"WorkerLimit\",\"}\",\";\",\"use\",\"StageParameterType\",\"::\",\"{\",\"Bool\",\",\",\"Columns\",\",\",\"Int\",\",\",\"Sequence\",\",\",\"Value\",\"}\",\";\",\"use\",\"StageParameterValidation\",\"::\",\"{\",\"BatchLimit\",\",\",\"None\",\",\",\"Nonnegative\",\",\",\"Positive\",\",\",\"ReductionMode\",\"}\",\";\",\"match\",\"stage\",\"{\",\"\\\"par-map\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"jobs\\\"\",\",\",\"Int\",\",\",\"WorkerLimit\",\",\",\"Positive\",\",\",\"false\",\")\",\"]\",\"}\",\",\",\"\\\"sort\\\"\",\"|\",\"\\\"sort-by\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"desc\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"None\",\",\",\"false\",\")\",\"]\",\"}\",\",\",\"\\\"batch\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"count\\\"\",\",\",\"Int\",\",\",\"Absent\",\",\",\"Positive\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"max_bytes\\\"\",\",\",\"Int\",\",\",\"Absent\",\",\",\"Positive\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"max_argv\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"BatchLimit\",\",\",\"false\",\")\",\",\",\"]\",\"}\",\"}\",\"\\\"reduce-by\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"sum\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"ReductionMode\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"min\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"ReductionMode\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"max\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"ReductionMode\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"jobs\\\"\",\",\",\"Int\",\",\",\"Serial\",\",\",\"Positive\",\",\",\"false\",\")\",\",\",\"]\",\"}\",\"}\",\"\\\"take\\\"\",\"|\",\"\\\"drop\\\"\",\"|\",\"\\\"repeat\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"count\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"Nonnegative\",\",\",\"true\",\")\",\"]\",\"}\",\"}\",\"\\\"range\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"start\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\",\",\"parameter\",\"(\",\"\\\"end\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\",\",\"]\",\"}\",\"}\",\"\\\"bytes.chunks\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"size\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"Positive\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"zip\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"other\\\"\",\",\",\"Sequence\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"fold\\\"\",\"|\",\"\\\"reduce\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"init\\\"\",\",\",\"Value\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"shuffle\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"seed\\\"\",\",\",\"Int\",\",\",\"Random\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"table.print\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"columns\\\"\",\",\",\"Columns\",\",\",\"Absent\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"_\",\"=>\",\"&\",\"[\",\"]\",\",\",\"}\",\"}\"]",
+        "stage_parameterstokens:[\"{\",\"use\",\"StageParameterDefault\",\"::\",\"{\",\"Absent\",\",\",\"False\",\",\",\"Random\",\",\",\"Required\",\",\",\"Serial\",\",\",\"WorkerLimit\",\"}\",\";\",\"use\",\"StageParameterType\",\"::\",\"{\",\"Bool\",\",\",\"Columns\",\",\",\"Int\",\",\",\"Sequence\",\",\",\"Value\",\"}\",\";\",\"use\",\"StageParameterValidation\",\"::\",\"{\",\"BatchLimit\",\",\",\"Literal\",\",\",\"None\",\",\",\"Nonnegative\",\",\",\"Positive\",\",\",\"ReductionMode\",\",\",\"}\",\";\",\"match\",\"stage\",\"{\",\"\\\"par-map\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"jobs\\\"\",\",\",\"Int\",\",\",\"WorkerLimit\",\",\",\"Positive\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"settle\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"Literal\",\",\",\"false\",\")\",\",\",\"]\",\"}\",\"}\",\"\\\"sort\\\"\",\"|\",\"\\\"sort-by\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"desc\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"None\",\",\",\"false\",\")\",\"]\",\"}\",\",\",\"\\\"batch\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"count\\\"\",\",\",\"Int\",\",\",\"Absent\",\",\",\"Positive\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"max_bytes\\\"\",\",\",\"Int\",\",\",\"Absent\",\",\",\"Positive\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"max_argv\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"BatchLimit\",\",\",\"false\",\")\",\",\",\"]\",\"}\",\"}\",\"\\\"reduce-by\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"sum\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"ReductionMode\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"min\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"ReductionMode\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"max\\\"\",\",\",\"Bool\",\",\",\"False\",\",\",\"ReductionMode\",\",\",\"false\",\")\",\",\",\"parameter\",\"(\",\"\\\"jobs\\\"\",\",\",\"Int\",\",\",\"Serial\",\",\",\"Positive\",\",\",\"false\",\")\",\",\",\"]\",\"}\",\"}\",\"\\\"take\\\"\",\"|\",\"\\\"drop\\\"\",\"|\",\"\\\"repeat\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"count\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"Nonnegative\",\",\",\"true\",\")\",\"]\",\"}\",\"}\",\"\\\"range\\\"\",\"=>\",\"{\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"start\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\",\",\"parameter\",\"(\",\"\\\"end\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\",\",\"]\",\"}\",\"}\",\"\\\"bytes.chunks\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"size\\\"\",\",\",\"Int\",\",\",\"Required\",\",\",\"Positive\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"zip\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"other\\\"\",\",\",\"Sequence\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"fold\\\"\",\"|\",\"\\\"reduce\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"init\\\"\",\",\",\"Value\",\",\",\"Required\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"shuffle\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"seed\\\"\",\",\",\"Int\",\",\",\"Random\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"\\\"table.print\\\"\",\"=>\",\"const\",\"{\",\"&\",\"[\",\"parameter\",\"(\",\"\\\"columns\\\"\",\",\",\"Columns\",\",\",\"Absent\",\",\",\"None\",\",\",\"true\",\")\",\"]\",\"}\",\",\",\"_\",\"=>\",\"&\",\"[\",\"]\",\",\",\"}\",\"}\"]",
         "stage_accepts_callabletokens:[\"{\",\"matches\",\"!\",\"(\",\"stage\",\",\",\"\\\"map\\\"\",\"|\",\"\\\"where\\\"\",\"|\",\"\\\"flat-map\\\"\",\"|\",\"\\\"each\\\"\",\"|\",\"\\\"tee\\\"\",\"|\",\"\\\"sort-by\\\"\",\"|\",\"\\\"group-by\\\"\",\"|\",\"\\\"unique-by\\\"\",\"|\",\"\\\"any\\\"\",\"|\",\"\\\"all\\\"\",\")\",\"}\"]"
       ]
     },
@@ -3868,6 +4030,132 @@
     }
   ],
   "fragment_roots": [
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.first_parameter_before_later_fault",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.first_parameter_before_later_fault",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The first invalid parameter receives the missing-type diagnostic before a later rest fault.",
+      "boundary": "Finite two-parameter example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.rest_before_other_faults",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.rest_before_other_faults",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A rest parameter takes diagnostic precedence over missing type, default and duplicate name.",
+      "boundary": "Finite conflicting-fault example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.default_before_duplicate",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.default_before_duplicate",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A default in an authored callable type takes diagnostic precedence over duplicate name.",
+      "boundary": "Finite conflicting-fault example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.dynamic_cannot_fit",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.dynamic_cannot_fit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A dynamic callable handle cannot fit any checked authored signature.",
+      "boundary": "The finite Source classification is supplied; dynamic runtime casts are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.authored_single_default_is_required",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.authored_single_default_is_required",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored callable's single required slot rejects an empty argument list regardless of source default.",
+      "boundary": "A fixed one-slot authored invocation, not arbitrary inferred signatures."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.list_splice_not_fixed_arity",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.list_splice_not_fixed_arity",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored fixed-slot callable rejects a list splice for every parameter list.",
+      "boundary": "An already classified single written list-splice argument; expression classification is excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_by_empty_clause",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_by_empty_clause",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An omitted authored procedure bound is not permitted by an empty effect clause.",
+      "boundary": "The model's zero-variable effect bound and empty regional path, not inference."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_under_without",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_under_without",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An omitted authored procedure bound is rejected within a region masking filesystem effects.",
+      "boundary": "The model's zero-variable effect bound and singleton filesystem masking path, not inferred effects."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Err receiver raises its nominal error before any arguments execute.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An absent Optional receiver skips all operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failing first operand runs after the receiver and stops subsequent operand evaluation.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Reordered named operands preserve their written order after the receiver.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An ordinary Result-owned method receives Err as data and evaluates its operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raised Result receiver error uses the nearest try propagation boundary.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
     {
       "id": "fragment.Xsh.Results.Diagnostics.result_context_preserves_success",
       "module": "Xsh.Results.Diagnostics",
@@ -6711,6 +6999,96 @@
       "status": "fragment",
       "scope": "A concrete mutation witness shows parameter-order sorting changes source events from [21, 20] to [20, 21].",
       "boundary": "Already-checked finite call-layout model only; assumes resolved parameter IDs, pre-evaluated event IDs, and the exact visible fields of checked spreads. No parsing, expression evaluation or checking, duplicate-label or overload resolution, function entry or effects, Rust correspondence, or full G1/G2/G3 closure."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.unannotated_requires_concrete",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.unannotated_requires_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unannotated default requires concrete checked type evidence.",
+      "boundary": "Primitive, container, structural record and Result evidence; inference solver excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.annotation_supplies_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.annotation_supplies_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An explicit annotation supplies the default parameter type anchor regardless of the default's independent evidence.",
+      "boundary": "The annotation must still pass ordinary expected-type checking; schema inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.nested_any_is_not_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.nested_any_is_not_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any element nested within a record's list field is not concrete default evidence.",
+      "boundary": "Finite nested primitive/container/record evidence example."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.empty_record_is_not_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.empty_record_is_not_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A default with an empty record type cannot independently establish the parameter type.",
+      "boundary": "Ordinary inferred structural record type; explicit schema checks separate."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.typed_list_anchor_is_element_type",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.typed_list_anchor_is_element_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "List default anchoring depends on its element type, not runtime element count.",
+      "boundary": "Checked list type projection; source inference and values excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.result_anchor_requires_both_domains",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.result_anchor_requires_both_domains",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Result default anchoring requires concrete success and error evidence.",
+      "boundary": "Checked Result domain projection; error normalization separate."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.absent_declaration_name_rejected",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.absent_declaration_name_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A name absent from the declaration scope cannot supply default evidence; unannotated defaults additionally lack an anchor.",
+      "boundary": "Already resolved ordinary declaration binding environment; dependency resolution excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.default_before_required_is_rejected",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.default_before_required_is_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A required ordinary fixed parameter after a defaulted parameter is rejected.",
+      "boundary": "Finite checked parameter layout, no rest."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.valid_rest_may_follow_default",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.valid_rest_may_follow_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A valid final List rest parameter may follow an ordinary default.",
+      "boundary": "Finite checked parameter layout."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.layout_faults_are_independent",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.layout_faults_are_independent",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Duplicate, misplaced rest, wrong rest type and required-after-default diagnostics can accumulate.",
+      "boundary": "Finite malformed checked parameter layout; parser rejects rest defaults first."
     },
     {
       "id": "fragment.Xsh.Strings.Slice.sliceText_is_scalar_list_slice",
@@ -11627,6 +12005,96 @@
       "boundary": "The judgment takes a checked position and type class. The Lean-emitted corpus compares finite checker diagnostics and script outcomes against production."
     },
     {
+      "id": "fragment.Xsh.Typing.Conversion.text_to_integer_is_parse",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.text_to_integer_is_parse",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A concrete Str to Int conversion selects the existing fallible parse_int operation.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.bounded_source_reads_base",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.bounded_source_reads_base",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bounded integer source converts as its underlying integer type.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.integer_to_bounded_uses_require",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.integer_to_bounded_uses_require",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Int to a bounded integer selects require rather than parsing.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.unsigned_to_bounded_uses_require",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.unsigned_to_bounded_uses_require",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A UInt to a bounded integer selects require.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_optional_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_optional_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Optional source must be handled before any conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_result_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_result_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result source must be handled before any conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_dynamic_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_dynamic_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any source does not admit a concrete conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.rejected_pair_does_not_require_error_effect",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.rejected_pair_does_not_require_error_effect",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A rejected pair reports conversion rather than an additional propagation effect requirement.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.accepted_pair_requires_error_effect",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.accepted_pair_requires_error_effect",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An admitted conversion in a restricted procedure requires error.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.capture_admits_accepted_pair",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.capture_admits_accepted_pair",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A lexical capture admits the conversion without the enclosing procedure error effect.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
       "id": "fragment.Xsh.Typing.ResultControl.capture_uses_payload",
       "module": "Xsh.Typing.ResultControl",
       "declaration": "Xsh.Typing.ResultControl.capture_uses_payload",
@@ -16037,6 +16505,15 @@
       "boundary": "The proof is about Core evaluation after the named operand or condition has been evaluated. Parser-exported spec cases compare finite values, local write traces and failure kinds with Rust."
     },
     {
+      "id": "fragment.Xsh.Proofs.Core.ResultControl.question_retry_attempt_completion",
+      "module": "Xsh.Proofs.Core.ResultControl",
+      "declaration": "Xsh.Proofs.Core.ResultControl.question_retry_attempt_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Explicit propagation in an unfiltered retry inside a try agrees with the nearest retry boundary through success, another attempt, and exhaustion.",
+      "boundary": "The Core proof assumes an evaluated Result operand and covers unfiltered retries only. The native fixture compares retry inside try with a direct outer capture."
+    },
+    {
       "id": "fragment.Xsh.Proofs.Core.ResultControl.question_result_function_error",
       "module": "Xsh.Proofs.Core.ResultControl",
       "declaration": "Xsh.Proofs.Core.ResultControl.question_result_function_error",
@@ -16368,6 +16845,114 @@
       "status": "fragment",
       "scope": "A checked application failure preserves its nominal value while the same Result supplied as data is wrapped.",
       "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Null-only return is a closed inferred type.",
+      "boundary": "Ground ordinary return admission; optional payload inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An empty structural record return is a closed inferred type.",
+      "boundary": "Ground ordinary structural return admission, not record schema construction."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any element nested inside a record's list field is not a concrete inferred return.",
+      "boundary": "Finite nested record/list ground return evidence."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A List return domain depends on its element type, not runtime contents.",
+      "boundary": "Ground ordinary List domain; constraint solver excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An entry proc's value completion requires an explicit return even when the type is underdetermined.",
+      "boundary": "Ordinary entry completion classification is supplied."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unresolved ordinary pure return needs a return annotation.",
+      "boundary": "Already selected ordinary return evidence; recursive inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked explicit Any return is admitted without inferring its domain.",
+      "boundary": "The ordinary authored return must have already passed its own type check."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An inferred proc with no value completion has Result[Unit, Error].",
+      "boundary": "Ordinary empty completion list and no separately propagated errors."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A sole failure-only completion supplies an error domain and Unit success.",
+      "boundary": "Ordinary ground nominal error; normalization separate."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failure-only completion does not constrain a separate Int success.",
+      "boundary": "Finite ordinary nominal failure and scalar success completion pair."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Incompatible Int and Str success completions do not produce a common proc result.",
+      "boundary": "Finite ground scalar completion mismatch; general type solving excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result inside an authored optional return stays data, not an automatic failure or nested wrapper.",
+      "boundary": "Ordinary authored Optional Result completion classification using the existing value projection."
     },
     {
       "id": "fragment.Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
@@ -17520,6 +18105,114 @@
       "status": "fragment",
       "scope": "In the 12.2 signal-capture model, unix.signal_setup keeps each named signal once, so unix.take_signals coalesces repeats.",
       "boundary": "Signals are Linux numbers. Runtime agreement, handler installation, thread signal masks and asynchronous delivery lie outside this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bare block preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ground actual type, authored non-Unit Result return."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A tail branch preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ordinary branch type; branch inference and incompatible joins excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A direct Result-valued tail is retained rather than implicitly nested.",
+      "boundary": "Authored non-Unit Result completion, not inferred returns."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A capturing scope wraps a Result-valued body as data.",
+      "boundary": "Compatible scope error type supplied; propagation and runtime resource management excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raw Result[Int] body in a capture returning a nonnested Result[Int] produces two mismatches.",
+      "boundary": "Ground Int and Error, checker body and outer-value checks."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A plain Int body fits the capture of Result[Int].",
+      "boundary": "Ground Int and Error, with compatible scope error."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result[Int] body fits a capture of Result[Result[Int]].",
+      "boundary": "Ground nested result data and compatible scope error."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.opened_proof_is_of_a_verified_store",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.opened_proof_is_of_a_verified_store",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A payload that a raw-id function opens names the execution's own store, and carries the proof flag only when that store is well formed.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.opened_payload_reads_are_defined",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.opened_payload_reads_are_defined",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A string or span read of an opened payload stays inside the payload's own store under any execution.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.named_rows_open_in_their_store",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.named_rows_open_in_their_store",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A row id that an opened payload names opens in an execution of the payload's store.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only. A raw id carries no store, so the caller must supply that execution."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.unproved_reads_are_checked",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.unproved_reads_are_checked",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A read without a proof never skips its bounds check.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.execution_store_rule_is_unsound",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.execution_store_rule_is_unsound",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Taking the store from the execution reads out of bounds for two well-formed stores, where taking it from the payload answers.",
+      "boundary": "One pair of concrete stores."
     }
   ],
   "artifact_certificates": [
@@ -18069,11 +18762,11 @@
       "proof_sources": [
         {
           "path": "dev/verify/aeneas/check.sh",
-          "sha256": "d943b31f39c67820a2f1d06ee3316e1fc12db17d9f7a4299c056c7efb9e88697"
+          "sha256": "9633aa15830843d7058a3f2ea82c3358f24141b5b6808f95f43cf84c70a92bf3"
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
-          "sha256": "db1765bbd74187f53826c6b6a2326733b7be6ca1fb7c115ba977b404b5026ef2"
+          "sha256": "68157321a02531f8035cdfd6393d1b47927940d52d590a875bd1c78df494a802"
         },
         {
           "path": "dev/verify/aeneas/extract.sh",
@@ -18109,19 +18802,19 @@
         },
         {
           "path": "dev/verify/aeneas/lean/lake-manifest.json",
-          "sha256": "237428ce237cba3b0abd22c6b8963f1e7298a230b5fc1baaf89da39138f6d24b"
+          "sha256": "14693584313460c9a6aaa61f47ba1815f62507fe92829fbbddf74e65eb05700c"
         },
         {
           "path": "dev/verify/aeneas/lean/lakefile.toml",
-          "sha256": "b2925f6e23da0f83133a6ec5ed9ae57251529ab775685c535f362ad0cbd2d123"
+          "sha256": "a9029e255fcf6fd99cb869041b30fea7a9b90676088ddb68a16646fce9288d4e"
         },
         {
           "path": "dev/verify/aeneas/lean/lean-toolchain",
-          "sha256": "ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c"
+          "sha256": "8fb7c58358b1b6d48fcc33c9b1346e0b3e1e0fca517e1e3c0f8d36860b75c205"
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "9abc4b4ee45dd446cc8148c6a27d16c2b10796ea3dbd4d7fdfa64761e545f60a"
+          "sha256": "9473e0c3ca9562bcc5cbd57b4a064dfe0084667b43867acaf84beec1d1c5d7f4"
         },
         {
           "path": "dev/verify/aeneas/mutate.xsh",
@@ -18173,10 +18866,10 @@
         "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
         "aeneas_release": "nightly-2026.11.09-5a392f4",
         "aeneas_archive_sha256": "54982f0f6bb8ec7080ef9d2a23932aebe6e3c032f32015963bbccc43103f723a",
-        "aeneas_library": "6d7c51a5bcaafd876542afa5804f53b4173abaff",
+        "aeneas_library": "f2df0c27cf7542eeed3607dd199ce212a267b377",
         "aeneas_library_repository": "https://github.com/laputa-systems/aeneas.git",
-        "mathlib": "56a005855ea17e0b0958f73ec801ae140b0a1679",
-        "lean": "4.35.0"
+        "mathlib": "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf",
+        "lean": "4.37.1"
       },
       "proof": {
         "project": "dev/verify/aeneas/lean",
@@ -18205,8 +18898,8 @@
       "assumptions": [
         "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-musl, Alpine 3.24 extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
         "Charon 0.1.315 at 454586e9 translates that MIR to LLBC, and Aeneas nightly-2026.11.09-5a392f4 translates the LLBC to the Lean definitions, without changing their meaning",
-        "the Aeneas Lean library at the laputa-systems fork commit 6d7c51a5 (upstream 5a392f4b80a4 plus a fix of the signed remainder model) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
-        "the Lean 4.35.0 kernel, the bundled leanchecker, and the axioms propext, Quot.sound and Classical.choice"
+        "the Aeneas Lean library at the laputa-systems fork commit that toolchain.aeneas_library names (upstream 5a392f4b80a4 plus a fix of the signed remainder model, models of core's panic functions and the changes that Lean 4.37.1 needs) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
+        "the kernel and the bundled leanchecker of the Lean release that toolchain.lean names, and the axioms propext, Quot.sound and Classical.choice"
       ],
       "reproduction": [
         {
@@ -18220,13 +18913,13 @@
           "command": [
             "dev/verify/aeneas/check.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
         },
         {
           "command": [
             "dev/verify/aeneas/mutant.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH and Docker, after extract.sh and check.sh"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH and Docker, after extract.sh and check.sh"
         },
         {
           "command": [
@@ -18256,28 +18949,13 @@
         }
       ],
       "resources": {
-        "extraction_check_wall_seconds": 5,
-        "harness_check_wall_seconds": [
-          184,
-          228,
-          288
-        ],
-        "fresh_kernel_check_wall_seconds": [
-          172,
-          204,
-          264,
-          232
-        ],
-        "fresh_kernel_check_user_seconds": [
-          164,
-          194,
-          250,
-          219
-        ],
-        "fresh_kernel_check_peak_rss_mib": 2609,
-        "shared_with": "one dev/verify/aeneas/check.sh run checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports",
-        "source_mutants_wall_seconds": 23,
-        "cold_harness_check_wall_seconds": 902
+        "extraction_check_wall_seconds": 3,
+        "harness_check_wall_seconds": 167,
+        "fresh_kernel_check_wall_seconds": 160,
+        "fresh_kernel_check_user_seconds": 150,
+        "fresh_kernel_check_peak_rss_mib": 2752,
+        "source_mutants_wall_seconds": 64,
+        "shared_with": "one replay checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports"
       },
       "boundary": "A Lean-checked refinement of the Aeneas translation of the identified source, conditional on the extraction pipeline and the audited library models; it is not a proof of the shipping binary, of LLVM code generation, or of the production rustc. It proves the shared decision only. Its adapters are checked by finite Rust conformance, not proved: the route tests in src/runtime/eval/indexed/full/arith_route_tests.rs run the five operators over all 144 pairs of the arith_conformance grid in eight source forms, in both execution modes, and require the decision's value or error code and message reported at the operator span, or a declined constant; FullVerifier::verify rejects an IntBinary operator other than + - * / % (XSH-155), so a verified program cannot reach the execution adapter's expect. Not shown: pass-through and the blamed span off the grid and on routes outside the matrix. IMPL-REFINE stays planned."
     },
@@ -18321,11 +18999,11 @@
       "proof_sources": [
         {
           "path": "dev/verify/aeneas/check.sh",
-          "sha256": "d943b31f39c67820a2f1d06ee3316e1fc12db17d9f7a4299c056c7efb9e88697"
+          "sha256": "9633aa15830843d7058a3f2ea82c3358f24141b5b6808f95f43cf84c70a92bf3"
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
-          "sha256": "db1765bbd74187f53826c6b6a2326733b7be6ca1fb7c115ba977b404b5026ef2"
+          "sha256": "68157321a02531f8035cdfd6393d1b47927940d52d590a875bd1c78df494a802"
         },
         {
           "path": "dev/verify/aeneas/extract.sh",
@@ -18361,19 +19039,19 @@
         },
         {
           "path": "dev/verify/aeneas/lean/lake-manifest.json",
-          "sha256": "237428ce237cba3b0abd22c6b8963f1e7298a230b5fc1baaf89da39138f6d24b"
+          "sha256": "14693584313460c9a6aaa61f47ba1815f62507fe92829fbbddf74e65eb05700c"
         },
         {
           "path": "dev/verify/aeneas/lean/lakefile.toml",
-          "sha256": "b2925f6e23da0f83133a6ec5ed9ae57251529ab775685c535f362ad0cbd2d123"
+          "sha256": "a9029e255fcf6fd99cb869041b30fea7a9b90676088ddb68a16646fce9288d4e"
         },
         {
           "path": "dev/verify/aeneas/lean/lean-toolchain",
-          "sha256": "ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c"
+          "sha256": "8fb7c58358b1b6d48fcc33c9b1346e0b3e1e0fca517e1e3c0f8d36860b75c205"
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "9abc4b4ee45dd446cc8148c6a27d16c2b10796ea3dbd4d7fdfa64761e545f60a"
+          "sha256": "9473e0c3ca9562bcc5cbd57b4a064dfe0084667b43867acaf84beec1d1c5d7f4"
         },
         {
           "path": "dev/verify/aeneas/mutate.xsh",
@@ -18425,10 +19103,10 @@
         "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
         "aeneas_release": "nightly-2026.11.09-5a392f4",
         "aeneas_archive_sha256": "54982f0f6bb8ec7080ef9d2a23932aebe6e3c032f32015963bbccc43103f723a",
-        "aeneas_library": "6d7c51a5bcaafd876542afa5804f53b4173abaff",
+        "aeneas_library": "f2df0c27cf7542eeed3607dd199ce212a267b377",
         "aeneas_library_repository": "https://github.com/laputa-systems/aeneas.git",
-        "mathlib": "56a005855ea17e0b0958f73ec801ae140b0a1679",
-        "lean": "4.35.0"
+        "mathlib": "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf",
+        "lean": "4.37.1"
       },
       "proof": {
         "project": "dev/verify/aeneas/lean",
@@ -18457,8 +19135,8 @@
       "assumptions": [
         "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-musl, Alpine 3.24 extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
         "Charon 0.1.315 at 454586e9 translates that MIR to LLBC, and Aeneas nightly-2026.11.09-5a392f4 translates the LLBC to the Lean definitions, without changing their meaning",
-        "the Aeneas Lean library at the laputa-systems fork commit 6d7c51a5 (upstream 5a392f4b80a4 plus a fix of the signed remainder model) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
-        "the Lean 4.35.0 kernel, the bundled leanchecker, and the axioms propext, Quot.sound and Classical.choice",
+        "the Aeneas Lean library at the laputa-systems fork commit that toolchain.aeneas_library names (upstream 5a392f4b80a4 plus a fix of the signed remainder model, models of core's panic functions and the changes that Lean 4.37.1 needs) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
+        "the kernel and the bundled leanchecker of the Lean release that toolchain.lean names, and the axioms propext, Quot.sound and Classical.choice",
         "the extraction erases the IntErrorKind payload of TryFromIntError to the Aeneas library's unit model; checked_duration_binary discards that payload through map_err closures that ignore their argument",
         "the TryFrom<i64> for u64 and TryFrom<u64> for i64 bodies in the translation are core's at the extraction nightly-2026-09-17, not at the production nightly-2026-11-09; the slice witness tests run the production toolchain's bodies on the same cases"
       ],
@@ -18474,13 +19152,13 @@
           "command": [
             "dev/verify/aeneas/check.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
         },
         {
           "command": [
             "dev/verify/aeneas/mutant.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH and Docker, after extract.sh and check.sh"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH and Docker, after extract.sh and check.sh"
         },
         {
           "command": [
@@ -18510,28 +19188,13 @@
         }
       ],
       "resources": {
-        "extraction_check_wall_seconds": 5,
-        "harness_check_wall_seconds": [
-          184,
-          228,
-          288
-        ],
-        "fresh_kernel_check_wall_seconds": [
-          172,
-          204,
-          264,
-          232
-        ],
-        "fresh_kernel_check_user_seconds": [
-          164,
-          194,
-          250,
-          219
-        ],
-        "fresh_kernel_check_peak_rss_mib": 2609,
-        "shared_with": "one dev/verify/aeneas/check.sh run checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports",
-        "source_mutants_wall_seconds": 23,
-        "cold_harness_check_wall_seconds": 902
+        "extraction_check_wall_seconds": 3,
+        "harness_check_wall_seconds": 167,
+        "fresh_kernel_check_wall_seconds": 160,
+        "fresh_kernel_check_user_seconds": 150,
+        "fresh_kernel_check_peak_rss_mib": 2752,
+        "source_mutants_wall_seconds": 64,
+        "shared_with": "one replay checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports"
       },
       "boundary": "A Lean-checked refinement of the Aeneas translation of the identified source, including the translated core TryFrom<i64> for u64 and TryFrom<u64> for i64 bodies, conditional on the extraction pipeline and the audited library models; it is not a proof of the shipping binary. It proves the shared decision only. Its adapters are checked by finite Rust conformance, not proved: the route tests in src/runtime/eval/indexed/full/arith_route_tests.rs run the six SPEC 4.3 dimension forms over a grid of eight millisecond values and eight counts in five source forms and both compound assignment forms, in both execution modes, and require the decision's value or error code and message reported at the operator span, or a declined constant. Not shown: pass-through and the blamed span off the grid and on routes outside the matrix. IMPL-REFINE stays planned."
     }

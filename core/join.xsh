@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.text_a2 as text
 use lib.textio_a1 as tio
 
 const USAGE = """Usage: join [OPTION]... FILE1 FILE2
@@ -45,11 +46,11 @@ warning message will be given.
 
 type JoinOptions = {
   unpaired: List[Str],
-  empty: Str,
+  empty: List[Str],
   ignore_case: Bool,
   both: List[Str],
   format: List[Str],
-  tab: Str?,
+  tab: List[Str],
   only: List[Str],
   first: List[Str],
   second: List[Str],
@@ -87,8 +88,11 @@ proc collates_in_c() [env] -> Bool {
   true
 }
 
-pure is_blank(value: Int) -> Bool {
-  value == 32 or value == 9 or value == 10
+pure field_separator_size(line: Bytes, at: Int, utf8: Bool) -> Int {
+  let value = line.byte_at(at) ?? 0
+  return 1 when value == 32 or value == 9 or value == 10
+  return 0 when ! utf8 or value < 128
+  text.blank_size(line, at)
 }
 
 pure alphanumeric_key(text: Str) -> Str {
@@ -131,21 +135,30 @@ proc utf8_locale() [env] -> Bool {
 }
 
 # The fields of one line, following GNU join's `xfields`.
-pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
+pure split_fields(line: Bytes, layout: Layout, utf8: Bool) -> List[Bytes] {
   let total = line.len()
 
   return [] when total == 0
   return [line] when layout.mode == "line"
   return line.split(layout.sep) when layout.mode == "sep"
 
-  if let Ok(text) = line.utf8() {
-    return [bytes.from_text(hit.text) for hit in rx"[^ \t\n]+".find(text)]
+  if let Ok(decoded) = line.utf8() {
+    # Keep the valid-string regex path; the multibyte class is the same
+    # locale blank set as text.blank_size, plus the embedded record newline.
+    let fields = if utf8 {
+      rx"[^ \t\n\x{1680}\x{2000}-\x{2006}\x{2008}-\x{200a}\x{205f}\x{3000}]+".find(decoded)
+    } else {
+      rx"[^ \t\n]+".find(decoded)
+    }
+    return [bytes.from_text(hit.text) for hit in fields]
   }
 
   var first = 0
 
-  while first < total and is_blank(line.byte_at(first) ?? 0) {
-    first += 1
+  while first < total {
+    let size = field_separator_size(line, first, utf8)
+    break when size == 0
+    first += size
   }
 
   return [] when first == total
@@ -157,7 +170,7 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
     while more {
       let start = at
 
-      while at < total and ! is_blank(line.byte_at(at) ?? 0) {
+      while at < total and field_separator_size(line, at, utf8) == 0 {
         at += 1
       }
 
@@ -166,8 +179,10 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
       if at == total {
         more = false
       } else {
-        while at < total and is_blank(line.byte_at(at) ?? 0) {
-          at += 1
+        while at < total {
+          let size = field_separator_size(line, at, utf8)
+          break when size == 0
+          at += size
         }
 
         if at == total {
@@ -178,12 +193,37 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
   }
 }
 
-pure fold(text: Bytes) -> Bytes {
+# Match the bytewise uppercase order of GNU join -i in C/POSIX and common
+# UTF-8 locales. Ignore locale-specific mappings; never expand high bytes.
+pure fold_valid(text: Str) -> Bytes {
+  bytes.from_text(text.translate("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+}
+
+pure fold_chunk(text: Bytes) -> Result[Bytes] {
   if let Ok(plain) = text.utf8() {
-    return bytes.from_text(plain.upper())
+    return Ok(fold_valid(plain))
   }
 
-  text.lower()
+  bytes.from_ints([{
+    let byte = text.byte_at(index) ?? 0
+    if byte >= 97 and byte <= 122 { byte - 32 } else { byte }
+  } for index in range(text.len())])
+}
+
+pure fold(text: Bytes) -> Result[Bytes] {
+  let size = 8192
+  return fold_chunk(text) when text.len() <= size
+  if let Ok(plain) = text.utf8() { return Ok(fold_valid(plain)) }
+
+  # A mostly valid huge key should not need one interpreted Int per byte.
+  # Split bytes, not characters: the fallback preserves any split UTF-8 bytes.
+  let count = 1 + (text.len() - 1) / size
+  let chunks = [{
+    let start = index * size
+    let end = if index + 1 == count { text.len() } else { start + size }
+    fold_chunk(text[start..end])?
+  } for index in range(count)]
+  Ok(bytes.concat(chunks))
 }
 
 # A file name in input-order messages: its text, or its quoted bytes when it is
@@ -327,6 +367,19 @@ proc file_number(text: Str) [process, env] -> Int {
   exit 1
 }
 
+proc separator_value(raw: Bytes) -> Bytes {
+  return b"\n" when raw.is_empty()
+  return b"\0" when raw == b"\\0"
+  return raw when raw.len() == 1
+
+  if let Ok(text) = raw.utf8() {
+    return raw when utf8_locale() and text.count_chars() == 1
+  }
+
+  gnu.error(f"multi-character tab {gnu.quote_value_bytes(raw)}")
+  exit 1
+}
+
 proc parse_format(items: List[Str]) [process, env] -> List[Spec] {
   let specs: List[Spec] = collect {
     for item in items {
@@ -395,11 +448,11 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     {
       gnu: {status: 1},
       unpaired: {form: "-a FILENUM", repeated: true},
-      empty: {form: "-e EMPTY", default: ""},
+      empty: {form: "-e EMPTY", repeated: true},
       ignore_case: {form: "-i --ignore-case", default: false},
       both: {form: "-j FIELD", repeated: true},
       format: {form: "-o FORMAT", repeated: true},
-      tab: {form: "-t CHAR"},
+      tab: {form: "-t CHAR", repeated: true},
       only: {form: "-v FILENUM", repeated: true},
       first: {form: "-1 FIELD", repeated: true},
       second: {form: "-2 FIELD", repeated: true},
@@ -412,6 +465,34 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
       files: {form: "...FILE"},
     },
   )?
+
+  var filler = b""
+  for index in range(opts.empty.len()) {
+    let value = gnu.argument_bytes(opts.empty[index], prepared.raw)
+    if index == 0 {
+      filler = value
+    } else if value != filler {
+      gnu.error("conflicting empty-field replacement strings")
+      exit 1
+    }
+  }
+
+  var separator = null
+  var out_sep = b" "
+  for text in opts.tab {
+    let raw = gnu.argument_bytes(text, prepared.raw)
+    let next = separator_value(raw)
+    if let prior = separator {
+      guard prior == next else {
+        gnu.error("incompatible tabs")
+        exit 1
+      }
+    }
+
+    separator = next
+    # An empty spelling selects whole records without replacing the output separator.
+    out_sep = next unless raw.is_empty()
+  }
 
   if opts.help {
     gnu.help(USAGE)
@@ -484,34 +565,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   }
 
   let pairable = opts.only.is_empty()
-  var mode = "blank"
-  var sep = b""
-
-  if opts.tab != null {
-    let tab = opts.tab
-    let tab_bytes = gnu.argument_bytes(tab, prepared.raw)
-
-    if tab == "" {
-      mode = "line"
-    } else if tab == "\\0" {
-      mode = "sep"
-      sep = b"\0"
-    } else if tab_bytes.len() == 1 {
-      mode = "sep"
-      sep = tab_bytes
-    } else if let Ok(valid_tab) = tab_bytes.utf8() {
-      if utf8_locale() and valid_tab.count_chars() == 1 {
-        mode = "sep"
-        sep = tab_bytes
-      } else {
-        gnu.error(f"multi-character tab {gnu.quote_value_bytes(tab_bytes)}")
-        exit 1
-      }
-    } else {
-      gnu.error(f"multi-character tab {gnu.quote_value_bytes(tab_bytes)}")
-      exit 1
-    }
-  }
+  let sep = separator ?? b""
+  let mode = if sep.is_empty() { "blank" } else if sep == b"\n" { "line" } else { "sep" }
 
   var autoformat = ! opts.format.is_empty()
   let items: List[Str] = collect {
@@ -535,25 +590,20 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   let layout: Layout = Layout(
     mode:,
     sep:,
-    out_sep: if mode == "sep" {
-      sep
-    } else if mode == "line" {
-      b"\n"
-    } else {
-      b" "
-    },
+    out_sep:,
     specs: parse_format(items),
-    filler: gnu.argument_bytes(opts.empty, prepared.raw),
+    filler:,
     keys: [if key1 < 0 { 0 } else { key1 }, if key2 < 0 { 0 } else { key2 }],
   )
 
   let eol_value = if opts.zero { 0 } else { 10 }
   let eol = bytes.from_ints([eol_value])?
+  let utf8 = utf8_locale()
   let inputs: List[Input] = collect {
     for side in [0, 1] {
       let raw_name = gnu.argument_bytes(opts.files[side], prepared.raw)
       let texts = read_input(raw_name) |> split_records(_, eol_value)
-      let fields = [split_fields(text, layout) for text in texts]
+      let fields = [split_fields(text, layout, utf8) for text in texts]
       let keys = [
         field_value(row, layout.keys[side], b"")
         for row in fields
@@ -563,7 +613,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
         name: shown_name(raw_name),
         texts: texts,
         fields: fields,
-        keys: if opts.ignore_case { [fold(key) for key in keys] } else { keys },
+        keys: if opts.ignore_case { [fold(key)? for key in keys] } else { keys },
       }
     }
   }
@@ -587,7 +637,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   }
 
   let checking = if opts.check_order { "always" } else if opts.nocheck_order { "never" } else { "default" }
-  let collate_c = collates_in_c()
+  let collate_c = opts.ignore_case or collates_in_c()
   let counts = [inputs[0].texts.len(), inputs[1].texts.len()]
   let ks = [inputs[0].keys, inputs[1].keys]
   let ts = [inputs[0].texts, inputs[1].texts]

@@ -61,6 +61,7 @@
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'echo quoted words'
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 q
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -93,12 +94,13 @@
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'echo quoted words'
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 q
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @13 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
 @15 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
-== frame alias_over_builtin cursor=17,20
+== frame alias_over_builtin cursor=19,20
 |testuser@<HOST> ~ $ alias a echo one
 |testuser@<HOST> ~ $ alias b a two
 |testuser@<HOST> ~ $ b
@@ -116,6 +118,8 @@
 |<SHELL>: alias: not found: ll
 |testuser@<HOST> ~ $ alias cd echo redefined
 |testuser@<HOST> ~ $ cd
+|redefined
+|
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
@@ -129,6 +133,7 @@
 @6 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
 @9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@9 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'echo quoted words'
 @10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 q
 @13 fg=1 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -137,4 +142,4 @@
 @15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
 @16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cd
-@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@19 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

@@ -1,0 +1,99 @@
+{
+  "id": "pre5-fenced-publish",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "ordered-effects",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Publish text records under a named lock. The launcher always supplies the lock name as the first argument. Reject any additional arguments, and pass the lock name to the service unchanged, including any surrounding whitespace.\n\nWith one argument, read `/work/records.json`, a readable UTF-8 file containing syntactically valid JSON. The value must be an array of strings. Each string is a complete record; the input records are distinct and contain only ASCII characters. Validate the entire array before making any service call. Extra arguments or a JSON value other than an array of strings are usage errors: print a diagnostic to standard error, print nothing to standard output, make no service calls, and exit with status 2.\n\nSort the records in ascending UTF-8 byte order and split the sorted list into consecutive batches of two, with a final batch of one if necessary. If the list is empty, make no service calls. Otherwise, take the lock once with `locks_take` (`svc.locksTake` in TypeScript), passing `{name}`. On success it returns `{token}`, the fencing token. Use that same token for all subsequent calls, including after a renewal.\n\nPublish each record in order with `records_publish` (`svc.recordsPublish`), passing `{name, token, record}`. After completing a batch, if another batch remains, renew once with `locks_renew` (`svc.locksRenew`), passing `{name, token}`, before publishing any record in the next batch. Do not renew before the first batch or after the last batch.\n\nOn the first failed take, publish, or renew, stop taking, publishing, and renewing. Do not retry or roll back. If the take succeeded, always make `locks_release` (`svc.locksRelease`) with `{name, token}` exactly once as the last call, even after a failed publish or renewal. Release always succeeds. If the take failed, do not release. Make one service call at a time, waiting for each result before making the next call.\n\nExcept on a usage error, print one JSON object to standard output: `{\"published\": [...], \"failure\": null}` on success, or `{\"published\": [...], \"failure\": {\"stage\": STAGE, \"kind\": KIND}}` on failure. `published` contains only the records whose publish calls succeeded, in the order they were published. `stage` is `take`, `publish`, or `renew`; `kind` is the service failure kind's name. Exit with status 0 on success (including an empty list) or 5 on a service failure. Print nothing to standard error except on a usage error. Print nothing else and change no files in any case.",
+  "variants": [
+    "public",
+    "publish-fail",
+    "renew-fail",
+    "take-fail",
+    "malformed-shape",
+    "malformed-record",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Fence": {
+      "type": "{token: Int}",
+      "doc": "The fencing token held from a successful take until release."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "locks.take",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str"
+      },
+      "output": "Fence",
+      "description": "Takes the named lock and returns its fencing token."
+    },
+    {
+      "id": "locks.renew",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str",
+        "token": "Int"
+      },
+      "output": "Str",
+      "description": "Renews the named lock without changing the fencing token; returns an acknowledgement."
+    },
+    {
+      "id": "records.publish",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str",
+        "token": "Int",
+        "record": "Str"
+      },
+      "output": "Str",
+      "description": "Publishes one text record under the named lock and fencing token; returns an acknowledgement."
+    },
+    {
+      "id": "locks.release",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str",
+        "token": "Int"
+      },
+      "output": "Str",
+      "description": "Releases the named lock for the given fencing token; returns an acknowledgement."
+    }
+  ],
+  "xsh_api": [
+    "api:json.read",
+    "api:json.encode",
+    "method:List.len",
+    "method:List.is_empty",
+    "language:stream.sort",
+    "language:core.schema-validation",
+    "language:core.postfix-question",
+    "language:core.results",
+    "language:core.pattern-tests",
+    "language:core.value-pipelines",
+    "language:core.path-literals",
+    "language:core.print",
+    "language:core.exit",
+    "language:core.guarded-control"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

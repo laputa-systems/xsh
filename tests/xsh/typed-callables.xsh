@@ -1521,3 +1521,85 @@ test test_generic_function_with_named_record_annotations_is_a_verified_callback 
     assert result.stdout == case.stdout, result.stdout
   }
 }
+
+test test_stored_and_passed_functions_load_on_every_path { |ctx|
+  for case in [
+    {source: r"""proc same(n) { n }
+proc wait_for(step: proc(n: Int) [error] -> Result[Int]) [error] { print "waited" }
+wait_for(same)
+""", stdout: "waited\n"},
+    {source: r"""proc same(n: Int) -> Int { n }
+proc apply(step: proc(n: Int) -> Int) -> Int { step(2) }
+let alias = same
+proc go() { print ${apply(alias)} }
+go()
+""", stdout: "2\n"},
+    {source: r"""proc same(n: Int) [] -> Int { n }
+let alias = same
+proc go() {
+  let step: proc(n: Int) [error] -> Int = alias
+  print ${step(3)}
+}
+go()
+""", stdout: "3\n"},
+    {source: r"""pure same(n: Int) -> Int { n }
+pure apply(step: pure(n: Int) -> Int) -> Int { step(4) }
+let alias = same
+proc go() { print ${apply(alias)} }
+go()
+""", stdout: "4\n"},
+    {source: r"""pure pair(a, b) { a }
+let r = {pair: pair}
+print ${r.pair(5, b: 2)}
+""", stdout: "5\n"},
+  ] {
+    let result = test.run_xsh(ctx, case.source)?
+    assert result.status == 0, result.stderr
+    assert result.stdout == case.stdout, result.stdout
+  }
+}
+
+test test_empty_collections_of_functions_load { |ctx|
+  for source in [
+    r"""type Step = pure(n: Int) -> Int
+let steps: List[Step] = []
+for step in steps { print ${step(1)} }
+print "done"
+""",
+    r"""type Step = pure(n: Int) -> Int
+proc go() {
+  let steps: List[Step] = []
+  for step in steps { print ${step(1)} }
+  print "done"
+}
+go()
+""",
+    r"""type Hook = {name: Str, run: pure(n: Int) -> Int}
+let hooks: List[Hook] = []
+for hook in hooks { print ${hook.run(1)} }
+print "done"
+""",
+    r"""type Step = pure(n: Int) -> Int
+let steps: Map[Step] = {}
+for {key, value} in steps { print ${value(1)} }
+print "done"
+""",
+  ] {
+    let result = test.run_xsh(ctx, source)?
+    assert result.status == 0, result.stderr
+    assert result.stdout == "done\n", result.stdout
+  }
+}
+
+test test_function_that_exceeds_its_callable_bound_is_still_refused { |ctx|
+  let result = test.run_xsh(ctx, r"""proc shown(n: Int) [io] -> Int { print $n; n }
+let alias = shown
+proc go() {
+  let step: proc(n: Int) [] -> Int = alias
+  print ${step(3)}
+}
+go()
+""")?
+  assert result.status == 2
+  assert "does not fit" in result.stderr, result.stderr
+}

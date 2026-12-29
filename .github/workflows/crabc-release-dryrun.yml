@@ -10,7 +10,6 @@ env:
   CARGO_INCREMENTAL: 0
   XSH_CODEGEN: llvm
   XSH_LIBC: crabc
-  CRABC_RUN: "50436398386"
   RELEASE_TAG: dryrun-${{ github.sha }}
 
 jobs:
@@ -38,30 +37,6 @@ jobs:
         with:
           persist-credentials: false
           lfs: true
-
-      - name: Download the Crabc product from its release-workflow run
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: crabc-static-${{ matrix.target }}
-          path: ${{ runner.temp }}/crabc-download
-          repository: joshuarli/crabc
-          run-id: ${{ env.CRABC_RUN }}
-          github-token: ${{ github.token }}
-
-      - name: Require the archive dev/crabc.lock pins
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          archive="$RUNNER_TEMP/crabc-download/crabc-static-$TARGET.tar.xz"
-          read -r _ _ size digest revision <<EOF
-          $(awk -v t="$TARGET" '$1 == t' dev/crabc.lock)
-          EOF
-          test "$(stat -c %s "$archive")" = "$size"
-          echo "$digest  $archive" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/crabc"
-          tar -xJf "$archive" -C "$RUNNER_TEMP/crabc"
-          echo "XSH_CRABC=$RUNNER_TEMP/crabc/crabc-static-$TARGET" >> "$GITHUB_ENV"
-          echo "Crabc $revision $digest"
 
       - name: Install pinned Rust toolchain
         run: |

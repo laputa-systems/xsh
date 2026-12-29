@@ -1,12 +1,12 @@
 FROM oci.17166969.xyz/owned-tools@sha256:be78618c72ffc8bba93ab4cab1ed965372d6a58050f749af1258f486513c2021 AS tools
 
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM oci.17166969.xyz/fleet/alpine@sha256:2d75a80170d9754876d0afe00242df944d95f78d69098c39b1651fcb5aa789c4
 
 # The owned musl clang links build scripts and Charon. musl-dev supplies the C
 # runtime files, and libgcc the unwinder the musl-host rustc_driver loads.
 # Proc-macros and charon-driver link it by its unversioned name.
 COPY --from=tools /opt/laputa /opt/laputa
-RUN apk add --no-cache ca-certificates curl libgcc musl-dev \
+RUN apk add --no-cache curl libgcc musl-dev \
  && ln -s /usr/lib/libgcc_s.so.1 /usr/lib/libgcc_s.so
 
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo \

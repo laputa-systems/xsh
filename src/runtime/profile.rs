@@ -128,9 +128,18 @@ struct ScalarCallEvent {
     alloc_bytes: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime::eval) enum ScalarCoverageEvent {
+    Bool(Span, Option<bool>),
+    IfSelection { span: Span, branches: u8, selected: u8 },
+    Statement(Span),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(in crate::runtime::eval) struct ScalarCallRecorder {
     events: Vec<ScalarCallEvent>,
+    coverage: Vec<ScalarCoverageEvent>,
+    record_coverage: bool,
     open: usize,
 }
 
@@ -146,7 +155,8 @@ impl ScalarCallRecorder {
         }
     }
 
-    pub(in crate::runtime::eval) fn observe_call<T, E>(&mut self, site: ScalarCallSite, evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
+    pub(in crate::runtime::eval) fn observe_call<T, E>(&mut self, site: ScalarCallSite, coverage: bool, evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>) -> Result<Option<T>, E> {
+        self.record_coverage = coverage;
         self.events.reserve(16);
         self.enter(ScalarSite::Call(site));
         let result = evaluate(self);
@@ -154,23 +164,33 @@ impl ScalarCallRecorder {
             self.exit();
         } else {
             self.events.clear();
+            // An unsuccessful speculative plan hands the call to frames.
+            // Neither its decisions nor its zero-count registrations survived.
+            self.coverage.clear();
         }
         result
     }
 
-    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+    pub(in crate::runtime::eval) fn observe_body<T, E>(&mut self, evaluate: impl FnOnce(&mut Self) -> Result<T, E>) -> (Result<T, E>, usize) {
         self.events.reserve(16);
         let result = evaluate(self);
+        let unwind = if result.is_err() { self.open } else { 0 };
         self.close_open();
-        result
+        (result, unwind)
     }
 
-    pub(in crate::runtime::eval) fn calls(&self) -> impl Iterator<Item = (Option<ScalarSite>, Instant)> + '_ {
+    pub(in crate::runtime::eval) fn calls(&self) -> impl ExactSizeIterator<Item = (Option<ScalarSite>, Instant)> + '_ {
         self.events.iter().map(|event| (event.site, event.at))
+    }
+
+    pub(in crate::runtime::eval) fn coverage_events(&self) -> &[ScalarCoverageEvent] {
+        &self.coverage
     }
 
     pub(in crate::runtime::eval) fn reset(&mut self) {
         self.events.clear();
+        self.coverage.clear();
+        self.record_coverage = false;
         self.open = 0;
     }
 }
@@ -187,10 +207,28 @@ impl ScalarCallObserver for ScalarCallRecorder {
         self.open -= 1;
         self.record(None);
     }
+
+    fn recording_coverage(&self) -> bool { self.record_coverage }
+
+    fn bool_coverage(&mut self, span: Span, value: Option<bool>) {
+        if self.record_coverage { self.coverage.push(ScalarCoverageEvent::Bool(span, value)); }
+    }
+
+    fn if_coverage(&mut self, span: Span, branches: u8, selected: u8) {
+        if self.record_coverage { self.coverage.push(ScalarCoverageEvent::IfSelection { span, branches, selected }); }
+    }
+
+    fn statement_coverage(&mut self, span: Span) {
+        if self.record_coverage { self.coverage.push(ScalarCoverageEvent::Statement(span)); }
+    }
 }
 
 #[derive(Clone, Copy)]
 enum PathParent { Root, Recorded(u32), Omitted }
+
+/// The caller of a queue callback, fixed before the loop consumes it.
+#[derive(Clone, Copy)]
+pub(in crate::runtime::eval) struct WorkListProfilePath(PathParent);
 
 impl PathParent {
     fn from_frame(path: Option<u32>) -> Self {
@@ -272,6 +310,23 @@ impl ProfileState {
     }
 
     pub fn merge_worker(&mut self, worker: ProfileState, span: Span, wall_ns: u64) {
+        self.merge_worker_paths(worker, self.active_path());
+        self.opaque("parallel-workers", Some(span), wall_ns, true);
+    }
+
+    pub(in crate::runtime::eval) fn begin_work_list(&mut self, span: Span) -> WorkListProfilePath {
+        let site = self.site_id(SiteKey { kind: SiteKind::ParMap, definition: None, call_site: Some(span), module: None, function_name: None });
+        self.sites[site as usize].calls = self.sites[site as usize].calls.saturating_add(1);
+        // A timing frame would charge the interleaved consumer to the stage.
+        WorkListProfilePath(PathParent::from_frame(self.record_path(self.active_path(), site, false, 1)))
+    }
+
+    pub(in crate::runtime::eval) fn merge_work_list_item(&mut self, worker: ProfileState, path: WorkListProfilePath) {
+        // An item is not the lifetime of its pooled worker.
+        self.merge_worker_paths(worker, path.0);
+    }
+
+    fn merge_worker_paths(&mut self, worker: ProfileState, root: PathParent) {
         self.dropped = self.dropped.saturating_add(worker.dropped).saturating_add(worker.stack.len() as u64);
         self.omitted_path_calls = self.omitted_path_calls.saturating_add(worker.omitted_path_calls);
         let mut ids = Vec::with_capacity(worker.sites.len());
@@ -287,7 +342,6 @@ impl ProfileState {
             target.alloc_count = target.alloc_count.saturating_add(site.alloc_count);
             target.alloc_bytes = target.alloc_bytes.saturating_add(site.alloc_bytes);
         }
-        let root = self.active_path();
         let mut paths = Vec::with_capacity(worker.paths.len());
         for path in &worker.paths {
             let parent = path.parent.map_or(root, |id| PathParent::from_frame(paths[id as usize]));
@@ -309,7 +363,6 @@ impl ProfileState {
                 existing.count = existing.count.saturating_add(region.count);
             } else { self.opaque.push(region); }
         }
-        self.opaque("parallel-workers", Some(span), wall_ns, true);
     }
 
     pub fn stage(&mut self, mut stage: StageTiming) {
@@ -479,6 +532,28 @@ mod tests {
         let phase = &state.sites[0];
         assert_eq!((phase.calls, phase.inclusive_ns, phase.exclusive_ns), (1, 17, 17));
         assert_eq!((phase.alloc_count, phase.alloc_bytes), (2, 24));
+    }
+
+    #[test]
+    fn sleep_attribution_counts_only_recorded_host_waits() {
+        let start = Instant::now();
+        let end = start + std::time::Duration::from_millis(200);
+        let mut state = ProfileState::default();
+        let caller = state.site_id(key(SiteKind::Proc));
+        let operation = state.site_id(key(SiteKind::NativeOperation(xsh_registry::RuntimeOp::TimeSleep)));
+        state.push_frame(caller, CallRoute::Frame, || (start, 0, 0));
+        state.push_frame(operation, CallRoute::Frame, || (start, 0, 0));
+        // The 35 ms between these observed windows is not reported blocked.
+        state.opaque("sleep", None, 70_000_000, false);
+        state.opaque("sleep", None, 95_000_000, false);
+        state.pop_frame(end, 0, 0);
+        state.pop_frame(end, 0, 0);
+        let stats = &state.sites[operation as usize];
+        assert_eq!((stats.inclusive_ns, stats.exclusive_ns, stats.blocked_ns), (200_000_000, 35_000_000, 165_000_000));
+        let stats = &state.sites[caller as usize];
+        assert_eq!((stats.inclusive_ns, stats.exclusive_ns, stats.blocked_ns), (200_000_000, 0, 165_000_000));
+        let [region] = state.opaque.as_slice() else { panic!("expected one combined sleep region") };
+        assert_eq!((region.kind, region.overlapping, region.count, region.wall_ns), ("sleep", false, 2, 165_000_000));
     }
 
     #[test]

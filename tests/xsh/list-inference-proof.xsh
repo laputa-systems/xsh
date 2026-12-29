@@ -90,3 +90,27 @@ print named().actions.len() positional().actions.len() empty().actions.len()
 """, status: 0)?
   assert output.stdout == "1 1 0\n", output.stdout
 }
+
+test test_a_collected_list_of_dynamic_records_is_a_record_field { |ctx|
+  let output = test.expect(ctx, r"""type Task = {name: Str, argv: List[Any]}
+type Plan = {tasks: List[Task], count: Int}
+
+pure task(index: Int) -> Result[Task, Error] {
+  {name: f"{index}", argv: ["cc", p"/dev/null"]}
+}
+
+pure plan(indexes: List[Int]) -> Result[Plan, Error] {
+  let tasks = collect {
+    for index in indexes {
+      yield task(index)?
+    }
+  }
+  let same = tasks
+  Plan(tasks: same, count: tasks.len())
+}
+
+let made = plan([1, 2])?
+print ${made.tasks[1].name} ${made.tasks[0].argv.len()} ${made.count}
+""", status: 0)?
+  assert output.stdout == "2 2 2\n", output.stdout
+}

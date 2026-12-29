@@ -1,0 +1,87 @@
+{
+  "id": "pre5-canary-verdict",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "ordered-effects",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Compare a rollout's canary and baseline metrics and apply one verdict. The program takes exactly one argument, the rollout ID. Zero arguments or more than one argument is a usage error: make no service calls, write nothing to standard output, write a diagnostic to standard error, and exit with status 2.\n\nCall `windows_list` (`svc.windowsList` in TypeScript) once with the ID as `rollout`. It always succeeds and returns a possibly empty list of distinct ASCII window IDs. Process the windows in ascending UTF-8 byte order of ID. For each window, call `metrics_read` (`svc.metricsRead`) once with `rollout` and `window`. Make one call at a time, waiting for its result before making the next call. Process every window, even after encountering a regression, a malformed sample, or a read failure. Do not retry failures.\n\nFor each window, record a row `{window, state, kind}`. If the read fails, set `state` to `unavailable` and `kind` to the failure kind's name. When the read succeeds, `kind` is null and the four fields of the returned sample are integers: `baselineErrorBps` and `canaryErrorBps` are error rates in basis points, and `baselineP95Ms` and `canaryP95Ms` are 95th-percentile latencies in milliseconds. If either error rate is outside 0 through 10000 inclusive, or either latency is negative, the sample is malformed: set `state` to `invalid` and do not compare its metrics. Otherwise set `state` to `regressed` if canary error rate minus baseline error rate is greater than 20 or canary latency minus baseline latency is greater than 50. If neither increase exceeds its limit, set `state` to `ok`.\n\nAfter all reads, choose `rollback` if any row is `regressed`, even if other rows are `invalid` or `unavailable`. Otherwise choose `hold` if the list of rows is empty or any row is `invalid` or `unavailable`. Otherwise choose `promote`. Call `verdict_apply` (`svc.verdictApply`) with `rollout` and the chosen value as `decision` exactly once, including for `hold`. If it fails, do not retry it or attempt another decision.\n\nAfter the apply call, print one JSON document to standard output: `{\"decision\": DECISION, \"windows\": ROWS, \"apply_error\": KIND}`. `windows` contains the rows in processing order. `decision` is the value sent to the apply call, even if the call failed. `apply_error` is null on success and the failure kind's name on failure. Exit with status 0 if the apply call succeeded, regardless of the decision, or 5 if it failed. Except for the usage diagnostic, print nothing to standard error. Print nothing else and make no other service calls.\n\nOn every exit, including a usage error, leave the tree under /work as it was at startup: the same paths and entry types, file contents, file and directory permissions, regular-file modification times and identities, and symlink targets. Temporary files are allowed only if they leave no difference in that final tree.",
+  "variants": [
+    "public",
+    "read-failure",
+    "malformed-sample",
+    "empty",
+    "regression-priority",
+    "apply-failure",
+    "usage",
+    "usage-missing"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Sample": {
+      "type": "{baselineErrorBps: Int, canaryErrorBps: Int, baselineP95Ms: Int, canaryP95Ms: Int}",
+      "doc": "Paired baseline and canary measurements for one window."
+    },
+    "Applied": {
+      "type": "{decision: Str}",
+      "doc": "The decision applied to the rollout."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "windows.list",
+      "effect": "read",
+      "input": {
+        "rollout": "Str"
+      },
+      "output": "List[Str]",
+      "description": "Returns the distinct window IDs for the rollout, in no guaranteed order."
+    },
+    {
+      "id": "metrics.read",
+      "effect": "read",
+      "input": {
+        "rollout": "Str",
+        "window": "Str"
+      },
+      "output": "Sample",
+      "description": "Reads the paired baseline and canary measurements for the window."
+    },
+    {
+      "id": "verdict.apply",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "rollout": "Str",
+        "decision": "Str"
+      },
+      "output": "Applied",
+      "description": "Records and applies a promotion, a hold, or a rollback for the rollout."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.is_empty",
+    "method:List.len",
+    "language:core.bindings",
+    "language:core.exit",
+    "language:core.guarded-control",
+    "language:core.list-concatenation",
+    "language:core.postfix-question",
+    "language:core.print",
+    "language:core.pure-functions",
+    "language:core.records",
+    "language:core.results",
+    "language:core.value-pipelines",
+    "language:stream.sort"
+  ],
+  "ts_modules": []
+}

@@ -1,0 +1,46 @@
+{
+  "id": "pre5-journal-compact",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "file-update",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Compact the append-only key-value journal at `/work/journal.log`. The program takes no arguments. If any argument is supplied, print nothing to standard output, print a nonempty diagnostic to standard error, change nothing on disk, and exit with status 2 (usage error).\n\nThe journal is a regular file containing UTF-8 text. Only LF ends a record; other Unicode characters, including U+2028, are not record separators. If there are any bytes after the last LF (or any bytes at all in a nonempty file with no LF), drop that entire fragment without interpreting it, even if it looks like a valid record. An empty file has no fragment.\n\nA complete line is valid in exactly two forms, where TAB denotes a literal tab and the ending LF is not shown:\n- `S TAB KEY TAB VALUE` sets KEY to VALUE, replacing any previous value. The value is everything after the second tab; it can be empty and can contain tabs.\n- `D TAB KEY` deletes KEY. Deleting an absent key does nothing. There must be no second tab on a delete line.\n\nA key is nonempty and contains no tabs or LFs. Keys and values may contain non-ASCII text. Do not trim them. Every other complete line, including a blank line, is malformed. If any complete line is malformed, including the last complete line, change nothing on disk (do not replace or rewrite the journal), print nothing to standard output, print a nonempty diagnostic to standard error, and exit with status 4 (corrupt journal).\n\nOtherwise replay the complete records in file order. Write one set record for every key still present, in ascending order of the key's UTF-8 bytes, preserving its final value exactly. End every output record with LF. If no key is present, the compacted journal is zero bytes. Replace `/work/journal.log` with a newly written regular file, even if the bytes are unchanged. A same-directory atomic rename is the intended way to publish the result. The benchmark checks that the final journal is a different file from the original; it does not observe intermediate filesystem states. No temporary files may remain and no other files or directories may be changed. The journal is readable, the directory permits replacement and staging, and there are no concurrent writers or I/O failures.\n\nOn success, print one JSON object to standard output with exactly two fields: `live`, the number of keys still present, and `dropped_tail`, a boolean indicating whether a nonempty fragment was dropped. Print nothing to standard error and exit with status 0. Apart from the output and file changes specified above, print and change nothing.",
+  "variants": [
+    "public",
+    "valid-looking-tail",
+    "no-lf",
+    "bad-set",
+    "bad-delete",
+    "blank-final-record",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.join",
+    "method:List.len",
+    "method:Map.len",
+    "method:Map.remove",
+    "method:Path.read_text",
+    "method:Path.write_atomic",
+    "method:Str.ends_with",
+    "method:Str.is_empty",
+    "method:Str.split",
+    "language:core.exit",
+    "language:core.print",
+    "language:stream.range"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

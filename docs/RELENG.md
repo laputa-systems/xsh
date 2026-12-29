@@ -6,6 +6,17 @@ profile each test and gate uses.
 
 ## Profiles
 
+For Linux allocator qualification only, build `xsh` without default features
+and select `net ssh tools crabc-idle` against the private bitmap Crabc
+sysroot. This uses the system allocator and requires `__crabc_malloc_idle`
+at link time. Each thread sweeps its own pages. The parent does so while
+waiting for the worker, and the worker during long `time.sleep` calls.
+The shipping `allocator-bun` feature takes precedence and uses its own
+idle hook. To compare with the same build without `crabc-idle`, run
+`dev/performance/fixtures/allocator-idle.xsh` with each binary. It reports
+Linux RSS after four bursts and again two seconds later, then the total
+number of strings processed (128000).
+
 | Profile | Use | Settings |
 |---|---|---|
 | `dev` | unit tests and local iteration | no debug info |
@@ -14,13 +25,17 @@ profile each test and gate uses.
 | `dist` | shipped products | inherits `release`, fat LTO, one codegen unit, stripped |
 
 `cargo dev dist` builds `dist` products under `target/$TARGET/dist`. It also
-rebuilds the standard library (`-Z build-std=std`) with
+rebuilds the standard library (`build_std_flags` in `dev/targets.xsh`: its [small
+algorithms](roadmap.md#reduce-shipping-code-size), with all else at O2) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
-`dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
-aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
+`dev/targets.xsh`: `x86-64-v3` for x86_64 and Armv8-A with the crypto extension for
+aarch64. The shipped `xsh` requests `xsh/net xsh/ssh xsh/tools xsh/allocator-bun` and is
+also the interactive shell when it is started as `xshi`;
 `xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
-or fixture environment overrides. Linux products link statically against Crabc, or
+or fixture environment overrides. A third, separate Cargo command builds the
+unshipped `xsh-test-helper` beside them for the native suite; it is not packaged
+as a release product. Linux products link statically against Crabc, or
 against stock musl with `XSH_LIBC=musl` ([C library](#c-library)). The musl link uses the
 host's mold on x86_64 Linux hosts, and `rust-lld` (the image default) elsewhere.
 Every Linux product link passes `--build-id=sha1` (`build_id_link_argument` in
@@ -28,6 +43,12 @@ Every Linux product link passes `--build-id=sha1` (`build_id_link_argument` in
 `NT_GNU_BUILD_ID` note that names its build to the prepared-program cache, and
 `dev/verify.xsh` rejects a Linux product without one. Neither linker emits the
 note by default, nor does the pinned clang driver; lld rejects `sha256`.
+
+Two more settings only make Linux products smaller. `--icf=safe` keeps one copy of the
+functions whose code is identical, except those whose address the compiler marked as significant.
+The Rust and C code is compiled without unwind tables: a panic aborts, and the allocator's
+backtrace follows frame pointers. Together they took the released x86-64 `xsh` from 32,871,400 to
+30,999,536 bytes on 2026-12-26, and neither changes the code of a function that stays.
 
 Shipped products are compiled by rustc's LLVM backend by default. Development,
 test and CI builds use Forge instead ([Codegen backend](DEVELOPMENT.md#codegen-backend));
@@ -51,7 +72,7 @@ no build script reads git and an ordinary `cargo dev build` does not rebuild
 when a commit is made. Cargo rebuilds the `xsh` library, and so every product,
 when either variable changes.
 
-The release workflow sets `XSH_SOURCE_REVISION` to `github.sha` for the
+The release workflow sets `XSH_SOURCE_REVISION` to the tested commit for the
 package job, the same hex as the `release-SHA` tag, so a release asset's
 `--version` names the revision in its tag. `cargo dev dist` passes both
 variables to the container it builds in and reads nothing else. For one
@@ -100,8 +121,13 @@ work during the pairs, so these bound the cost rather than measure it exactly.
 
 ## Where the size goes
 
-The unstripped O2 `dist` `xsh` holds 23.1 MB of code, 1.2 MB of read-only data
-and 1.1 MB of unwind tables. By symbol owner:
+Refreshed in part on 2026-12-26: 28.3 MB of code in 24,899 functions. The totals that a size change
+would aim at are `BTreeMap` at 2.14 MB over 972 types, about 2.2 KB for each; the checker at 4.15 MB;
+the verifier at 2.66 MB; Graviola at 1.58 MB; iterators at 0.88 MB; SQLite at 0.78 MB; drop glue at 0.64 MB;
+and sorting at 0.15 MB, down from 2.25 MB before the small algorithms.
+
+The owners below are from the earlier map, when `xsh` held 23.1 MB of code, 1.2 MB of read-only data
+and 1.1 MB of unwind tables:
 
 | Owner | Code |
 |---|---|
@@ -161,8 +187,9 @@ Linux shipping `xsh` and `xsht` select `xsh-allocator` explicitly in
 `dev/targets.xsh`. Their default Cargo builds select it too. A no-default
 build that does not specify `allocator-bun` keeps the system allocator,
 including Laputa's Linux seed `xsh`. Other platforms use the system allocator
-regardless of feature selection. Interactive Asterinas `xshi` also uses the system allocator. The normal
-distribution ships its disabled stub. The jemalloc package in `Dockerfile.test` is preloaded into compiler
+regardless of feature selection. The shell is the `xsh` program under the name
+`xshi`, so it uses the same allocator.
+The jemalloc package in `Dockerfile.test` is preloaded into compiler
 steps only; no shipping product links it.
 
 If the Linux cutover regresses guest boot, correctness or bounded allocation,
@@ -186,9 +213,11 @@ musl (`vfprintf`, the regex engine, the crypt functions); the `xshi` stub's
 
 Linux `dist` products link [Crabc](https://github.com/joshuarli/crabc)'s sealed
 static product. `XSH_LIBC=musl` builds the stock musl products instead, and
-they stay the fallback. Every other build links musl: tests, CI, `cargo dev install`
-and the Release workflow's `test-runner` step, which builds and runs the
-suite from source rather than running the shipped bytes. `dev/libc.xsh` owns
+they stay the fallback. Every other build links musl: tests, CI, `cargo dev install`,
+the Release workflow's split-test build and its native-test child runtime. The
+Linux `test-runner` step runs the full native suite on the shipped `dist`
+products, so it exercises Crabc on
+the default release and stock musl when `XSH_LIBC=musl` built them. `dev/libc.xsh` owns
 the selection.
 
 `dev/crabc.lock` pins one archive per Linux target: its release URL, size,
@@ -229,13 +258,13 @@ differs from that run as follows.
 
 | Setting | Qualified | Shipped | Covered by the matched run |
 |---|---|---|---|
-| Crabc | `727c97e7d` | products of `9c2f10b23`, which adds the CRAB-42 fix (`MI_DEFAULT_ARENA_EAGER_COMMIT=0`) | no; Crabc's allocator data-limit test covers the fix |
+| Crabc | `727c97e7d` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba), which adds the CRAB-42 fix (`MI_DEFAULT_ARENA_EAGER_COMMIT=0`) | no; Crabc's allocator data-limit test covers the fix |
 | Codegen | Forge `4aafc513`, no LLVM fallback | rustc's LLVM backend, as the musl release | no |
 | Link | Crabc's `owned_rust_link.py` with the Crabc image's mold | `dev/crabc-linker.sh` with mold from `PATH` (the image's mold 3.0.0 in the workflow; local Docker builds mount the host's mold): the same inputs, order and flags | inputs yes; linker build no |
 | C dependencies | the Crabc image's GCC with Crabc headers | the XSH image's clang 23 with Crabc headers | no |
 | XSH features | one build with `native-tests` in `xsh` and `xsht` | shipped `xsh` and `xshi` without `native-tests`, `xsht` built alone | `xsht` yes; `xsh` without test seams no |
 | Rustix backend, panic, location detail, `build-std`, allocator, Rust nightly | libc backend, `immediate-abort`, none, `std`, `xsh-allocator`, 2026-11-09 | the same | yes |
-| Target CPU | `x86-64-v3`; `neoverse-n2` without SVE | the same, as the musl release | yes |
+| Target CPU | `x86-64-v3`; `neoverse-n2` without SVE | `x86-64-v3`; Armv8-A with crypto, as the musl release | x86-64 yes; aarch64 no |
 
 The joint guest gate is incomplete: run 50409147603 could not provision the
 x86-64 reflink guest, and the ARM reflink case ran outside a guest. The owner
@@ -314,6 +343,27 @@ for stripped x86_64 musl `dist` products. The baseline is `6ab55223c`.
 | 2026-11-07 | `73ade365f` | `xsh` | 26,618,120 |
 | 2026-11-07 | `73ade365f` | `xsht` | 38,358,728 |
 | 2026-11-07 | `73ade365f` | `xshi` | 48,112 |
+| 2026-12-17 | `a82cf23f5` | `xsh` | 31,864,536 |
+| 2026-12-17 | `a82cf23f5` | `xsht` | 46,462,808 |
+| 2026-12-17 | `a82cf23f5` | `xshi` | 46,272 |
+| 2026-12-24 | `4a325019f` | `xsh` | 33,492,504 |
+| 2026-12-24 | `4a325019f` | `xsht` | 48,789,144 |
+| 2026-12-24 | `4a325019f` | `xshi` | 34,793,112 |
+| 2026-12-24 | `9b4da8716` | `xsh` | 34,940,320 |
+| 2026-12-24 | `9b4da8716` | `xsht` | 48,878,496 |
+| 2026-12-24 | `9b4da8716` | `xshi` | link to `xsh` |
+
+The rows from 2026-12-17 to `4a325019f` are the published x86_64 Linux release
+assets. `xshi` was a stub until `5ccfb8e02` (2026-12-20) put the real shell in
+every product, and each release then carried the runtime a second time.
+`9b4da8716` put the shell in `xsh` and made `xshi` a link to it. Its rows are a
+`cargo dev dist --docker never` build with the pinned Crabc. The same build of
+its base, `76126d335`, has an `xsh` of 33,532,704 bytes and an `xshi` of
+34,833,056, so the shell adds 1,407,616 bytes to `xsh` and an installation of
+both names is 33,425,440 bytes smaller.
+
+When a product of a release is more than 1 MB larger than its last row, add rows
+for that release and name the change that caused it.
 
 On 2026-11-16 the pinned x86_64 Linux image built source
 `12827bb0be864a42747ec82f60560fda1b8578cd` with the `release` profile,
@@ -327,8 +377,8 @@ produced these sizes. These are release-profile sizes, not `dist` sizes.
 | `xsht` | 47,003,080 |
 | `xshi` | 403,400 |
 
-The existing 5% size gate compares like profiles and targets. The last `dist`
-rows above remain its `dist` reference until a current `dist` build is measured.
+The existing 5% size gate compares like profiles and targets. Its
+`dist` reference is the last row of each product above.
 [Testing](TESTING.md#performance-baseline) records the CPU measurements.
 
 
@@ -348,9 +398,16 @@ The build and test logs include CPU time and peak resident memory.
 The Darwin checkout has no Git LFS objects. If that changes, provision
 Git LFS on the guest before enabling LFS checkout.
 
-`.github/workflows/release.yml` checks when Test or Lint finishes on a push to
-master. Publication requires the latest exact-commit push run of both workflows
-to pass. A commit that already has its release is skipped. The prerelease
+`.github/workflows/release.yml` starts when Test finishes on a push to master and
+waits up to 90 minutes for that commit's Lint. Publication requires the latest
+exact-commit push run of both workflows to pass. A commit that already has its release is skipped. So is a commit whose
+changes since the newest published release touch only paths that
+`dev/ci-changed-paths.txt` skips (tickets, the roadmap and dated records): its
+shipped bytes cannot differ, and the run reports a `Release skipped` notice
+naming that release. The comparison is with the newest release rather than the
+parent, because the workflow drops superseded waiting runs. A dispatch, no prior
+release, a release that is not an ancestor, a failed lookup and any other path
+publish. The prerelease
 publishes as soon as the Linux assets are built, using `cargo dev release
 validate|archive --targets` for the Linux triples. The Darwin assets, their archive and the full `SHA256SUMS` are
 added when the macOS build finishes, after a check that the Linux
@@ -358,12 +415,54 @@ archive checksums are unchanged. Dispatch the workflow to release a master
 commit by hand; dispatch requires every other workflow on the commit to be
 green.
 
+### What the release tests
+
+On Linux, `cargo dev dist` builds the shipped `xsh` and `xsht` once, links
+`xshi` to `xsh`, and also builds the unshipped `xsh-test-helper` for the suite. `cargo dev release
+test-runner linux` then runs the full native `xsht test` suite against those
+exact files under `target/$TARGET/dist`, without rebuilding any shipped
+product. Before running it verifies the `.work/ci-plan/native-products.json`
+receipt written by `cargo dev dist` (commit, tree, target, profile, native test
+inventory and each product's SHA-256), so a missing product or a product whose
+digest changed since the build fails the release. `xsht` is the one shipped
+product built with `xsht/native-tests,xsht/allocator-bun`; `xsh`
+stays without native-test seams. The few child scripts that need the `test`
+module, `TestContext`, test fakes or fixture environment overrides run a
+verification `xsh` built from source by the split build; the suite itself and
+every other child run the shipped files. The native suite therefore exercises
+the shipped LLVM build, fat LTO, `immediate-abort`, `build-std`, target CPU
+(`x86-64-v3` or Armv8-A with crypto) and the selected C library (Crabc or
+stock musl).
+
+The Linux release keeps only the Rust test the native suite and CI do not
+cover: the `core_compat_extra` `split::` cases, which run under the
+resource-limited container. They are built in verification once in a separate
+non-privileged container, before the native suite, into the target directory
+that the split container mounts, so their quota starts only for test execution.
+That build also supplies the verification `xsh` for the native suite's
+native-test children. The rest of the verification Rust suite and its product
+rebuild were dropped because the
+release preflight requires the latest exact-commit push run of Test and Lint to
+pass (`dev/release_ci.xsh`), and Test's `Test on Ubuntu (rust)` and `Test on
+Ubuntu (native)` gates require the Rust shards and native suite to have passed
+on that commit or on a pull-request run of the same tree (`dev/ci_reuse.xsh`).
+CI also covers the privileged Rust and native tests. The CI test builds use
+Forge and stock musl with no target-CPU flags, so only the release native suite
+covers the shipped LLVM products, C library and target CPU.
+
+Darwin has no CI test lane at the same commit, so its release test-runner still
+builds and runs the verification Rust and native suite from source, keeping
+that unique macOS coverage. The dist profile and receipt support the prebuilt
+native path in code, but the Darwin release runner's prebuilt proof is pending.
+
 ### Without the workflow
 
 XSH is the fleet's integration point, so a release should not wait on a busy
 queue. When the workflow cannot start or finish promptly, any maintainer may
 build and publish the same release from their own hosts. Run the workflow's
-steps for each target, with the workflow's environment: `XSH_CODEGEN=llvm`,
+steps for each target, on a commit whose push runs of Test and Lint both passed,
+because the Linux release does not repeat the Rust tests those runs cover. Use the
+workflow's environment: `XSH_CODEGEN=llvm`,
 `XSH_LIBC=crabc`, `CARGO_INCREMENTAL=0`, `XSH_SOURCE_REVISION=<sha>`, and
 `RELEASE_TAG=release-<sha>` for packaging.
 
@@ -391,6 +490,11 @@ Write in the notes where each target was built and tested, and name any test
 that failed on a host for a host reason. Compare each uploaded asset's size and
 `sha256` digest with the local file.
 
+The notes of the first release with [#1679](https://github.com/laputa-systems/xsh/pull/1679) also say this: "HTTP requests now use
+the proxy that `HTTPS_PROXY`, `http_proxy`, `ALL_PROXY` and `NO_PROXY` name. A
+program that already runs with these variables set starts using the proxy. To
+keep a host direct, list it in `NO_PROXY`."
+
 Build each target on a host of its architecture. Only macOS hosts may run arm64
 emulation; Linux hosts never register binfmt or qemu. On an x86-64 Linux host,
 leave the outer target `RUSTFLAGS` unset; the Docker dist sets its own. Hosts that differ from the hosted runners produce known
@@ -411,6 +515,31 @@ failures:
 - **Shared build caches.** A rustc wrapper such as kache can stall when its
   daemon is overloaded. Set `CARGO_BUILD_RUSTC_WRAPPER=` for release builds
   on such hosts.
+
+### The portable release
+
+A standard x86-64 Linux product needs an x86-64-v3 processor. Some releases also have a
+prerelease `portable-<sha>`, which holds the `xsh` of `release-<sha>` built for every x86-64
+processor, down to a Core 2, and its checksum. It is built by hand from a clean checkout of the
+released commit on an x86-64 Linux host with Docker and `qemu-system-x86_64`:
+
+```sh
+cargo dev release portable --tag release-<sha>
+cargo dev release publish-portable --tag release-<sha>
+```
+
+The first command builds with `XSH_PORTABLE=1` under `target/portable`, runs the release smoke
+checks, boots the binary alone in an emulated Core 2 (`dev/portable_guest.xsh`; `XSH_GUEST_KERNEL`
+names a kernel other than the first `/boot/vmlinuz*`) and writes the two assets to
+`target/portable/assets`. `XSH_PORTABLE` changes only the processor flags of Rust, the rebuilt
+standard library and C, and the Cargo target directory. Run the native suite on the result with
+`XSH_PORTABLE=1 cargo dev release test-runner linux`. The second command publishes the assets, and
+refuses when `release-<sha>` is missing, the checkout is another commit or has changes, or the
+`portable-<sha>` tag exists.
+
+HTTP requests, SSH, HMAC and Ed25519 use Graviola, which needs AES, PCLMULQDQ, ADX, BMI and AVX2.
+On an older processor they fail with an error that names what is missing. A plain `http://` request
+fails too, because every client loads its TLS settings first.
 
 ## Linux test image lock
 

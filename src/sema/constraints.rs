@@ -23,7 +23,7 @@ mod operation_constraints;
 pub(crate) use operation_constraints::{SealedOperationError, SealedOperationId};
 #[path = "constraints/methods.rs"]
 mod method_constraints;
-pub(crate) use method_constraints::SealedMethodId;
+pub(crate) use method_constraints::{SealedMethodId, container_only_family_receiver, select_method_family};
 #[path = "constraints/wrappers.rs"]
 mod wrapper_constraints;
 pub(crate) use wrapper_constraints::{WrapperConstraintError, WrapperOperationId};
@@ -750,6 +750,9 @@ pub struct TypeConstraints {
     constructor_defaults: constructor_defaults::ConstructorDefaults,
     counters: ConstraintCounterStorage,
     trial_changes: Option<Vec<ConstraintChange>>,
+    /// The last conflict made by a source whose failure its consumer excludes,
+    /// kept for the diagnostic: the conflict's own types cannot show it.
+    excluded_iteration_failure: Option<(Type, Type)>,
 }
 
 impl Default for TypeConstraints {
@@ -765,6 +768,7 @@ impl Default for TypeConstraints {
             constructor_defaults: constructor_defaults::ConstructorDefaults::default(),
             counters: ConstraintCounterStorage::for_current_work_scope(),
             trial_changes: None,
+            excluded_iteration_failure: None,
         }
     }
 }
@@ -783,6 +787,7 @@ impl Clone for TypeConstraints {
             constructor_defaults: self.constructor_defaults.clone(),
             counters: self.counters.clone(),
             trial_changes: None,
+            excluded_iteration_failure: self.excluded_iteration_failure.clone(),
         }
     }
 }

@@ -312,19 +312,31 @@ export pure unsigned_decimal(value: Int) -> Str {
   if last < 0 { f"{prefix - 1}{last + 10}" } else { f"{prefix}{last}" }
 }
 
+## Whether the process PID exists, also when its owner is somebody else.
+export proc process_exists(pid: Int) [process] -> Bool {
+  match process.kill(pid, signal: "0") {
+    Ok(_) => true
+    Err(failure) => failure.errno != 3
+  }
+}
+
 ## The OS error number of a failed host operation, or 0 for other errors.
 export pure errno(failure: Error) -> Int {
-  let text = failure.message
-  let at = text.find("(os error ") ?? -1
+  failure.errno ?? 0
+}
 
-  return 0 when at < 0
-
-  let rest = text.byte_slice(at + 10)
-  let close = rest.find(")") ?? -1
-
-  return 0 when close < 0
-
-  rest.byte_slice(0, close).parse_int() ?? 0
+## Give `target` the owner and group of the entry it was copied from, and return
+## the mode bits that may still be copied. An ordinary user may not give files
+## away, so a refused owner is not an error for one: the group alone is tried,
+## and the set-ID and sticky bits are dropped because they were granted to the
+## source's owner.
+export proc copy_owner(target: Path, uid: Int, gid: Int, follow_symlinks: Bool) [fs, process, error] -> Result[Int, Error] {
+  if let Err(failure) = fs.set_owner(target, uid:, gid:, follow_symlinks:) {
+    return Err(failure) when errno(failure) not in [1, 22] or unix.id()?.euid == 0
+    let _ = fs.set_owner(target, gid:, follow_symlinks:)
+    return Ok(0o777)
+  }
+  Ok(0o7777)
 }
 
 ## The `strerror` text of a failed host operation (`No such file or
@@ -341,12 +353,11 @@ export pure strerror(failure: Error) -> Str {
   return "Operation not supported" when number == 95
   return "Too many levels of symbolic links" when text.find("Symbolic link loop") != null
 
-  let at = text.find(" (os error ") ?? -1
+  let segments = text.split(f" (os error {number})")
 
-  return text when at < 0
+  return text when segments.len() < 2
 
-  let parts = text.byte_slice(0, at).split(": ")
-  parts[-1]
+  segments[-2].split(": ")[-1]
 }
 
 ## Report `PROG: cannot VERB 'NAME': STRERROR`.

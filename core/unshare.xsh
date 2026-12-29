@@ -69,7 +69,7 @@ proc check_launch(command: Str) [fs, process, env] {
       }
       Err(failure) => {
         gnu.error(f"failed to execute {command}: {gnu.strerror(failure)}")
-        exit if (failure.errno ?? gnu.errno(failure)) == 2 { 127 } else { 126 }
+        exit if gnu.errno(failure) == 2 { 127 } else { 126 }
       }
     }
   } else if let Err(failure) = process.which(command) {

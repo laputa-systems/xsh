@@ -11,6 +11,14 @@ test test_gnu_unsigned_decimal_renders_the_full_bit_pattern {
 pure probe_source() -> Str {
   """use lib.gnu as gnu
 
+error Host = Failed(message: Str, errno: Int)
+
+proc synthetic(argv: List[Str]) [error] -> Result[Unit, Error] {
+  return Err(Host.Failed(argv[1], argv[2].parse_int()?)) when argv.len() > 2
+
+  error.fail(argv[1])
+}
+
 proc main(...argv: List[Str]) [env, fs, io, process, error] -> Result[Unit] {
   let cmd = argv[0]
   let arg = if argv.len() > 1 { argv[1] } else { "" }
@@ -48,8 +56,7 @@ proc main(...argv: List[Str]) [env, fs, io, process, error] -> Result[Unit] {
       Ok(_) => print "ok"
     }
   } else if cmd == "synthetic" {
-    let failure = error.fail(arg)
-    match failure {
+    match synthetic(argv) {
       Err(inner) => print f"{gnu.errno(inner)}|{gnu.strerror(inner)}"
       Ok(_) => print "ok"
     }
@@ -73,8 +80,8 @@ proc main(...argv: List[Str]) [env, fs, io, process, error] -> Result[Unit] {
     gnu.write_text(arg)
     gnu.write_bytes(b"\\xff\\x00z")
   } else if cmd == "write-failed" {
-    match error.fail(arg) {
-      Err(failure) => gnu.write_failed(failure)
+    match synthetic(argv) {
+      Err(inner) => gnu.write_failed(inner)
       Ok(_) => {}
     }
   } else if cmd == "read" {
@@ -225,11 +232,23 @@ test test_gnu_strerror_and_errno_come_from_the_host_error { |ctx|
   let other = probe(ctx, ["synthetic", "plain failure"])?
   assert other.stdout == "0|plain failure\n"
 
-  let pipe = probe(ctx, ["synthetic", "write failed: Broken pipe (os error 32)"])?
+  let pipe = probe(ctx, ["synthetic", "write failed: Broken pipe (os error 32)", "32"])?
   assert pipe.stdout == "32|Broken pipe\n"
 
-  let nested = probe(ctx, ["synthetic", "a: b: Permission denied (os error 13)"])?
+  let nested = probe(ctx, ["synthetic", "a: b: Permission denied (os error 13)", "13"])?
   assert nested.stdout == "13|Permission denied\n", "only the text after the last ': ' is the strerror"
+}
+
+test test_gnu_errno_ignores_a_number_in_the_text { |ctx|
+  let root = test.temp_dir(ctx, name: "gnu-errno-text")?.resolve()?
+  let named = fp"{root}/a (os error 18)"
+  named.mkdir()
+
+  let absent = probe(ctx, ["strerror", f"{named}/absent"])?
+  assert absent.stdout == "2|No such file or directory\n"
+
+  let quoted = probe(ctx, ["synthetic", "cannot use 'a (os error 18)'"])?
+  assert quoted.stdout == "0|cannot use 'a (os error 18)'\n"
 }
 
 test test_gnu_diagnostics_use_gnu_wording_and_quote_names { |ctx|
@@ -317,11 +336,11 @@ test test_gnu_write_helpers_pass_bytes_through_untouched { |ctx|
 }
 
 test test_gnu_write_failure_ends_quietly_on_a_closed_pipe { |ctx|
-  let pipe = probe(ctx, ["write-failed", "Broken pipe (os error 32)"], invoked: "yes")?
+  let pipe = probe(ctx, ["write-failed", "Broken pipe (os error 32)", "32"], invoked: "yes")?
   assert pipe.status == 141
   assert pipe.stderr == "", "SIGPIPE is silent"
 
-  let full = probe(ctx, ["write-failed", "/dev/full: No space left on device (os error 28)"], invoked: "cat")?
+  let full = probe(ctx, ["write-failed", "/dev/full: No space left on device (os error 28)", "28"], invoked: "cat")?
   assert full.status == 1
   assert full.stderr == "cat: write error: No space left on device\n"
 }
@@ -369,11 +388,11 @@ test test_gnu_quote_value_uses_locale_style_c_escapes { |ctx|
 
 test test_gnu_strerror_uses_gnu_names_for_musl_errno_spellings { |ctx|
   for sample in [
-    {message: "clone: Cross-device link (os error 18)", expected: "18|Invalid cross-device link\n"},
-    {message: "clone: Not supported (os error 95)", expected: "95|Operation not supported\n"},
-    {message: "parse: Result not representable (os error 34)", expected: "34|Numerical result out of range\n"},
+    {message: "clone: Cross-device link (os error 18)", errno: "18", expected: "18|Invalid cross-device link\n"},
+    {message: "clone: Not supported (os error 95)", errno: "95", expected: "95|Operation not supported\n"},
+    {message: "parse: Result not representable (os error 34)", errno: "34", expected: "34|Numerical result out of range\n"},
   ] {
-    let result = probe(ctx, ["synthetic", sample.message])?
+    let result = probe(ctx, ["synthetic", sample.message, sample.errno])?
     assert result.stdout == sample.expected
   }
 }

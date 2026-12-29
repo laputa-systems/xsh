@@ -31,7 +31,7 @@ export proc benchmark(ctx: context.Context, fast: Bool) [process, env, error, io
     "--bench",
     "bench",
     "--features",
-    "benchmark,laputa-asterinas",
+    "benchmark",
   ]
   stages.execute(
     stages.command(

@@ -13,13 +13,19 @@ proc diagnostic_delimiters(data: Bytes) -> Str {
   data.utf8() ?? gnu.quote_bytes(data, always: false)
 }
 
-# The first of LC_ALL, LC_CTYPE, and LANG that is set and non-empty names the character set.
-proc gb18030_locale() [env] -> Bool {
+enum DelimiterEncoding { SingleByte, Utf8, Gb18030 }
+
+# A nonempty LC_ALL, LC_CTYPE, or LANG chooses the delimiter character width.
+proc delimiter_encoding() [env] -> DelimiterEncoding {
   for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
-    let value = env.get(name) ?? ""
-    return "gb18030" in value.lower() when value != ""
+    guard let value = env.get(name) else { continue }
+    continue when value == ""
+    let locale = value.lower()
+    return Gb18030 when "gb18030" in locale
+    return Utf8 when "utf-8" in locale or "utf8" in locale
+    return SingleByte
   }
-  false
+  SingleByte
 }
 
 # GB18030 two-byte characters are not valid UTF-8, so a GB18030 locale must size them
@@ -30,14 +36,15 @@ pure gb18030_pair(data: Bytes, at: Int) -> Bool {
   lead >= 129 and lead <= 254 and trail >= 64 and trail <= 254 and trail != 127
 }
 
-pure delimiter_unit_size(data: Bytes, at: Int, gb18030: Bool) -> Int {
-  return 2 when gb18030 and gb18030_pair(data, at)
+pure delimiter_unit_size(data: Bytes, at: Int, encoding: DelimiterEncoding) -> Int {
+  return 1 when encoding == SingleByte
+  return 2 when encoding == Gb18030 and gb18030_pair(data, at)
   text.character(data, at).size
 }
 
 proc delimiters(data: Bytes) -> List[Bytes] {
   var at = 0
-  let gb18030 = gb18030_locale()
+  let encoding = delimiter_encoding()
   collect {
     while at < data.len() {
       let value = data.byte_at(at) ?? 0
@@ -49,12 +56,12 @@ proc delimiters(data: Bytes) -> List[Bytes] {
           let byte = if escaped == 97 { 7 } else if escaped == 98 { 8 } else if escaped == 102 { 12 } else if escaped == 110 { 10 } else if escaped == 114 { 13 } else if escaped == 116 { 9 } else { 11 }
           yield bytes.from_ints([byte])?
         } else {
-          let size = delimiter_unit_size(data, at, gb18030)
+          let size = delimiter_unit_size(data, at, encoding)
           yield data[at..at + size]
           at += size - 1
         }
       } else {
-        let size = delimiter_unit_size(data, at, gb18030)
+        let size = delimiter_unit_size(data, at, encoding)
         yield data[at..at + size]
         at += size - 1
       }
@@ -97,8 +104,8 @@ proc next_record(reader: Reader, mark: Int, prefix: Bytes) -> Step {
 }
 
 proc main(...argv: List[Bytes]) {
-  let arguments = text.normalize_arguments(argv, ["-d", "--delimiters"])
-  let opts: Options = cli.applet(arguments.values, {
+  let arguments = gnu.prepare_arguments(argv)
+  let opts: Options = cli.applet(arguments.text, {
     gnu: {status: 1},
     serial: {form: "-s --serial", default: false},
     delimiters: {form: "-d --delimiters LIST", default: "\t"},
@@ -109,8 +116,8 @@ proc main(...argv: List[Bytes]) {
   })?
   if opts.help { gnu.help("Usage: paste [OPTION]... [FILE]...\nMerge lines of files.\n  -s, --serial\n  -d, --delimiters=LIST\n  -z, --zero-terminated"); return }
   if opts.version { gnu.version("paste"); return }
-  let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
-  let separators = delimiters(text.argument_bytes(arguments, opts.delimiters))
+  let paths = if opts.paths.is_empty() { [b"-"] } else { [gnu.argument_bytes(value, arguments.raw) for value in opts.paths] }
+  let separators = delimiters(gnu.argument_bytes(opts.delimiters, arguments.raw))
   let end = if opts.zero { b"\0" } else { b"\n" }
   let mark = if opts.zero { 0 } else { 10 }
   var failed = false

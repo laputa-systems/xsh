@@ -14,6 +14,8 @@ mod compression;
 #[cfg(feature = "full")]
 mod deflate;
 mod error;
+#[cfg(feature = "full")]
+mod memory;
 
 pub use budget::{Budget, Limits, Metered};
 pub use compression::{
@@ -23,3 +25,5 @@ pub use compression::{
 #[cfg(feature = "full")]
 pub use deflate::Deflate;
 pub use error::{Error, ErrorKind, Result};
+#[cfg(feature = "full")]
+pub use memory::Framing;

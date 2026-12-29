@@ -247,6 +247,8 @@ test test_static_value_callable_entries_agree_with_require { |ctx|
   for contract in contracts {
     let loaded = test.expect(ctx, header + contract + "\nmatch module.load(Path(args[0]))?.require(K) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, args: [f"{root}/value_pick.xsh"], env: vars)?
     outcomes = [@outcomes, loaded.stdout]
+    let erased = test.expect(ctx, header + contract + "\nlet raw: Any = value_pick\nmatch raw.require(K) { Ok(_) => print \"accepted\"; Err(_) => print \"refused\" }\n", status: 0, env: vars)?
+    assert erased.stdout == loaded.stdout, f"{contract}: {erased.stdout}"
     let source = header + contract + "\nlet m: K = value_pick\nprint \"accepted\"\n"
     if loaded.stdout == "accepted\n" {
       test.expect(ctx, source, status: 0, env: vars)?
@@ -371,4 +373,345 @@ assert concrete.inc(4) == 5
     stderr: ["check.type-mismatch"],
     env: {XSH_MODULE_PATH: root},
   )?
+}
+
+test test_static_contract_calls_an_exact_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-exact-generic")?
+  let plugin = fp"{root}/plugin.xsh"
+  plugin.write("""##! Static generic exports.
+## Generic payload with a fixed parameter.
+export pure value(payload, number: Int) -> Int { let _ = payload; number }
+""")
+  fp"{root}/other.xsh".write("""##! A second import with the same contract.
+let offset = 2
+## The export captures the initialized offset from its own module.
+export pure value(payload, number: Int) -> Int { let _ = payload; number + offset }
+""")
+  let prelude = """use plugin
+use other
+type C = module { export pure value(payload: Str, number: Int) -> Int }
+"""
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let args = [f"{plugin}"]
+
+  let controls = test.expect(ctx, prelude + r"""let held: pure(payload: Str, number: Int) -> Int = plugin.value
+let loaded = module.load(Path(args[0]))?.require(C)?
+print (plugin.value("note", 41))
+print (held("note", 41))
+print (loaded.value("note", 41))
+""", status: 0, env:, args:)?
+  assert controls.stdout == "41\n41\n41\n", controls.stdout
+  assert controls.stderr == "", controls.stderr
+
+  let wrong = test.expect(ctx, prelude + r"""let m: C = plugin
+print (m.value("note", "not an Int"))
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+  assert "compact.indexed-build" not in wrong.stderr, wrong.stderr
+
+  let binding_only = test.expect(ctx, prelude + r"""let m: C = plugin
+if true {
+  let m: C = other
+  print 42
+}
+""", status: 0, env:)?
+  assert binding_only.stdout == "42\n", binding_only.stdout
+
+  let exact = test.expect(ctx, prelude + r"""let m: C = plugin
+print (m.value("note", 41))
+if true {
+  let m: C = other
+  print (m.value("note", 41))
+}
+print (m.value("note", 41))
+""", status: 0, env:)?
+  assert exact.stdout == "41\n43\n41\n", exact.stdout
+  assert exact.stderr == "", exact.stderr
+
+  let projected = test.expect(ctx, prelude + r"""let m: C = plugin
+let outer = m.value
+print (outer("note", 41))
+if true {
+  let m: C = other
+  let inner = m.value
+  print (inner("note", 41))
+}
+print (outer("note", 41))
+""", status: 0, env:)?
+  assert projected.stdout == "41\n43\n41\n", projected.stdout
+  assert projected.stderr == "", projected.stderr
+}
+
+test test_static_module_argument_supplies_its_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-argument-generic")?
+  fp"{root}/plugin.xsh".write("""##! Static generic export.
+let offset = 2
+## Returns its first argument.
+export pure keep(value, number: Int) { let _ = number + offset; value }
+""")
+  let prelude = """use plugin
+type Ints = module { export pure keep(value: Int, number: Int) -> Int }
+type Texts = module { export pure keep(value: Str, number: Int) -> Str }
+pure number(m: Ints, extra: Int = 1) -> Int { m.keep(40, 0) + extra }
+pure text(m: Texts) -> Str { m.keep("kept", 0) }
+"""
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, prelude + r"""pure inside() -> Str { text(plugin) }
+pure again(m: Ints, left: Int) -> Int { if left == 0 { number(m) } else { again(plugin, left - 1) } }
+proc show(m: Ints) { print (m.keep(7, 0)) }
+print (number(plugin))
+print (number(m: plugin, extra: 2))
+print (text(plugin))
+print (inside())
+print (again(plugin, 2))
+show(plugin)
+let alias = text
+print (alias(plugin))
+type Reader = pure(m: Ints) -> Int
+pure read(reader: Reader) -> Int { reader(plugin) }
+pure five(m: Ints) -> Int { m.keep(5, 0) }
+print (read(five))
+""", status: 0, env:)?
+  assert output.stdout == "41\n42\nkept\nkept\n41\n7\nkept\n5\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let wrong = test.expect(ctx, prelude + r"""type Other = module { export pure keep(value: Int, number: Int) -> Str }
+pure other(m: Other) -> Str { m.keep(1, 0) }
+print (other(plugin))
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}
+
+test test_a_function_binding_supplies_a_static_module_s_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-local-generic")?
+  fp"{root}/plugin.xsh".write("""##! Static generic export.
+let offset = 2
+## Returns its first argument.
+export pure keep(value, number: Int) { let _ = number + offset; value }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""use plugin
+type Ints = module { export pure keep(value: Int, number: Int) -> Int }
+type Texts = module { export pure keep(value: Str, number: Int) -> Str }
+pure number(m: Ints) -> Int { m.keep(40, 0) }
+pure both(count: Int) -> Str {
+  let ints: Ints = plugin
+  let texts: Texts = plugin
+  if count == 0 { texts.keep("kept", 0) } else { both(ints.keep(count, 0) - 1) }
+}
+pure inferred(count: Int) { let m: Ints = plugin
+  m.keep(count, 0) }
+proc show(ready: Bool) {
+  if ready {
+    let m: Ints = plugin
+    let keep = m.keep
+    let again = m
+    print (keep(7, 0))
+    print (number(m))
+    print (again.keep(8, 0))
+  }
+}
+print (both(2))
+print (inferred(5))
+show(true)
+""", status: 0, env:)?
+  assert output.stdout == "kept\n5\n7\n40\n8\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let wrong = test.expect(ctx, r"""use plugin
+type Other = module { export pure keep(value: Int, number: Int) -> Str }
+pure other() -> Str { let m: Other = plugin
+  m.keep(1, 0) }
+print (other())
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}
+
+# The contract reaches the import through whatever declares it: an element, a
+# field, a return, a branch, a default, an assignment or an optional.
+test test_each_declared_receiver_supplies_a_static_module_s_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-receiver-generic")?
+  fp"{root}/wg.xsh".write("""##! Static generic export.
+let offset = 0
+## Returns its argument.
+export pure wrap(x) { let _ = offset; x }
+""")
+  fp"{root}/plain.xsh".write("""##! Concrete export.
+## Returns the next number.
+export pure wrap(x: Int) -> Int { x + 1 }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""use wg
+use plain
+type C = module { export pure wrap(x: Int) -> Int }
+type T = module { export pure wrap(x: Str) -> Str }
+type Row = {m: C, t: T}
+pure tail() -> C { wg }
+pure text() -> T { wg }
+pure present() -> C? { wg }
+pure built() -> Result[C] { Ok(wg) }
+proc early(ready: Bool) -> C {
+  if ready { return wg }
+  plain
+}
+pure defaulted(k: Int, m: C = wg) -> Int { m.wrap(k) }
+pure optional(m: C?, k: Int) -> Int { if m != null { m.wrap(k) } else { 0 } }
+pure ordered(k: Int, m: C, t: T) -> Str { t.wrap(f"{m.wrap(k)}") }
+pure rest(...ms: List[C]) -> Int { ms[1].wrap(4) }
+let items: List[C] = [wg, plain]
+let nested: Map[List[C]] = {a: [wg]}
+let row: Row = {m: wg, t: wg}
+var slot: C = plain
+slot = wg
+let ready = args.len() == 0
+let branch: C = if ready { wg } else { plain }
+let arm: C = match args.len() { 0 => wg
+  else => plain }
+let block: C = { let _ = ready
+  wg }
+print f"{items[0].wrap(1)} {items[1].wrap(1)} {nested["a"][0].wrap(2)} {row.m.wrap(3)} {row.t.wrap("t")}"
+print f"{slot.wrap(4)} {branch.wrap(5)} {arm.wrap(6)} {block.wrap(7)}"
+print f"{tail().wrap(8)} {text().wrap("u")} {early(true).wrap(9)} {early(false).wrap(9)}"
+let found = present()
+if found != null { print (found.wrap(11)) }
+let made = built()?
+print f"{made.wrap(12)} {defaulted(13)} {defaulted(14, m: wg)} {optional(wg, 15)}"
+print f"{optional(k: 16, m: wg)} {ordered(t: wg, m: wg, k: 17)} {rest(plain, wg)}"
+let _: C = wg
+""", status: 0, env:)?
+  assert output.stdout == "1 2 2 3 t\n4 5 6 7\n8 u 9 10\n11\n12 13 14 15\n16 17 4\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let unread = test.expect(ctx, r"""use wg
+type C = module { export pure wrap(x: Int) -> Int }
+pure list(ms: List[C]) -> Int { 1 }
+pure defaulted(ms: List[C] = [wg]) -> Int { 2 }
+pure rest(...ms: List[C]) -> Int { 3 }
+pure bound() -> Int {
+  let ms: List[C] = [wg]
+  4
+}
+let items: List[C] = [wg]
+var slot: List[C] = []
+slot = [wg]
+print f"{list([wg])} {defaulted()} {rest(wg, wg)} {bound()}"
+""", status: 0, env:)?
+  assert unread.stdout == "1 2 3 4\n", unread.stdout
+
+  let wrong = test.expect(ctx, r"""use wg
+type Other = module { export pure wrap(x: Int) -> Str }
+let items: List[Other] = [wg]
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}
+
+test test_a_generic_export_with_a_record_parameter_runs_alike_on_both_routes { |ctx|
+  let root = test.temp_dir(ctx, name: "static-generic-schema")?
+  let mixed = fp"{root}/mixed.xsh"
+  mixed.write("""##! Mixed.
+## A record.
+export type A = {a: Int}
+## Mix.
+export pure mix(payload, r: A) -> Int { let _ = payload; r.a }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let header = "use mixed\ntype A = {a: Int}\ntype C = module { export pure mix(payload: Str, r: A) -> Int }\n"
+  for bind in ["let m: C = mixed", "let m = module.load(Path(args[0]))?.require(C)?"] {
+    let result = test.expect(ctx, header + bind + "\nprint (m.mix(\"note\", {a: 3}))\n", status: 0, env:, args: [f"{mixed}"])?
+    assert result.stdout == "3\n", f"{bind}: {result.stdout}"
+  }
+}
+
+pure bound_mix(route: Str, contract: Str) -> Str {
+  r"""use mixed
+type Wide = {a: Int, b: Int}
+type W = module { export pure mix(payload: Str, r: Wide) -> Int }
+type O = module { export pure mix(payload: Str, r: Any) -> Int }
+type S = module { export pure mix(payload: Str, r: Str) -> Int }
+""" + f"let m: {contract} = " + route.replace("CONTRACT", with: contract) + "\n"
+}
+
+test test_a_generic_export_widens_its_declared_parameters_on_both_routes { |ctx|
+  let root = test.temp_dir(ctx, name: "static-generic-widened")?
+  let mixed = fp"{root}/mixed.xsh"
+  mixed.write("""##! Mixed.
+## A record.
+export type A = {a: Int}
+## Reads the record beside a value of any type.
+export pure mix(payload, r: A) -> Int { let _ = payload; r.a }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  for route in ["mixed", "module.load(Path(args[0]))?.require(CONTRACT)?"] {
+    let wide = test.expect(ctx, bound_mix(route, "W") + "print (m.mix(\"note\", {a: 3, b: 4}))\n", status: 0, env:, args: [f"{mixed}"])?
+    assert wide.stdout == "3\n", f"{route}: {wide.stdout}"
+
+    let open = test.expect(ctx, bound_mix(route, "O") + r"""let held: Any = m
+let again = held.require(O)?
+let mix = m.mix
+print f"{m.mix("note", {a: 5})} {again.mix("note", {a: 6})} {mix("note", {a: 7})}"
+""", status: 0, env:, args: [f"{mixed}"])?
+    assert open.stdout == "5 6 7\n", f"{route}: {open.stdout}"
+
+    let checked = test.expect(ctx, bound_mix(route, "O") + "print (m.mix(\"note\", {b: 2}))\n", status: 3, env:, args: [f"{mixed}"], stderr: ["expected A, found Record"])?
+    assert checked.stdout == "", f"{route}: {checked.stdout}"
+
+    let refusal = if route == "mixed" { 2 } else { 3 }
+    let refused = test.expect(ctx, bound_mix(route, "S") + "print (m.mix(\"note\", \"r\"))\n", status: refusal, env:, args: [f"{mixed}"], stderr: ["mismatched export `mix`"])?
+    assert refused.stdout == "", f"{route}: {refused.stdout}"
+  }
+}
+
+# A copy of an import, a schema with a default and an exact contract each take
+# the import as the import's own name and a plain contract do.
+test test_a_static_module_reaches_its_contract_through_a_copy_a_schema_or_an_exact_return { |ctx|
+  let root = test.temp_dir(ctx, name: "static-copy-generic")?
+  fp"{root}/wg.xsh".write("""##! Static generic export.
+## Returns its argument.
+export pure wrap(x) { x }
+""")
+  fp"{root}/kinds.xsh".write("""##! Kinds.
+## A port.
+export type Port = {name: Str, port: Int = 80}
+""")
+  fp"{root}/picker.xsh".write("""##! Picker.
+use kinds
+## Reads the port.
+export pure pick(x, p: kinds.Port) -> Int { let _ = x; p.port }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""use wg
+use kinds
+use picker
+type C = module { export pure wrap(x: Int) -> Int }
+type T = module { export pure wrap(x: Str) -> Str }
+type E = exact module { export pure wrap(x: Int) -> Int }
+type P = module { export pure pick(x: Str, p: kinds.Port) -> Int }
+pure used(m: C) -> Int { m.wrap(2) }
+let copied = wg
+let twice = copied
+let m: C = copied
+let t: T = twice
+pure late(n: Int) -> Int { let m: C = twice; m.wrap(n) }
+proc ran(n: Int) [] -> Int { let m: C = copied; m.wrap(n) }
+pure inside(n: Int) -> Int { let local = wg; let m: C = local; m.wrap(n) }
+print f"{m.wrap(1)} {t.wrap("t")} {used(copied)} {late(3)} {ran(4)} {inside(5)}"
+let p: P = picker
+print f"{p.pick("x", {name: "web", port: 8080})}"
+pure tail() -> E { wg }
+pure returned() -> E { return wg }
+pure built() -> Result[E] { Ok(wg) }
+let made = built()?
+print f"{tail().wrap(6)} {returned().wrap(7)} {made.wrap(8)}"
+pure ignored(y, m: C) -> Int { let _ = y; used(m) }
+print f"{ignored("any", wg)} {ignored(1, copied)}"
+""", status: 0, env:)?
+  assert output.stdout == "1 t 2 3 4 5\n8080\n6 7 8\n2 2\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let wrong = test.expect(ctx, r"""use wg
+type Other = module { export pure wrap(x: Int) -> Str }
+let copied = wg
+let m: Other = copied
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
 }

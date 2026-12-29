@@ -71,8 +71,10 @@ impl Locale {
         let encoded = CString::new(name).expect("validated locale name contains no NUL");
         let handle = unsafe { libc::newlocale(mask, encoded.as_ptr(), std::ptr::null_mut()) };
         if handle.is_null() {
-            return Err(RuntimeError::new("locale-unavailable",
-                format!("cannot load locale {name:?}: {}", std::io::Error::last_os_error())).with_span(span));
+            let error = std::io::Error::last_os_error();
+            return Err(RuntimeError::new("locale-unavailable", format!("cannot load locale {name:?}: {error}"))
+                .with_host_facet(&error)
+                .with_span(span));
         }
         Ok(Self(handle))
     }

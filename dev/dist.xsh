@@ -5,6 +5,7 @@ use docker
 use libc
 use stage as stages
 use targets
+use test_workflows as tests
 use verify
 
 # Closed Docker execution policy.
@@ -56,7 +57,7 @@ export proc normalize(ctx: context.Context) [fs, error] -> Result[Unit, Error] {
 
   stages.ensure_dir(dist_dir)
 
-  for product in targets.products {
+  for product in targets.programs {
     let source = profile_product_path(ctx.target_dir, ctx.target.triple, profile_dir, product)
     let destination = distribution_product_path(ctx.target_dir, ctx.target.triple, product)
     fs.install(source, destination, 0o755, parents: true, overwrite: true)
@@ -72,7 +73,7 @@ export proc native_dist(
   let cflags_name = targets.cflags_variable(ctx.target.triple)?
   let inherited_cflags = env.get_or(cflags_name, "")?
   let environment = targets.distribution_env(
-    ctx.target.triple,
+    ctx.target,
     inherited_rustflags,
     inherited_cflags,
     ctx.darwin_deployment_target,
@@ -89,7 +90,7 @@ export proc native_dist(
   } else {
     environment
   }
-  let build_std = cargo_words(env.get_or(build_std_variable, "-Z build-std=std")?)?
+  let build_std = cargo_words(env.get_or(build_std_variable, targets.build_std_flags)?)?
   let product_argv = [
     "cargo",
     "build",
@@ -101,15 +102,11 @@ export proc native_dist(
     ctx.target.triple,
     "-p",
     "xsh",
-    "-p",
-    "xshi",
     "--no-default-features",
     "--features",
     targets.distribution_features,
     "--bin",
     "xsh",
-    "--bin",
-    "xshi",
   ]
   cargo_steps.run_build(
     stages.command(
@@ -149,6 +146,38 @@ export proc native_dist(
     ),
   )
   normalize(ctx)
+  stages.execute(stages.shell_link(ctx.target.triple, fp"{ctx.target_dir}/{ctx.target.triple}/dist", ctx.root))
+  cargo_steps.run_build(
+    stages.command(
+      "dist-test-helper-build",
+      ctx.target.triple,
+      "cargo",
+      [
+        "cargo",
+        "build",
+        "--locked",
+        "--profile",
+        ctx.profile,
+        @build_std,
+        "--target",
+        ctx.target.triple,
+        "-p",
+        "xsh",
+        "--no-default-features",
+        "--features",
+        targets.distribution_features,
+        "--bin",
+        "xsh-test-helper",
+      ],
+      ctx.root,
+      selected_environment,
+    ),
+  )
+  let helper_source = profile_product_path(ctx.target_dir, ctx.target.triple, ctx.profile, "xsh-test-helper")
+  let helper_destination = distribution_product_path(ctx.target_dir, ctx.target.triple, "xsh-test-helper")
+  if helper_source != helper_destination {
+    fs.install(helper_source, helper_destination, 0o755, parents: true, overwrite: true)
+  }
   verify.verify_all(ctx, targets.native_execution(ctx.target, ctx.host_os, ctx.host_arch))
   if let product = crabc_product {
     verify.crabc_links(ctx, product)
@@ -177,5 +206,8 @@ export proc build_distribution(
 
   if ci {
     verify.verify_all(ctx, native_possible)
+  }
+  if native_possible {
+    tests.write_native_plan(ctx, tests.Dist)
   }
 }

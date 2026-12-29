@@ -45,6 +45,18 @@ test test_gnu_nl_multibyte_log { |ctx|
     assert err.read_bytes()? == b""
   }
 }
+test test_gnu_nl_multibyte_number_separator_padding { |ctx|
+  let s = uu.scene(ctx)?
+  for locale in ["C", "C.UTF-8"] {
+    let vars = {LC_ALL: locale}
+    let mixed = uu.invoke(s, "nl", ["-w1", "-s", "é!"], b"one\n\ntwo\n", vars:)?
+    uu.succeeds(mixed)
+    uu.stdout_only(mixed, "1é!one\n    \n2é!two\n")
+    let unnumbered = uu.invoke(s, "nl", ["-w2", "-bn", "--number-separator", "é!"], b"one\n", vars:)?
+    uu.succeeds(unnumbered)
+    uu.stdout_only(unnumbered, "     one\n")
+  }
+}
 # origin: gnu nl/nl.log
 test test_gnu_nl_nl_log { |ctx|
   let s = uu.scene(ctx)?

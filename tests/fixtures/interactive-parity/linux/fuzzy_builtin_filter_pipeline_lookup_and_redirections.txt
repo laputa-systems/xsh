@@ -1,0 +1,536 @@
+== frame pipeline cursor=5,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame input cursor=7,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame substitution cursor=10,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame chained cursor=12,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@10 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame lookup cursor=14,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $ command -v fz > selected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@10 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame alias cursor=15,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $ command -v fz > selected
+|
+|testuser@<HOST> ~ $ alias pick fz -e alp
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@10 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame aliased cursor=17,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $ command -v fz > selected
+|
+|testuser@<HOST> ~ $ alias pick fz -e alp
+|testuser@<HOST> ~ $ fz -e alp < candidates > selected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@10 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame variable cursor=19,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $ command -v fz > selected
+|
+|testuser@<HOST> ~ $ alias pick fz -e alp
+|testuser@<HOST> ~ $ fz -e alp < candidates > selected
+|
+|testuser@<HOST> ~ $ set picker fz
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@10 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@19 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame expanded cursor=21,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $ command -v fz > selected
+|
+|testuser@<HOST> ~ $ alias pick fz -e alp
+|testuser@<HOST> ~ $ fz -e alp < candidates > selected
+|
+|testuser@<HOST> ~ $ set picker fz
+|
+|testuser@<HOST> ~ $ command command $picker -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@10 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@19 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@19 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@19 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@19 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame explicit_path cursor=23,20
+|testuser@<HOST> ~ $ set PATH /missing
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\nalpha\n' | fz --show-matches=alp > sele
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $ command -v fz > selected
+|
+|testuser@<HOST> ~ $ alias pick fz -e alp
+|testuser@<HOST> ~ $ fz -e alp < candidates > selected
+|
+|testuser@<HOST> ~ $ set picker fz
+|
+|testuser@<HOST> ~ $ command command $picker -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ ./bin/fz > selected
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@2 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\nalpha\n'
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@5 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@5 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@5 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@10 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@10 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@10 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@10 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@15 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@15 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@15 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@17 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@17 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@19 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@19 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@19 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@19 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@21 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@21 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/fz
+@21 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame invalid_option cursor=23,20
+|cted
+|
+|testuser@<HOST> ~ $ fz -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ printf '<%s>\n' "$(printf 'alpha\nbeta\n' | fz -e alp)" > se
+|lected
+|
+|testuser@<HOST> ~ $ printf 'alpha\nbeta\n' | fz -e alp | fz -e a > selected
+|
+|testuser@<HOST> ~ $ command -v fz > selected
+|
+|testuser@<HOST> ~ $ alias pick fz -e alp
+|testuser@<HOST> ~ $ fz -e alp < candidates > selected
+|
+|testuser@<HOST> ~ $ set picker fz
+|
+|testuser@<HOST> ~ $ command command $picker -e beta < candidates > selected
+|
+|testuser@<HOST> ~ $ ./bin/fz > selected
+|
+|testuser@<HOST> ~ $ fz --unknown < candidates 2> error; echo $?
+|0
+|
+|testuser@<HOST> ~ $
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 '<%s>\n'
+@4 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 "$(printf 'alpha\nbeta\n' | fz -e alp)"
+@4 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@7 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 printf
+@7 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 'alpha\nbeta\n'
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 |
+@7 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@7 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@9 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@9 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@9 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@11 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@11 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 alias
+@12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@12 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@12 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@14 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@14 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 set
+@16 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@16 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 command
+@16 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@16 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@18 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@18 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ./bin/fz
+@18 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@20 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 fz
+@20 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
+@20 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
+@20 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ;
+@20 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@23 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== effect pipeline
+|alpha
+|alpha
+== effect input
+|beta
+== effect substitution
+|<alpha>
+== effect chained
+|alpha
+== effect lookup
+|fz
+== effect alias
+|fz
+== effect aliased
+|alpha
+|alpha
+== effect variable
+|alpha
+|alpha
+== effect expanded
+|beta
+== effect explicit_path
+|external-fz

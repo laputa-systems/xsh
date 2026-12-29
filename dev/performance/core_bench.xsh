@@ -29,7 +29,7 @@ use performance.measure
 export const INTERRUPT_HELP = "Ctrl-C cancels the run and cleans temporary work. SIGINT exits 130; other handled signals exit 128 plus the signal number."
 
 ## The case families of the benchmark.
-export const FAMILIES = ["wc", "sort", "awk", "traversal", "json"]
+export const FAMILIES = ["wc", "sort", "awk", "traversal", "json", "scan"]
 
 ## The shapes of every family, smallest first.
 export const SHAPES = ["small", "medium", "large"]
@@ -142,8 +142,11 @@ pure ascending(values: List[Float]) -> List[Float] {
 
 ## The median, minimum and maximum of non-empty float `values`.
 export pure describe_floats(values: List[Float]) -> Result[measure.Description, Error] {
-  guard ! values.is_empty() else { fail "describe of an empty sample" }
-  let ordered = ascending(values)
+  describe_ordered_floats(ascending(values))
+}
+
+pure describe_ordered_floats(ordered: List[Float]) -> Result[measure.Description, Error] {
+  guard ! ordered.is_empty() else { fail "describe of an empty sample" }
   let middle = ordered.len() / 2
   let median = if ordered.len() % 2 == 1 { ordered[middle] } else { (ordered[middle - 1] + ordered[middle]) / 2.0 }
   Ok(measure.Description(median:, min: ordered[0], max: ordered[-1]))
@@ -460,7 +463,8 @@ pure ratio_spread(tops: List[Sample], bottoms: List[Sample], metric: Str) -> Res
     }
   }
 
-  describe_floats(ratios)
+  # Measured integer nanoseconds divided by positive integers are finite.
+  describe_ordered_floats(ratios |> sort())
 }
 
 # The wall and CPU ratios of `tops` to `bottoms`.

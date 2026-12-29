@@ -196,13 +196,15 @@ fn lowered_run_binding_type(kind: RunKind) -> Option<LoweredType> {
     })
 }
 
-pub(super) fn lowered_arena_run_capture_type(
+pub(super) fn arena_run_tail_kind(
     arena: &AstArena,
     id: crate::syntax::arena::RunFormId,
-) -> Option<LoweredType> {
+) -> Option<RunKind> {
     let run = arena.run_form(id);
-    let segment = arena.run_segments(run.segments).first()?;
-    lowered_run_capture_type(segment.kind)
+    let head = arena.run_segments(run.segments).first()?;
+    (lowered_run_capture_type(head.kind).is_some()
+        || matches!(head.kind, RunKind::Status) && !run.propagate)
+        .then_some(head.kind)
 }
 
 fn lowered_arena_run_status_type(
@@ -992,6 +994,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.lower_run_binding_value(run, slots, current_function, item_slot)?
             }
         };
+        let (_, call) = self.environment_assignment_call(name, value, span);
+        Some(push_build_row!(
+            self,
+            stmt,
+            BuildStmtRow::Expr { value: call, span }
+        ))
+    }
+
+    /// The name operand and the call that stores `value` in the environment.
+    pub(super) fn environment_assignment_call(&mut self, name: Name, value: BuildExprId, span: Span) -> (BuildExprId, BuildExprId) {
         let name = push_build_row!(self, expr, BuildExprRow::Str(name.to_string().into()));
         let call = push_build_row!(
             self,
@@ -1003,10 +1015,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 span,
             }
         );
-        Some(push_build_row!(
-            self,
-            stmt,
-            BuildStmtRow::Expr { value: call, span }
-        ))
+        (name, call)
     }
 }

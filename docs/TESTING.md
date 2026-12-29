@@ -367,7 +367,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 
 | Suite | Location |
 |---|---|
-| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, and `showcase/tests` |
+| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, `showcase/tests`, and `bench/codemode/harness_xsh/tests` |
 | Root Rust tests | `tests/`, including the `integration` aggregate and separate host-boundary targets |
 | Tooling and syntax | `crates/xsht/tests/` |
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |
@@ -397,6 +397,12 @@ The rules live in code, and `xsht api` prints them:
   the replay files.
 - `xsht api record:TestContext`: the fields of `ctx`.
 
+A child that needs the `test` module, `TestContext`, test fakes, or fixture
+environment overrides must run the `xsh` named by `XSH_TEST_XSH_BIN` when the
+dist lane sets it, because the shipped `ctx.xsh_bin` has no native-test seams;
+every other child runs `ctx.xsh_bin`, which is also the fallback when the
+variable is unset.
+
 `crates/xsh-registry/tests/standard_module_contracts.rs` fails when one of
 those contracts loses a rule, and the declaration syntax is the
 `test_declaration` production of
@@ -407,7 +413,8 @@ those contracts loses a rule, and the declaration syntax is the
 
 `xsht test --list FILTER` lists tests matching a path prefix or test-name
 substring. Use `--exact PATH::TEST_NAME` to select one native test. Listing or
-running an unmatched exact selector exits 2. Repeat `--exact-id ID` to freeze a
+running an unmatched exact selector exits 2, and so does running a FILTER that
+selects nothing. Repeat `--exact-id ID` to freeze a
 set across modules and add `--events-jsonl PATH` for the schema-1 result stream;
 `xsht help test` specifies both.
 
@@ -443,13 +450,13 @@ lookahead code), the runtime-codes test (`test-formal-runtime-codes`:
 tables), the connected conformance tests that read
 the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
-the release that `formal/lean-toolchain` names, pinned by checksum in the job,
-builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
+the release that `formal/lean-toolchain` names, pinned by size and checksum in
+`formal/lean-sources.lock.json`, builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
 runs the axiom audit and its self-test, and then runs the inventory check
 (`formal/scripts/check-inventory.xsh`, through the pinned XSH bootstrap) on the
 full history, because the check requires the frozen source
 commit in `formal/coverage.json` to be in the history of `HEAD`. A change to
-`formal/lean-toolchain` must update that job's version and checksum. Files under
+`formal/lean-toolchain` must update that lock. Files under
 `.github/workflows/`, `.github/forge.env` and `.github/tools.lock.json` select
 `dev/tests/test-check-workflows.xsh`, which decodes each workflow and checks that
 every `cargo dev` command, Makefile target, script and unittest module it names
@@ -462,8 +469,8 @@ Compile area owns the remainder of the root library and integration harnesses:
 `test-core-unit` and `test-core-integration` skip only the prefixes that a
 focused area case runs. Some harnesses cannot be Change cases. The gate's Cargo
 adapter needs libtest's JSON listing and a nonempty selection, so the
-`harness = false` benchmark (`xshi`'s `bench`, which needs the `benchmark` and
-`laputa-asterinas` features) and the libraries with no tests have none. The
+`harness = false` benchmark (`xshi`'s `bench`, which needs the `benchmark`
+feature) and the libraries with no tests have none. The
 codec conformance suites live with the `laputa-deser` crates. Three more
 stay with manual lanes: the root-only `core_compat_extra` modules and `linux_priv`
 are `#[ignore]`d outside the privileged `cargo dev test linux` container, which
@@ -486,6 +493,11 @@ the macOS lane uses the security and mutation harnesses.
 Start `cargo dev test macos --ci` from a session that does not ignore SIGINT
 or SIGTERM (not under `nohup … &`): XSH keeps an inherited ignored signal, so
 the signal-cancellation tests then cannot cancel and leak their fixtures.
+
+A gate run has a fixed runtime budget per tier, so it needs a quiet host: at a load
+average of 90 one run finished 17 of 52 cases before the budget expired.
+Before handing off a runtime change, run the whole library suite rather than
+name filters, and `xsht lint`; filtered runs let failures reach master.
 
 ### Native macOS qualification
 
@@ -513,7 +525,10 @@ SQLite's native gate passed all 20 cases with zero skips on macOS arm64 at
 [settings example](../examples/sqlite-settings.xsh) exercises commit and
 rollback against a database opened by the bundled engine.
 
-The latest complete run on m1-max (2026-11-19, `9b52f44ee`) ran 15,805
+The latest complete run (2026-12-22, macOS 27.2.1 arm64, `04a817cfc`) passed
+every Rust lane and 16,588 native tests, with 1,410 skipped and none failed.
+
+The complete run on m1-max of 2026-11-19 (`9b52f44ee`) ran 15,805
 tests: 14,479 passed, 1,320 skipped with named limitations, and 6 failed. The
 host was shared, with a load average above 20 throughout. The tty, sparse-copy,
 numfmt and sort cases were fixed or pass when rerun alone; rerun alone, the dhcp-client renewal
@@ -531,8 +546,8 @@ removed them, were:
 - `kill` on a process group that holds only a zombie returns `EPERM`, so
   `timeout` sends `SIGCONT` first on Darwin. Child exit waits use kqueue
   `EVFILT_PROC`.
-- Darwin's libc regex lacks the GNU BRE extensions musl provides. Non-musl
-  builds compile the vendored musl regex (`third_party/musl-regex`).
+- Darwin's libc regex lacks the GNU BRE extensions musl provides. Every build
+  compiles the vendored musl regex (`third_party/musl-regex`).
 - Without `/proc`, `unix.fd_info` and `unix.set_fd_flags` report and set
   descriptor status flags and identity.
 - Darwin termios has its own control characters, speeds and disabled value
@@ -837,7 +852,7 @@ stragglers by the run's environment tag; macOS identifies non-zombie processes
 by their inherited, unique working directory.
 A companion case starts the shell with SIGHUP ignored and requires it to survive
 a SIGHUP in raw mode.
-That test needs `cargo test -p xshi --features laputa-asterinas`. A SIGHUP
+That test needs `cargo test -p xsh --test xshi_cli`. A SIGHUP
 raised by closing the master is not observable this way, because the slave then
 answers `tcgetattr` with `EIO`, so the seeded SIGHUP is delivered directly.
 SIGKILL of the runner cannot restore a terminal and stays out of scope. `tests/xsh/process-failure-ownership.xsh` holds the
@@ -856,7 +871,7 @@ After editing grammar productions, run the grammar module tests, including both
 generator depths, before starting full qualification. Fixed seeds select from the
 current production graph, so a local grammar edit can expose another parser case.
 
-Cargo process tests resolve `xsh`, `xsht`, `xshi`, `xsh-fuzz`, and
+Cargo process tests resolve `xsh`, `xsht`, `xsh-fuzz`, and
 `xsh-test-helper` through `test_bin!`, which rejects unsupported profiles.
 Build products from the same target and profile before running filtered tests.
 The canonical gate builds the required products for you.
@@ -920,8 +935,8 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 `cargo dev dist` creates packaging products under `target/$TARGET/dist`.
 `tools/copied_product_smoke.xsh` checks copied distribution binaries against a
 core archive from `cargo dev release core`. Run it from the repository root and
-use its `--help` for archive and output paths. It verifies that the copied `xshi`
-rejects interactive execution with the disabled distribution stub diagnostic. Keep test runs in
+use its `--help` for archive and output paths. It also runs a
+command with `xshi`, which it copies as a file of its own. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with
@@ -932,9 +947,9 @@ links Homebrew's `gtimeout` as `timeout` in a scratch directory under
 resolved `.work/tmp`. Both then run `cargo dev test ... --ci`. After the
 per-product assets are validated, `cargo dev release archive` builds
 `dist/xsh-TAG-TRIPLE.tar.xz` for each release target and writes
-`dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`,
-`xshi` and `xsht` with mode 0755, owner 0 and modification time 0, so the same
-inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
+`dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`
+and `xsht` with mode 0755 and `xshi`, a link to `xsh`, all with owner 0 and
+modification time 0, so the same inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
 
 ## Remove a Docker-backed worktree
 
@@ -1133,7 +1148,7 @@ agree and differ, and exits 1 when any differs. Writing the corpus takes about
 2 minutes and checking it about 20 seconds for 12,692 sources, 124,490
 diagnostics and 1,157,964 labels; the file is about 225 MB.
 
-CI runs both checks on every change: the Linux build jobs write
+CI runs both checks on every change the path filter below does not skip: the Linux build jobs write
 the two corpora, and the `lean-corpora` job builds the two checkers and runs
 them. The smaller Lean-generated corpora behind the `production_matches_lean_*`
 tests are committed under `formal/corpora` and checked by the formal job (see
@@ -1149,6 +1164,32 @@ A push to master whose tree a passing pull request run of the same workflow
 already tested, with that run's head the pushed commit or one of its parents,
 runs neither Test nor Lint again: `dev/ci_reuse.xsh` finds the run from the
 `test-tree-TREE` or `lint-tree-TREE` artifact it uploaded, and the gates name it.
+
+A change whose paths no build, test or Lean check reads skips the Test
+workflow's build, test shards and Lean jobs. `dev/ci_changes.xsh` maps the
+changed paths to job groups with the one table `dev/ci-changed-paths.txt`: the
+first rule that matches a path decides it, a path no rule names runs every
+group, and the table names only tickets, the roadmap and dated records
+(RFCs, reviews, measurements, design studies) as skippable. Those are prose that
+only the prose guard reads, and the Lint workflow, which is never filtered, runs
+that guard. Many other documents are inputs (`docs/SPEC.md`, the doc snippets and
+templates, the tour), so they run everything, and so do workflows, the table
+and the scripts. A pull request is diffed against the base its merge commit
+joined. A push to master is diffed against the tip it replaced only when that tip
+is its parent and the Test run of that tip passed; otherwise, and for a tag, a
+dispatch or a failed lookup, every job runs, so a filtered push cannot turn a red
+master green. The `test-gate` checks (`Test on Ubuntu (rust)` and
+`Test on Ubuntu (native)`) always report: `dev/ci_changes.xsh -- aggregate` passes
+a skipped job only when the filter asked for the skip, and fails a failed,
+cancelled or unexpectedly skipped one. A pull request run the filter skipped
+uploads no `test-tree-TREE` artifact, so a later push never reuses it.
+
+The Release workflow reads the same table with `dev/ci_changes.xsh -- release`: it
+diffs the commit against the newest published release, and when no changed path
+maps to a group it skips the build and the publication with a `Release skipped`
+notice. The workflow's [release publication](RELENG.md#with-the-workflow) lists
+the cases that publish anyway. Prove a change to the table or to either use
+with `xsht test dev/tests/test-ci-changes.xsh`.
 
 ## Host trace corpus
 
@@ -1184,10 +1225,15 @@ when a recorded file is stale. To add a section, add its cases, a checker in
 soundness` runs the fixed seed set. `make fuzz` explores fresh seeds and saves
 reproducers under `target/fuzz/`. A failure prints a minimized program.
 
+A seed picks its corpus file by index, so adding or removing a small `.xsh` file
+can move a seed onto another file and expose a defect that is older than the change.
+
 The fixed-seed run is the Scenario case `test-soundness`. No path selects it
 automatically. `cargo dev gate --plan PATH...` lists it as an available scenario
 for checker, lowering, runtime and syntax changes, and
-`cargo dev gate --case test-soundness` runs it.
+`cargo dev gate --case test-soundness` runs it. Run it for each integration batch
+that changes the checker, lowering or runtime: the Change tier alone let such a
+failure reach master.
 
 ## Route differential
 
@@ -1298,10 +1344,9 @@ root extraction applies non-zero uid and gid and creates character and block
 devices and FIFOs with their archived modes, including set-id bits; the device
 numbers, kinds, ownership and modes match GNU tar and bsdtar. Unprivileged
 extraction ignores ownership by default and reports refused ownership changes.
-CPIO hard-link sets are unsupported. TAR members with the GNU
-sparse type flag or `GNU.sparse.*` pax keys list as unsupported entries and
-extraction refuses them; XSH never extracts a sparse member as its compacted
-bytes.
+CPIO hard-link sets are unsupported. Old GNU and pax 1.0 sparse TAR members
+extract with their holes expanded; other `GNU.sparse.*` pax versions are
+refused, and XSH never extracts a sparse member as its compacted bytes.
 
 For the root reference fixture, create an empty writable directory and run
 `dev/reference/archive-root.sh DIRECTORY`. Run the `rooted` Rust tests as root
@@ -1349,9 +1394,8 @@ renderer and limiter files are pure native tests. `test-syslog-service.xsh`
 starts the real service the way a supervisor does (a readiness descriptor, one
 append-only log for stdout and stderr, signals to stop it) with the socket under
 a test directory, so it needs no namespace. Its senders are XSH, including
-`core/tests/support/syslog_sender.xsh` for floods and numbered or piped
-datagrams, and `core/tests/support/syslog_sender.py` (`python3`), which passes
-descriptors because XSH cannot send ancillary data yet (XSH-406).
+`core/tests/support/syslog_sender.xsh` for floods, numbered or piped
+datagrams, and datagrams that carry descriptors.
 `test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
 the image's `clang-23` (`CC` overrides) and runs it against the service inside
 new user and mount namespaces whose `/dev` is a private tmpfs, because
@@ -1558,16 +1602,16 @@ syslog and `xinit` work, and aarch64 guests are not claimed.
 
 ## Interactive parity
 
-Interactive tests require `-p xshi --features laputa-asterinas`; builds
-without the feature compile the disabled stub. Use `--lib` for units and
-`--test cli --test stdlib_preparation` for CLI and repeated-input preparation.
+Use `-p xshi --lib` for the shell's units, `-p xshi --test stdlib_preparation` for
+repeated-input preparation, and `-p xsh --test xshi_cli` for its command line.
+The process tests start `xsh` through a link named `xshi`.
 Linux runs use the pinned image.
 History storage unit tests in `crates/xshi/src/interactive/history/tests.rs`
 cover lock contention, failed writes and retries, reset, and torn log tails.
 They do not establish crash or power-loss durability.
 
-`cargo test -p xshi --features laputa-asterinas --test parity` drives the real
-`xshi` binary through a kernel PTY and compares each scenario with
+`cargo test -p xsh --test xshi_parity` drives the real
+program through a kernel PTY and compares each scenario with
 `tests/fixtures/interactive-parity/<os>/`; ordinary runs need no `ish` install.
 Set `XSHI_PARITY_ISH_BIN` to an `ish` binary to replay the same scripts against
 `ish` and fail on drift, and add `XSHI_PARITY_RECORD=1` to rewrite the goldens
@@ -1577,7 +1621,7 @@ name; run them in a `--hostname sentry` container or under
 `XSHI_PARITY_FULL=1` to print the full transcript instead of the failure window.
 The driver is `crates/xshi/tests/parity.rs`; scenarios are in
 `crates/xshi/tests/parity/`.
-`tests/fixtures/interactive-parity/known-gaps.txt` lists the scenarios where
+`tests/fixtures/interactive-parity/<os>/known-gaps.txt` lists the scenarios where
 `xshi` does not yet match `ish`; a listed scenario must still differ, so the
 entry is removed in the change that closes the gap.
 
@@ -1653,6 +1697,13 @@ For the core text workloads, `xsh dev/performance/cli/core_bench.xsh -- --compar
 
 For profile overhead, `xsh dev/performance/profile_bench.xsh -- --xsh XSH --xsht XSHT --repeats 5 --json RESULTS` runs the frozen registry and core cases. Add `--laputa ROOT` for the PM cases. Use a clean Laputa worktree so effect checks do not scan unrelated build outputs. `--list` lists cases, and repeat `--case NAME` to select them. Reports contain the first pair, measured pairs, medians, ranges and attribution status. Both commands validate output and working-directory effects for every run. Comparator reports record executable paths, Python version and locale. A native command whose output differs from the frozen oracle fails the run.
 
+Instruction counts from the verification build are not shipping results: link-time
+optimization already removes part of what an inlining change saves (one measured
+2.55% there and 0.63% on the shipping build). Measure every frozen row, not a
+selection: a 13-row subset hid a 2.3% JSON regression. Compare allocator peaks
+rather than peak RSS for retention probes, since RSS moves with the binary's
+page-cache state.
+
 ### Benchmark coverage and limitations
 
 | Outcome | Workload and oracle | Metric and attribution |
@@ -1713,7 +1764,7 @@ directory, so its Rust flags cannot invalidate verification or release
 artifacts. On Linux x86_64, run:
 
 ```sh
-CARGO_BUILD_JOBS=8 cargo dev profile
+cargo dev profile
 PROFILING_BIN="$PWD/.work/tmp/profiling-target/x86_64-unknown-linux-musl/profiling"
 perf record --call-graph fp -o .work/tmp/xsht-perf.data -- "$PROFILING_BIN/xsht" check core/lib/awk.xsh
 perf report --stdio -i .work/tmp/xsht-perf.data
@@ -1773,8 +1824,9 @@ qualified, and live battery readings are tested only with fixtures.
 
 `make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
 `docs/getting-started.md`, `docs/agent-context.md`, and the
-[Python](python-porting-guide.md) and [TypeScript](typescript-porting-guide.md)
-porting guides from `docs/templates/`,
+[Rust](rust-porting-guide.md), [shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
+[TypeScript](typescript-porting-guide.md) porting guides, with the
+[Python cases](python-porting-cases.md), from `docs/templates/`,
 the snippets under `docs/snippets/` (`tour`, `spec`, and `guide`), and the
 diagnostic and API sources. There is no generated reference: `xsht api`,
 `xsht help` and `xsht lint --list` answer from the code, and the grammar is
@@ -1906,5 +1958,8 @@ publishes that layout, replaces the placeholder with the published index digest,
 and updates the second line with `sha256sum Dockerfile.test`. Do not repin
 the Dockerfile hash to an image built from different contents. The image digest
 fixes the installed Alpine packages. A rebuild can resolve newer package revisions.
+A rootless executor on the VFS storage driver ran out of space unpacking this
+image. Use a host that already has the image rather than retry the pull or replace
+the pin.
 For local troubleshooting, `XSH_TEST_IMAGE` selects an already loaded image;
 `XSH_TEST_IMAGE_BUILD=1` explicitly builds a local image.

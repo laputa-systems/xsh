@@ -1,8 +1,8 @@
 use super::{
     Evaluator, ControlFlow, LoweredValue, NativeArgumentValues, RuntimeError, RuntimeOp, Span,
-    fs_module, lowered_bool_arg_or, lowered_bytes_or_str_owned, lowered_fs_root_dir,
+    fs_module, lowered_bool_arg_or, lowered_bytes_arg, lowered_bytes_or_str_owned, lowered_durability_arg, lowered_fs_root_dir,
     lowered_fs_root_read_result, lowered_int_arg, lowered_int_arg_or, lowered_optional_int_arg,
-    lowered_path_arg, lowered_path_list_arg, lowered_record_arg, lowered_result_err_value,
+    lowered_memory_order_arg, lowered_path_arg, lowered_path_list_arg, lowered_range_mode_arg, lowered_record_arg, lowered_result_err_value,
     lowered_result_ok, lowered_root_id, lowered_runtime_result, lowered_runtime_stream_result,
     lowered_str_arg_owned,
     lowered_unit_result, lowered_value_from_runtime_any, pathbuf_from_path_value, record_int_field,
@@ -50,7 +50,7 @@ impl Evaluator {
                         .and_then(|index| usize::try_from(index).ok())
                 })
             {
-                Some(index) if index < self.host_capabilities.len() => {
+                Some(index) => {
                     match self.take_host_capability(index) {
                         Some(super::super::HostCapability::Root(handle)) => match *handle {
                             super::super::FsRootHandle::Dir(_) => lowered_result_ok(LoweredValue::Unit),
@@ -61,6 +61,7 @@ impl Evaluator {
                                         "fs-root",
                                         format!("could not remove temporary root: {error}"),
                                     )
+                                    .with_host_facet(&error)
                                     .with_span(span),
                                 ),
                             },
@@ -69,12 +70,9 @@ impl Evaluator {
                         None => lowered_result_err_value(
                             RuntimeError::new("fs-root", "root handle is not active").with_span(span),
                         ),
-                        Some(super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
+                        Some(super::super::HostCapability::File(_) | super::super::HostCapability::Map(_) | super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
                     }
                 }
-                Some(_) => lowered_result_err_value(
-                    RuntimeError::new("fs-root", "root handle is not active").with_span(span),
-                ),
                 None => lowered_result_err_value(
                     RuntimeError::new("fs-root", "root handle is not active").with_span(span),
                 ),
@@ -610,11 +608,31 @@ impl Evaluator {
         Ok(ControlFlow::Continue(value))
     }
 
+    /// Waits as `time.sleep` does, so a deadline or a cancellation ends the
+    /// wait. The outer error unwinds the script; the inner one is the call's
+    /// own `Err`. Dropping `file` closes the only descriptor of the lock.
+    pub(super) fn lock_file<F: std::os::fd::AsFd>(
+        &mut self, file: F, shared: bool, nonblocking: bool, span: Span,
+    ) -> Result<Result<F, RuntimeError>, RuntimeError> {
+        let since = std::time::Instant::now();
+        loop {
+            match fs_module::try_lock_file(&file, shared, span) {
+                Ok(true) => return Ok(Ok(file)),
+                Ok(false) if nonblocking => return Ok(Err(fs_module::lock_held_elsewhere(span))),
+                Ok(false) => {}
+                Err(error) => return Ok(Err(error)),
+            }
+            self.service_pending_signal(span)?;
+            self.blocking_wait_abort(span)?;
+            std::thread::sleep(self.idle_wait(since));
+        }
+    }
+
     pub(super) fn eval_lowered_fs_lock_handle_values(
-        &mut self, op: RuntimeOp, mut values: NativeArgumentValues, span: Span,
+        &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let value = {
-            let Some(LoweredValue::FsLock(lock)) = values.pop() else {
+            let Some(LoweredValue::FsLock(lock)) = values.first() else {
                 return Err(RuntimeError::new("type-error", "expected FsLock").with_span(span));
             };
             if !std::sync::Arc::ptr_eq(&lock.owner, &self.resource_owner) {
@@ -625,14 +643,26 @@ impl Evaluator {
             let Some(index) = lock.id
                 .checked_sub(1)
                 .and_then(|index| usize::try_from(index).ok())
-                .filter(|index| *index < self.host_capabilities.len())
             else {
                 return Ok(ControlFlow::Continue(lowered_result_err_value(
                     RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
                 )));
             };
+            if op == RuntimeOp::FsRewriteLocked {
+                let Some(data) = values.get(1) else {
+                    return Err(RuntimeError::new("type-error", "expected Bytes").with_span(span));
+                };
+                let data = lowered_bytes_arg(data, "fs.rewrite_locked", span)?;
+                let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
+                    Some(super::super::HostCapability::Lock(file)) => {
+                        fs_module::rewrite_locked_file(file, lock.shared, data, span)
+                    }
+                    _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
+                };
+                return Ok(ControlFlow::Continue(lowered_unit_result(result)));
+            }
             if op == RuntimeOp::FsLockIdentity {
-                let result = match self.host_capabilities[index].as_ref().map(|entry| &entry.value) {
+                let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
                     Some(super::super::HostCapability::Lock(file)) => fs_module::lock_identity(file, span),
                     _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
                 };
@@ -640,18 +670,469 @@ impl Evaluator {
             }
             let file = match self.take_host_capability(index) {
                 Some(super::super::HostCapability::Lock(file)) => file,
-                Some(super::super::HostCapability::Root(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsLock identity names a lock"),
+                Some(super::super::HostCapability::Root(_) | super::super::HostCapability::File(_) | super::super::HostCapability::Map(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsLock identity names a lock"),
                 None => {
-                if op == RuntimeOp::FsUnlockIfHeld {
-                    return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));
-                }
-                return Ok(ControlFlow::Continue(lowered_result_err_value(
-                    RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
-                )));
+                    if op == RuntimeOp::FsUnlockIfHeld {
+                        return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));
+                    }
+                    return Ok(ControlFlow::Continue(lowered_result_err_value(
+                        RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
+                    )));
                 }
             };
             lowered_unit_result(fs_module::unlock_file(&file, span))
         };
         Ok(ControlFlow::Continue(value))
     }
+
+    pub(super) fn eval_lowered_fs_file_values(
+        &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let value = {
+            let Some(LoweredValue::FsFile(file_handle)) = values.first() else {
+                return Err(RuntimeError::new("type-error", "expected FsFile").with_span(span));
+            };
+            if !std::sync::Arc::ptr_eq(&file_handle.owner, &self.resource_owner) {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            }
+            let Some(index) = file_handle.id
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+            else {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            };
+            if op == RuntimeOp::FsFileClose || op == RuntimeOp::FsFileCloseIfOpen {
+                let closed_ok = op == RuntimeOp::FsFileCloseIfOpen;
+                return match self.take_host_capability(index) {
+                    Some(super::super::HostCapability::File(file)) => {
+                        Ok(ControlFlow::Continue(lowered_unit_result(fs_module::close_file(file, span))))
+                    }
+                    None if closed_ok => Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit))),
+                    None => Ok(ControlFlow::Continue(lowered_result_err_value(
+                        RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                    ))),
+                    Some(super::super::HostCapability::Root(_) | super::super::HostCapability::Map(_) | super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsFile identity names an open file"),
+                };
+            }
+            let operation = match op {
+                RuntimeOp::FsSetRange => "fs.set_range",
+                RuntimeOp::FsRangeBlocked => "fs.range_blocked",
+                RuntimeOp::FsFileReadAt => "read_at",
+                RuntimeOp::FsFileWriteAt => "write_at",
+                RuntimeOp::FsFileSize => "size",
+                RuntimeOp::FsFileIdentity => "identity",
+                RuntimeOp::FsFileResize => "resize",
+                RuntimeOp::FsFileSync => "sync",
+                RuntimeOp::FsFileSyncData => "sync_data",
+                _ => unreachable!("unexpected fs-file operation"),
+            };
+            let Some(super::super::HostCapability::File(file)) = self.host_capabilities.get(&index).map(|entry| &entry.value) else {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            };
+            if op == RuntimeOp::FsSetRange || op == RuntimeOp::FsRangeBlocked {
+                let offset = lowered_int_arg(values.get(1).cloned(), operation, span)?;
+                let length = lowered_int_arg(values.get(2).cloned(), operation, span)?;
+                let mode = lowered_range_mode_arg(values.get(3), operation, span)?;
+                if op == RuntimeOp::FsSetRange {
+                    lowered_unit_result(fs_module::set_range(file, offset, length, mode, span))
+                } else {
+                    match fs_module::range_blocked(file, offset, length, mode, span) {
+                        Ok(blocked) => lowered_result_ok(LoweredValue::Bool(blocked)),
+                        Err(error) => lowered_result_err_value(error),
+                    }
+                }
+            } else if op == RuntimeOp::FsFileReadAt {
+                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, "fs-file", span)?;
+                let length = lowered_byte_count_arg(values.get(2).cloned(), "length", operation, "fs-file", span)?;
+                match fs_module::read_at(file, offset, length, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            } else if op == RuntimeOp::FsFileWriteAt {
+                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, "fs-file", span)?;
+                let data: Vec<u8> = match values.get(2) {
+                    Some(LoweredValue::Bytes(bytes)) => bytes.to_vec(),
+                    Some(LoweredValue::BytesView(view)) => view.as_slice().to_vec(),
+                    Some(LoweredValue::Str(text)) => text.as_bytes().to_vec(),
+                    Some(LoweredValue::StrView(view)) => view.as_str().as_bytes().to_vec(),
+                    Some(other) => {
+                        return Err(RuntimeError::new(
+                            "type-error",
+                            format!("write_at expected Bytes or Str, found {}", other.type_name()),
+                        )
+                        .with_span(span));
+                    }
+                    None => return Err(RuntimeError::new("arity", "write_at expected data").with_span(span)),
+                };
+                lowered_unit_result(fs_module::write_at(file, offset, &data, span))
+            } else if op == RuntimeOp::FsFileSize {
+                match fs_module::file_size(file, span) {
+                    Ok(size) => lowered_result_ok(LoweredValue::Int(size)),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            } else if op == RuntimeOp::FsFileIdentity {
+                return Ok(ControlFlow::Continue(lowered_runtime_result(fs_module::fs_file_identity(file, span), span)?));
+            } else if op == RuntimeOp::FsFileResize {
+                let size = lowered_byte_count_arg(values.get(1).cloned(), "size", operation, "fs-file", span)?;
+                lowered_unit_result(fs_module::resize(file, size, span))
+            } else if op == RuntimeOp::FsFileSync {
+                let durability = lowered_durability_arg(values.get(1), operation, span)?;
+                lowered_unit_result(fs_module::sync_file(file, durability, span))
+            } else {
+                lowered_unit_result(fs_module::sync_data(file, span))
+            }
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
+    pub(super) fn eval_lowered_fs_map_shared_values(
+        &mut self, values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let value = {
+            let length = lowered_byte_count_arg(
+                values.get(1).cloned(),
+                "length",
+                "fs.map_shared",
+                "fs-map",
+                span,
+            )?;
+            let Some(LoweredValue::FsFile(file_handle)) = values.first() else {
+                return Err(RuntimeError::new("type-error", "expected FsFile").with_span(span));
+            };
+            if !std::sync::Arc::ptr_eq(&file_handle.owner, &self.resource_owner) {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            }
+            let Some(index) = file_handle
+                .id
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+            else {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            };
+            let mapped = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
+                Some(super::super::HostCapability::File(file)) => {
+                    fs_module::map_shared(file, length, span)
+                }
+                _ => {
+                    return Ok(ControlFlow::Continue(lowered_result_err_value(
+                        RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                    )));
+                }
+            };
+            match mapped {
+                Ok(mapping) => {
+                    let id = self.push_host_capability(super::super::HostCapability::Map(mapping));
+                    lowered_result_ok(LoweredValue::SharedMap(super::super::SharedMapValue {
+                        id,
+                        owner: self.resource_owner.clone(),
+                    }))
+                }
+                Err(error) => lowered_result_err_value(error),
+            }
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn eval_lowered_kvm_map_vcpu(
+        &mut self, values: NativeArgumentValues, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        const OP: &str = "linux.kvm_map_vcpu";
+        let kvm = lowered_descriptor_arg(values.first().cloned(), OP, span)?;
+        let vcpu = lowered_descriptor_arg(values.get(1).cloned(), OP, span)?;
+        Ok(match fs_module::map_vcpu(kvm, vcpu, span) {
+            Ok(mapping) => {
+                let id = self.push_host_capability(super::super::HostCapability::Map(mapping));
+                lowered_result_ok(LoweredValue::SharedMap(super::super::SharedMapValue {
+                    id,
+                    owner: self.resource_owner.clone(),
+                }))
+            }
+            Err(error) => lowered_result_err_value(error),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn eval_lowered_kvm_set_memory(
+        &mut self, values: NativeArgumentValues, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        const OP: &str = "linux.kvm_set_memory";
+        let count = |index: usize, name| lowered_byte_count_arg(values.get(index).cloned(), name, OP, "linux-kvm", span);
+        let vm = lowered_descriptor_arg(values.first().cloned(), OP, span)?;
+        let number = u32::try_from(count(1, "slot")?)
+            .map_err(|_| RuntimeError::new("invalid-argument", "slot is out of range").with_span(span))?;
+        let slot = crate::modules::linux::kvm::Slot {
+            number,
+            guest_address: count(2, "guest_address")?,
+            length: count(5, "length")?,
+            log_dirty: lowered_bool_arg_or(values.get(6).cloned(), false, OP, span)?,
+            read_only: lowered_bool_arg_or(values.get(7).cloned(), false, OP, span)?,
+        };
+        let offset = count(4, "offset")?;
+        let registered = self.lowered_active_map(values.get(3), span)?
+            .and_then(|mapping| mapping.register(vm, &slot, offset, span));
+        Ok(lowered_unit_result(registered))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn eval_lowered_kvm_vcpu(
+        &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let vcpu = match self.lowered_active_map(values.first(), span)?.and_then(|mapping| mapping.vcpu(span)) {
+            Ok(vcpu) => vcpu,
+            Err(error) => return Ok(lowered_result_err_value(error)),
+        };
+        let done = match op {
+            RuntimeOp::LinuxKvmExitDescriptor => {
+                vcpu.exit_descriptor().map(|descriptor| LoweredValue::Int(std::os::fd::IntoRawFd::into_raw_fd(descriptor).into()))
+            }
+            RuntimeOp::LinuxKvmRun => vcpu.run().map(|()| LoweredValue::Unit),
+            RuntimeOp::LinuxKvmTakeExit => vcpu.take_exit().map(LoweredValue::Bool),
+            RuntimeOp::LinuxKvmStop => vcpu.stop().map(LoweredValue::Bool),
+            _ => unreachable!("unexpected vCPU operation"),
+        };
+        Ok(match done {
+            Ok(value) => lowered_result_ok(value),
+            Err(error) => lowered_result_err_value(RuntimeError::host("linux-kvm", &error).with_span(span)),
+        })
+    }
+
+    /// The mapping a SharedMap names, or the error of one that is closed.
+    #[cfg(target_os = "linux")]
+    fn lowered_active_map(
+        &self, value: Option<&LoweredValue>, span: Span,
+    ) -> Result<Result<&fs_module::SharedMapping, RuntimeError>, RuntimeError> {
+        let Some(LoweredValue::SharedMap(handle)) = value else {
+            return Err(RuntimeError::new("type-error", "expected SharedMap").with_span(span));
+        };
+        let mapping = std::sync::Arc::ptr_eq(&handle.owner, &self.resource_owner)
+            .then(|| handle.id.checked_sub(1).and_then(|index| usize::try_from(index).ok()))
+            .flatten()
+            .and_then(|index| self.host_capabilities.get(&index));
+        Ok(match mapping {
+            Some(super::super::OwnedHostCapability { value: super::super::HostCapability::Map(mapping), .. }) => Ok(mapping),
+            _ => Err(RuntimeError::new("fs-map", "shared map is not active").with_span(span)),
+        })
+    }
+
+    pub(super) fn eval_lowered_fs_map_values(
+        &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let value = {
+            let Some(LoweredValue::SharedMap(map_handle)) = values.first() else {
+                return Err(RuntimeError::new("type-error", "expected SharedMap").with_span(span));
+            };
+            if !std::sync::Arc::ptr_eq(&map_handle.owner, &self.resource_owner) {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-map", "shared map is not active").with_span(span),
+                )));
+            }
+            let Some(index) = map_handle
+                .id
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+            else {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-map", "shared map is not active").with_span(span),
+                )));
+            };
+            if op == RuntimeOp::FsMapClose || op == RuntimeOp::FsMapCloseIfOpen {
+                let closed_ok = op == RuntimeOp::FsMapCloseIfOpen;
+                let closed = match self.host_capabilities.get_mut(&index).map(|entry| &mut entry.value) {
+                    Some(super::super::HostCapability::Map(mapping)) => Some(mapping.close(span)),
+                    Some(
+                        super::super::HostCapability::Root(_)
+                        | super::super::HostCapability::File(_)
+                        | super::super::HostCapability::Lock(_)
+                        | super::super::HostCapability::Sqlite(_)
+                        | super::super::HostCapability::Socket(_),
+                    ) => unreachable!("SharedMap identity names a mapping"),
+                    None => None,
+                };
+                return Ok(ControlFlow::Continue(match closed {
+                    Some(Ok(())) => {
+                        // The mapping is unmapped; release the capability that owned it.
+                        let _ = self.take_host_capability(index);
+                        lowered_result_ok(LoweredValue::Unit)
+                    }
+                    // A refused close leaves the mapping live so it can be closed later.
+                    Some(Err(error)) => lowered_result_err_value(error),
+                    None if closed_ok => lowered_result_ok(LoweredValue::Unit),
+                    None => lowered_result_err_value(
+                        RuntimeError::new("fs-map", "shared map is not active").with_span(span),
+                    ),
+                }));
+            }
+            let Some(super::super::HostCapability::Map(mapping)) = self
+                .host_capabilities
+                .get(&index)
+                .map(|entry| &entry.value)
+            else {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-map", "shared map is not active").with_span(span),
+                )));
+            };
+            let operation = match op {
+                RuntimeOp::FsMapLen => "length",
+                RuntimeOp::FsMapReadAt => "read_at",
+                RuntimeOp::FsMapWriteAt => "write_at",
+                RuntimeOp::FsMapLoadU16 => "load_u16",
+                RuntimeOp::FsMapLoadU32 => "load_u32",
+                RuntimeOp::FsMapStoreU16 => "store_u16",
+                RuntimeOp::FsMapStoreU32 => "store_u32",
+                RuntimeOp::FsMapFence => "fence",
+                _ => unreachable!("unexpected shared map operation"),
+            };
+            if op == RuntimeOp::FsMapLen {
+                match i64::try_from(mapping.len()) {
+                    Ok(length) => lowered_result_ok(LoweredValue::Int(length)),
+                    Err(_) => lowered_result_err_value(
+                        RuntimeError::new(
+                            "fs-map",
+                            "mapped length exceeds a signed 64-bit byte count",
+                        )
+                        .with_span(span),
+                    ),
+                }
+            } else if op == RuntimeOp::FsMapReadAt {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let length = lowered_byte_count_arg(
+                    values.get(2).cloned(),
+                    "length",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                match mapping.read_bytes(offset, length, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            } else if op == RuntimeOp::FsMapWriteAt {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let data: Vec<u8> = match values.get(2) {
+                    Some(LoweredValue::Bytes(bytes)) => bytes.to_vec(),
+                    Some(LoweredValue::BytesView(view)) => view.as_slice().to_vec(),
+                    Some(other) => {
+                        return Err(RuntimeError::new(
+                            "type-error",
+                            format!("write_at expected Bytes, found {}", other.type_name()),
+                        )
+                        .with_span(span));
+                    }
+                    None => {
+                        return Err(
+                            RuntimeError::new("arity", "write_at expected data").with_span(span)
+                        );
+                    }
+                };
+                lowered_unit_result(mapping.write_bytes(offset, &data, span))
+            } else if op == RuntimeOp::FsMapLoadU16 {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let order = lowered_memory_order_arg(values.get(2), operation, span)?;
+                match mapping.load_u16(offset, order, span) {
+                    Ok(halfword) => lowered_result_ok(LoweredValue::Int(i64::from(halfword))),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            } else if op == RuntimeOp::FsMapLoadU32 {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let order = lowered_memory_order_arg(values.get(2), operation, span)?;
+                match mapping.load_u32(offset, order, span) {
+                    Ok(word) => lowered_result_ok(LoweredValue::Int(i64::from(word))),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            } else if op == RuntimeOp::FsMapStoreU16 {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let stored = lowered_byte_count_arg(
+                    values.get(2).cloned(),
+                    "value",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let order = lowered_memory_order_arg(values.get(3), operation, span)?;
+                lowered_unit_result(mapping.store_u16(offset, stored, order, span))
+            } else if op == RuntimeOp::FsMapStoreU32 {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let stored = lowered_byte_count_arg(
+                    values.get(2).cloned(),
+                    "value",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let order = lowered_memory_order_arg(values.get(3), operation, span)?;
+                lowered_unit_result(mapping.store_u32(offset, stored, order, span))
+            } else {
+                let order = lowered_memory_order_arg(values.get(1), operation, span)?;
+                lowered_unit_result(fs_module::fence_map(order, span))
+            }
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lowered_descriptor_arg(value: Option<LoweredValue>, operation: &str, span: Span) -> Result<i32, RuntimeError> {
+    i32::try_from(lowered_int_arg(value, operation, span)?).ok().filter(|fd| *fd >= 0).ok_or_else(|| {
+        RuntimeError::new("invalid-argument", "fd must be a non-negative descriptor number").with_span(span)
+    })
+}
+
+fn lowered_byte_count_arg(
+    value: Option<LoweredValue>,
+    name: &str,
+    operation: &str,
+    kind: &'static str,
+    span: Span,
+) -> Result<u64, RuntimeError> {
+    let value = lowered_int_arg(value, operation, span)?;
+    u64::try_from(value).map_err(|_| {
+        RuntimeError::new(kind, format!("{name} must not be negative")).with_span(span)
+    })
 }

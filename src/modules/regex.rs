@@ -6,7 +6,7 @@ pub(crate) mod posix;
 pub(crate) fn find_bytes(pattern: &str, input: &[u8], extended: bool, ignore_case: bool, span: Span) -> Result<crate::runtime::value::Value, RuntimeError> {
     use crate::runtime::value::{RecordMap, Value};
     let fail = |message| RuntimeError::new("regex-match", message).with_span(span);
-    let regex = posix::PosixRegex::compile(pattern, extended, ignore_case).map_err(fail)?;
+    let regex = posix::PosixRegex::cached(pattern, extended, ignore_case, false).map_err(fail)?;
     let mut matches = Vec::new();
     regex.for_each_match(input, |start, end| {
         let mut record = RecordMap::new();
@@ -28,12 +28,7 @@ pub(crate) fn captures_host_bytes(pattern: &str, input: &[u8], offset: i64, exte
 fn captures_with_dialect(pattern: &str, input: &[u8], offset: i64, extended: bool, ignore_case: bool, span: Span, host_dialect: bool) -> Result<crate::runtime::value::Value, RuntimeError> {
     use crate::runtime::value::{RecordMap, Value};
     let fail = |message| RuntimeError::new("regex-match", message).with_span(span);
-    let regex = if host_dialect {
-        posix::PosixRegex::compile_host(pattern, extended, ignore_case)
-    } else {
-        posix::PosixRegex::compile(pattern, extended, ignore_case)
-    }
-    .map_err(fail)?;
+    let regex = posix::PosixRegex::cached(pattern, extended, ignore_case, host_dialect).map_err(fail)?;
     let offset = usize::try_from(offset).map_err(|_| fail("match offset must be nonnegative".to_string()))?;
     let found = regex.captures(input, offset).map_err(fail)?;
     Ok(Value::List(found.unwrap_or_default().into_iter().map(|capture| match capture {
@@ -42,7 +37,6 @@ fn captures_with_dialect(pattern: &str, input: &[u8], offset: i64, extended: boo
     }).collect()))
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn compile(pattern: &str, span: Span) -> Result<regex_lite::Regex, RuntimeError> {
     regex_lite::Regex::new(pattern)
         .map_err(|error| RuntimeError::new("regex-compile", error.to_string()).with_span(span))
@@ -129,6 +123,27 @@ mod tests {
                 .iter()
                 .all(|literal| literal.prepared.get().unwrap().is_err())
         );
+    }
+
+    #[test]
+    fn searches_ask_whether_to_stop_between_bounded_amounts_of_text() {
+        let text = "ab".repeat(3 << 19);
+        for pattern in ["(?:a|b)*c", "a", "(?=a)a", "(?=b)(?:a|b)*c", "^[ab]*c"] {
+            let regex = regex_lite::Regex::new(pattern).unwrap();
+            let mut asked = 0;
+            let mut stop = || { asked += 1; asked == 2 };
+            let mut interrupt = regex_lite::Interrupt::new(&mut stop);
+            let mut matches = regex.find_iter(&text);
+            let stopped = loop {
+                match matches.try_next(&mut interrupt) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => panic!("{pattern} read the whole text"),
+                    Err(stopped) => break stopped,
+                }
+            };
+            assert_eq!(stopped, regex_lite::SearchStopped::Interrupted, "{pattern}");
+            assert_eq!(asked, 2, "{pattern}");
+        }
     }
 
     #[test]

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::alias::AliasMap;
 use super::denv::DenvState;
 use super::history::History;

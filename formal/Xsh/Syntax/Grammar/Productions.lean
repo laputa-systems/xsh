@@ -1038,8 +1038,7 @@ def «exit_statement» : Rule where
       .nameStatement .command,
       .seq [
         .term ⟨.word "exit", false⟩,
-        .line (
-          .rule "expression"),
+        .rule "expression",
         .opt (
           .alt [
             .rule "postfix_guard",
@@ -1056,8 +1055,7 @@ def «fail_statement» : Rule where
       .nameStatement .command,
       .seq [
         .term ⟨.word "fail", false⟩,
-        .line (
-          .rule "expression"),
+        .rule "expression",
         .opt (
           .alt [
             .rule "postfix_guard",
@@ -2058,7 +2056,7 @@ def «primary» : Rule where
       .rule "literal",
       .seq [
         .not [[⟨.word "collect", false⟩, ⟨.tag .lBrace, false⟩]],
-        .not [[⟨.word "codec", false⟩, ⟨.tag .dot, false⟩, ⟨.word "decode_as", false⟩, ⟨.tag .lParen, false⟩], [⟨.word "codec", false⟩, ⟨.tag .dot, false⟩, ⟨.word "read_as", false⟩, ⟨.tag .lParen, false⟩]],
+        .not [[⟨.word "codec", false⟩, ⟨.tag .dot, false⟩, ⟨.word "decode_as", false⟩, ⟨.tag .lParen, false⟩], [⟨.word "codec", false⟩, ⟨.tag .dot, false⟩, ⟨.word "read_as", false⟩, ⟨.tag .lParen, false⟩], [⟨.word "json", false⟩, ⟨.tag .dot, false⟩, ⟨.word "schema", false⟩, ⟨.tag .lParen, false⟩]],
         .notContextScope,
         .term ⟨.tag .ident, false⟩
       ],
@@ -2226,6 +2224,21 @@ def «codec_schema_call» : Rule where
               .rule "expression_item",
               .term ⟨.tag .comma, false⟩
             ],
+            .star (
+              .term ⟨.tag .newline, false⟩),
+            .rule "type_expr",
+            .star (
+              .term ⟨.tag .newline, false⟩)
+          ]),
+        .term ⟨.tag .rParen, false⟩
+      ],
+      .seq [
+        .term ⟨.word "json", false⟩,
+        .term ⟨.tag .dot, false⟩,
+        .term ⟨.word "schema", false⟩,
+        .term ⟨.tag .lParen, false⟩,
+        .group (
+          .seq [
             .star (
               .term ⟨.tag .newline, false⟩),
             .rule "type_expr",
@@ -3243,7 +3256,16 @@ def «primary_pattern» : Rule where
         ],
         .term ⟨.tag .lParen, false⟩,
         .opt (
-          .rule "pattern"),
+          .seq [
+            .rule "pattern",
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .rule "pattern"
+              ]),
+            .opt (
+              .term ⟨.tag .comma, false⟩)
+          ]),
         .term ⟨.tag .rParen, false⟩
       ],
       .seq [
@@ -3448,7 +3470,16 @@ def «condition_primary_pattern» : Rule where
         ],
         .term ⟨.tag .lParen, false⟩,
         .opt (
-          .rule "pattern"),
+          .seq [
+            .rule "pattern",
+            .star (
+              .seq [
+                .term ⟨.tag .comma, false⟩,
+                .rule "pattern"
+              ]),
+            .opt (
+              .term ⟨.tag .comma, false⟩)
+          ]),
         .term ⟨.tag .rParen, false⟩
       ],
       .seq [
@@ -3982,7 +4013,7 @@ def «call_argument_chain» : Rule where
     .alt [
       .rule "codec_schema_argument",
       .seq [
-        .not [[⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "decode_as", true⟩, ⟨.tag .lParen, true⟩], [⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "read_as", true⟩, ⟨.tag .lParen, true⟩]],
+        .not [[⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "decode_as", true⟩, ⟨.tag .lParen, true⟩], [⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "read_as", true⟩, ⟨.tag .lParen, true⟩], [⟨.word "json", false⟩, ⟨.tag .dot, true⟩, ⟨.word "schema", true⟩, ⟨.tag .lParen, true⟩]],
         .alt [
           .term ⟨.tag .ident, false⟩,
           .term ⟨.tag .string, false⟩
@@ -4098,6 +4129,21 @@ def «codec_schema_argument» : Rule where
                 .rule "expression_item",
                 .term ⟨.tag .comma, false⟩
               ],
+              .star (
+                .term ⟨.tag .newline, false⟩),
+              .rule "type_expr",
+              .star (
+                .term ⟨.tag .newline, false⟩)
+            ]),
+          .term ⟨.tag .rParen, false⟩
+        ],
+        .seq [
+          .term ⟨.word "json", false⟩,
+          .term ⟨.tag .dot, true⟩,
+          .term ⟨.word "schema", true⟩,
+          .term ⟨.tag .lParen, true⟩,
+          .group (
+            .seq [
               .star (
                 .term ⟨.tag .newline, false⟩),
               .rule "type_expr",
@@ -4433,7 +4479,7 @@ def «run_option_value» : Rule where
         .not [[⟨.tag .dot, true⟩], [⟨.tag .lParen, true⟩], [⟨.tag .lBracket, true⟩]]
       ],
       .seq [
-        .not [[⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "decode_as", true⟩, ⟨.tag .lParen, true⟩], [⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "read_as", true⟩, ⟨.tag .lParen, true⟩]],
+        .not [[⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "decode_as", true⟩, ⟨.tag .lParen, true⟩], [⟨.word "codec", false⟩, ⟨.tag .dot, true⟩, ⟨.word "read_as", true⟩, ⟨.tag .lParen, true⟩], [⟨.word "json", false⟩, ⟨.tag .dot, true⟩, ⟨.word "schema", true⟩, ⟨.tag .lParen, true⟩]],
         .term ⟨.tag .ident, false⟩,
         .peek [[⟨.tag .dot, true⟩], [⟨.tag .lParen, true⟩], [⟨.tag .lBracket, true⟩]],
         .plus (

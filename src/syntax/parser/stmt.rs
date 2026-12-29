@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     AssignOp, BlockParam, Diagnostic, DurationLiteral, Effect, FixHint, IntLiteral, Keyword, Label,
     Name, Parser, SignalHookOptions, TokenKindMatch, TokenTag, result_unit_type_expr,
@@ -586,14 +584,19 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
-    fn parse_record_schema_arena_only(
+    pub(super) fn parse_record_schema_arena_only(
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<crate::syntax::arena::ArenaRange> {
         self.bump();
-        self.skip_newlines();
+        self.skip_line_breaks();
         let mut fields = Vec::new();
         while !self.at(TokenKindMatch::RBrace) && !self.at(TokenKindMatch::Eof) {
+            if !fields.is_empty() && fields.len() & 255 == 0
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
+            {
+                checkpoint();
+            }
             let start = self.current_start();
             let name = self.expect_label_name("expected schema field label")?;
             self.expect(TokenKindMatch::Colon, "expected `:` after schema field");
@@ -605,11 +608,11 @@ impl<'a> Parser<'a> {
             };
             let span = self.span(start, self.previous_end());
             fields.push(arena.build_schema_field(name, ty_id, default, span));
-            self.skip_newlines();
+            self.skip_line_breaks();
             if self.consume(TokenKindMatch::Comma).is_none() {
                 break;
             }
-            self.skip_newlines();
+            self.skip_line_breaks();
         }
         self.expect(TokenKindMatch::RBrace, "expected `}` after schema");
         Some(arena.push_schema_field_range(fields))
@@ -862,21 +865,17 @@ impl<'a> Parser<'a> {
         } else {
             self.expect(TokenKindMatch::Equals, "expected `=` in error definition");
             self.skip_enum_trivia();
+            // Only the first variant may have an optional leading pipe.
+            if self.consume(TokenKindMatch::Pipe).is_some() {
+                self.skip_enum_trivia();
+            }
             let mut variants = Vec::new();
             loop {
-                if self.consume(TokenKindMatch::Pipe).is_some() {
-                    self.skip_enum_trivia();
-                }
-                if self.at(TokenKindMatch::Eof) {
-                    break;
-                }
                 let Some(variant) = self.parse_error_variant_arena_only(arena)? else {
-                    if variants.is_empty() {
-                        self.diagnostic_here(
-                            "expected error variant",
-                            DiagnosticCode::ParseErrorVariant,
-                        );
-                    }
+                    self.diagnostic_here(
+                        "expected error variant",
+                        DiagnosticCode::ParseErrorVariant,
+                    );
                     break;
                 };
                 variants.push(variant);
@@ -1138,8 +1137,15 @@ impl<'a> Parser<'a> {
     ) -> Vec<(Name, Option<TypeExprId>, Option<ExprId>, bool, crate::source::Span)> {
         let mut params = Vec::new();
         let mut reported_untyped = false;
-        self.skip_newlines();
+        let mut attempted = 0usize;
+        self.skip_line_breaks();
         while !self.at(TokenKindMatch::RParen) && !self.at(TokenKindMatch::Eof) {
+            if attempted != 0 && attempted & 255 == 0
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
+            {
+                checkpoint();
+            }
+            attempted += 1;
             let start = self.current_start();
             let rest = self.consume_rest_marker();
             let Some(name) = self.expect_ident("expected parameter name") else {
@@ -1209,11 +1215,11 @@ impl<'a> Parser<'a> {
                 rest,
                 self.span(start, end),
             ));
-            self.skip_newlines();
+            self.skip_line_breaks();
             if self.consume(TokenKindMatch::Comma).is_none() {
                 break;
             }
-            self.skip_newlines();
+            self.skip_line_breaks();
         }
         params
     }
@@ -1853,10 +1859,10 @@ impl<'a> Parser<'a> {
             );
             if self.source[gap.range()].trim().is_empty() {
                 let closing = self.previous_span();
-                let joined = format!("{} {}", &self.source[closing.range()], &self.source[keyword.range()]);
+                let joined = format!("{} {}", &self.source[closing.range()], if is_elif { "else if" } else { "else" });
                 diagnostic = diagnostic.with_edit(
                     self.source,
-                    FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined),
+                    FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined).exact(),
                 );
             }
             self.diagnostics.push(diagnostic);
@@ -2218,7 +2224,14 @@ impl<'a> Parser<'a> {
         self.skip_separators();
         arena.begin_match_arms();
         let mut else_arm = None;
+        let mut attempted = 0usize;
         while !self.at(TokenKindMatch::RBrace) && !self.at(TokenKindMatch::Eof) {
+            if attempted != 0 && attempted & 255 == 0
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
+            {
+                checkpoint();
+            }
+            attempted += 1;
             if self
                 .parse_match_arm_arena_only(arena, &mut else_arm)
                 .is_none()

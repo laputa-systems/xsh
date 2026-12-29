@@ -6,6 +6,7 @@ pub(super) fn verify(
     store: &FullStore,
     scopes: &[Option<SchemeScope>],
     decoders: &InstructionDecoders<'_>,
+    producer_proof: &mut super::producers::ProducerProof<'_>,
     type_coverage: &mut [bool],
     row_coverage: &mut [bool],
     field_coverage: &mut [bool],
@@ -38,11 +39,34 @@ pub(super) fn verify(
                 store.semantic.to_type_with_budget(id, &mut budget.semantic_types).map(SchemeType::Ground)
             }
         };
-        if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
-            || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)
-        { return Err(invalid()); }
+        let root = store.materialization_nodes.get(header.root as usize).ok_or_else(invalid)?;
+        let annotation = if root.kind == K::Module {
+            if caller.is_some() || checked_expression_type_id(store, value.raw()).is_some()
+                || checked_expression_type_id(store, instruction as u32).is_some()
+            { return Err(invalid()); }
+            let contract = match producer_proof.static_module_initializer_contract(instruction)? {
+                Some(contract) => Some(contract),
+                None => match producer_proof.static_module_argument_contract(instruction)? {
+                    Some(contract) => Some(contract),
+                    None => producer_proof.static_module_return_contract(instruction)?,
+                }.and_then(|contract| receiver_module(&contract).map(|module| crate::sema::types::Type::Module(module.clone()).into())),
+            };
+            if contract.is_none() { producer_proof.require_static_module_receiver(instruction); }
+            Some(contract)
+        } else {
+            if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
+                || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)
+            { return Err(invalid()); }
+            None
+        };
         let mut proof = PlanProof { store, scopes, caller, nodes: &mut nodes, edges: &mut edges, leaves: &mut leaves, type_coverage, row_coverage, field_coverage, budget: &mut budget };
-        if proof.node(header.root, BodyTypeRef::Scheme(&source), BodyTypeRef::Scheme(&destination), 0)? == 0 { return Err(invalid()); }
+        let count = if let Some(annotation) = annotation {
+            proof.module_node(header.root, &source, &destination, annotation.as_deref(),
+                |name, module| producer_proof.static_module_binding_export(value.raw() as usize, name, module))?
+        } else {
+            proof.node(header.root, BodyTypeRef::Scheme(&source), BodyTypeRef::Scheme(&destination), 0)?
+        };
+        if count == 0 { return Err(invalid()); }
     }
     if headers.iter().chain(&nodes).chain(&edges).chain(&leaves).any(|covered| !covered) { return Err(invalid()); }
     Ok(())
@@ -112,6 +136,7 @@ impl PlanProof<'_, '_> {
         self.budget.charge(children.len())?;
         if node.kind != K::Callable && node.leaf != IR_NONE { return Err(invalid()); }
         match node.kind {
+            K::Module => Err(invalid()),
             K::Keep => {
                 if !children.is_empty() { return Err(invalid()); }
                 let source = source.materialize(self.budget)?;
@@ -177,6 +202,67 @@ impl PlanProof<'_, '_> {
         }
     }
 
+    fn module_node(
+        &mut self, id: u32, source: &SchemeType, destination: &SchemeType, annotation: Option<&crate::sema::types::Type>,
+        mut export_target: impl FnMut(Name, &crate::sema::types::ModuleType) -> Result<Option<super::IrFunctionId>, IrVerifyError>,
+    ) -> Result<usize, IrVerifyError> {
+        use crate::sema::types::{CallableEffects, CallableKind, Composite, ModuleExportType, Type, TypedCallable};
+        let (SchemeType::Ground(Type::Module(source)), SchemeType::Ground(destination_type @ Type::Module(destination))) = (source, destination)
+        else { return Err(invalid()); };
+        let declared = match annotation {
+            Some(Type::Module(declared)) => Some(declared),
+            Some(_) => return Err(invalid()),
+            None => None,
+        };
+        self.budget.charge(source.exports.len().saturating_add(declared.map_or(0, |declared| declared.exports.len())).saturating_add(1))?;
+        if self.caller.is_some() || !source.exact || !destination.exact || !source.keys().eq(destination.keys())
+            || annotation.is_some_and(|annotation| !destination_type.matches_expected(annotation))
+        { return Err(invalid()); }
+        if std::mem::replace(self.nodes.get_mut(id as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
+        let root = self.store.materialization_nodes.get(id as usize).ok_or_else(invalid)?;
+        if root.kind != K::Module || root.reserved != [0; 3] || root.leaf != IR_NONE { return Err(invalid()); }
+        let children = mark_range(root.children, &self.store.materialization_edges, self.edges, "module materialization child ranges overlap or are invalid")?;
+        self.budget.charge(children.len())?;
+        let mut selected = BTreeSet::new();
+        for child in children {
+            self.budget.charge(1 + 3 * children.len().max(1).ilog2() as usize)?;
+            let name = Name::intern(self.store.string(child.name)?);
+            if !selected.insert(name) { return Err(invalid()); }
+            let Some(ModuleExportType::GenericCallable { kind: CallableKind::Pure, optional: false }) = source.get(&name)
+                else { return Err(invalid()); };
+            let Some(ModuleExportType::Callable { kind: CallableKind::Pure, sig, optional: false }) = destination.get(&name)
+                else { return Err(invalid()); };
+            if std::mem::replace(self.nodes.get_mut(child.node as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
+            let node = self.store.materialization_nodes.get(child.node as usize).ok_or_else(invalid)?;
+            if node.kind != K::Callable || node.reserved != [0; 3]
+                || !mark_range(node.children, &self.store.materialization_edges, self.edges, "module materialization leaf has an invalid child range")?.is_empty()
+            { return Err(invalid()); }
+            if std::mem::replace(self.leaves.get_mut(node.leaf as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
+            let leaf = *self.store.materialization_leaves.get(node.leaf as usize).ok_or_else(invalid)?;
+            let relationship = self.store.scheme_callable_values.get(leaf.relationship as usize).ok_or_else(invalid)?;
+            let targets = bounded(relationship.targets, &self.store.scheme_callable_targets, "module materialization target range is invalid")?;
+            let target = export_target(name, source)?.ok_or_else(invalid)?;
+            if relationship.canonical != target || !matches!(targets, [only] if only.function == target) {
+                return Err(invalid());
+            }
+            let function = self.store.functions.get(target.index()).ok_or_else(invalid)?;
+            let FullCallableContract::Scheme(scheme_id) = function.contract else { return Err(invalid()); };
+            let scheme = self.store.scheme(scheme_id)?;
+            if let Some(declared) = declared
+                && !declaration_takes_instance(self.store, scheme, destination.get(&name), declared.get(&name), self.budget)?
+            { return Err(invalid()); }
+            let scope = self.scopes.get(scheme_id.index()).and_then(Option::as_ref).ok_or_else(invalid)?;
+            let mut sig = sig.clone();
+            sig.effects = CallableEffects::from_contract(sig.effects.contract().clone().for_invocation(CallableKind::Pure));
+            let claimed = Type::Callable(Composite::new(TypedCallable { kind: CallableKind::Pure, sig }));
+            self.leaf_instance(function, scheme, scope, &leaf.instance, &SchemeType::Ground(claimed))?;
+        }
+        if source.iter().zip(destination.iter()).any(|((name, before), (_, after))| !selected.contains(name) && before != after) {
+            return Err(invalid());
+        }
+        Ok(children.len())
+    }
+
     fn leaf_instance(
         &mut self,
         target: &FullFunction,
@@ -224,7 +310,65 @@ impl PlanProof<'_, '_> {
     }
 }
 
-fn invalid() -> IrVerifyError { IrVerifyError::new("value materialization has incomplete or inconsistent owned evidence") }
+/// Whether a contract's entry declares the instance that a module plan builds.
+/// The signatures are equal, except that a parameter whose type the target's
+/// scheme closes keeps it where the callable export rule admits the contract's.
+fn declaration_takes_instance(
+    store: &FullStore, scheme: &FullScheme, instance: Option<&crate::sema::types::ModuleExportType>,
+    declared: Option<&crate::sema::types::ModuleExportType>, budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    use crate::sema::types::ModuleExportType;
+    if instance == declared { return Ok(instance.is_some()); }
+    let (Some(ModuleExportType::Callable { kind, sig: actual, optional }), Some(ModuleExportType::Callable { kind: declared_kind, sig: declared, optional: declared_optional })) = (instance, declared)
+    else { return Ok(false); };
+    let rows = bounded(scheme.params, &store.scheme_params, "module materialization parameter range is invalid")?;
+    budget.charge(rows.len())?;
+    if kind != declared_kind || optional != declared_optional || declared.params.len() != rows.len() || actual.params.len() != rows.len() { return Ok(false); }
+    let mut admitted = declared.clone();
+    for ((parameter, actual), row) in admitted.params.iter_mut().zip(&actual.params).zip(rows) {
+        if parameter.ty == actual.ty { continue; }
+        let Ok(owned) = instantiate_bound_type(store, row.ty, &CallSubstitution::default(), budget, 0) else { return Ok(false); };
+        if owned != actual.ty || !crate::sema::types::contract_parameter_fits(&owned, &parameter.ty) { return Ok(false); }
+        parameter.ty = owned;
+    }
+    Ok(admitted == *actual)
+}
+
+/// Whether `contract` declares each export this module plan instantiates with
+/// the signature the plan gives it. An exact type cannot serve: the plan's own
+/// destination is exact, so it would vouch for itself.
+pub(super) fn receiver_declares_instances(
+    store: &FullStore, id: u32, destination: &crate::sema::types::Type, contract: &crate::sema::types::Type, budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    let (crate::sema::types::Type::Module(destination), Some(declared)) = (destination, receiver_module(contract)) else { return Ok(false); };
+    if declared.exact { return Ok(false); }
+    let header = store.value_materializations.get(id as usize).ok_or_else(invalid)?;
+    let root = store.materialization_nodes.get(header.root as usize).ok_or_else(invalid)?;
+    let children = bounded(root.children, &store.materialization_edges, "module materialization child range is invalid")?;
+    budget.charge(children.len())?;
+    for child in children {
+        let name = Name::intern(store.string(child.name)?);
+        let node = store.materialization_nodes.get(child.node as usize).ok_or_else(invalid)?;
+        let leaf = store.materialization_leaves.get(node.leaf as usize).ok_or_else(invalid)?;
+        let relationship = store.scheme_callable_values.get(leaf.relationship as usize).ok_or_else(invalid)?;
+        let target = store.functions.get(relationship.canonical.index()).ok_or_else(invalid)?;
+        let FullCallableContract::Scheme(scheme) = target.contract else { return Err(invalid()); };
+        if !declaration_takes_instance(store, store.scheme(scheme)?, destination.get(&name), declared.get(&name), budget)? { return Ok(false); }
+    }
+    Ok(true)
+}
+
+/// The module contract a receiver declares, directly or as an optional's payload.
+fn receiver_module(contract: &crate::sema::types::Type) -> Option<&crate::sema::types::Composite<crate::sema::types::ModuleType>> {
+    use crate::sema::types::Type;
+    match contract.unvalidated() {
+        Type::Optional(payload) => match payload.unvalidated() { Type::Module(module) => Some(module), _ => None },
+        Type::Module(module) => Some(module),
+        _ => None,
+    }
+}
+
+pub(super) fn invalid() -> IrVerifyError { IrVerifyError::new("value materialization has incomplete or inconsistent owned evidence") }
 
 pub(super) fn owned_instances(
     store: &FullStore,

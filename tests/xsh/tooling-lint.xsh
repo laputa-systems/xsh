@@ -301,6 +301,19 @@ test test_lint_only_restricts_diagnostics_and_fixes_to_named_codes { |ctx|
   assert warning_codes(remaining.stderr) == ["lint.prefer-const", "lint.redundant-command-interpolation"]
 }
 
+test test_lint_fix_keeps_the_layout_of_the_file { |ctx|
+  let source = """let  xs   =   [ 1,2 ]
+
+
+xs == [ 1,2 ]   # kept
+if   xs.len()==2   {   print   "two"   }
+"""
+  let root = project(ctx, {"xsht-config.ini": "[format]\nline-width = 20\n", "main.xsh": source})?
+  let fixed = xsht(root, ["lint", "--fix", "main.xsh"])?
+  assert fixed.status.exited_with(0), fixed.stderr
+  assert fp"{root}/main.xsh".read_text()? == source.replace("let  xs", with: "const  xs").replace("\nxs ==", with: "\nassert xs ==")
+}
+
 test test_lint_fix_applies_the_bool_statement_assert_fix { |ctx|
   let source = r"""let xs = [1, 2]
 xs == [1, 2] # comment stays
@@ -329,7 +342,7 @@ check(5)?
   let migrated = fp"{root}/main.xsh".read_text()?
   for statement in [
     "assert xs == [1, 2] # comment stays",
-    "1 => assert note(0) < note(n)",
+    "1 => { assert note(0) < note(n) },",
     "  assert note(0) < note(n) and note(n) < note(3)",
   ] {
     assert statement in migrated, migrated
@@ -409,6 +422,74 @@ test test_lint_only_fix_leaves_bytes_outside_edited_spans { |ctx|
     assert fixed.status.exited_with(0), f"{case.rule}: {fixed.stderr}"
     assert script.read_text()? == case.expected, case.rule
   }
+}
+
+# `exact` repairs what has one meaning and leaves an ignored value for its
+# author, who still sees it from `xsht check`.
+test test_lint_only_exact_repairs_one_meaning_and_leaves_the_rest { |ctx|
+  let source = "proc data() [io] -> Int { print data; 1 }\nlet ready = true\nif ready && data() == 1 {\n  print yes\n}\nelse {\n  print no\n}\nlet total = (1 + 2)\nprint $total\n"
+  let repaired = "proc data() [io] -> Int { print data; 1 }\nlet ready = true\nif ready and data() == 1 {\n  print yes\n} else {\n  print no\n}\nlet total = (1 + 2)\nprint $total\n"
+  let root = project(ctx, {"main.xsh": source, "ignored.xsh": source + "data()\nprint end\n"})?
+
+  let fixed = xsht(root, ["lint", "--fix", "--only", "exact", "main.xsh"])?
+  assert fixed.status.exited_with(0), fixed.stderr
+  assert fp"{root}/main.xsh".read_text()? == repaired
+
+  let partial = xsht(root, ["lint", "--fix", "--only", "exact", "ignored.xsh"])?
+  assert partial.status.exited_with(0), partial.stderr
+  assert "} else {\n" in fp"{root}/ignored.xsh".read_text()?
+  assert fp"{root}/ignored.xsh".read_text()?.ends_with("\ndata()\nprint end\n")
+  let checked = xsht(root, ["check", "ignored.xsh"])?
+  assert checked.status.exited_with(2), checked.stderr
+  assert "err[check.ignored-result]" in checked.stderr, checked.stderr
+}
+
+test test_lint_only_exact_applies_mixed_code_enum_edits { |ctx|
+  let source = r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Shape.Dot
+let other = Shape.Line(3)
+match shape { Shape.Dot => print dot; Line(size) => print $size }
+print ${shape == other}
+let unknown = nil
+let total: Int = 1 + 2
+print $total
+print ${unknown}
+"""
+  let expected = source.replace("Shape.", with: "")
+  let shadowed = r"""enum Shape { Dot, Line(Int) }
+proc check(Dot: Shape) {
+  let shape: Shape = Shape.Dot
+  print ${shape == .Dot}
+}
+check(Line(3))
+"""
+  let style = r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Shape.Dot
+let total: Int = 1 + 2
+print $total
+print ${shape == Dot}
+"""
+  let root = project(ctx, {"main.xsh": source, "shadowed.xsh": shadowed, "style.xsh": style})?
+  let fixed = xsht(root, ["lint", "--fix", "--only", "exact", "main.xsh"])?
+  assert fixed.status.exited_with(0), fixed.stderr
+  assert fp"{root}/main.xsh".read_text()? == expected
+  let converged = xsht(root, ["lint", "--fix", "--only", "exact", "main.xsh"])?
+  assert converged.status.exited_with(0), converged.stderr
+  assert fp"{root}/main.xsh".read_text()? == expected
+  let checked = xsht(root, ["check", "main.xsh"])?
+  assert checked.status.exited_with(2), checked.stderr
+  assert "unresolved name `nil`" in checked.stderr and "without its enum" not in checked.stderr, checked.stderr
+
+  let refused = xsht(root, ["lint", "--fix", "--only", "exact", "shadowed.xsh"])?
+  assert refused.status.exited_with(0), refused.stderr
+  assert fp"{root}/shadowed.xsh".read_text()? == shadowed
+
+  let mixed = xsht(root, ["lint", "--fix", "--only", "exact,lint.needless-annotation", "style.xsh"])?
+  assert mixed.status.exited_with(0), mixed.stderr
+  let edited = fp"{root}/style.xsh".read_text()?
+  assert "Shape.Dot" not in edited and "let total = 1 + 2" in edited, edited
+  let admitted = xsht(root, ["check", "style.xsh"])?
+  assert admitted.status.exited_with(0), admitted.stderr
 }
 
 test test_lint_only_rejects_unknown_codes { |ctx|
@@ -494,7 +575,7 @@ test test_formatting_preserves_identical_match_arm_lints { |ctx|
   assert warning_codes(relinted.stderr) == merged, relinted.stderr
   assert "arms.xsh:4:3\n    1 => print \"small\"\n" in relinted.stderr, relinted.stderr
   assert "arms.xsh:10:3\n    1 => [1, 2],\n" in relinted.stderr, relinted.stderr
-  assert "check.redundant-parens" not in relinted.stderr, relinted.stderr
+  assert "lint.redundant-parens" not in relinted.stderr, relinted.stderr
 }
 
 # A lint gate is `xsht lint` over a tree being clean. A finding in a module

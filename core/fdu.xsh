@@ -1,13 +1,12 @@
 #!/bin/xsh
 ##! Browses disk usage in a terminal or writes a summary of directory sizes.
 ##!
-##! This applet parses the browser options and drives `fdu_ui`, `fdu_model`,
-##! `fdu_scan` and `fdu_delete`, which build on the `tui_*` libraries. The
-##! filesystem boundary is `fs.scan`; the XSH side builds the tree, adds up
-##! sizes, orders and filters rows, and plans deletion.
+##! This applet parses the browser options and drives `fdu_ui`, `fdu_model`
+##! and `fdu_delete`, which build on the `tui_*` libraries. `fs.scan` returns
+##! the whole tree as one `FsTree`, which also orders and filters the rows of a
+##! directory; `fs.remove_scanned` deletes from it.
 use core.lib.fdu_delete
 use core.lib.fdu_model as model
-use core.lib.fdu_scan
 use core.lib.fdu_ui as ui
 use core.lib.monotonic
 use core.lib.tui_browser as browser
@@ -17,23 +16,25 @@ use core.lib.tui_surface
 use core.lib.tui_terminal
 use lib.gnu
 
+enum Mode { Automatic, Summary, Interactive }
+
 type Options = {
   read_only: Bool,
   apparent: Bool,
-  interactive: Bool,
-  summary: Bool,
+  mode: Mode,
   excludes: List[Path],
   target: Path,
   target_name: Bytes,
 }
 
 type App = {
-  tree: model.Tree,
+  tree: FsTree,
   root_path: Path,
   root_name: Bytes,
   excludes: List[Path],
   browser: browser.State,
   current: Int,
+  rows: List[Int],
   filter: Str,
   size_mode: ui.SizeMode,
   sort_mode: ui.SortMode,
@@ -56,13 +57,12 @@ type Handled = {app: App, quit: Bool}
 
 type Drawn = {app: App, screen: tui_surface.CellScreen}
 
-const USAGE = "Usage: fdu [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes.\n\nThe scan never follows symbolic links and does not cross mount boundaries.\nAn excluded PATH is relative to the scanned root and names one exact entry.\nDeletion is permanent and per entry: a directory is removed only when every\nentry in it was removed. --read-only disables deletion.\n"
+const USAGE = "Usage: fdu [--apparent] [-x PATH | --exclude PATH]... [--summary | --interactive] [--read-only] [PATH]\nBrowse disk usage in a terminal or write a summary of directory sizes.\n\nThe scan never follows symbolic links and does not cross mount boundaries.\nAn excluded PATH is relative to the scanned root and names one exact entry.\nDeletion is permanent and per entry: a directory is removed only when every\nentry in it was removed. A replacement made after the scan may be deleted.\n--read-only disables deletion. Without a terminal, fdu prints the summary.\n"
 
 proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   var read_only = false
   var apparent = false
-  var interactive_mode = false
-  var summary = false
+  var mode: Mode = Automatic
   var target = null
   var target_name = b"."
   var positional_only = false
@@ -89,11 +89,17 @@ proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
           continue
         }
         if raw == "--summary" {
-          summary = true
+          guard mode != Interactive else {
+            return Err(error.failure("--summary and --interactive cannot be used together"))
+          }
+          mode = Summary
           continue
         }
         if raw == "--interactive" {
-          interactive_mode = true
+          guard mode != Summary else {
+            return Err(error.failure("--summary and --interactive cannot be used together"))
+          }
+          mode = Interactive
           continue
         }
         if raw == "-x" or raw == "--exclude" {
@@ -122,16 +128,11 @@ proc parse_options(argv: List[Str]) [process, error] -> Result[Options, Error] {
   {
     read_only: read_only,
     apparent: apparent,
-    interactive: interactive_mode,
-    summary: summary,
+    mode: mode,
     excludes: excludes,
     target: target ?? p".",
     target_name: target_name,
   }
-}
-
-pure rows_of(app: App) -> List[Int] {
-  ui.visible_rows(app.tree, app.current, app.filter, app.sort_mode, app.size_mode)
 }
 
 pure with_marks(state: browser.State, marks: List[Int]) -> browser.State {
@@ -157,8 +158,9 @@ pure with_marks(state: browser.State, marks: List[Int]) -> browser.State {
 pure to_view(app: App) -> ui.View {
   {
     tree: app.tree,
+    root_name: app.root_name,
     current: app.current,
-    rows: rows_of(app),
+    rows: app.rows,
     browser: app.browser,
     filter: app.filter,
     size_mode: app.size_mode,
@@ -173,9 +175,9 @@ pure to_view(app: App) -> ui.View {
   }
 }
 
-proc initial_app(tree: model.Tree, root_path: Path, root_name: Bytes, excludes: List[Path], read_only: Bool, apparent: Bool) [env] -> App {
+proc initial_app(tree: FsTree, root_path: Path, root_name: Bytes, excludes: List[Path], read_only: Bool, apparent: Bool) [env] -> App {
   let mode = if apparent { ui.Apparent } else { ui.Allocated }
-  let rows = ui.visible_rows(tree, tree.root, "", ui.Size, mode)
+  let rows = ui.visible_rows(tree, model.ROOT, "", ui.Size, mode)
   let state = browser.reconcile(browser.initial(), rows)
   {
     tree: tree,
@@ -183,7 +185,8 @@ proc initial_app(tree: model.Tree, root_path: Path, root_name: Bytes, excludes: 
     root_name: root_name,
     excludes: excludes,
     browser: state,
-    current: tree.root,
+    current: model.ROOT,
+    rows: rows,
     filter: "",
     size_mode: mode,
     sort_mode: ui.Size,
@@ -192,15 +195,15 @@ proc initial_app(tree: model.Tree, root_path: Path, root_name: Bytes, excludes: 
     read_only: read_only,
     pending: null,
     colors: colors.parse_ls_colors(env.get_or("LS_COLORS", "") ?? ""),
-    indexed: tree.nodes.len() - 1,
+    indexed: tree.summary().entries,
     scan_errors: 0,
   }
 }
 
 pure refresh_rows(app: App, columns: Int, rows: Int) -> App {
-  let listing = rows_of(app)
   var next = app
-  next.browser = browser.reconcile(app.browser, listing)
+  next.rows = ui.visible_rows(app.tree, app.current, app.filter, app.sort_mode, app.size_mode)
+  next.browser = browser.reconcile(app.browser, next.rows)
   next.browser = browser.normalize(next.browser, columns, rows)
   next
 }
@@ -217,11 +220,11 @@ pure toggle_mark(app: App, columns: Int, rows: Int) -> App {
     next.message = f"Already covered by marked directory {model.relative_display(app.tree, ancestor)}."
     return next
   } else {
-    let kept = [id for id in app.browser.marks if ! model.is_inside(app.tree, id, cursor)]
+    let kept = [id for id in app.browser.marks if cursor not in app.tree.ancestors(id)]
     next.browser = with_marks(app.browser, [@kept, cursor])
   }
   next.message = null
-  next.browser = browser.move_cursor(next.browser, rows_of(next), 1)
+  next.browser = browser.move_cursor(next.browser, next.rows, 1)
   next.browser = browser.normalize(next.browser, columns, rows)
   next
 }
@@ -278,7 +281,7 @@ pure enter_cursor(app: App, columns: Int, rows: Int) -> App {
   guard let cursor = app.browser.cursor else {
     return app
   }
-  let node = app.tree.nodes[cursor]
+  let node = model.node(app.tree, cursor)
   return {...app, message: "This entry is not a directory."} when node.kind != .Directory
   match node.state {
     model.Mount => {...app, message: "This directory is an excluded mount boundary."}
@@ -288,7 +291,7 @@ pure enter_cursor(app: App, columns: Int, rows: Int) -> App {
 }
 
 pure go_parent(app: App, columns: Int, rows: Int) -> App {
-  guard let parent = app.tree.nodes[app.current].parent else {
+  guard let parent = model.node(app.tree, app.current).parent else {
     return app
   }
   change_directory(app, parent, columns, rows)
@@ -300,8 +303,8 @@ pure begin_delete(app: App) -> App {
     return {...app, message: "Press Tab to review marks, then Ctrl-R."}
   }
   return {...app, message: "Nothing is marked."} when app.browser.marks.is_empty()
-  let result = fdu_delete.session_plan(app.tree, app.browser.marks, app.read_only)
-  if ! result.ok {
+  let result = fdu_delete.decide(app.tree, app.browser.marks, app.read_only)
+  if result.plan == null {
     let first = result.rejected[0]
     let more = result.rejected.len() - 1
     let detail = if first.node != null {
@@ -319,22 +322,21 @@ proc execute_delete(app: App, columns: Int, rows: Int) [fs, error] -> App {
   guard let plan = app.pending else {
     return app
   }
-  let executed = fdu_delete.execute(app.tree, plan)?
-  let report = executed.report
-  var parts = [f"Deleted {report.deleted}"]
+  let report = fs.remove_scanned(app.tree, plan.marks)?
+  var parts = [f"Deleted {report.removed}"]
   if report.skipped > 0 {
     parts += [f"{report.skipped} skipped"]
   }
   if report.failed > 0 {
     parts += [f"{report.failed} failed"]
   }
-  let survivors = [id for id in app.browser.marks if keeps_mark(executed.tree, id)]
+  let survivors = [node.id for node in model.nodes(report.tree, app.browser.marks) if node.state == .Stale]
   var next: App = {
     ...app,
-    tree: executed.tree,
+    tree: report.tree,
     pending: null,
     message: parts.join(" · "),
-    indexed: live_entries(executed.tree),
+    indexed: report.tree.summary().entries,
     browser: with_marks(app.browser, survivors),
   }
   next.browser = browser.normalize(next.browser, columns, rows)
@@ -342,44 +344,18 @@ proc execute_delete(app: App, columns: Int, rows: Int) [fs, error] -> App {
   next
 }
 
-pure live_entries(tree: model.Tree) -> Int {
-  var count = 0
-  for index in range(tree.nodes.len()) {
-    if index != tree.root and tree.nodes[index].state != .Tombstone {
-      count += 1
-    }
-  }
-  count
-}
-
-pure keeps_mark(tree: model.Tree, id: Int) -> Bool {
-  return false when tree.nodes[id].state == .Tombstone
-  return true when tree.nodes[id].state == .Stale
-  var pending = [id]
-  while ! pending.is_empty() {
-    let at = pending[-1]
-    pending = pending[..pending.len() - 1]
-    return true when tree.nodes[at].state == .Stale
-    for child in model.children(tree, at) {
-      pending += [child]
-    }
-  }
-  false
-}
-
 proc rescan(app: App, columns: Int, rows: Int) [fs, error] -> App {
-  let tree = fdu_scan.tree(app.root_path, excludes: app.excludes, name: app.root_name)?
-  let rows_next = ui.visible_rows(tree, tree.root, app.filter, app.sort_mode, app.size_mode)
-  let state = browser.reconcile(browser.initial(), rows_next)
-  refresh_rows({
+  let tree = fs.scan(app.root_path, exclude: app.excludes)?
+  let next: App = {
     ...app,
     tree: tree,
-    current: tree.root,
-    browser: state,
+    current: model.ROOT,
+    browser: browser.initial(),
     pending: null,
     message: "Rescanned.",
-    indexed: tree.nodes.len() - 1,
-  }, columns, rows)
+    indexed: tree.summary().entries,
+  }
+  refresh_rows(next, columns, rows)
 }
 
 pure action_for(key: input.Key) -> Action {
@@ -470,14 +446,14 @@ proc apply_action(app: App, action: Action, columns: Int, rows: Int) [fs, error]
     MarkAll => if app.browser.focus == .Marked {
       next.message = "That applies to the list; press Tab."
     } else {
-      next.browser = browser.mark_all(app.browser, rows_of(app))
+      next.browser = browser.mark_all(app.browser, app.rows)
     }
-    MoveUp => next.browser = browser.move_cursor(app.browser, rows_of(app), -1)
-    MoveDown => next.browser = browser.move_cursor(app.browser, rows_of(app), 1)
-    PageUp => next.browser = browser.move_cursor(app.browser, rows_of(app), -15)
-    PageDown => next.browser = browser.move_cursor(app.browser, rows_of(app), 15)
-    Home => next.browser = browser.move_to_edge(app.browser, rows_of(app), false)
-    End => next.browser = browser.move_to_edge(app.browser, rows_of(app), true)
+    MoveUp => next.browser = browser.move_cursor(app.browser, app.rows, -1)
+    MoveDown => next.browser = browser.move_cursor(app.browser, app.rows, 1)
+    PageUp => next.browser = browser.move_cursor(app.browser, app.rows, -15)
+    PageDown => next.browser = browser.move_cursor(app.browser, app.rows, 15)
+    Home => next.browser = browser.move_to_edge(app.browser, app.rows, false)
+    End => next.browser = browser.move_to_edge(app.browser, app.rows, true)
   }
   next.browser = browser.normalize(next.browser, columns, rows)
   {app: next, quit: false}
@@ -496,7 +472,7 @@ pure reveal_marked(app: App, columns: Int, rows: Int) -> App {
   let at = app.browser.marked_cursor ?? 0
   return app when at < 0 or at >= app.browser.marks.len()
   let id = app.browser.marks[at]
-  guard let parent = app.tree.nodes[id].parent else {
+  guard let parent = model.node(app.tree, id).parent else {
     return app
   }
   let had_filter = app.filter != ""
@@ -506,8 +482,8 @@ pure reveal_marked(app: App, columns: Int, rows: Int) -> App {
   }
   next.filter = ""
   next = refresh_rows(next, columns, rows)
-  if id in rows_of(next) {
-    next.browser = browser.select(next.browser, rows_of(next), id)
+  if id in next.rows {
+    next.browser = browser.select(next.browser, next.rows, id)
   }
   next.browser = {...next.browser, focus: browser.Browser}
   next.browser = browser.normalize(next.browser, columns, rows)
@@ -636,25 +612,76 @@ proc interactive(app: App) [env, fs, process, io, time, error] {
   Ok()
 }
 
+pure summary_size(size: Int) -> Str {
+  return f"{size}B" when size < 1024
+  let units = ["B", "K", "M", "G", "T", "P", "E"]
+  var divisor = 1024
+  var unit = 1
+  var tenths = (size * 10 + divisor / 2) / divisor
+  while tenths >= 10240 and unit < units.len() - 1 {
+    divisor *= 1024
+    unit += 1
+    tenths = (size * 10 + divisor / 2) / divisor
+  }
+  let fraction = if tenths % 10 == 0 { "" } else { f".{tenths % 10}" }
+  f"{tenths / 10}{fraction}{units[unit]}"
+}
+
+proc warn_omitted(tree: FsTree) [io, error] {
+  let {unread, mounts, aliases} = tree.summary()
+  if unread != 0 {
+    eprint f"fdu: warning: skipped {unread} entries after errors; size totals may be incomplete"
+  }
+  if mounts != 0 {
+    eprint f"fdu: warning: excluded {mounts} filesystem or mount boundaries; totals omit their contents"
+  }
+  if aliases != 0 {
+    eprint f"fdu: warning: skipped {aliases} unsupported directory aliases; affected totals omit their contents"
+  }
+}
+
+proc print_summary(tree: FsTree, apparent: Bool) [io, error] {
+  warn_omitted(tree)
+  let mode = if apparent { ui.Apparent } else { ui.Allocated }
+  let rows = ui.visible_rows(tree, model.ROOT, "", ui.Size, mode)
+  let directories = [node for node in model.nodes(tree, rows) if node.kind == .Directory]
+  for node in directories {
+    if node.state not in [model.Mount, model.Alias] {
+      print f"{summary_size(ui.size_of(node, mode))}\t{quoted_name(node.name)}"
+    }
+  }
+  for node in directories {
+    if node.state in [model.Mount, model.Alias] {
+      let label = if node.state == .Mount { "MOUNT BOUNDARY" } else { "UNSUPPORTED DIRECTORY ALIAS" }
+      print f"{label}\t{quoted_name(node.name)}"
+    }
+  }
+}
+
+pure quoted_name(name: Bytes) -> Str {
+  let text = tui_surface.escape_name(name).replace("\"", with: "\\\"")
+  f"\"{text}\""
+}
+
 proc main(...argv: List[Str]) [env, fs, process, io, time, error] {
   let options = parse_options(argv) ?? { |failure|
     gnu.error(failure.message)
     eprint $USAGE
     exit 2
   }
-  let tree = fdu_scan.tree(options.target, excludes: options.excludes, name: options.target_name) ?? { |failure|
+  let terminal = unix.isatty(0) and unix.isatty(1)
+  if options.mode == Interactive and ! terminal {
+    gnu.error("--interactive requires terminal input and output")
+    exit 1
+  }
+  let browses = options.mode == Interactive or (options.mode == Automatic and terminal)
+  let tree = fs.scan(options.target, exclude: options.excludes) ?? { |failure|
     gnu.error(failure.message)
     exit 1
   }
-  if options.summary {
-    let root = tree.nodes[tree.root]
-    let size = if options.apparent { root.apparent } else { root.allocated }
-    print f"{tui_surface.format_size(size)}\t{options.target}"
+  if ! browses {
+    print_summary(tree, options.apparent)
     return
-  }
-  if ! unix.isatty(0) or ! unix.isatty(1) {
-    gnu.error("--interactive requires terminal input and output")
-    exit 1
   }
   let app = initial_app(tree, options.target, options.target_name, options.excludes, options.read_only, options.apparent)
   interactive(app)

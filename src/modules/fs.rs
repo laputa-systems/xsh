@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub(crate) mod watch;
 
 use crate::runtime::process::path_bytes;
@@ -13,12 +11,16 @@ use rustix::fs::{
     self as rfs, AtFlags, CWD, FlockOperation, Gid, StatVfs, StatVfsMountFlags, Timespec,
     Timestamps, UTIME_NOW,
 };
+use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering as AtomicOrdering};
+use std::sync::{Arc, LazyLock, Mutex};
 use xsh_registry::errors::ErrorFacet;
 
 static K_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("path"));
 static K_NAME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name"));
+static K_NAME_BYTES: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name_bytes"));
 static K_EXT: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("ext"));
 static K_KIND: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("kind"));
 static K_SIZE: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("size"));
@@ -56,6 +58,7 @@ static FS_ENTRY_SHAPE: LazyLock<RecordShape> = LazyLock::new(|| {
         K_MODE.clone(),
         K_MODIFIED.clone(),
         K_NAME.clone(),
+        K_NAME_BYTES.clone(),
         K_OTHER_EXECUTABLE.clone(),
         K_OWNER_EXECUTABLE.clone(),
         K_PATH.clone(),
@@ -72,15 +75,23 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use xsh_fs::remove::{Access, empty_directory};
+use xsh_root::staging::{atomic_temp_builder, atomic_temp_file, atomic_temp_prefix, create_temp};
 use xsh_root::{OpenOptions as RootOpenOptions, Root};
 
 mod prims;
+pub(crate) use prims::{canceled_signal, open_fifo_reader, opens_a_duplicate, restore_blocking, wait_fifo_peer};
 mod control;
 mod meta;
+mod discover;
 mod scan;
+mod stale;
 mod transfer;
 mod xattr;
-pub(crate) use scan::scan_filesystem;
+pub(crate) use discover::{Search, discover_filesystem};
+pub use scan::FsTreeValue;
+pub(crate) use scan::{remove_scanned, scan_filesystem};
+pub(crate) use stale::tree_is_stale;
 pub(crate) use control::{access, path_limits, rename_exchange, sync_path};
 pub(crate) use xattr::{xattr_get, xattr_list, xattr_remove, xattr_set};
 pub(crate) use prims::chmod as chmod_path;
@@ -398,10 +409,11 @@ pub(crate) fn rooted_read_result(
         .with_span(span)
     })?;
 
-    let file = match root.open_file(path) {
+    let file = match root.open_with(path, RootOpenOptions::new().read(true).non_blocking(true)) {
         Ok(file) => file,
         Err(error) => return Ok(root_read_failure(error, None)),
     };
+    refuse_special_file(&file, "FsRoot.read_result", "fs-root-read-result", span)?;
     let read_limit = u64::try_from(max_bytes)
         .ok()
         .and_then(|limit| limit.checked_add(1))
@@ -629,6 +641,7 @@ fn root_read_failure(error: std::io::Error, data: Option<Vec<u8>>) -> RootReadRe
 
 pub(crate) fn rooted_read(root: &Root, path: &Path, span: Span) -> Result<Vec<u8>, RuntimeError> {
     let mut file = rooted_open_file(root, path, RootedOpenMode::Read, "fs-root-read", span)?;
+    refuse_special_file(&file, "FsRoot read", "fs-root-read", span)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|error| RuntimeError::host("fs-root-read", &error).with_span(span))?;
@@ -687,15 +700,14 @@ pub(crate) fn rooted_write(
     data: &[u8],
     span: Span,
 ) -> Result<(), RuntimeError> {
-    let mut file = rooted_open_file(
+    let file = rooted_open_file(
         root,
         path,
         RootedOpenMode::WriteTruncate,
         "fs-root-write",
         span,
     )?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-root-write", &error).with_span(span))
+    write_whole_file(&file, data, "fs-root-write", span)
 }
 
 /// Names the path an I/O failure happened at; `std::io::Error` messages do not.
@@ -722,15 +734,45 @@ pub(crate) fn create_path(path: PathBuf, data: &[u8], span: Span) -> Result<(), 
     })())
 }
 
+fn write_whole_file(
+    file: &std::fs::File,
+    data: &[u8],
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        refuse_truncation_below_map(file, data.len() as u64, kind, span)?;
+    }
+    let mut handle = file;
+    handle.write_all(data).map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        truncate_checked(file, data.len() as u64, kind, span)?;
+    }
+    Ok(())
+}
+
+fn truncate_regular_to(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        truncate_checked(file, size, kind, span)
+    } else {
+        Ok(())
+    }
+}
+
 fn write_path_unnamed(path: PathBuf, data: &[u8], span: Span) -> Result<(), RuntimeError> {
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))
+    write_whole_file(&file, data, "fs-write", span)
 }
 
 /// Writes `data` to a file whose permission bits are exactly `mode` before
@@ -758,7 +800,7 @@ fn write_path_with_mode_unnamed(
     // never wider than asked. The open does not truncate: an existing file
     // keeps its contents until its bits are set, so a failure to set them
     // changes nothing.
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .mode(mode)
@@ -769,10 +811,7 @@ fn write_path_with_mode_unnamed(
     // replaces an existing file's bits.
     file.set_permissions(std::fs::Permissions::from_mode(mode))
         .map_err(|error| RuntimeError::host("fs-chmod", &error).with_span(span))?;
-    file.set_len(0)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
+    write_whole_file(&file, data, "fs-write", span)?;
     // Truncating or writing a file as an unprivileged process clears its
     // set-user-ID and set-group-ID bits, so a mode that has either is set a
     // second time once the data is in. The first set stays: it is what keeps
@@ -911,13 +950,13 @@ fn rooted_create_temp(
     prefix: &OsStr,
     options: &RootOpenOptions,
 ) -> std::io::Result<(std::fs::File, OsString)> {
-    let staged = atomic_temp_builder(prefix)
-        // The caller removes the file itself when its write fails.
-        .disable_cleanup(true)
-        .make_in(".", |candidate| {
-            let name = candidate.file_name().expect("a generated path has a final component");
-            parent.open_with(Path::new(name), options)
-        })?;
+    let mut builder = atomic_temp_builder(prefix);
+    // The caller removes the file itself when its write fails.
+    builder.disable_cleanup(true);
+    let staged = create_temp(&builder, Path::new("."), |candidate| {
+        let name = candidate.file_name().expect("a generated path has a final component");
+        parent.open_with(Path::new(name), options)
+    })?;
     let name = staged.path().file_name().expect("a generated path has a final component").to_os_string();
     Ok((staged.into_parts().0, name))
 }
@@ -1334,6 +1373,7 @@ fn rooted_install(
         "fs-root-install",
         span,
     )?;
+    refuse_special_file(&input, "fs.root_install_file source", "fs-root-install", span)?;
     let parent_path = rooted_parent_path(dest);
     if parents {
         rooted_create_dir_all(dest_root, parent_path, None, "fs-root-install", span)?;
@@ -1379,6 +1419,26 @@ enum RootedOpenMode {
     WriteTruncate,
 }
 
+fn refuse_special_file(
+    file: &std::fs::File,
+    operation: &str,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let file_type = file
+        .metadata()
+        .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?
+        .file_type();
+    if file_type.is_file() || file_type.is_dir() {
+        return Ok(());
+    }
+    Err(RuntimeError::new(
+        "not-regular-file",
+        format!("{operation} path must name a regular file"),
+    )
+    .with_span(span))
+}
+
 fn rooted_open_file(
     root: &Root,
     path: &Path,
@@ -1389,10 +1449,10 @@ fn rooted_open_file(
     let mut options = RootOpenOptions::new();
     match mode {
         RootedOpenMode::Read => {
-            options.read(true);
+            options.read(true).non_blocking(true);
         }
         RootedOpenMode::WriteTruncate => {
-            options.write(true).create(true).truncate(true);
+            options.write(true).create(true);
         }
     }
     root.open_with(path, &options)
@@ -1467,8 +1527,13 @@ fn rooted_create_dir_all(
         let leaf = prefix
             .file_name()
             .expect("normal component has a file name");
-        rooted_mkdir_at(&parent, leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE))
-            .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+        match rooted_mkdir_at(&parent, leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE)) {
+            Ok(()) => {}
+            // Another process created the name first. A directory is accepted
+            // as one that was there from the start; anything else is refused.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && root.open_dir(&prefix).is_ok() => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
+        }
         let Some(mode) = mode else {
             continue;
         };
@@ -2106,7 +2171,7 @@ fn mount_sources(span: Span) -> Result<Vec<MountSource>, RuntimeError> {
     let count = unsafe { libc::getmntinfo(&mut entries, libc::MNT_NOWAIT) };
     if count <= 0 {
         return Err(
-            RuntimeError::new("fs-mount", std::io::Error::last_os_error().to_string())
+            RuntimeError::host("fs-mount", &std::io::Error::last_os_error())
                 .with_span(span),
         );
     }
@@ -2218,10 +2283,10 @@ fn copy_file_unnamed(
         .write(true)
         .create(true)
         .create_new(!overwrite)
-        .truncate(overwrite)
         .mode(source_metadata.mode() & 0o777)
         .open(&dest)
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))?;
+    truncate_regular_to(&output, 0, "fs-copy", span)?;
     std::io::copy(&mut input, &mut output)
         .map(|_| ())
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))
@@ -2326,7 +2391,7 @@ fn remove_path_with_policy_unnamed(
     span: Span,
 ) -> Result<(), RuntimeError> {
     let result = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_dir() && recursive => remove_tree(&path),
+        Ok(metadata) if metadata.is_dir() && recursive => xsh_fs::remove::remove_tree(&path),
         Ok(metadata) if metadata.is_dir() => std::fs::remove_dir(&path),
         Ok(_) => std::fs::remove_file(&path),
         Err(error) if missing_ok && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -2340,15 +2405,6 @@ const OPEN_TREE_DIRECTORY: rfs::OFlags = rfs::OFlags::RDONLY
     .union(rfs::OFlags::NOFOLLOW)
     .union(rfs::OFlags::CLOEXEC);
 
-fn remove_tree(path: &Path) -> std::io::Result<()> {
-    let root = std::fs::File::from(
-        rfs::openat(CWD, path, OPEN_TREE_DIRECTORY, rfs::Mode::empty())
-            .map_err(std::io::Error::from)?,
-    );
-    empty_directory_tree(root, false)?;
-    std::fs::remove_dir(path)
-}
-
 fn file_identity(stat: &rfs::Stat) -> (u64, u64) {
     #[cfg(target_os = "linux")]
     let device = stat.st_dev;
@@ -2356,181 +2412,6 @@ fn file_identity(stat: &rfs::Stat) -> (u64, u64) {
     #[cfg(not(target_os = "linux"))]
     let device = u64::from(stat.st_dev.cast_unsigned());
     (device, stat.st_ino)
-}
-
-/// Empties the directory open as `root` without recursion and with a constant
-/// number of descriptors open, so neither the thread stack, RLIMIT_NOFILE, nor
-/// PATH_MAX bounds the depth (a standard recursive removal holds one
-/// descriptor per level). Each level is entered with `openat`, and an emptied
-/// directory is left by reopening `..` and requiring it to be the directory
-/// that was entered from, so a tree rearranged mid-walk fails instead of
-/// removing something outside it. The first error stops the walk.
-///
-/// With `grant_owner_access`, a subdirectory the owner cannot list or empty is
-/// given owner read, write, and search permission before it is entered. The
-/// change goes through the descriptor, or through a no-follow handle on the
-/// entry itself when the directory cannot be opened, so only directories inside
-/// the tree are touched.
-fn empty_directory_tree(root: std::fs::File, grant_owner_access: bool) -> std::io::Result<()> {
-    struct Level {
-        name: OsString,
-        identity: (u64, u64),
-        subdirectories: Vec<OsString>,
-    }
-
-    const OPEN_DIRECTORY: rfs::OFlags = OPEN_TREE_DIRECTORY;
-
-    const OWNER_ACCESS: u32 = 0o700;
-
-    fn open_level(
-        parent: &std::fs::File,
-        name: &std::ffi::OsStr,
-    ) -> std::io::Result<(std::fs::File, (u64, u64))> {
-        let directory = std::fs::File::from(
-            rfs::openat(parent, name, OPEN_DIRECTORY, rfs::Mode::empty())
-                .map_err(std::io::Error::from)?,
-        );
-        let stat = rfs::fstat(&directory).map_err(std::io::Error::from)?;
-        Ok((directory, file_identity(&stat)))
-    }
-
-    fn open_level_granting_access(
-        parent: &std::fs::File,
-        name: &std::ffi::OsStr,
-    ) -> std::io::Result<(std::fs::File, (u64, u64))> {
-        let grant =
-            |mode: rfs::RawMode| rfs::Mode::from_raw_mode(mode | OWNER_ACCESS as rfs::RawMode);
-        match rfs::openat(parent, name, OPEN_DIRECTORY, rfs::Mode::empty()) {
-            Ok(directory) => {
-                let directory = std::fs::File::from(directory);
-                let stat = rfs::fstat(&directory).map_err(std::io::Error::from)?;
-                if stat.st_mode as u32 & OWNER_ACCESS != OWNER_ACCESS {
-                    rfs::fchmod(&directory, grant(stat.st_mode as rfs::RawMode))
-                        .map_err(std::io::Error::from)?;
-                }
-                Ok((directory, file_identity(&stat)))
-            }
-            Err(rustix::io::Errno::ACCESS) => {
-                // Linux fchmodat rejects AT_SYMLINK_NOFOLLOW; pin the directory
-                // with O_PATH | O_DIRECTORY | O_NOFOLLOW and chmod via /proc/self/fd.
-                #[cfg(target_os = "linux")]
-                let stat = {
-                    let path_fd = rfs::openat(
-                        parent,
-                        name,
-                        rfs::OFlags::PATH
-                            | rfs::OFlags::DIRECTORY
-                            | rfs::OFlags::NOFOLLOW
-                            | rfs::OFlags::CLOEXEC,
-                        rfs::Mode::empty(),
-                    )
-                    .map_err(std::io::Error::from)?;
-                    let stat = rfs::fstat(&path_fd).map_err(std::io::Error::from)?;
-                    let proc_path = format!("/proc/self/fd/{}", path_fd.as_raw_fd());
-                    rfs::chmodat(
-                        CWD,
-                        proc_path.as_str(),
-                        grant(stat.st_mode as rfs::RawMode),
-                        AtFlags::empty(),
-                    )
-                    .map_err(std::io::Error::from)?;
-                    stat
-                };
-                #[cfg(not(target_os = "linux"))]
-                let stat = {
-                    let stat = rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-                        .map_err(std::io::Error::from)?;
-                    if rfs::FileType::from_raw_mode(stat.st_mode as _) != rfs::FileType::Directory {
-                        return Err(std::io::Error::from(rustix::io::Errno::ACCESS));
-                    }
-                    rfs::chmodat(
-                        parent,
-                        name,
-                        grant(stat.st_mode as rfs::RawMode),
-                        AtFlags::SYMLINK_NOFOLLOW,
-                    )
-                    .map_err(std::io::Error::from)?;
-                    stat
-                };
-                let (directory, identity) = open_level(parent, name)?;
-                if identity != file_identity(&stat) {
-                    return Err(std::io::Error::other(
-                        "directory tree changed while it was being removed",
-                    ));
-                }
-                Ok((directory, identity))
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    // Unlinks everything that is not a directory and returns the directories
-    // still to be emptied. Linux reports EISDIR for unlink on a directory;
-    // other systems report EPERM, so that case is confirmed with a stat.
-    fn empty_files(directory: &std::fs::File) -> std::io::Result<Vec<OsString>> {
-        let mut entries = RootDirectoryEntries::open(directory)?;
-        let mut subdirectories = Vec::new();
-        while let Some(entry) = entries.read() {
-            let name = entry?;
-            if name.as_bytes() == b"." || name.as_bytes() == b".." {
-                continue;
-            }
-            match rfs::unlinkat(directory, &name, AtFlags::empty()) {
-                Ok(()) => {}
-                Err(rustix::io::Errno::ISDIR) => subdirectories.push(name),
-                Err(rustix::io::Errno::PERM) => {
-                    let stat = rfs::statat(directory, &name, AtFlags::SYMLINK_NOFOLLOW)
-                        .map_err(std::io::Error::from)?;
-                    if rfs::FileType::from_raw_mode(stat.st_mode as _) == rfs::FileType::Directory {
-                        subdirectories.push(name);
-                    } else {
-                        return Err(std::io::Error::from(rustix::io::Errno::PERM));
-                    }
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(subdirectories)
-    }
-
-    let stat = rfs::fstat(&root).map_err(std::io::Error::from)?;
-    let mut current = root;
-    let mut levels = vec![Level {
-        name: OsString::new(),
-        identity: file_identity(&stat),
-        subdirectories: empty_files(&current)?,
-    }];
-    loop {
-        let top = levels.last_mut().expect("the root level stays until the end");
-        if let Some(name) = top.subdirectories.pop() {
-            let (child, identity) = if grant_owner_access {
-                open_level_granting_access(&current, &name)?
-            } else {
-                open_level(&current, &name)?
-            };
-            levels.push(Level {
-                name,
-                identity,
-                subdirectories: empty_files(&child)?,
-            });
-            current = child;
-            continue;
-        }
-        let emptied = levels.pop().expect("a level was just inspected");
-        let Some(parent_level) = levels.last() else {
-            return Ok(());
-        };
-        let (parent, identity) = open_level(&current, std::ffi::OsStr::new(".."))?;
-        if identity != parent_level.identity {
-            return Err(std::io::Error::other(
-                "directory tree changed while it was being removed",
-            ));
-        }
-        drop(current);
-        rfs::unlinkat(&parent, &emptied.name, AtFlags::REMOVEDIR)
-            .map_err(std::io::Error::from)?;
-        current = parent;
-    }
 }
 
 /// A temporary directory owned through the descriptor it was opened as.
@@ -2551,8 +2432,7 @@ enum TempParent {
 }
 
 impl TempRoot {
-    pub(crate) fn adopt(temp: tempfile::TempDir) -> std::io::Result<Self> {
-        let path = temp.keep();
+    pub(crate) fn adopt(path: PathBuf) -> std::io::Result<Self> {
         let name = path
             .file_name()
             .ok_or_else(|| std::io::Error::other("temporary directory has no name"))?
@@ -2644,7 +2524,7 @@ impl TempRoot {
                 "temporary root was moved or replaced; its directory was left in place",
             ));
         };
-        empty_directory_tree(self.root.open_readable_dir(".")?, true)?;
+        empty_directory(self.root.open_readable_dir(".")?.into(), Access::GrantOwner)?;
         rfs::unlinkat(&parent, &self.name, AtFlags::REMOVEDIR).map_err(std::io::Error::from)
     }
 
@@ -2736,21 +2616,22 @@ pub(crate) fn remove_manifest(
             RuntimeError::new("fs-remove-manifest", "root is not a directory").with_span(span),
         );
     }
+    let root = Root::open(&root)
+        .map_err(|error| RuntimeError::host("fs-remove-manifest", &error).with_span(span))?;
     let mut stats = RemoveManifestStats::default();
     let mut parent_dirs = Vec::new();
     for entry in manifest {
         let relative = clean_relative_manifest_path(&pathbuf_from_path_value(&entry), span)?;
-        let target = root.join(&relative);
-        match std::fs::symlink_metadata(&target) {
-            Ok(metadata) if metadata.file_type().is_dir() => {
-                std::fs::remove_dir(&target).map_err(|error| {
+        match root.metadata(&relative) {
+            Ok(metadata) if metadata.kind == xsh_root::FileKind::Directory => {
+                root.remove_dir(&relative).map_err(|error| {
                     RuntimeError::host("fs-remove-manifest", &error).with_span(span)
                 })?;
                 stats.removed += 1;
                 collect_manifest_parents(&relative, &mut parent_dirs);
             }
             Ok(_) => {
-                std::fs::remove_file(&target).map_err(|error| {
+                root.remove_file(&relative).map_err(|error| {
                     RuntimeError::host("fs-remove-manifest", &error).with_span(span)
                 })?;
                 stats.removed += 1;
@@ -2775,7 +2656,7 @@ pub(crate) fn remove_manifest(
         });
         parent_dirs.dedup();
         for relative in parent_dirs {
-            match std::fs::remove_dir(root.join(relative)) {
+            match root.remove_dir(relative) {
                 Ok(()) => stats.pruned_dirs += 1,
                 Err(error)
                     if matches!(
@@ -2872,11 +2753,9 @@ fn truncate_path_unnamed(path: PathBuf, size: i64, span: Span) -> Result<(), Run
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))?;
-    file.set_len(size as u64)
-        .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))
+    truncate_checked(&file, size as u64, "fs-truncate", span)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn install_file(
     source: PathBuf,
     dest: PathBuf,
@@ -2915,10 +2794,9 @@ pub(crate) fn install_file(
     let mut input = std::fs::File::open(&source)
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
     let prefix = atomic_temp_prefix(dest.file_name().unwrap_or_default());
-    let mut temp = atomic_temp_builder(&prefix)
-        .tempfile_in(parent)
+    let mut temp = atomic_temp_file(&prefix, parent, 0o600)
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
-    std::io::copy(&mut input, &mut temp)
+    std::io::copy(&mut input, temp.as_file_mut())
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
     temp.as_file()
         .set_permissions(std::fs::Permissions::from_mode(mode as u32))
@@ -2931,11 +2809,11 @@ pub(crate) fn install_file(
     }
     if overwrite {
         temp.persist(&dest).map(|_| ()).map_err(|error| {
-            RuntimeError::new("fs-install", error.error.to_string()).with_span(span)
+            RuntimeError::host("fs-install", &error.error).with_span(span)
         })
     } else {
         temp.persist_noclobber(&dest).map(|_| ()).map_err(|error| {
-            RuntimeError::new("fs-install", error.error.to_string()).with_span(span)
+            RuntimeError::host("fs-install", &error.error).with_span(span)
         })
     }
 }
@@ -3053,14 +2931,12 @@ fn readlink_unnamed(path: PathBuf, span: Span) -> Result<Value, RuntimeError> {
     ))
 }
 
-pub(crate) fn lock_path(
-    path: PathBuf,
-    shared: bool,
-    nonblocking: bool,
-    span: Span,
-) -> Result<std::fs::File, RuntimeError> {
+pub(crate) fn open_lock_file(path: PathBuf, mode: i64, span: Span) -> Result<std::fs::File, RuntimeError> {
+    if !(0..=0o7777).contains(&mode) {
+        return Err(RuntimeError::new("fs-lock", "mode is out of range").with_span(span));
+    }
     let flags = rfs::OFlags::RDWR | rfs::OFlags::CREATE | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC;
-    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(0o666));
+    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(mode as rfs::RawMode));
     let mut lock_path = path.as_path();
     let opened = if matches!(opened, Err(rustix::io::Errno::ISDIR)) {
         let bytes = path.as_os_str().as_bytes();
@@ -3072,32 +2948,38 @@ pub(crate) fn lock_path(
     } else {
         opened
     };
-    let file = match opened {
-        Ok(descriptor) => std::fs::File::from(descriptor),
+    match opened {
+        Ok(descriptor) => Ok(std::fs::File::from(descriptor)),
         Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
             if std::fs::symlink_metadata(lock_path).is_ok_and(|entry| entry.file_type().is_symlink()) => {
             let error = std::io::Error::from(rustix::io::Errno::LOOP);
-            return Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
+            Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
                 .with_host_facet(&error)
-                .with_span(span));
+                .with_span(span))
         }
-        Err(error) => return Err(RuntimeError::host("fs-lock", &error).with_span(span)),
-    };
-    let operation = match (shared, nonblocking) {
-        (true, true) => FlockOperation::NonBlockingLockShared,
-        (true, false) => FlockOperation::LockShared,
-        (false, true) => FlockOperation::NonBlockingLockExclusive,
-        (false, false) => FlockOperation::LockExclusive,
-    };
-    if let Err(error) = rfs::flock(&file, operation) {
-        let mut failure = RuntimeError::host("fs-lock", &error).with_span(span);
-        if nonblocking && std::io::Error::from(error).kind() == std::io::ErrorKind::WouldBlock {
-            failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
-        }
-        Err(failure)
-    } else {
-        Ok(file)
+        Err(error) => Err(RuntimeError::host("fs-lock", &error).with_span(span)),
     }
+}
+
+/// Takes the lock on `file` unless another open file holds it, which is
+/// `Ok(false)`.
+pub(crate) fn try_lock_file(file: &impl std::os::fd::AsFd, shared: bool, span: Span) -> Result<bool, RuntimeError> {
+    let operation = if shared {
+        FlockOperation::NonBlockingLockShared
+    } else {
+        FlockOperation::NonBlockingLockExclusive
+    };
+    match rfs::flock(file, operation) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
+        Err(error) => Err(RuntimeError::host("fs-lock", &error).with_span(span)),
+    }
+}
+
+pub(crate) fn lock_held_elsewhere(span: Span) -> RuntimeError {
+    let mut failure = RuntimeError::host("fs-lock", &rustix::io::Errno::WOULDBLOCK).with_span(span);
+    failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
+    failure
 }
 
 pub(crate) fn lock_identity(file: &std::fs::File, span: Span) -> Result<Value, RuntimeError> {
@@ -3108,39 +2990,791 @@ pub(crate) fn lock_identity(file: &std::fs::File, span: Span) -> Result<Value, R
     ])))
 }
 
+pub(crate) fn rewrite_locked_file(
+    file: &std::fs::File, shared: bool, data: &[u8], span: Span,
+) -> Result<(), RuntimeError> {
+    use std::os::unix::fs::FileExt;
+    let host_error = |error: std::io::Error| RuntimeError::host("fs-lock", &error).with_span(span);
+    if shared || !file.metadata().map_err(host_error)?.is_file() {
+        return Err(RuntimeError::new(
+            "fs-lock",
+            "rewrite requires an exclusive regular-file lock",
+        )
+        .with_span(span));
+    }
+    refuse_truncation_below_map(file, data.len() as u64, "fs-lock", span)?;
+    file.write_all_at(data, 0).map_err(host_error)?;
+    truncate_checked(file, data.len() as u64, "fs-lock", span)?;
+    file.sync_all().map_err(host_error)
+}
+
 pub(crate) fn unlock_file(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
     rfs::flock(file, FlockOperation::Unlock)
         .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))
 }
 
-/// The longest file name the staged names of the atomic writers may have: the
-/// `NAME_MAX` of common Unix filesystems. The directory's own limit is not
-/// asked for.
-const STAGED_NAME_LIMIT: usize = 255;
-/// The bytes of `.NAME.RANDOM.tmp` that are not `NAME`: two dots, six random
-/// characters and `.tmp`.
-const STAGED_NAME_OVERHEAD: usize = 12;
-
-/// The one form of the hidden temporary file an atomic writer stages beside
-/// its destination: `.NAME.RANDOM.tmp`, where `NAME` is the final component of
-/// the destination and `RANDOM` is six letters and digits. When the whole name
-/// would exceed 255 bytes, `NAME` is cut from its end to fit, by bytes (this
-/// module only builds on Unix, where a name is bytes). Every writer that
-/// stages a file beside its destination takes its name from this one builder.
-pub(crate) fn atomic_temp_prefix(leaf: &OsStr) -> OsString {
-    let kept = &leaf.as_bytes()[..leaf.len().min(STAGED_NAME_LIMIT - STAGED_NAME_OVERHEAD)];
-    let mut prefix = OsString::from(".");
-    prefix.push(OsStr::from_bytes(kept));
-    prefix.push(".");
-    prefix
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RangeMode {
+    Shared,
+    Exclusive,
+    Unlocked,
 }
 
-pub(crate) fn atomic_temp_builder(prefix: &OsStr) -> tempfile::Builder<'_, 'static> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(prefix).suffix(".tmp");
-    builder
+impl RangeMode {
+    pub(crate) fn from_variant(name: &str) -> Option<Self> {
+        match name {
+            "Shared" => Some(Self::Shared),
+            "Exclusive" => Some(Self::Exclusive),
+            "Unlocked" => Some(Self::Unlocked),
+            _ => None,
+        }
+    }
+
+    fn lock_type(self) -> libc::c_short {
+        match self {
+            Self::Shared => libc::F_RDLCK as libc::c_short,
+            Self::Exclusive => libc::F_WRLCK as libc::c_short,
+            Self::Unlocked => libc::F_UNLCK as libc::c_short,
+        }
+    }
 }
 
+fn file_error(error: &std::io::Error, span: Span) -> RuntimeError {
+    RuntimeError::host("fs-file", error).with_span(span)
+}
+
+fn byte_count(value: u64, name: &str, span: Span) -> Result<i64, RuntimeError> {
+    i64::try_from(value).map_err(|_| {
+        RuntimeError::new("fs-file", format!("{name} must fit in a signed 64-bit byte count"))
+            .with_span(span)
+    })
+}
+
+pub(crate) fn open_file(
+    path: PathBuf,
+    writable: bool,
+    create: bool,
+    exclusive: bool,
+    span: Span,
+) -> Result<std::fs::File, RuntimeError> {
+    if exclusive && !create {
+        return Err(RuntimeError::new("fs-file", "exclusive requires create").with_span(span));
+    }
+    let access = if writable { rfs::OFlags::RDWR } else { rfs::OFlags::RDONLY };
+    let mut flags = access | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC | rfs::OFlags::NONBLOCK;
+    if create {
+        flags |= rfs::OFlags::CREATE;
+    }
+    if exclusive {
+        flags |= rfs::OFlags::EXCL;
+    }
+    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(0o666 as rfs::RawMode));
+    let file = match opened {
+        Ok(descriptor) => std::fs::File::from(descriptor),
+        Err(rustix::io::Errno::ISDIR) => {
+            return Err(RuntimeError::new("fs-file", "open_file requires a regular file").with_span(span));
+        }
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
+            if std::fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_symlink()) =>
+        {
+            let error = std::io::Error::from(rustix::io::Errno::LOOP);
+            return Err(RuntimeError::new("fs-file", format!("file path is a symlink: {error}"))
+                .with_host_facet(&error)
+                .with_span(span));
+        }
+        Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
+    };
+    let metadata = file.metadata().map_err(|error| file_error(&error, span))?;
+    if !metadata.is_file() {
+        return Err(RuntimeError::new("fs-file", "open_file requires a regular file").with_span(span));
+    }
+    Ok(file)
+}
+
+pub(crate) fn read_at(
+    file: &std::fs::File,
+    offset: u64,
+    length: u64,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let base = byte_count(offset, "offset", span)?;
+    let length = byte_count(length, "length", span)? as u64;
+    let mut output = Vec::new();
+    let mut total = 0u64;
+    while total < length {
+        let Some(position) = base.checked_add(total as i64) else {
+            return Err(RuntimeError::new("fs-file", "offset and length exceed the file offset range").with_span(span));
+        };
+        let request = (length - total).min(64 * 1024) as usize;
+        let start = output.len();
+        output.resize(start + request, 0);
+        let read = match rustix::io::pread(file, &mut output[start..], position as u64) {
+            Ok(read) => read,
+            Err(rustix::io::Errno::INTR) => {
+                output.truncate(start);
+                continue;
+            }
+            Err(error) => {
+                output.truncate(start);
+                return Err(file_error(&std::io::Error::from(error), span));
+            }
+        };
+        output.truncate(start + read);
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+    }
+    Ok(output)
+}
+
+pub(crate) fn write_at(
+    file: &std::fs::File,
+    offset: u64,
+    data: &[u8],
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let base = byte_count(offset, "offset", span)?;
+    if base.checked_add(i64::try_from(data.len()).map_err(|_| {
+        RuntimeError::new("fs-file", "write length must fit in a signed 64-bit byte count").with_span(span)
+    })?).is_none() {
+        return Err(RuntimeError::new("fs-file", "offset and length exceed the file offset range").with_span(span));
+    }
+    let mut written = 0usize;
+    while written < data.len() {
+        let count = match rustix::io::pwrite(file, &data[written..], (base + written as i64) as u64) {
+            Ok(count) => count,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
+        };
+        if count == 0 {
+            return Err(file_error(&std::io::Error::from_raw_os_error(libc::EIO), span));
+        }
+        written += count;
+    }
+    Ok(())
+}
+
+pub(crate) fn file_size(file: &std::fs::File, span: Span) -> Result<i64, RuntimeError> {
+    let metadata = file.metadata().map_err(|error| file_error(&error, span))?;
+    i64::try_from(metadata.len()).map_err(|_| {
+        RuntimeError::new("fs-file", "file size exceeds a signed 64-bit byte count").with_span(span)
+    })
+}
+
+pub(crate) fn fs_file_identity(file: &std::fs::File, span: Span) -> Result<Value, RuntimeError> {
+    let metadata = file.metadata().map_err(|error| file_error(&error, span))?;
+    Ok(Value::Record(RecordMap::from([
+        (K_DEV.clone(), Value::Int(metadata.dev() as i64)),
+        (K_INO.clone(), Value::Int(metadata.ino() as i64)),
+    ])))
+}
+
+pub(crate) fn resize(file: &std::fs::File, size: u64, span: Span) -> Result<(), RuntimeError> {
+    let size = byte_count(size, "size", span)?;
+    truncate_checked(file, size as u64, "fs-file", span)
+}
+
+pub(crate) fn sync_file(
+    file: &std::fs::File,
+    durability: Durability,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    durability.sync(file).map_err(|error| file_error(&error, span))
+}
+
+pub(crate) fn sync_data(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
+    #[cfg(not(target_os = "macos"))]
+    loop {
+        match rustix::fs::fdatasync(file) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    loop {
+        // SAFETY: the descriptor is open for the call and F_BARRIERFSYNC
+        // takes no third argument.
+        let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(file_error(&error, span));
+    }
+}
+
+pub(crate) fn close_file(file: std::fs::File, span: Span) -> Result<(), RuntimeError> {
+    use std::os::fd::IntoRawFd;
+    let descriptor = file.into_raw_fd();
+    // SAFETY: `descriptor` was just taken from the owning File and is closed
+    // exactly once here; closing also releases every open file description lock.
+    match unsafe { rustix::io::try_close(descriptor) } {
+        Ok(()) => Ok(()),
+        Err(error) => Err(file_error(&std::io::Error::from(error), span)),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MemoryOrder {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
+impl MemoryOrder {
+    pub(crate) fn from_variant(name: &str) -> Option<Self> {
+        match name {
+            "Relaxed" => Some(Self::Relaxed),
+            "Acquire" => Some(Self::Acquire),
+            "Release" => Some(Self::Release),
+            "AcqRel" => Some(Self::AcqRel),
+            "SeqCst" => Some(Self::SeqCst),
+            _ => None,
+        }
+    }
+
+    fn load_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => Some(AtomicOrdering::Relaxed),
+            Self::Acquire => Some(AtomicOrdering::Acquire),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+            Self::Release | Self::AcqRel => None,
+        }
+    }
+
+    fn store_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => Some(AtomicOrdering::Relaxed),
+            Self::Release => Some(AtomicOrdering::Release),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+            Self::Acquire | Self::AcqRel => None,
+        }
+    }
+
+    fn fence_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => None,
+            Self::Acquire => Some(AtomicOrdering::Acquire),
+            Self::Release => Some(AtomicOrdering::Release),
+            Self::AcqRel => Some(AtomicOrdering::AcqRel),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct LiveMapKey {
+    dev: u64,
+    ino: u64,
+}
+
+static LIVE_MAPS: LazyLock<Mutex<BTreeMap<LiveMapKey, Vec<u64>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn map_error(message: &'static str, span: Span) -> RuntimeError {
+    RuntimeError::new("fs-map", message).with_span(span)
+}
+
+fn unregister_live_map(key: LiveMapKey, length: u64) {
+    let mut live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lengths) = live.get_mut(&key) {
+        if let Some(position) = lengths.iter().position(|&candidate| candidate == length) {
+            lengths.swap_remove(position);
+        }
+        if lengths.is_empty() {
+            live.remove(&key);
+        }
+    }
+}
+
+fn truncation_blocked_by(live: &BTreeMap<LiveMapKey, Vec<u64>>, key: LiveMapKey, size: u64) -> bool {
+    live.get(&key)
+        .is_some_and(|lengths| lengths.iter().any(|&length| length > size))
+}
+
+fn refuse_truncation_below_map(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    let live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if truncation_blocked_by(&live, key, size) {
+        return Err(map_error(
+            "cannot truncate a file below a live shared mapping of it",
+            span,
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn truncate_checked(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    let live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if truncation_blocked_by(&live, key, size) {
+        return Err(map_error(
+            "cannot truncate a file below a live shared mapping of it",
+            span,
+        ));
+    }
+    loop {
+        match rustix::fs::ftruncate(file, size) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => {
+                return Err(RuntimeError::host(kind, &std::io::Error::from(error)).with_span(span));
+            }
+        }
+    }
+}
+
+/// The mapped pages of a live shared mapping.
+pub(crate) struct MappingMemory {
+    address: usize,
+    length: usize,
+    /// The mapped file, or None for a device, which cannot be truncated.
+    key: Option<LiveMapKey>,
+    live: bool,
+    /// The vCPU whose run page this is.
+    #[cfg(target_os = "linux")]
+    vcpu: Option<crate::modules::linux::kvm::Vcpu>,
+}
+
+impl MappingMemory {
+    fn bytes(&self) -> *mut u8 {
+        self.address as *mut u8
+    }
+
+    /// Unmaps the pages and releases their live-map entry once.
+    pub(crate) fn unmap(&mut self, span: Span) -> Result<(), RuntimeError> {
+        if !self.live {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        drop(self.vcpu.take());
+        // SAFETY: address and length are the ones returned by mmap and are
+        // unmapped once, after which `live` is cleared.
+        match unsafe { rustix::mm::munmap(self.address as *mut c_void, self.length) } {
+            Ok(()) => {
+                self.live = false;
+                if let Some(key) = self.key {
+                    unregister_live_map(key, self.length as u64);
+                }
+                Ok(())
+            }
+            Err(error) => Err(RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span)),
+        }
+    }
+}
+
+pub(crate) struct SharedMapping {
+    id: crate::modules::guest_memory::MappingId,
+    memory: Option<MappingMemory>,
+}
+
+impl SharedMapping {
+    fn memory(&self) -> &MappingMemory {
+        self.memory.as_ref().expect("a live shared mapping owns its memory")
+    }
+
+    fn bytes(&self) -> *mut u8 {
+        self.memory().bytes()
+    }
+
+    fn range(&self, offset: u64, length: u64, span: Span) -> Result<(usize, usize), RuntimeError> {
+        let Some(end) = offset.checked_add(length) else {
+            return Err(map_error("offset and length overflow the map range", span));
+        };
+        if end > self.memory().length as u64 {
+            return Err(map_error("range exceeds the mapped length", span));
+        }
+        let start = usize::try_from(offset).map_err(|_| map_error("offset exceeds the map range", span))?;
+        let count = usize::try_from(length).map_err(|_| map_error("length exceeds the map range", span))?;
+        Ok((start, count))
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.memory().length as u64
+    }
+
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> crate::modules::guest_memory::MappingId {
+        self.id
+    }
+
+    /// Registers a range as guest memory for one slot. The mapping then stays
+    /// mapped until that slot's registration ends.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn register(
+        &self, vm: std::os::fd::RawFd, slot: &crate::modules::linux::kvm::Slot, offset: u64, span: Span,
+    ) -> Result<(), RuntimeError> {
+        let memory = self.memory();
+        if memory.vcpu.is_some() {
+            return Err(map_error("the run page of a vCPU cannot be guest memory", span));
+        }
+        let (start, length) = self.range(offset, slot.length, span)?;
+        // SAFETY: the range is mapped now; the registration recorded below
+        // keeps it mapped until the kernel slot ends.
+        unsafe { crate::modules::linux::kvm::set_memory(vm, slot, memory.address + start) }
+            .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
+        if length > 0 {
+            crate::modules::guest_memory::register_slot(vm, slot.number, self.id, offset, length as u64);
+        } else {
+            crate::modules::guest_memory::drop_slot(vm, slot.number);
+        }
+        Ok(())
+    }
+
+    /// The vCPU whose run page this is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn vcpu(&self, span: Span) -> Result<&crate::modules::linux::kvm::Vcpu, RuntimeError> {
+        self.memory().vcpu.as_ref().ok_or_else(|| map_error("the map is not the run page of a vCPU", span))
+    }
+
+    pub(crate) fn read_bytes(&self, offset: u64, length: u64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+        let (start, count) = self.range(offset, length, span)?;
+        let mut output = vec![0u8; count];
+        if count > 0 {
+            // SAFETY: the mapping is live, the range was checked against its
+            // length, and copying into a fresh Vec reads only the mapped bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.bytes().add(start), output.as_mut_ptr(), count);
+            }
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn write_bytes(&self, offset: u64, data: &[u8], span: Span) -> Result<(), RuntimeError> {
+        let (start, count) = self.range(offset, data.len() as u64, span)?;
+        if count > 0 {
+            // SAFETY: the mapping is live and the checked range lies within it;
+            // `copy` permits overlap, so `data` may be any valid byte slice.
+            unsafe {
+                std::ptr::copy(data.as_ptr(), self.bytes().add(start), count);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load_u16(&self, offset: u64, order: MemoryOrder, span: Span) -> Result<u16, RuntimeError> {
+        let ordering = order.load_ordering().ok_or_else(|| {
+            map_error("load_u16 requires Relaxed, Acquire or SeqCst memory order", span)
+        })?;
+        if offset % 2 != 0 {
+            return Err(map_error("load_u16 offset must be aligned to 2 bytes", span));
+        }
+        let (start, _) = self.range(offset, 2, span)?;
+        // SAFETY: the mapping is live and 2-byte aligned at `start`; the checked
+        // range guarantees the halfword lies within the mapping.
+        let halfword = unsafe { AtomicU16::from_ptr(self.bytes().add(start).cast::<u16>()) };
+        Ok(halfword.load(ordering))
+    }
+
+    pub(crate) fn store_u16(
+        &self,
+        offset: u64,
+        value: u64,
+        order: MemoryOrder,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        let ordering = order.store_ordering().ok_or_else(|| {
+            map_error("store_u16 requires Relaxed, Release or SeqCst memory order", span)
+        })?;
+        let halfword = u16::try_from(value)
+            .map_err(|_| map_error("store_u16 value must fit in 16 bits", span))?;
+        if offset % 2 != 0 {
+            return Err(map_error("store_u16 offset must be aligned to 2 bytes", span));
+        }
+        let (start, _) = self.range(offset, 2, span)?;
+        // SAFETY: the mapping is live and 2-byte aligned at `start`; the checked
+        // range guarantees the halfword lies within the mapping.
+        let target = unsafe { AtomicU16::from_ptr(self.bytes().add(start).cast::<u16>()) };
+        target.store(halfword, ordering);
+        Ok(())
+    }
+
+    pub(crate) fn load_u32(&self, offset: u64, order: MemoryOrder, span: Span) -> Result<u32, RuntimeError> {
+        let ordering = order.load_ordering().ok_or_else(|| {
+            map_error("load_u32 requires Relaxed, Acquire or SeqCst memory order", span)
+        })?;
+        if offset % 4 != 0 {
+            return Err(map_error("load_u32 offset must be aligned to 4 bytes", span));
+        }
+        let (start, _) = self.range(offset, 4, span)?;
+        // SAFETY: the mapping is live and 4-byte aligned at `start`; the checked
+        // range guarantees the word lies within the mapping.
+        let word = unsafe { AtomicU32::from_ptr(self.bytes().add(start).cast::<u32>()) };
+        Ok(word.load(ordering))
+    }
+
+    pub(crate) fn store_u32(
+        &self,
+        offset: u64,
+        value: u64,
+        order: MemoryOrder,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        let ordering = order.store_ordering().ok_or_else(|| {
+            map_error("store_u32 requires Relaxed, Release or SeqCst memory order", span)
+        })?;
+        let word = u32::try_from(value)
+            .map_err(|_| map_error("store_u32 value must fit in 32 bits", span))?;
+        if offset % 4 != 0 {
+            return Err(map_error("store_u32 offset must be aligned to 4 bytes", span));
+        }
+        let (start, _) = self.range(offset, 4, span)?;
+        // SAFETY: the mapping is live and 4-byte aligned at `start`; the checked
+        // range guarantees the word lies within the mapping.
+        let target = unsafe { AtomicU32::from_ptr(self.bytes().add(start).cast::<u32>()) };
+        target.store(word, ordering);
+        Ok(())
+    }
+
+    /// Unmaps the mapping. Fails while a KVM guest-memory slot names it; the
+    /// mapping and the handle stay live until every slot ends.
+    pub(crate) fn close(&mut self, span: Span) -> Result<(), RuntimeError> {
+        let Some(memory) = self.memory.as_mut() else {
+            return Ok(());
+        };
+        if !memory.live {
+            return Ok(());
+        }
+        if crate::modules::guest_memory::is_pinned(self.id) {
+            return Err(map_error("the mapping holds guest memory registered by a KVM slot", span));
+        }
+        memory.unmap(span)
+    }
+}
+
+impl Drop for SharedMapping {
+    fn drop(&mut self) {
+        let Some(memory) = self.memory.take() else {
+            return;
+        };
+        if !memory.live {
+            return;
+        }
+        if let Some(mut memory) = crate::modules::guest_memory::defer_if_pinned(self.id, memory) {
+            let _ = memory.unmap(Span::new(crate::source::SourceId::new(0), 0, 0));
+        }
+    }
+}
+
+pub(crate) fn fence_map(order: MemoryOrder, span: Span) -> Result<(), RuntimeError> {
+    let ordering = order
+        .fence_ordering()
+        .ok_or_else(|| map_error("fence requires Acquire, Release, AcqRel or SeqCst memory order", span))?;
+    std::sync::atomic::fence(ordering);
+    Ok(())
+}
+
+pub(crate) fn map_shared(
+    file: &std::fs::File,
+    length: u64,
+    span: Span,
+) -> Result<SharedMapping, RuntimeError> {
+    if length == 0 {
+        return Err(map_error("mapping length must be greater than zero", span));
+    }
+    let flags = rustix::fs::fcntl_getfl(file)
+        .map_err(|error| RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span))?;
+    if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) {
+        return Err(map_error("mapping requires a writable file handle", span));
+    }
+    let len = usize::try_from(length).map_err(|_| map_error("mapping length exceeds the address space", span))?;
+    let mut live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let metadata = file
+        .metadata()
+        .map_err(|error| RuntimeError::host("fs-map", &error).with_span(span))?;
+    if !metadata.is_file() {
+        return Err(map_error("mapping requires a regular file", span));
+    }
+    if length > metadata.len() {
+        return Err(map_error("mapping length exceeds the current file size", span));
+    }
+    // SAFETY: a null address lets the kernel choose the address; `len` is a
+    // non-zero length within the address space; `file` is an open regular-file
+    // descriptor valid for the call; READ|WRITE with MAP_SHARED at offset 0 is
+    // valid for that open handle.
+    let address = unsafe {
+        rustix::mm::mmap(
+            std::ptr::null_mut(),
+            len,
+            rustix::mm::ProtFlags::READ | rustix::mm::ProtFlags::WRITE,
+            rustix::mm::MapFlags::SHARED,
+            file,
+            0,
+        )
+    }
+    .map_err(|error| RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    live.entry(key).or_default().push(length);
+    Ok(SharedMapping {
+        id: crate::modules::guest_memory::new_mapping_id(),
+        memory: Some(MappingMemory {
+            address: address as usize,
+            length: len,
+            key: Some(key),
+            live: true,
+            #[cfg(target_os = "linux")]
+            vcpu: None,
+        }),
+    })
+}
+
+/// Maps the run page of a vCPU.
+#[cfg(target_os = "linux")]
+pub(crate) fn map_vcpu(kvm: std::os::fd::RawFd, vcpu: std::os::fd::RawFd, span: Span) -> Result<SharedMapping, RuntimeError> {
+    let page = crate::modules::linux::kvm::map_run_page(kvm, vcpu)
+        .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
+    Ok(SharedMapping {
+        id: crate::modules::guest_memory::new_mapping_id(),
+        memory: Some(MappingMemory {
+            address: page.address,
+            length: page.length,
+            key: None,
+            live: true,
+            vcpu: Some(page.vcpu),
+        }),
+    })
+}
+
+pub(crate) fn close_map(mut mapping: SharedMapping, span: Span) -> Result<(), RuntimeError> {
+    mapping.close(span)
+}
+
+fn range_extents(offset: i64, length: i64, span: Span) -> Result<(i64, i64), RuntimeError> {
+    if offset < 0 || length < 0 {
+        return Err(RuntimeError::new("fs-file", "range offset and length must not be negative")
+            .with_span(span));
+    }
+    Ok((offset, length))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const F_OFD_SETLK: libc::c_int = libc::F_OFD_SETLK;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const F_OFD_GETLK: libc::c_int = libc::F_OFD_GETLK;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const F_OFD_SETLK: libc::c_int = 0;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const F_OFD_GETLK: libc::c_int = 0;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn ofd_fcntl(
+    file: &std::fs::File,
+    command: libc::c_int,
+    offset: i64,
+    length: i64,
+    lock_type: libc::c_short,
+    span: Span,
+) -> Result<libc::flock, RuntimeError> {
+    let mut request: libc::flock = unsafe { std::mem::zeroed() };
+    request.l_type = lock_type;
+    request.l_whence = libc::SEEK_SET as libc::c_short;
+    request.l_start = offset as libc::off_t;
+    request.l_len = length as libc::off_t;
+    request.l_pid = 0;
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), command, &mut request as *mut libc::flock) };
+    if result < 0 {
+        let error = std::io::Error::last_os_error();
+        let mut failure = RuntimeError::host("fs-file", &error).with_span(span);
+        if command == F_OFD_SETLK {
+            let errno = error.raw_os_error().unwrap_or(0);
+            if errno == libc::EAGAIN || errno == libc::EACCES {
+                failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
+            }
+        }
+        Err(failure)
+    } else {
+        Ok(request)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn ofd_fcntl(
+    _file: &std::fs::File,
+    _command: libc::c_int,
+    _offset: i64,
+    _length: i64,
+    _lock_type: libc::c_short,
+    span: Span,
+) -> Result<libc::flock, RuntimeError> {
+    Err(RuntimeError::new("fs-file", "range locks are not supported on this platform").with_span(span))
+}
+
+pub(crate) fn set_range(
+    file: &std::fs::File,
+    offset: i64,
+    length: i64,
+    mode: RangeMode,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let (offset, length) = range_extents(offset, length, span)?;
+    ofd_fcntl(
+        file,
+        F_OFD_SETLK,
+        offset,
+        length,
+        mode.lock_type(),
+        span,
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn range_blocked(
+    file: &std::fs::File,
+    offset: i64,
+    length: i64,
+    mode: RangeMode,
+    span: Span,
+) -> Result<bool, RuntimeError> {
+    let (offset, length) = range_extents(offset, length, span)?;
+    if mode == RangeMode::Unlocked {
+        return Ok(false);
+    }
+    let request = ofd_fcntl(
+        file,
+        F_OFD_GETLK,
+        offset,
+        length,
+        mode.lock_type(),
+        span,
+    )?;
+    Ok(request.l_type != libc::F_UNLCK as libc::c_short)
+}
 /// The final component of a hidden temporary path beside `path`:
 /// `.NAME.RANDOM.tmp`, where `NAME` is the final component of `path`.
 ///
@@ -3167,18 +3801,18 @@ pub(crate) fn temp_sibling_name(path: &Path, span: Span) -> Result<OsString, Run
         _ => Path::new("."),
     };
     let prefix = atomic_temp_prefix(name);
-    let unused = atomic_temp_builder(&prefix)
-        // Nothing is created, so there is nothing to remove when this drops.
-        .disable_cleanup(true)
-        .make_in(parent, |candidate| {
-            match std::fs::symlink_metadata(candidate) {
-                Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
-                // A missing directory is the rename's failure to report.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
-            }
-        })
-        .map_err(|error| failure(&error))?;
+    let mut builder = atomic_temp_builder(&prefix);
+    // Nothing is created, so there is nothing to remove when this drops.
+    builder.disable_cleanup(true);
+    let unused = create_temp(&builder, parent, |candidate| {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+            // A missing directory is the rename's failure to report.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    })
+    .map_err(|error| failure(&error))?;
     Ok(unused
         .path()
         .file_name()
@@ -3212,16 +3846,15 @@ fn write_atomic_unnamed(
         Err(error) => return Err(RuntimeError::host("fs-write", &error).with_span(span)),
     };
     let prefix = atomic_temp_prefix(path.file_name().unwrap_or_default());
-    let mut temp = atomic_temp_builder(&prefix)
-        .permissions(std::fs::Permissions::from_mode(0o666))
-        .tempfile_in(parent)
+    let mut temp = atomic_temp_file(&prefix, parent, 0o666)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     if let Some(mode) = existing_mode {
         temp.as_file()
             .set_permissions(std::fs::Permissions::from_mode(mode))
             .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     }
-    temp.write_all(data)
+    temp.as_file_mut()
+        .write_all(data)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     durability
         .sync(temp.as_file())
@@ -3268,7 +3901,7 @@ fn copy_tree_inner(
                 return Err(RuntimeError::host("fs-copy-tree", &error).with_span(span));
             }
         }
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode()))
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode() | 0o700))
             .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
         let mut children = std::fs::read_dir(source)
             .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?
@@ -3289,6 +3922,8 @@ fn copy_tree_inner(
                 stats,
             )?;
         }
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode()))
+            .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
     } else if metadata.file_type().is_file() {
         copy_regular_file(source, dest, &metadata, overwrite, span)?;
         stats.files += 1;
@@ -3339,9 +3974,9 @@ fn copy_regular_file(
         .write(true)
         .create(true)
         .create_new(!overwrite)
-        .truncate(overwrite)
         .open(dest)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
+    truncate_regular_to(&output, 0, "fs-copy-tree", span)?;
     std::io::copy(&mut input, &mut output)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
     output
@@ -3642,6 +4277,11 @@ pub(crate) fn fs_entry_record(
                     .map(|name| Arc::<str>::from(name.to_string_lossy().as_ref()))
                     .unwrap_or_else(|| "".into()),
             ),
+            Value::Bytes(
+                path.file_name()
+                    .map(|name| name.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
             Value::Bool(mode_other_executable(mode)),
             Value::Bool(mode_owner_executable(mode)),
             Value::Path(crate::runtime::value::PathValue::new(path_bytes(path))?),
@@ -3698,7 +4338,6 @@ mod tests {
     };
     #[cfg(target_os = "linux")]
     use super::names_created_during;
-    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use crate::runtime::value::Value;
@@ -3708,6 +4347,129 @@ mod tests {
 
     fn test_span() -> Span {
         Span::new(SourceId::new(0), 0, 0)
+    }
+
+    #[test]
+    fn shared_map_u16_round_trips_across_mappings_and_orders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data");
+        std::fs::write(&path, vec![0u8; 16]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let other = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let first = super::map_shared(&file, 16, test_span()).unwrap();
+        let second = super::map_shared(&other, 16, test_span()).unwrap();
+        first
+            .store_u16(0, 0x1234, super::MemoryOrder::Relaxed, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u16(0, super::MemoryOrder::Relaxed, test_span()).unwrap(),
+            0x1234
+        );
+        assert_eq!(first.read_bytes(0, 2, test_span()).unwrap(), 0x1234u16.to_ne_bytes());
+        second
+            .store_u16(2, u64::from(u16::MAX), super::MemoryOrder::Release, test_span())
+            .unwrap();
+        assert_eq!(
+            first.load_u16(2, super::MemoryOrder::Acquire, test_span()).unwrap(),
+            u16::MAX
+        );
+        first
+            .store_u16(14, 7, super::MemoryOrder::SeqCst, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u16(14, super::MemoryOrder::SeqCst, test_span()).unwrap(),
+            7
+        );
+        first
+            .store_u32(4, 0x1122_3344, super::MemoryOrder::Release, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u32(4, super::MemoryOrder::Acquire, test_span()).unwrap(),
+            0x1122_3344
+        );
+        assert_eq!(
+            first.read_bytes(4, 4, test_span()).unwrap(),
+            0x1122_3344u32.to_ne_bytes()
+        );
+        assert_eq!(
+            first.read_bytes(2, 2, test_span()).unwrap(),
+            u16::MAX.to_ne_bytes()
+        );
+    }
+
+    #[test]
+    fn shared_map_u16_refuses_misaligned_out_of_range_value_and_orders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data");
+        std::fs::write(&path, vec![0xABu8; 16]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mapping = super::map_shared(&file, 16, test_span()).unwrap();
+        let before = mapping.read_bytes(0, 16, test_span()).unwrap();
+        let span = test_span();
+        let error = mapping.load_u16(1, super::MemoryOrder::SeqCst, span).unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "load_u16 offset must be aligned to 2 bytes");
+        let error = mapping
+            .store_u16(1, 0x0102, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "store_u16 offset must be aligned to 2 bytes");
+        for offset in [16u64, 18] {
+            let error = mapping.load_u16(offset, super::MemoryOrder::SeqCst, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(error.message, "range exceeds the mapped length");
+            let error = mapping
+                .store_u16(offset, 1, super::MemoryOrder::SeqCst, span)
+                .unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(error.message, "range exceeds the mapped length");
+        }
+        let error = mapping
+            .store_u16(0, 65_536, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "store_u16 value must fit in 16 bits");
+        for order in [super::MemoryOrder::Release, super::MemoryOrder::AcqRel] {
+            let error = mapping.load_u16(0, order, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(
+                error.message,
+                "load_u16 requires Relaxed, Acquire or SeqCst memory order"
+            );
+        }
+        for order in [super::MemoryOrder::Acquire, super::MemoryOrder::AcqRel] {
+            let error = mapping.store_u16(0, 1, order, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(
+                error.message,
+                "store_u16 requires Relaxed, Release or SeqCst memory order"
+            );
+        }
+        let error = mapping.load_u32(2, super::MemoryOrder::SeqCst, span).unwrap_err();
+        assert_eq!(error.message, "load_u32 offset must be aligned to 4 bytes");
+        let error = mapping
+            .store_u32(2, 1, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.message, "store_u32 offset must be aligned to 4 bytes");
+        let error = mapping
+            .store_u32(0, 1 << 32, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.message, "store_u32 value must fit in 32 bits");
+        for order in [super::MemoryOrder::Release, super::MemoryOrder::AcqRel] {
+            let error = mapping.load_u32(0, order, span).unwrap_err();
+            assert_eq!(
+                error.message,
+                "load_u32 requires Relaxed, Acquire or SeqCst memory order"
+            );
+        }
+        assert_eq!(mapping.read_bytes(0, 16, span).unwrap(), before);
+        mapping
+            .store_u16(14, 0x0102, super::MemoryOrder::Relaxed, span)
+            .unwrap();
+        assert_eq!(
+            mapping.load_u16(14, super::MemoryOrder::Relaxed, span).unwrap(),
+            0x0102
+        );
     }
 
     #[test]
@@ -3725,6 +4487,45 @@ mod tests {
         std::fs::remove_file(&target).unwrap();
         assert!(super::create_path(link, b"replacement", test_span()).is_err());
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn rooted_mkdir_with_parents_accepts_directories_a_racing_caller_creates() {
+        let directory = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        let failures = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let root = Root::open(directory.path()).unwrap();
+                    for round in 0..500 {
+                        barrier.wait();
+                        if let Err(error) = super::rooted_mkdir(&root, Path::new(&format!("{round}/a/b/c")), None, true, test_span()) {
+                            failures.lock().unwrap().push(error);
+                        }
+                    }
+                });
+            }
+        });
+        let failures = failures.into_inner().unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn rooted_mkdir_with_parents_refuses_entries_that_are_no_directory_in_the_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("file"), b"").unwrap();
+        std::os::unix::fs::symlink("missing", directory.path().join("dangling")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), directory.path().join("escape")).unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        for name in ["file", "dangling", "escape"] {
+            for path in [name.to_owned(), format!("{name}/below")] {
+                assert!(super::rooted_mkdir(&root, Path::new(&path), None, true, test_span()).is_err(), "{path}");
+            }
+        }
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        assert!(!directory.path().join("missing").exists());
     }
 
     #[test]
@@ -3867,34 +4668,16 @@ mod tests {
             .count()
     }
 
+    // Linux filesystems hold a name to 255 bytes and cannot store this one.
+    #[cfg(target_os = "macos")]
     #[test]
-    fn the_staged_name_is_cut_to_fit_255_bytes() {
-        use super::{atomic_temp_builder, atomic_temp_prefix};
-        let staged_len = |leaf_len: usize| {
-            let leaf = "a".repeat(leaf_len);
-            let prefix = atomic_temp_prefix(OsStr::new(&leaf));
-            let directory = tempfile::tempdir().unwrap();
-            let name = atomic_temp_builder(&prefix)
-                .disable_cleanup(true)
-                .make_in(directory.path(), |_| Ok(()))
-                .unwrap()
-                .path()
-                .file_name()
-                .unwrap()
-                .len();
-            (name, prefix)
-        };
-        let (fits, prefix) = staged_len(243);
-        assert_eq!(fits, 255);
-        assert_eq!(prefix.len(), 245);
-        let (over, prefix) = staged_len(244);
-        assert_eq!(over, 255);
-        assert_eq!(prefix.as_bytes(), format!(".{}.", "a".repeat(243)).as_bytes());
-        let (longest, _) = staged_len(255);
-        assert_eq!(longest, 255);
-        let (short, prefix) = staged_len(3);
-        assert_eq!(short, 15);
-        assert_eq!(prefix.as_bytes(), b".aaa.");
+    fn an_atomic_write_reaches_a_name_whose_cut_would_split_a_character() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("é".repeat(200));
+        super::write_atomic(path.clone(), b"first", Durability::Full, test_span()).unwrap();
+        super::write_atomic(path.clone(), b"second", Durability::Full, test_span()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(stray_temporaries(directory.path()), 0);
     }
 
     #[cfg(target_os = "linux")]
@@ -4126,8 +4909,7 @@ mod tests {
         std::fs::remove_dir(&gone).expect("remove directory");
         for ordered in [false, true] {
             let error = list_filesystem(gone.clone(), true, ordered, test_span())
-                .err()
-                .expect("a missing directory fails");
+                .expect_err("a missing directory fails");
             assert_eq!(error.errno(), Some(i64::from(libc::ENOENT)));
             assert!(error.message.contains(&gone.display().to_string()));
         }

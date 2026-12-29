@@ -49,6 +49,7 @@ pub const CORE_BUILTIN_SYMBOLS: &[&str] = &[
     "NetJob",
     "FsRoot",
     "FsLock",
+    "FsFile",
     "SshSession",
     "RelPath",
     "Result",
@@ -56,6 +57,10 @@ pub const CORE_BUILTIN_SYMBOLS: &[&str] = &[
     "TcpListener",
     "TcpConnection",
     "UdpSocket",
+    "FsTree",
+    "HttpStream",
+    "Http2Connection",
+    "SharedMap",
 ];
 
 pub const FIXED_SEMANTIC_SYMBOLS: &[&str] =

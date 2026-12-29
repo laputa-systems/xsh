@@ -1,3 +1,4 @@
+use core.tests.support.closed_stdout
 use core.tests.support.http_loopback
 use core.tests.support.http_tls
 type Ran = {status: Int, stdout: Str, stderr: Str, dir: Path}
@@ -84,6 +85,18 @@ test test_wget_output_document_and_stdout { |ctx|
   assert verbose.stdout == "hello\n"
   assert "Saving to: 'STDOUT'\n" in verbose.stderr
   assert steady(verbose.stderr).ends_with("TS (RATE) - written to stdout [6/6]\n\n"), verbose.stderr
+}
+
+test test_wget_reports_a_closed_stdout { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let applet = fp"{ctx.core_dir}/wget.xsh".display()
+  let result = closed_stdout.run_closed(ctx, [ctx.xsh_bin.display(), applet, "-O", "-", f"{fixture.base}/ok"])?
+  assert result.status == "3", result.stderr
+  assert "Cannot write to 'STDOUT' (Broken pipe).\n" in result.stderr, result.stderr
+  assert "written to stdout" not in result.stderr
 }
 
 test test_wget_server_errors_exit_8 { |ctx|
@@ -368,9 +381,15 @@ test test_wget_tls_verification { |ctx|
   assert "ERROR: cannot verify 127.0.0.1's certificate" in untrusted.stderr
   assert "To connect to 127.0.0.1 insecurely, use `--no-check-certificate'.\n" in untrusted.stderr
 
-  let insecure = wget(ctx, ["--no-check-certificate", "-q", "-O", "-", tls.url])?
-  assert insecure.status == 0, insecure.stderr
-  assert insecure.stdout == "http-tls fixture\n"
+  let insecure = wget(ctx, ["--no-check-certificate", "-O", "-", tls.url])?
+  if http_tls.trust_policy_installed() {
+    assert insecure.status == 5, insecure.stderr
+    assert http_tls.UNVERIFIED_REFUSED in insecure.stderr, insecure.stderr
+    assert insecure.stdout == ""
+  } else {
+    assert insecure.status == 0, insecure.stderr
+    assert insecure.stdout == "http-tls fixture\n"
+  }
 
   let trusted = wget(ctx, [f"--ca-certificate={tls.ca}", "-q", "-O", "-", tls.url])?
   assert trusted.status == 0, trusted.stderr

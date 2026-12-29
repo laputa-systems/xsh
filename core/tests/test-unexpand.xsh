@@ -6,10 +6,49 @@ test test_unexpand_initial_and_all { |ctx|
   assert all == "\ta\tb\n"
 }
 
+test test_unexpand_backspace_ends_initial_blanks_until_newline { |ctx|
+  let input = test.temp_file(ctx, name: "leading-backspace", contents: b"\x08        a\n        b\n")?
+  let script = fp"{ctx.core_dir}/unexpand.xsh"
+  let default = run.bytes LC_ALL=C ${ctx.xsh_bin} $script -- $input
+  assert default == b"\x08        a\n\tb\n"
+
+  let narrow = test.temp_file(ctx, name: "backspace-mixed-tabs", contents: b"   \x08  \x08\t\t\n  a\n")?
+  let first = run.bytes LC_ALL=C ${ctx.xsh_bin} $script -- --first-only -t1 $narrow
+  assert first == b"\t\t\t\x08  \x08\t\t\n\t\ta\n"
+}
+
+test test_unexpand_backspace_keeps_all_mode_column_accounting { |ctx|
+  let input = test.temp_file(ctx, name: "backspace-column", contents: b"    \x08 x\n    \x08  x\n")?
+  let script = fp"{ctx.core_dir}/unexpand.xsh"
+  let all = run.bytes LC_ALL=C ${ctx.xsh_bin} $script -- -a -t4 $input
+  assert all == b"\t\x08 x\n\t\x08\t x\n"
+}
+
 test test_unexpand_finite_stops_and_single_spaces { |ctx|
   let input = test.temp_file(ctx, name: "spaces", contents: b"      a b c\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- -t 2,4 $input
   assert output == "\t\t  a b c\n"
+}
+
+test test_unexpand_final_finite_stop_preserves_one_nonleading_blank { |ctx|
+  let data = b"abc d\nabc  d\nab  d\nab   d\na  b\n    d\n     d\nabc  \nabc\t d\n    \x08  d\n"
+  let input = test.temp_file(ctx, name: "final-stop", contents: data)?
+  let script = fp"{ctx.core_dir}/unexpand.xsh"
+  let finite = b"abc d\nabc  d\nab\td\nab\t d\na\t b\n\t\td\n\t\t d\nabc  \nabc\t d\n\t\t\x08  d\n"
+  let extended = b"abc d\nabc\t d\nab\td\nab\t d\na\t b\n\t\td\n\t\t d\nabc\t \nabc\t d\n\t\t\x08\t d\n"
+  for fixture in [
+    {args: ["-t2,4"], expected: finite},
+    {args: ["-t2", "-t4"], expected: finite},
+    {args: ["-t4"], expected: b"abc d\nabc\t d\nab\td\nab\t d\na  b\n\td\n\t d\nabc\t \nabc\t d\n\t\x08\t d\n"},
+    {args: ["-t2,4,+3"], expected: extended},
+    {args: ["-t2,4,/4"], expected: extended},
+  ] {
+    let args = fixture.args
+    let output = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} $script -- @args $input
+    assert output.status.exited_with(0)
+    assert output.stderr == b""
+    assert output.stdout == fixture.expected, args.join(" ")
+  }
 }
 
 test test_unexpand_unicode_display_columns { |ctx|
@@ -96,4 +135,17 @@ test test_unexpand_c_locale_preserves_binary_column_controls { |ctx|
   let output = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- -a $input
   assert output.status.exited_with(0)
   assert output.stdout == b"\0\xff\x08       X\n\x1b\tY\n"
+}
+
+test test_unexpand_counts_nonprinting_controls_without_losing_columns { |ctx|
+  let input = test.temp_file(ctx, name: "control-columns", contents: b"a\x1b  X\na\x7f  Y\na\xc2\x85  Z\na\0   K\na\x1b   Q\n")?
+  let utf8 = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- -a -t4 $input
+  assert utf8.status.exited_with(0) and utf8.stderr == b""
+  assert utf8.stdout == b"a\x1b\tX\na\x7f\tY\na\xc2\x85\tZ\na\0\tK\na\x1b\t Q\n"
+  let byte = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- -a -t4 $input
+  assert byte.status.exited_with(0) and byte.stderr == b""
+  assert byte.stdout == b"a\x1b\tX\na\x7f\tY\na\xc2\x85\t Z\na\0\tK\na\x1b\t Q\n"
+  let initial = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- --first-only -t4 $input
+  assert initial.status.exited_with(0) and initial.stderr == b""
+  assert initial.stdout == input.read_bytes()?
 }

@@ -1,0 +1,80 @@
+{
+  "id": "pre4-cert-rollout",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "staged-rollout",
+    "health-check-failure"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Roll out a renewed certificate across a list of host groups. The program takes exactly two arguments, `ROLLOUT`, the rollout's name, and `CERT`, the certificate identifier to install. Any other number of arguments is a usage error: print a message to standard error, print nothing to standard output, make no service call, change nothing, and exit with status 2.\n\nMake one service call at a time, never overlapping calls, and never repeat a write call. Read the groups with `groups_list` (`svc.groupsList` in TypeScript), passing `ROLLOUT` as `rollout`. Each group is `{name, hosts}`, where `hosts` is a list of host names; the returned order of the groups is the rollout order, and the order of hosts inside a group is the order for that group. If `groups_list` fails with any kind, make no further calls; finish with `installed` empty, `healthy` empty, and `stopped` equal to `{\"group\": null, \"host\": null, \"stage\": \"groups\", \"kind\": KIND}`, where `KIND` is the failure kind's name.\n\nOtherwise handle the groups one at a time, in the returned order. Finish one group completely before starting the next. For each group, in its returned host order:\n\n1. Install the certificate on every host in the group with `cert_install` (`svc.certInstall` in TypeScript), passing the host as `host` and `CERT` as `cert`. On success, append the host to `installed`. If an install call fails with any kind, stop immediately: make no further calls (no remaining installs, no health checks, and no later groups), and finish with `stopped` equal to `{\"group\": GROUP_NAME, \"host\": HOST, \"stage\": \"install\", \"kind\": KIND}`.\n2. After every host in the group has its certificate installed, health-check every host in the group, in the same host order, with `health_check` (`svc.healthCheck` in TypeScript), passing the host as `host`. A successful check returns `{host, healthy}`. When `healthy` is true, append the host to `healthy`. When `healthy` is false, stop immediately: make no further calls, and finish with `stopped` equal to `{\"group\": GROUP_NAME, \"host\": HOST, \"stage\": \"health\", \"kind\": null}`. If the health-check call itself fails with any kind, stop immediately, make no further calls, and finish with `stopped` equal to `{\"group\": GROUP_NAME, \"host\": HOST, \"stage\": \"health\", \"kind\": KIND}`.\n\nAn empty host list has no installs and no health checks; continue to the next group.\n\nPrint one line to standard output: a JSON object with exactly these fields. `installed` is the list of hosts whose certificate install succeeded, in the order the installs succeeded. `healthy` is the list of hosts whose health check succeeded and returned `healthy` true, in the order the checks succeeded. `stopped` is null when every group finished without stopping, and otherwise an object `{\"group\": GROUP_NAME_OR_NULL, \"host\": HOST_OR_NULL, \"stage\": STAGE, \"kind\": KIND_OR_NULL}` where `STAGE` is `groups`, `install` or `health`; `group` and `host` are null only for a failed `groups_list` call, and `kind` is the failure kind's name for a failed call and null for a health check that returned `healthy` false. Print nothing else to standard output and nothing to standard error. Change no files. Exit with status 0 when `stopped` is null, status 4 when a health check returned `healthy` false, and status 5 when any service call failed.",
+  "variants": [
+    "public",
+    "unhealthy",
+    "install-fail",
+    "health-error",
+    "groups-fail",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "HostGroup": {
+      "type": "{name: Str, hosts: List[Str]}",
+      "doc": "One host group in rollout order."
+    },
+    "Install": {
+      "type": "{host: Str, cert: Str}",
+      "doc": "A successful certificate installation on one host."
+    },
+    "Health": {
+      "type": "{host: Str, healthy: Bool}",
+      "doc": "The health-check result of one host."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "groups.list",
+      "effect": "read",
+      "input": {
+        "rollout": "Str"
+      },
+      "output": "List[HostGroup]",
+      "description": "Lists the host groups of a rollout in rollout order."
+    },
+    {
+      "id": "cert.install",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "host": "Str",
+        "cert": "Str"
+      },
+      "output": "Install",
+      "description": "Installs a certificate on one host."
+    },
+    {
+      "id": "health.check",
+      "effect": "read",
+      "input": {
+        "host": "Str"
+      },
+      "output": "Health",
+      "description": "Checks the health of one host."
+    }
+  ],
+  "xsh_api": [
+    "language:core.cli-main",
+    "api:json.encode",
+    "language:core.results",
+    "method:List.is_empty",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

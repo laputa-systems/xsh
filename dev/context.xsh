@@ -38,7 +38,8 @@ export proc require_root() [fs, error] -> Result[Path, Error] {
   root
 }
 
-## Reads host and environment policy into one lifecycle context.
+## Reads host and environment policy into one lifecycle context. The portable build has its own
+## Cargo target directory, so its products never replace the standard ones.
 export proc create() [fs, env, error] -> Result[Context, Error] {
   let root = require_root()?
   let uname = system.uname()?
@@ -50,9 +51,12 @@ export proc create() [fs, env, error] -> Result[Context, Error] {
   } else {
     requested_target
   }
-  let target = target_policy.resolve(target_name)?
+  let standard = target_policy.resolve(target_name)?
+  let portable = env.get_or(target_policy.portable_variable, "")?.trim() == "1"
+  let target = if portable { target_policy.portable(standard)? } else { standard }
+  let default_target_dir = if portable { fp"{root}/target/portable" } else { fp"{root}/target" }
   let target_value = env.get_or("CARGO_TARGET_DIR", "")?.trim()
-  let target_dir = if target_value == "" { fp"{root}/target" } else { repo_path(root, target_value) }
+  let target_dir = if target_value == "" { default_target_dir } else { repo_path(root, target_value) }
   let profile = env.get_or("DIST_PROFILE", "dist")?.trim()
 
   {

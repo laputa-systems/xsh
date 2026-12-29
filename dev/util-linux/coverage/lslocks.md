@@ -187,7 +187,7 @@ keeper adapter owns readiness, release, cancellation, and reaping.
 
 `support.util_linux` supplies the reference, exact comparator, version-banner,
 and namespace checks used by the ordinary native cases. Its keeper lifecycle
-adapter starts `keeper.py` with owned input/output FIFOs and bounds readiness,
+adapter starts `xsh-test-helper lock-keeper` with owned input/output FIFOs and bounds readiness,
 release, and cleanup. The namespace guard also checks that PID 1 and the test
 process resolve to the same PID namespace through `/proc`, which proves the
 private PID namespace has a matching procfs mount. The outside-namespace and

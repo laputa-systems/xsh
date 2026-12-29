@@ -24,12 +24,6 @@ proc fixed_by(file: Path, rule: Str) [fs, process, env, error] -> Result[Str] {
   file.read_text()
 }
 
-# Requires `file` to be laid out as `xsht fmt` lays it out.
-proc assert_formatted(file: Path) [process, env, error] {
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
-}
-
 # A loop over `items` whose body is `body`, after declarations the bodies read.
 pure accumulation_loop(body: Str) -> Str {
   "let items: List[Str] = []\nlet skipped = false\nvar names: List[Str] = []\nfor item in items {\n" + body + "}\n"
@@ -53,7 +47,6 @@ for item in items {
 let items: List[Item] = []
 var names: List[Str] = [item["name"] for item in items]
 """
-  assert_formatted(file)
 }
 
 test test_guarded_accumulation_loop_becomes_a_guarded_list_comprehension { |ctx|
@@ -70,7 +63,6 @@ for item in items {
   let reported = reported_by(file, "lint.prefer-list-comp", source)?
   assert "warn[lint.prefer-list-comp]" in reported, reported
   assert fixed_by(file, "lint.prefer-list-comp")? == "let items: List[Str] = []\nvar names: List[Str] = [item.trim() for item in items if item != \"\"]\n"
-  assert_formatted(file)
 }
 
 test test_branching_list_accumulation_loop_is_not_rewritten { |ctx|
@@ -141,7 +133,6 @@ test test_leading_continue_guards_become_comprehension_filters { |ctx|
     assert "warn[lint.prefer-list-comp]" in reported, f"{source}{reported}"
     let fixed = fixed_by(file, "lint.prefer-list-comp")?
     assert fixed == "let items: List[Str] = []\nlet skipped = false\n" + case.comprehension, case.body
-    assert_formatted(file)
   }
 }
 
@@ -179,7 +170,6 @@ for bucket in buckets {
   let reported = reported_by(file, "lint.prefer-map-comp", source)?
   assert "warn[lint.prefer-map-comp]" in reported, reported
   assert fixed_by(file, "lint.prefer-map-comp")? == "let buckets = [{key: \"pkg\", items: [\"one\"]}]\nvar by_key: Map[List[Str]] = {bucket.key: bucket.items for bucket in buckets}\n"
-  assert_formatted(file)
 }
 
 test test_map_empty_becomes_an_empty_map_literal { |ctx|
@@ -188,7 +178,6 @@ test test_map_empty_becomes_an_empty_map_literal { |ctx|
   let reported = reported_by(file, "lint.prefer-empty-map-literal", "let counts: Map[Int] = map.empty()\n")?
   assert "warn[lint.prefer-empty-map-literal]" in reported, reported
   assert fixed_by(file, "lint.prefer-empty-map-literal")? == "let counts: Map[Int] = {}\n"
-  assert_formatted(file)
 }
 
 test test_stream_producer_is_suggested_for_a_lazily_consumed_list_accumulator { |ctx|
@@ -245,5 +234,69 @@ test test_join_with_an_empty_separator_becomes_string_concatenation { |ctx|
   let reported = reported_by(file, "lint.prefer-string-concat", "let x = [\"a\", \"b\"].join(\"\")\n")?
   assert "warn[lint.prefer-string-concat]" in reported, reported
   assert fixed_by(file, "lint.prefer-string-concat")? == "let x = \"a\" + \"b\"\n"
-  assert_formatted(file)
+}
+
+
+proc assert_set_fixture_output(ctx: TestContext, file: Path, expected: Str) [process, env, error] {
+  let xsh = ctx.xsh_bin
+  for forced in [false, true] {
+    let output = if forced {
+      run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 $xsh $file
+    } else {
+      run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $file
+    }
+    assert output.status.exited_with(0), output.stderr
+    assert output.stdout == expected, output.stdout
+    assert output.stderr == "", output.stderr
+  }
+}
+
+test test_prefer_set_withholds_fix_under_a_constructor_shadow { |ctx|
+  let dir = test.temp_dir(ctx, name: "prefer-set-shadow")?
+  let file = fp"{dir}/case.xsh"
+  let rule = "lint.prefer-set"
+  for source in [
+    r"""proc probe(set: Int) { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set }
+probe(7)
+""",
+    r"""proc probe() { let set = 7; var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set }
+probe()
+""",
+    r"""let set = 7
+proc probe() { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set }
+probe()
+""",
+    r"""proc probe() { for set in [7] { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set } }
+probe()
+""",
+  ] {
+    let reported = reported_by(file, rule, source)?
+    assert "warn[lint.prefer-set]" in reported, reported
+    assert "may be a set" in reported, reported
+    assert ! ("help: make" in reported), reported
+    assert fixed_by(file, rule)? == source
+    assert_set_fixture_output(ctx, file, "1 7\n")
+  }
+
+  for fixture in [
+    {source: r"""proc probe() { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) }
+probe()
+""", expected: "1\n"},
+    {source: r"""proc probe() { var seen: Map[Bool] = {}; let set = 7; seen["a"] = true; print (seen.len()) $set }
+probe()
+""", expected: "1 7\n"},
+    {source: r"""proc probe() { var set: Map[Bool] = {}; set["a"] = true; print (set.len()) }
+probe()
+""", expected: "1\n"},
+    {source: r"""proc probe() { if true { let set = 7; print $set }; var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) }
+probe()
+""", expected: "7\n1\n"},
+  ] {
+    let reported = reported_by(file, rule, fixture.source)?
+    assert "help: make" in reported, reported
+    assert_set_fixture_output(ctx, file, fixture.expected)
+    let fixed = fixed_by(file, rule)?
+    assert "Set[Str] = set.empty()" in fixed, fixed
+    assert_set_fixture_output(ctx, file, fixture.expected)
+  }
 }

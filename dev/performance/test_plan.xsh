@@ -41,8 +41,8 @@ export pure plan(eligible: List[TestCase], shard_count: Int) -> Result[TestPlan,
   guard shard_count >= 1 and shard_count <= eligible.len() else {
     return Err(results.ResultError.Invalid("shard count must be between 1 and inventory size"))
   }
-  guard eligible |> all { |entry| (entry.estimate_ns ?? 0) >= 0 and ! ("\n" in entry.id) and ! ("\r" in entry.id) } else {
-    return Err(results.ResultError.Invalid("invalid estimate or exact ID"))
+  guard eligible |> all { |entry| (entry.estimate_ns ?? 0) >= 0 } else {
+    return Err(results.ResultError.Invalid("invalid estimate"))
   }
 
   let ordered = eligible |> sort-by { .id } |> collect

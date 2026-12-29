@@ -2,7 +2,10 @@
 #![no_std]
 #![deny(unsafe_code)]
 #![cfg_attr(bun_asan, feature(sanitize))]
-#![cfg_attr(not(target_os = "android"), feature(thread_local))]
+#![feature(thread_local)]
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+compile_error!("xsh-allocator supports Linux and macOS");
 
 mod arena;
 #[forbid(unsafe_code)]
@@ -12,7 +15,6 @@ mod bits;
 #[allow(unsafe_code)]
 mod block;
 #[allow(unsafe_code)]
-#[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
 mod capi;
 #[allow(unsafe_code)]
 mod cell;

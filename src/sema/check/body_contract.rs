@@ -1894,7 +1894,7 @@ mod tests {
             OperandType::Ground(Type::List(Box::new(Type::Bytes)));
         assert!(!original.preserved_by(&unqualified));
 
-        let stored_source = "let value = 1\nlet values = []\nlet found = value in values\n";
+        let stored_source = "let value = 1\nexport let values = []\nlet found = value in values\n";
         let (program, sources, stored) = checked(stored_source);
         let stored_operation_span = program.arena.source_rows().expr_ids(SourceId::new(0)).find_map(|expression|
             matches!(program.arena.expr_kind(expression), ArenaExprKind::Binary { op: BinaryOp::In, .. })

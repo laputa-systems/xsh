@@ -11,8 +11,7 @@ Related documents:
 - `docs/DESIGN.md` records the design principles, stream performance advice and
   what XSH leaves out on purpose; it is not a contract.
 - `docs/SPEC-INTERACTIVE.md` is the contract for the interactive shell `xshi`.
-  Its interactive implementation requires the `laputa-asterinas` feature of
-  the `xshi` crate. It does not change how `.xsh` files parse, check, or run.
+  It does not change how `.xsh` files parse, check, or run.
 - `xsht api` lists the standard modules, methods and records with full
   signatures and details (`xsht api summary` lists every module).
   `xsht help COMMAND` prints command help and `xsht lint --list` the lint
@@ -66,9 +65,11 @@ form reports `parse.repeat-statement`.
 Builtin type and constructor names:
 
 ```text
-Any Bool Bytes Command Digest Duration Err Error Float Int List Map Module Null
-Ok Path ProcessError ProcessHandle Proc Pure Record Regex Result Status Str
-Stream UInt Union Unit
+Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsFile FsLock
+FsRoot FsTree HttpStream Int List Map Module NetJob NonEmpty Null Ok Path
+ProcessError ProcessHandle Proc Pure Record Regex RelPath Result Set SharedMap
+SqliteDb SshSession Status Str Stream TcpConnection TcpListener UInt UdpSocket
+Union Unit
 ```
 
 ### 2.4 Identifiers and reserved names
@@ -83,7 +84,12 @@ function even where `error` is bound.
 A type or `error` declaration may not take the name of a builtin error
 family such as `NetError` or `ProcessError` (`check.duplicate-name`): the builtin family
 takes precedence wherever the name resolves, so the declaration could never
-be named.
+be named. The builtin names in section 2.3 are reserved the same way, except
+`List`, `Stream`, `Union`, `Ok` and `Err`.
+
+A `type` declaration may take the name of a library record such as `User`, and
+replaces it in that file or module (`tests/xsh/checker-boundaries.xsh`); an
+`error` declaration or an enum constructor may not.
 
 Record destructuring may bind fields named like modules, because standard
 records commonly have fields such as `path`.
@@ -150,7 +156,7 @@ a space: `f"{ {a: 1}.a }"`. Command words keep `${expr}` and `$name`.
   `check.type-mismatch`; convert the enum at the call site.
 
 A plain `"..."` or `p"..."` whose `{name}` or `{name.field}` names a binding in
-scope is probably missing its prefix; `lint.missing-f-prefix` warns and adds
+scope, or whose `{module.name}` names an imported module, is probably missing its prefix; `lint.missing-f-prefix` warns and adds
 `f` or `fp`.
 
 **Triple-quoted strings.** `"""..."""`, `r"""..."""`, and `f"""..."""` may
@@ -346,6 +352,15 @@ entry instead:
   and exit `0`. Unknown or duplicate options and malformed values print usage
   and exit `2`. Both happen before any top-level statement or module
   initializer runs.
+- `--help=json`, as the only argument, prints the same interface as JSON and
+  exits `0`: `{format: "xsh-cli-1", name, description, commands}`, with every
+  subcommand in `commands`. A command has its `path` (a list of words, empty
+  for the script's own entry), `description`, `parameters`, and its declared
+  `name` and `help`. A parameter has its `name`, `type`, `kind` (`operand`,
+  `option` or `rest`), `required`, a constant `default` or the `default_source`
+  of a computed one, and its declared `form` and `min`. An option also has its
+  `names` as typed and whether it takes a `value` (`none`, `optional` or
+  `required`).
 - `cli main` is not callable or exportable, appears only at the entry script's
   top level, and cannot coexist with `proc main`. A `cli` entry in an imported
   module is a check error (`check.cli-entry`). `cli NAME(...)` with any other
@@ -463,6 +478,11 @@ For dynamic schemas or other advanced policies, use `cli.parse`,
 at the top level prints usage and exits `2` (or `0` for help) without a
 traceback.
 
+A schema is a record, so its positional fields bind arguments in field-name
+order. A literal schema that writes them in another order is rejected
+(`check.cli-descriptor`). Parameters of a `cli main` entry bind in the order
+they are declared.
+
 **GNU mode.** A schema for `cli.applet`, `cli.parse`, or `cli.parse_full` that
 contains a `gnu` record selects GNU `getopt_long` behavior; without it nothing
 changes. The `gnu` field is configuration, not an option, and does not appear
@@ -532,6 +552,17 @@ then through each directory in `XSH_MODULE_PATH` (separated by
 the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
+`use stdlib.git` is an ordinary dotted import of a library whose source every
+XSH executable carries. There are three: `git`; `html`, which parses and writes HTML as
+browsers do; and `redact`, which hides secrets in text for display. `html` does not
+sanitize: a parsed page still holds its scripts. `redact` reduces accidental exposure and is not a security
+boundary. The search above still runs: a
+file it finds at `stdlib/git.xsh` with other contents is an error that names
+both, so neither replaces the other unnoticed. A byte-identical file passes,
+because XSH's own source tree holds the library there. Every other `stdlib.`
+path is a user module, and `use stdlib.json` is not another spelling of the
+standard module `json` (`check.unknown-module`).
+
 The project module roots are the `module_path` entries of the nearest
 `xsht-config.ini`: the one in the entry script's directory, or else in the
 closest directory above it, up to the filesystem root. The search starts from
@@ -543,7 +574,9 @@ program resolves through the entry script's roots, including the imports of a
 module loaded with `module.load`. A program whose entry script has no config
 above it has no project roots; the current directory is never one. A config
 that cannot be read or decoded, or whose `module_path` is not text, is an
-error before anything runs. `xsh`, `xshi`, and every `xsht` command share this
+error before anything runs. The exception is a config that `xsh` lacks
+permission to read: it names no roots, and `xsh` reports it only when the
+program does not load. `xsh`, `xshi`, and every `xsht` command share this
 resolution, each file `xsht` is given being its own entry, so a `use` that
 checks is a `use` that loads.
 
@@ -591,7 +624,7 @@ literal configuration data (`lint.prefer-const`).
 | `Bytes` | arbitrary bytes |
 | `Path` | native path bytes without NUL |
 | `RelPath` | a `Path` that is not absolute and never climbs above where it starts (4.13) |
-| `Regex`, `Digest` | compiled regex; typed hash digest |
+| `Regex`, `Digest`, `FsTree` | compiled regex; typed hash digest; scanned directory tree |
 | `List[T]`, `Map[K, V]`, `Stream[T]` | collections |
 | `NonEmpty[T]` | a `List[T]` that holds at least one element (4.13) |
 | `Set[T]` | distinct elements of one key type, in key order (4.5) |
@@ -620,6 +653,12 @@ operator. `/` truncates toward zero. `%` fails with `integer-overflow` whenever
 giving `0`. `%` is integer-only. Non-negative bitset operations are methods:
 `.bit_and(mask)`, `.bit_or(mask)`, `.clear_bits(mask)`. A negative receiver or
 mask fails with `integer-bitset`.
+
+The `Int` methods `.word_and(other)`, `.word_or(other)` and `.word_xor(other)`
+combine all 64 bits of two two’s-complement words. `.word_shl(count)` shifts
+left, discarding high bits. `.word_shr(count)` shifts right with zero fill and
+`.word_sar(count)` shifts right with sign extension. Shift counts outside
+0 through 63 fail with `integer-bitset`. Each result is a signed `Int`.
 
 `UInt` shares `Int`'s representation and operators but is never negative. The
 constraint is enforced wherever a value is stored or crosses a typed boundary:
@@ -789,9 +828,17 @@ where `p.starts_with(q)` is true (4.13 says where it still fails).
 `p.components()` is that same reading as
 a `List[Path]`, one path per component with its native bytes: `/usr//lib/`
 gives `/`, `usr`, `lib`, and the empty path gives an empty list. `name()`,
-`ext()`, and `parent()` answer the remaining component questions.
-`p.bytes()` is the path's native `Bytes`, lossless where
-`bytes.from_text(p.display())` is not: `Path.parse_bytes(p.bytes())` is `p`. A text test on `.display()` is a different
+`ext()`, and `parent()` answer the remaining component questions;
+`basename()` and `ext_or(fallback)` complete the spelling queries. The text
+spelling views (`name`, `basename`, `ext`, `ext_or`) are lossy: bytes that are
+not valid UTF-8 become U+FFFD. `name_bytes()`, `basename_bytes()`,
+`ext_bytes()`, `ext_bytes_or(fallback)`, and `with_ext_bytes(ext)` are the byte
+spellings that preserve native bytes and agree with their text counterparts on
+UTF-8 paths; `with_ext_bytes` rejects `/` and NUL with `path-extension` like
+`with_ext`. `FsEntry.name_bytes` likewise preserves the raw final filename
+bytes where `FsEntry.name` is lossy. `p.bytes()` is the path's native `Bytes`,
+lossless where `bytes.from_text(p.display())` is not:
+`Path.parse_bytes(p.bytes())` is `p`. A text test on `.display()` is a different
 question, one about bytes: `p.display().starts_with("/us")` is true for
 `/usr/lib`, and `p.display().split("/")` yields text with an empty piece for
 the root and for each repeated separator.
@@ -1129,9 +1176,8 @@ satisfies no such entry. A stream cannot leave the evaluator that runs it, and
 `module.load` runs the module in its own evaluator: `.require` on a loaded
 module refuses every value entry that holds a stream in a field, an item, a
 map value, a tag payload, either arm of a `Result`, or an error payload, and
-says so for that entry. A stream a callable reaches through a capture or a
-module binding does not appear in the callable's type, so `.require` does not
-find it; a call that pulls the stream outside the module fails. Loading the same file again returns the same exports
+says so for that entry, including a stream reached through a loaded callable's
+captures or through the functions it calls or names. Loading the same file again returns the same exports
 while the module, the file each of its imports resolves to and their contents
 are unchanged, and reloads it once any of them changes. Previously returned
 exports keep the code and captured values of
@@ -1299,10 +1345,13 @@ response, `Status` a response that `fail_status` turned into a failure,
 `Redirect` a redirect that was not followed (more than `redirects` of them, or
 none naming a `Location`), `Unsupported` a scheme or method the module does not
 send, `Write` a failure on the destination file (it implements `HostIo`), `Io`
-a failure on an established connection, and `Other` the rest, such as a
-malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
+a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
+request head that `net.parse_request_head` refuses, `MalformedUrl` an address
+that `net.parse_url` refuses, and `Other` the rest, such as a malformed
+request. Callers branch on the variant: `Err(NetError.Connect)`.
 
-`ArchiveError` is the family of failures the `archive` module returns. Every
+`ArchiveError` is the family of failures the `archive` module returns, along
+with `compression.compress` and `compression.decompress`. Every
 variant carries `message`, `format: archive.Format?`, `entry: Path?` (the raw
 member name) and `offset: UInt?`. `Open` and `Io` are host failures and
 implement the facet their OS error maps to; `Corrupt` is a malformed header,
@@ -1320,26 +1369,76 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 ### 4.11 Runtime-owned values
 
 - `Status` is a completed process state, obtained only from process forms.
-  It has `ok` and `success: Bool`, `kind` (`"exit"` or `"signal"`), and the
-  methods `exited()`, `signaled()`, `exited_with(code)`,
-  `exit_code() -> Result[Int]`, `signal_number() -> Result[Int]`, and
-  `shell_code() -> Result[Int]`, the code a shell reports: the exit code, or
-  128 plus the signal. `!status` is `!status.ok`.
+  It has `ok` and `success: Bool`, `kind` (`"exit"`, `"signal"`, or `"exec"`
+  for a program that could not start), and the methods `exited()`,
+  `signaled()`, `exited_with(code)`, `exit_code() -> Result[Int]`,
+  `signal_number() -> Result[Int]`, and `shell_code() -> Result[Int]`, the code
+  a shell reports: the exit code, or 128 plus the signal. An `"exec"` status is
+  neither exited nor signaled, and those three fail with the reason the program
+  did not start. `!status` is `!status.ok`.
 - `ProcessHandle` is a live child started by `spawn` (see 11.7).
 - `Command` is a typed process plan from `process.command_argv(...)`. The `env:` option of `process.command_argv` accepts a record or a
   `Map[Str, Bytes]`; byte map values overlay inherited entries losslessly and
   share record environment-name and NUL validation. It is not a block literal and runs only when
-  passed to `spawn`, `process.run`, or `process.spawn`. `FsRoot.command`
-  builds a plan whose executable is an open file beneath a root.
+  passed to `spawn`, `process.run`, `process.capture`, or `process.spawn`. `FsRoot.command`
+  builds a plan whose executable is an open file beneath a root; `process.capture` refuses it.
 - `NetJob` is a live network transfer from `net.start` (see 11.8).
 - `FsRoot` is an open directory capability; `xsht api method:FsRoot` lists its
   methods.
-- `FsLock` is an opaque filesystem lock capability returned by `fs.lock`
-  (see 10.4 and 11.8). Existing directories are locked directly; missing lock
-  paths are created as files. Final symlinks are refused.
+- `FsLock` is an opaque filesystem lock capability returned by `fs.lock` (see
+  10.4 and 11.8). `fs.lock` takes a pathname `flock`: existing directories are
+  locked directly, missing lock paths are created as files, and final symlinks
+  are refused. Its `path` and `shared` fields are readable metadata.
+- `FsFile` is an opaque open regular-file handle returned by `fs.open_file(
+  path, writable: Bool = true, create: Bool = false, exclusive: Bool = false)`
+  (see 10.4 and 11.8). `writable` defaults to true; `create` creates a missing
+  file with mode 0666 under the process umask; `exclusive` requires `create`
+  and fails if the file exists. Final symlinks and non-regular files are
+  refused. The handle owns one descriptor for positioned `read_at`, `write_at`,
+  `size`, `identity`, `resize`, `sync`, `sync_data` and `close`, all on that
+  descriptor and never by path; a renamed or unlinked path keeps its inode.
+  Reads accept a length bound, return fewer bytes at end of file and an empty
+  value past it, and reject negative offsets and lengths; failures keep the
+  host errno and existing facets. `fs.set_range(file, offset, length, mode)`
+  sets, changes or clears one advisory byte-range lock with a `fs.RangeMode`
+  (`Shared`, `Exclusive` or `Unlocked`), where length zero reaches the end of
+  the file, and is nonblocking with the `WouldBlock` facet on conflict.
+  `fs.range_blocked(file, offset, length, mode)` asks whether another lock
+  would block that range without changing any lock. Range locks belong to the
+  open file description and conflict with POSIX `fcntl` record locks held by
+  other processes; do not combine them with `fs.lock` on the same file, because
+  on macOS `flock` and `fcntl` locks conflict with each other. `close` releases
+  every range; range operations on a closed or foreign handle fail with
+  `fs-file`.
+- `SharedMap` is an opaque shared memory mapping returned by
+  `fs.map_shared(file, length)` (see 10.4 and 11.8). `file` is a writable
+  `FsFile` and `length` a positive byte count no larger than the file's
+  current size; the mapping starts at offset zero and is shared, so stores
+  reach the file and other mappings of it. `length`, `read_at`, `write_at`,
+  `load_u16`, `store_u16`, `load_u32`, `store_u32`, `fence` and `close`
+  operate on the mapping; byte and word operations check their ranges against
+  the mapped length, 16-bit operations require a 2-byte aligned offset and
+  `store_u16` a value at most 65535, `load_u32` and `store_u32` require a
+  4-byte aligned offset, and failures never touch memory outside the mapping.
+  Atomic operations take a `fs.MemoryOrder` (`Relaxed`,
+  `Acquire`, `Release`, `AcqRel` or `SeqCst`); a load accepts `Relaxed`,
+  `Acquire` or `SeqCst`, a store accepts `Relaxed`, `Release` or `SeqCst`,
+  and a fence accepts `Acquire`, `Release`, `AcqRel` or `SeqCst`. A
+  failure of the mapping calls is an `fs-map` error. A mapping named by a
+  `linux.kvm_set_memory` slot stays mapped while that slot survives: `close`
+  fails with `fs-map`, and deleting the slot, replacing it or closing the VM
+  descriptor ends the pin; `close` then unmaps it, and a handle dropped while
+  a slot names it leaves the unmap to the last slot's end. Another process that
+  truncates the file below
+  the mapped length can make the process fault with `SIGBUS`; the caller
+  must serialize truncation against live mappings. Within this process,
+  `FsFile.resize` and every in-process truncating write or copy (`Path.truncate`,
+  `Path.write`, `FsRoot.write`, `fs.copy_file`, `fs.copy_tree`,
+  `fs.rewrite_locked`) refuse to truncate below a live mapping of the same file.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
-- `Regex` and `Digest` are immutable values with methods.
+- `Regex`, `Digest` and `FsTree` are immutable values with methods. An `FsTree`
+  is the index that `fs.scan` builds; it has no serialized or printed form.
 
 Handles are values that alias one live host resource; see 11.8 for ownership.
 
@@ -1566,7 +1665,10 @@ type that later writes, arguments, and returns in the same function resolve,
 including writes in branches and loops. Fresh empty lists nested in a local
 record or list initializer follow the same rule, including a record whose leading
 spread has a record type the checker is still inferring. Each surviving empty list has
-one element type across all writers. A closed record written before a
+one element type across all writers. An empty list bound outside functions
+follows the same rule across the whole script, including the functions that
+write it, unless it is exported: an importer's contract fixes the type of an
+export. A closed record written before a
 projection fixes the element's full shape, retaining nested `Any` fields.
 A discarded empty list or `map.empty()`,
 or such a field replaced by a later record spread, contributes no unresolved
@@ -1574,7 +1676,10 @@ type. These expressions and their record wrappers still evaluate in source order
 list literals keep their declared or inferred domains. Parameter defaults and
 signal hook bodies use the same local inference rules. An unannotated mutable
 local initialized to `set.empty()` follows the same rule for its element type. Resolve these
-types before a concrete operation uses them; otherwise add an annotation. A
+types before a concrete operation uses them; otherwise add an annotation. An
+empty list literal that is the source of a pipeline or a comprehension has no
+later use to resolve it, so a stage or a clause that computes with its items is
+a check error. A
 `var` initialized to `null` becomes `T?` once a non-null assignment determines
 `T`; `let x = null` stays `Null`. If all non-null contributions to that `var`
 have one validated type, it keeps that validation in `T?`. If another
@@ -1674,7 +1779,7 @@ Two forms establish a concrete type:
 - `value.require(T)` checks a value against a type and returns `Result[T]`.
   Records are checked recursively, including inside lists, maps, and optional
   slots, and the result is published only if the whole value passes. Extra
-  fields are kept. A `T?` field must still be present (it may be `null`).
+  fields are kept. An absent `T?` field becomes `null`.
   Defaults are never filled in, and Str-backed enum slots are converted from
   their wire strings. String-keyed maps can become records. A `Map[Str, V]`
   slot accepts records (including decoded JSON objects and TOML tables) as
@@ -1704,12 +1809,15 @@ path. Stripping occurs before the resulting value's refinement is
 tested once. A failed alternative or whole validation publishes no partial
 result and does not mutate its source.
 
-No policy fills missing fields, including nullable fields and fields with
-constructor defaults. All three operations retain the existing container
-admission and schema-directed wire conversion rules. Choosing a field policy
-does not change which containers a slot admits. JSON encoding writes the
-resulting runtime fields: preserved unknown fields are encoded, stripped
-fields are absent, and encoding never reapplies constructor defaults.
+`require` and `require_exact` bind an absent `T?` record field to `null`.
+`require_stripped` still requires the field to be supplied, even if its value
+is `null`. All three reject absent nonnullable fields and do not apply
+constructor defaults. These rules are checked by the
+[Lean validation model](../formal/Xsh/Validation/Core/Require.lean) and
+[native record tests](../tests/xsh/record-exactness.xsh). Container admission
+and schema-directed wire conversion do not change with the field policy.
+JSON encoding writes the resulting runtime fields, including completed nulls
+and preserved unknown fields, and does not reapply defaults.
 
 ```xsh
 type Config = {name: Str}
@@ -1880,7 +1988,10 @@ intended meaning at a glance:
   initializer, argument, element, field value, arm body, or condition stays
   bare;
 - a pipeline that an operator, a prefix, `is`, or `as` applies to
-  (`check.ambiguous-grouping`): write `(xs |> count) > 3`.
+  (`check.ambiguous-grouping`): write `(xs |> count) > 3`;
+- a comparison after `a ?? b` where `a` holds no `Bool`
+  (`check.ambiguous-grouping`): `??` binds loosest, so `a ?? b != c` falls
+  back to the `Bool` of `b != c`. Write `(a ?? b) != c`.
 
 A suffix after a pipeline whose last stage is complete chains left to right
 like a method chain and needs no grouping: `xs |> drop(1).join("")` applies
@@ -1888,12 +1999,16 @@ like a method chain and needs no grouping: `xs |> drop(1).join("")` applies
 expression stage (`xs |> map x * 2`), a suffix or operator is part of the
 stage's expression, and a later `|>` adds a stage.
 
-The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses
-(`xsht lint --only <code> --fix`).
+The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses.
+A `??` beside `and` or `or` is grouped only where a literal shows which operand
+the fallback belongs to; `flag ?? other and ready` gets no fix, because
+`(flag ?? other) and ready` and `flag ?? (other and ready)` differ. Apply one
+with `xsht lint --fix --only <code>`, or every exact repair of an error with
+`--only exact`.
 
-Parentheses are legal only where removing them would change the parse or break
-one of these grouping rules (`check.redundant-parens`, whose fix removes
-them). Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
+Parentheses that neither change the parse nor satisfy one of these grouping
+rules have no effect; `xsht fmt` and `lint.redundant-parens` remove
+them. Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
 `(x?).name` (otherwise `?.`), `(-x).abs()`, `-(text as Int)` and
 `(text as Int).float()` (a conversion is looser than a prefix and takes no
 suffix), a command form followed by more of
@@ -1937,7 +2052,7 @@ compares a `Bool`.
 | `and` `or` | `Bool`; short-circuit | `Bool` |
 | `!` | `Bool`, or `Status` (meaning `!status.ok`) | `Bool` |
 | `in`, `not in` | see below | `Bool` |
-| `??` | `Result[T, E]` or `T?` on the left, `T` on the right | `T` |
+| `??` | `Result[T, E]` or `T?` on the left, `T` on the right; `null` after a `Result[T, E]` whose `T` is not `Unit` | `T`; `T?` for `null` |
 
 `|` and `&` are defined only on two sets of one element type
 (`check.set-operator`); the Boolean operators are the words `or` and `and`,
@@ -2487,7 +2602,7 @@ A statement that begins with a name or a `.name` chain followed by a word is
 a command (10.1), except where the word continues an expression: an operator,
 `is`, or `as`. `count as UInt` alone on a line is therefore a conversion and
 never runs a command named `count`, and the grouping `(count as UInt)` is
-redundant there as it is anywhere else (`check.redundant-parens`). A command
+redundant there as it is anywhere else (`lint.redundant-parens`). A command
 that takes the text `as` as its first argument quotes it or uses `run`:
 `run label "as" draft`.
 
@@ -2613,15 +2728,16 @@ delegating `yield @`, the input of a structured pipeline and the stream given
 to `zip`, a stream that a `flat-map` callback returns, the receiver of
 `Stream.collect()`, and a stream passed to a standard function that does not
 return the failure as its own `Err`, such as `archive.list` and
-`archive.extract` (`hash.digest_stream` returns it). The source of a `for`
-loop or a comprehension and a `yield @` are also held to the effect clause and
-to a `Result`-returning context, as `?` is; the other pulls transport the
-failure out of a function that returns another type, a producer, or a `try`.
-A stream whose producer cannot fail is exempt. An inferred pipeline input is
-not held to the rule (9.2). So
+`archive.extract` (`hash.digest_stream` returns it). Every pull also requires
+the `error` effect, as `?` does. So does a structured pipeline over a `Result`
+source. A stream whose producer cannot fail is exempt. A pull from an inferred
+parameter is held to the same rule at the call that supplies the stream (9.2).
+So
 `proc total() -> Result[Int, Narrow] { Ok(numbers() |> count()) }` is rejected
-with `check.try-error` when `numbers()` may fail; return `Result[Int, Error]`
-or handle the failure inside a `try`.
+with `check.try-error` when `numbers()` may fail, and
+`proc total() [] -> Int { numbers() |> count() }` with
+`check.effect-violation`; return `Result[Int, Error]`, declare `error`, or
+handle the failure inside a `try`.
 
 A `Result` propagates without `?` only in a control position, where it
 cannot be a value. There are two. A statement-position `Result[Unit]` is one
@@ -3025,7 +3141,7 @@ not itself start error cleanup.
 A `tempdir` scope (10.4) removes its directory with a deferred action of this
 kind, registered before the body runs. A `with` resource scope (10.4)
 releases each bound resource after the body's defers and returns a release
-failure as its `Err`. Ordinary blocks also release owned `FsRoot`, `FsLock` and
+failure as its `Err`. Ordinary blocks also release owned `FsRoot`, `FsFile`, `SharedMap`, `FsLock` and
 `SshSession` capabilities after their defers (11.8); use `with` when code must observe a
 release failure. The `with` form groups a resource binding and its body.
 
@@ -3040,8 +3156,9 @@ the destination's directory, where `NAME` is the destination's final component
 and `RANDOM` is drawn anew each time the statement runs, the way `write_atomic`
 names its own temporary file. `NAME` is shortened when the full name would not
 fit: the name is at most 255 bytes, so a `NAME` longer than 243 bytes is cut
-from its end, by bytes. Nothing is at the path when the body starts, and
-nothing is created there for it, so the body may produce a file or a directory.
+to its first 243, and a UTF-8 character that this would split is left out as a
+whole. Nothing is at the path when the body starts, and nothing is created
+there for it, so the body may produce a file or a directory.
 The local that holds the destination has no spelling in source, and `xsht
 desugar` prints it under a fresh name. "Atomically" means visibility by rename
 within one directory: another process sees the old destination or the complete
@@ -3305,8 +3422,8 @@ Nested `Result` sources are not supported.
 An inferred structured-pipeline input retains its item relationship across
 independent `List`, `Set`, and `Stream` calls, including one outer `Result`.
 It excludes the other iteration domains. Sources keep their ordinary order,
-lazy pulls, error transport, and cleanup; a pipeline does not impose a `for`
-loop's enclosing Result error bound on those inputs.
+lazy pulls, error transport, and cleanup, and their errors must fit the
+enclosing error boundary and effect contract as a `for` source's must.
 List and map comprehensions retain the item or value relationship to quantified
 parameters. Qualifiers
 keep their ordinary sequential scope, lazy source evaluation, filter behavior,
@@ -3918,8 +4035,8 @@ stays attributed to that creation call; pulling inside a `without` region does
 not move it to the consumer. See the
 [producer effect-site model](../formal/Xsh/Effects/ProducerCallback.lean).
 Pulling a stream whose producer is unknown, including a `Stream[T]`
-parameter, can propagate `Error` and requires the `error` effect for iteration,
-comprehensions and delegation. A producer delegating such a parameter must
+parameter, can propagate `Error` and requires the `error` effect for every
+pull (8.3). A producer delegating such a parameter must
 declare or infer `error`, even when a particular caller supplies an infallible
 stream. Lists and streams whose retained producer is known to be infallible
 do not acquire this obligation. This is static checking, not a run-time sandbox.
@@ -4006,7 +4123,8 @@ effects inferred for, or declared by, the enclosing proc.
 This is a claim the checker proves about XSH code. It does not sandbox a
 spawned process or say what an external program does: `without net` still
 allows `run curl ...` where `process` is permitted. The kernel-enforced
-boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`). `without` is a word only
+boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`), or
+`process.with_confinement` for a child that something else starts. `without` is a word only
 at the start of such a statement, written on one line up to `{`; elsewhere it
 is an ordinary name.
 
@@ -4259,12 +4377,13 @@ The deadline is noticed at checkpoints, not at an arbitrary instant:
 - A foreground child process (any `run` form) that is still running at the
   deadline is stopped the way a cancelled one is: its process group gets
   `SIGTERM`, and `SIGKILL` 150 ms later if it is still running.
-- `time.sleep`, `retry` delays, `wait` on a process handle, network
-  operations, and the wait for `par-map` workers poll, and stop at the
+- `time.sleep`, `retry` delays, `wait` on a process handle, the wait for
+  `fs.lock`, network operations, and the wait for `par-map` workers poll, and stop at the
   deadline. Workers obey the deadline of the scope that started them.
-- Computation is checked before each statement, at each iteration of a loop
-  or stream stage, and when a failure starts to propagate. One long call
-  into the runtime (hashing a large file, a blocking read of a file or
+- Computation is checked before each statement, at each iteration of a loop,
+  within a stage or comprehension, and when a failure starts to propagate. A
+  regular expression search is checked while it reads its text. Any other long
+  call into the runtime (hashing a large file, a blocking read of a file or
   pipe) is not interrupted, and the deadline is noticed when it returns.
 
 At a checkpoint past the deadline the body stops with a failure that only
@@ -4303,12 +4422,29 @@ value however the body ends.
 | Type | From | Released as |
 |---|---|---|
 | `FsRoot` | `fs.open_root`, `fs.tempdir`, `FsRoot.open_root` | `root.close()` |
+| `FsFile` | `fs.open_file` | `file.close()` |
+| `SharedMap` | `fs.map_shared` | `map.close()` |
 | `FsLock` | `fs.lock` | `fs.unlock(lock)` |
 | `SshSession` | `ssh.connect`, `ssh.connect_all` | `ssh.close(session)` |
 
 `FsLock` is an opaque handle. Its `path` and `shared` fields are readable and
 immutable; it has no public identifier, cannot be constructed from a record,
-and is not JSON-compatible. `SshSession` is opaque in the same way and has no
+and is not JSON-compatible. `FsFile` is opaque in the same way with no fields:
+it owns one descriptor for positioned I/O, resize, size, identity, sync and
+advisory byte-range locks; closing it releases every range and closing another
+descriptor of the same file does not. Those ranges belong to the open file
+description and conflict with POSIX `fcntl` record locks held by other
+processes; do not combine them with `fs.lock` on the same file, because on
+macOS `flock` and `fcntl` locks conflict with each other. `SharedMap` is
+opaque in the same way with no fields: it owns one shared mapping of an open
+file until `close` or scope release unmaps it; an unmapped or foreign handle
+fails with `fs-map`. While a `linux.kvm_set_memory` slot names the mapping,
+`close` fails with `fs-map` and keeps the handle active and the mapping
+mapped; the slot's end releases the pin, and a handle dropped while pinned
+leaves the unmap to the last slot's end. Truncating the file below a live mapping through another
+process can raise `SIGBUS`; the caller must serialize truncation, while this
+process's own truncating operations refuse truncation below a live mapping.
+`SshSession` is opaque in the same way and has no
 fields: it cannot be built from a record, shown in a format string, serialised
 or traced, and `ssh.info` is the way to read facts about a live session. An
 evaluator that receives a session, as a `par-map` worker does, can use it. Resource handles belong to the evaluator that
@@ -4326,7 +4462,7 @@ propagated:
 There is no protocol a program can implement; the checker knows the resource
 types and how each is released. A `ProcessHandle`, a `NetJob`, and an open
 stream are released by the block that owns them (11.8). An ordinary block also
-releases its owned `FsRoot`, `FsLock` and `SshSession` after the block's defers. Use `with`
+releases its owned `FsRoot`, `FsFile`, `SharedMap`, `FsLock` and `SshSession` after the block's defers. Use `with`
 when a capability release must be reported as the scope's `Err`. The HTTP
 pools of `net.pool` are closed by name, not through a value; the staged socket
 functions of the `linux` and `unix` modules are sequences, not one value with
@@ -4376,7 +4512,7 @@ after the body failed or left early, the body's failure or exit stays
 primary and the release failure is reported as a cleanup failure, exactly
 as a failing `defer` is while another failure propagates.
 
-A body may release its resource early, by `root.close()` or
+A body may release its resource early, by `root.close()`, `file.close()` or
 `fs.unlock(lock)`. An explicit repeated release fails with "handle is not
 active". The scope's release skips a capability already released, and still
 fails for a value that never named a live resource.
@@ -4457,7 +4593,7 @@ call and never searches `PATH`.
 | Form | Value position | Statement position |
 |---|---|---|
 | `run cmd ...` | `Status` | asserts success; propagates `ProcessError` |
-| `run.status cmd ...` | `Status`, never fails on exit status | status discarded |
+| `run.status cmd ...` | `Status`, never fails on exit status or on a program that cannot start | status discarded |
 | `run.text cmd ...` | `Str` (stdout); propagates `ProcessError` | output discarded |
 | `run.bytes cmd ...` | `Bytes` (stdout); propagates `ProcessError` | output discarded |
 | `run.capture --text cmd ...` | `{status, stdout: Str, stderr: Str}`; propagates `ProcessError` | output discarded |
@@ -4662,7 +4798,10 @@ pipeline. A pipeline that breaks these form rules is a check-time error
 Redirection targets are typed path values or non-negative file descriptors
 (`>& 2`). `>`/`2>` truncate and `>>`/`2>>` append. Stdin `<` also accepts
 `Bytes`, sent exactly with no temporary file (empty bytes closes stdin at
-once); a `Str` is a file path. `NAME=value` words before the target set the
+once); a `Str` is a file path. A FIFO target is opened before the child starts
+and waits for its other end. On Linux a deadline (10.4), a signal or a stopped
+stage ends that wait; `--timeout` measures from spawn and does not. On other
+platforms only the other end does. `NAME=value` words before the target set the
 child's environment only. Traces record argv, environment overlays, cwd,
 segments, and redirections as structure, never as reconstructed shell
 strings.
@@ -4682,7 +4821,8 @@ strings.
   ProcessError]`. After an error it keeps draining the remaining handles,
   then returns the first error without partial statuses.
 - `handle.cancel(signal: "TERM", kill_after: 2s)` signals the child's process
-  group, sends `SIGKILL` after `kill_after` if needed, reaps it, and returns
+  group, sends `SIGKILL` to the group after `kill_after` while any member is
+  alive (also once the leader has exited), reaps the leader last, and returns
   `Result[Unit, ProcessError]`. Cancelling is idempotent: on a handle whose
   child has already exited, or that a `wait`, an earlier `cancel`, or its
   owning scope (11.8) has already consumed, it does nothing and returns
@@ -4691,7 +4831,8 @@ strings.
 - Nonzero exits and signal deaths are `Status` data. Setup failures, timeouts,
   cancellation, and invalid handles are `ProcessError`. A trailing `?` applies
   to the whole `spawn`, `wait`, or `cancel` expression.
-- A handle exposes `pid`, `command`, `argv`, and `detached`, which stay
+- A handle exposes `pid`, `group_id` (the group the child leads, `null` with
+  `same_group`), `command`, `argv`, and `detached`, which stay
   readable after the child is gone. `command` is the target and `argv` the
   vector the child received, `argv[0]` first. The first `wait` or `cancel` consumes the
   child; a later `wait` through any alias fails with `ProcessError.Unknown`,
@@ -4702,7 +4843,7 @@ strings.
 ### 11.8 Ownership of live resources
 
 The lexical scope that creates a live resource owns it. This applies to
-`ProcessHandle`, `NetJob`, open streams, `FsRoot`, `FsLock`, and `SshSession`. When a value
+`ProcessHandle`, `NetJob`, open streams, `FsRoot`, `FsFile`, `SharedMap`, `FsLock`, and `SshSession`. When a value
 containing a resource becomes part of a value in an enclosing scope, ownership
 moves to that receiving scope: this happens for a returned or block value, a
 `break` value, an assignment to an outer binding, or a yielded value. A
@@ -4718,14 +4859,14 @@ its owned activities: open streams are cancelled, non-detached process handles
 are cancelled and reaped, detached handles are released to a background
 reaper, and network jobs are cancelled and drained. Cancelling a suspended
 script producer runs that producer's own defers. Then the scope's `defer`
-actions run. After them, the scope closes its still-owned roots and unlocks its
+actions run. After them, the scope closes its still-owned roots and files and unlocks its
 still-owned locks, newest first; closing a temporary root also removes its
 directory. Removal works through the opened directory, never the saved path: if
 the directory was moved, or its path now names another entry, the directory is
 left in place and an explicit `root.close()` returns an `fs-root` error. A defer can use these capabilities and can release them early. An
-explicit `root.close()` or `fs.unlock(lock)` returns an error for an already
+explicit `root.close()`, `file.close()` or `fs.unlock(lock)` returns an error for an already
 released capability, while scope cleanup skips a capability released earlier.
-For an exact local `ProcessHandle`, `NetJob`, `FsRoot`, `FsLock`, or `SshSession`, a direct
+For an exact local `ProcessHandle`, `NetJob`, `FsRoot`, `FsFile`, `SharedMap`, `FsLock`, or `SshSession`, a direct
 unconditional consuming operation makes later uses of that binding a
 `check.use-after-release` error:
 
@@ -4790,6 +4931,13 @@ as `Int` and `Bool`. When the executable is `argv[0]`, the vector alone is
 the command (`run @argv`, 11.1); `command_argv` is for an executable that
 intentionally differs from it. `process.run(plan)` returns `Ok(Status)` for any
 completed process and `Err` for setup, timeout, or cancellation failures.
+`process.capture(plan, max_output:, address_space:)` runs a plan the same way and
+returns `{status, stdout, stderr}` with the output as `Bytes`. `max_output`
+bounds each stream in bytes, 16 MiB by default. A stream over it kills the
+child's process group, reaps the child and fails with `CaptureLimit`; a
+descendant that left the group is not killed. `address_space` sets the child's
+`RLIMIT_AS` in bytes, never above the inherited hard bound. The limit holds for
+each process on its own. It requires Linux; elsewhere a value fails before launch.
 Pipelines, captures, propagation, and redirection syntax are not plan inputs;
 use the `stdin`, `stdout`, and `stderr` arguments for redirections. `same_group` applies to `spawn`: the
 child stays in the caller's process group instead of leading its own, so
@@ -4831,7 +4979,7 @@ not manage descendants that move to another process group or session.
 
 OS signal handlers only record that a signal arrived. XSH code runs only at
 checkpoints: between statements, at loop iterations, around deferred actions,
-while waiting on processes, pipelines, and network jobs, during `time.sleep`
+while waiting on processes, pipelines, network jobs, and `fs.lock`, during `time.sleep`
 and `unix.poll_fds`, and while scheduling or collecting parallel stream work.
 While `fs.copy_file` reads a FIFO or device, a recorded signal ends the copy
 with a `canceled` error before its next read. CPU-bound expression evaluation
@@ -5003,7 +5151,7 @@ whole pipeline, which must be grouped (`check.ambiguous-grouping`).
 ### 13.2 Laziness
 
 Live sources produce items on demand: `fs.walk`, `fs.files`, `fs.dirs`,
-`fs.children`, `fs.scan`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
+`fs.children`, `Path.lines()`, `Path.bytes_lines()`, `run.stream`,
 `List.to_queue()`, and `stream` producers. `Str.lines()` and `Bytes.lines()` split an existing buffer.
 
 Bare `range(end)` and `range(start, end)` return `Stream[Int]` values that produce
@@ -5012,6 +5160,10 @@ reached. Bounds are checked, and a range with more items than any list could
 hold fails with a catchable allocation error, before the first item is pulled.
 Pipeline `range` retains its eager materialization and its catchable allocation
 failures.
+
+The items run from `start`, or from `0`, towards `end` and never include it.
+When `end` is below `start` they count down: `range(2, 0)` gives `2, 1` and
+`range(-2)` gives `0, -1`, so test a count that may be negative before the loop.
 
 Range source bounds must be positional `Int` expressions. The checker validates
 each bound before execution, including bounds inside functions that are never
@@ -5122,7 +5274,8 @@ Stage options are ordinary named arguments: `par-map(jobs: 8)`,
 `sort-by(desc: true) .size`, `batch(count: 100, max_bytes: 65536)`,
 `take(10)`. They evaluate once, in written order, when the stage starts, never
 per item. `jobs`, `batch` limits, and chunk sizes must be positive; `take`,
-`drop`, and `repeat` accept zero. `batch` needs at least one limit, closes a
+`drop`, and `repeat` accept zero. `settle` must be a literal, because it
+decides the stage's item type (`check.stream-settle`). `batch` needs at least one limit, closes a
 batch at the first limit reached, and keeps a final short batch.
 `batch(max_argv: true)` sizes batches to fit an argv.
 Count-only batches preserve arbitrary item values. Byte-bounded and
@@ -5176,6 +5329,28 @@ When the stage is given up from outside, by cancellation, a `within` deadline
 (10.4), or the script shutting down, every item still running is stopped the
 same way and the stage then fails with the reason it was given up.
 
+`par-map(settle: true)` contains the failure of an item. The item yields its
+`Err` and the stage goes on: the items still running are not stopped, and the
+later items start. So the stage's items are `Result[T]`, where `T` is the type
+of the callback's value, `Unit` included, and the error type is `Error`:
+
+```xsh
+{{.spec.settled_par_map.source}}
+```
+
+Every failure of an item listed above is contained, runtime failures included,
+which `try` does not capture. The `Err` carries the original error. Runaway
+recursion is contained too, since the limit on open calls reports it as a
+runtime failure. A callback that itself returns a `Result` value keeps it, as
+in `try`: the item is `Ok(Err(e))`, not `Err(e)`. The failed item's
+`defer` and `errdefer` actions run and the resources it opened are released
+before its worker takes another item, which starts with the working directory,
+environment and bindings the stage started with. A write to a captured binding
+still does not happen; its `par-map-captured-write` is the item's `Err`.
+`exit`, a `return` that is not an `Err`, `break`, `continue`,
+cancellation, a `within` deadline around the stage, and shutdown still end
+the stage. `settle: false` is the default.
+
 A queue is a `Stream` that `List.to_queue()` starts with the list's items and
 that `queue.push(item)` extends. Pulls take the oldest item. A pull that finds
 the queue empty ends it, and a `push` to an ended queue, or to any stream that
@@ -5193,7 +5368,8 @@ workers free up, and the loop ends when the queue is empty and no item is
 running. An item starts with the bindings as they are when it starts. Its
 callback follows the rules above and also cannot push to the queue
 (`par-map-captured-write`), so only the body decides what runs next. An item
-that returns an `Err` value is a result like any other. An item that fails, or
+that returns an `Err` value is a result like any other, and so is the `Err` of
+an item that fails under `settle: true`. Any other item that fails, or
 leaves its callback by a flow, ends the loop as it ends the eager stage, once
 the loop reaches it in completion order; results that finished before it have
 already run the body. A `break`, `return`, or failure in the body, a `within`
@@ -5203,7 +5379,8 @@ Any other source, a pipeline with more stages, or a `par-map` that is not
 consumed by a `for` loop keeps the eager stage. `par-map`
 followed by `reduce-by`, with or without an identity `flat-map` between them,
 runs as one stage that reduces on the workers; it stops and reports as
-`par-map` does. Every other stage runs serially. `each`,
+`par-map` does. With `settle: true` the two stay separate stages, and the
+reduction reads every `Result` in input order. Every other stage runs serially. `each`,
 `group-by`, and `count` reject `jobs:`.
 
 `sort` and `sort-by` are stable. They order `Int`, `Str`, `Bool`, and `Path`
@@ -5268,6 +5445,23 @@ a validation boundary does not drop data. `json.encode_lines` and
 Both apply the codec sequence limits of 1,000,000 items and 128 MiB of total
 encoded output. They build the complete output before returning or writing;
 an encoding failure produces no partial text and leaves the destination intact.
+
+`json.schema(T)` is the JSON Schema 2020-12 document of `T` as a `Map[Any]`:
+
+```xsh
+type SearchArgs = {query: Str, limit: Int? = null}
+assert json.encode(json.schema(SearchArgs)["properties"])? == r"""{"limit":{"type":["integer","null"]},"query":{"type":"string"}}"""
+assert json.schema(SearchArgs)["required"] == ["query"]
+```
+
+It is derived from the type `.require(T)` checks and evaluated before the script
+runs. A value from `json.decode` satisfies the document exactly when
+`.require(T)` accepts it, so unknown fields are allowed, only a `T?` field is
+optional, and a constructor default is not part of the document. The one
+exception is number spelling, which JSON Schema does not see: `.require` rejects
+`2.0` for `Int` and `1` for `Float`, and `Union[Int, Float]` accepts both. A type
+no decoded value satisfies, such as `Path`, `Duration`, an ordinary enum or a
+handle, is `check.json-compatible`.
 
 Not every temporary value needs a schema. A record literal is already typed:
 

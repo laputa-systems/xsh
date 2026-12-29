@@ -1,3 +1,4 @@
+use super::line::{char_width, str_width};
 use std::cmp::Ordering;
 use std::fmt;
 use std::io::IsTerminal;
@@ -34,6 +35,9 @@ pub(super) fn list_dir_with_hidden(
         Err(e) => {
             let cmd = if show_hidden { "ll" } else { "l" };
             writeln!(stderr, "xshi: {cmd}: {}: {e}", path.display()).ok();
+            if let Some(hint) = privacy_denial_hint(&e) {
+                writeln!(stderr, "{hint}").ok();
+            }
             return 1;
         }
     };
@@ -48,6 +52,20 @@ pub(super) fn list_dir_with_hidden(
             .then(|| usize::from(super::term::term_size().1));
     stdout.extend_from_slice(render(&entries, terminal_cols).as_bytes());
     0
+}
+
+const MACOS_PRIVACY_HINT: &str = "\
+xshi: macOS privacy controls block your terminal from reading this folder.
+xshi: To allow it, open System Settings > Privacy & Security > Full Disk Access,
+xshi: turn on your terminal app, then quit and reopen the terminal.
+xshi: Open that page with:
+    open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'";
+
+// macOS reports privacy-control (TCC) denials as EPERM; ordinary permission
+// failures are EACCES.
+fn privacy_denial_hint(error: &std::io::Error) -> Option<&'static str> {
+    let denied = error.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error());
+    (cfg!(target_os = "macos") && denied).then_some(MACOS_PRIVACY_HINT)
 }
 
 const MAX_NAME_LINES: usize = 3;
@@ -222,28 +240,6 @@ fn truncate_to_width(text: &str, max_width: usize) -> &str {
     text
 }
 
-/// Display width with the reference listing's rules: variation selectors and
-/// emoji skin-tone modifiers occupy no columns, and neither does a character
-/// joined to the previous one by ZERO WIDTH JOINER.
-fn str_width(text: &str) -> usize {
-    let mut width = 0;
-    let mut after_joiner = false;
-    for ch in text.chars() {
-        if !after_joiner {
-            width += char_width(ch);
-        }
-        after_joiner = ch == '\u{200D}';
-    }
-    width
-}
-
-fn char_width(ch: char) -> usize {
-    match u32::from(ch) {
-        0xFE00..=0xFE0F | 0x1F3FB..=0x1F3FF => 0,
-        _ => super::line::char_width(ch),
-    }
-}
-
 fn write_metadata(out: &mut String, e: &Entry, size_w: usize, age_w: usize) {
     out.push_str("  ");
     if size_w > 0 {
@@ -342,10 +338,11 @@ fn field(args: fmt::Arguments) -> Field {
 }
 
 fn read_entries(
-    path: &std::path::Path,
+    path: impl AsRef<std::path::Path>,
     show_hidden: bool,
     now: i64,
 ) -> Result<Vec<Entry>, std::io::Error> {
+    let path = path.as_ref();
     let top_meta = std::fs::symlink_metadata(path)?;
     let top_is_dir = if top_meta.file_type().is_symlink() {
         std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false)
@@ -353,14 +350,15 @@ fn read_entries(
         top_meta.is_dir()
     };
     if !top_is_dir {
-        let name = path
+        let p = path;
+        let name = p
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        return Ok(vec![build_entry(&name, Some(path), &top_meta, now)]);
+        return Ok(vec![build_entry(&name, Some(p), &top_meta, top_meta.mtime(), now)]);
     }
 
-    let mut entries = Vec::new();
+    let mut pending: Vec<PendingEntry> = Vec::new();
     for dir_entry in std::fs::read_dir(path)? {
         let dir_entry = dir_entry?;
         let os_name = dir_entry.file_name();
@@ -373,18 +371,56 @@ fn read_entries(
             continue;
         }
 
+        // fstatat on the open dir: same lstat data as symlink_metadata with
+        // no path join and no allocation. Only symlinks and directories pay
+        // for the joined path: links need it for target stat/readlink, and
+        // directories for the subtree scan.
         let lmeta = match dir_entry.metadata() {
             Ok(m) => m,
             Err(_) => continue,
         };
-        let store;
-        let for_link = if lmeta.file_type().is_symlink() {
-            store = dir_entry.path();
-            Some(store.as_path())
+        let is_link = lmeta.file_type().is_symlink();
+        let full_path = if is_link || lmeta.is_dir() {
+            Some(dir_entry.path())
         } else {
             None
         };
-        entries.push(build_entry(&name, for_link, &lmeta, now));
+        let subtree_path = if lmeta.is_dir() && !is_link { full_path.clone() } else { None };
+        pending.push(PendingEntry {
+            name: name.into_owned(),
+            full_path,
+            lmeta,
+            subtree_path,
+        });
+    }
+
+    let subtree_paths: Vec<&std::path::Path> = pending
+        .iter()
+        .filter_map(|e| e.subtree_path.as_deref())
+        .collect();
+    let own_mtimes: Vec<i64> = pending
+        .iter()
+        .filter_map(|e| e.subtree_path.as_ref().map(|_| e.lmeta.mtime()))
+        .collect();
+    let subtree_mtimes = subtree_mtimes(&subtree_paths, &own_mtimes);
+
+    let mut scanned = 0;
+    let mut entries = Vec::with_capacity(pending.len());
+    for pending in pending {
+        let mtime = if pending.subtree_path.is_some() {
+            let mtime = subtree_mtimes[scanned];
+            scanned += 1;
+            mtime
+        } else {
+            pending.lmeta.mtime()
+        };
+        entries.push(build_entry(
+            &pending.name,
+            pending.full_path.as_deref(),
+            &pending.lmeta,
+            mtime,
+            now,
+        ));
     }
 
     entries.sort_by(|a, b| caseless_cmp(&a.display_name, &b.display_name));
@@ -401,10 +437,49 @@ fn caseless_cmp(a: &str, b: &str) -> Ordering {
         .cmp(b.chars().flat_map(char::to_lowercase))
 }
 
+struct PendingEntry {
+    name: String,
+    full_path: Option<std::path::PathBuf>,
+    lmeta: std::fs::Metadata,
+    subtree_path: Option<std::path::PathBuf>,
+}
+
+/// Total scan budget for one listing, shared by every directory shown. This
+/// keeps `l` and `ll` fast even when a directory holds large subtrees; a tree
+/// past the budget falls back to the newest time seen so far.
+const MAX_SUBTREE_ENTRIES: usize = 4096;
+const MIN_SUBTREE_ENTRIES: usize = 64;
+
+/// Scans directory subtrees with a fair share of one shared budget, so no
+/// directory is skipped just because an earlier one had a large tree. Errors
+/// fall back to the directory's own mtime.
+fn subtree_mtimes(paths: &[&std::path::Path], own_mtimes: &[i64]) -> Vec<i64> {
+    let mut remaining = MAX_SUBTREE_ENTRIES;
+    paths
+        .iter()
+        .zip(own_mtimes)
+        .enumerate()
+        .map(|(i, (path, own))| {
+            if remaining == 0 {
+                return *own;
+            }
+            let share = (remaining / (paths.len() - i)).max(MIN_SUBTREE_ENTRIES).min(remaining);
+            match xsh_fs::scan::newest_mtime_in_subtree(path, share) {
+                Ok((newest, used)) => {
+                    remaining = remaining.saturating_sub(used);
+                    newest.max(*own)
+                }
+                Err(_) => *own,
+            }
+        })
+        .collect()
+}
+
 fn build_entry(
     name: &str,
     full_path: Option<&std::path::Path>,
     lmeta: &std::fs::Metadata,
+    mtime: i64,
     now: i64,
 ) -> Entry {
     let mode = lmeta.mode();
@@ -449,7 +524,7 @@ fn build_entry(
         ("", "\x1b[2m")
     };
 
-    let diff = age_diff(lmeta.mtime(), now);
+    let diff = age_diff(mtime, now);
 
     Entry {
         size: if lmeta.is_file() {

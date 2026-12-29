@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::block::path_value;
 use super::{MODULE_EXTENSIONS, ModuleEntry, ModuleIndex, ModuleMetadata, str_value};
 use crate::modules::compression::linux_module_reader;
@@ -129,10 +127,10 @@ pub(super) fn depmod_impl_in_root(root: &Path, span: Span) -> Result<(), Runtime
     // replaced atomically; a write failure is reported rather than partial
     // content being advertised as a usable index.
     for (name, contents) in [("modules.dep", lines.concat()), ("modules.alias", aliases.concat()), ("modules.softdep", softdeps.concat())] {
-        let prefix = crate::modules::fs::atomic_temp_prefix(std::ffi::OsStr::new(name));
-        let mut temporary = crate::modules::fs::atomic_temp_builder(&prefix).tempfile_in(root)
+        let prefix = xsh_root::staging::atomic_temp_prefix(std::ffi::OsStr::new(name));
+        let mut temporary = xsh_root::staging::atomic_temp_file(&prefix, root, 0o600)
             .map_err(|error| RuntimeError::host("linux-depmod", &error).with_span(span))?;
-        std::io::Write::write_all(&mut temporary, contents.as_bytes())
+        std::io::Write::write_all(temporary.as_file_mut(), contents.as_bytes())
             .map_err(|error| RuntimeError::host("linux-depmod", &error).with_span(span))?;
         use std::os::unix::fs::PermissionsExt;
         temporary.as_file().set_permissions(fs::Permissions::from_mode(0o644))

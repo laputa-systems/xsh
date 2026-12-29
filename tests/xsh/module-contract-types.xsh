@@ -291,6 +291,69 @@ match raw.require(Failed) {
   assert output.stdout == "Boxed refused true\nFailed refused true\n", output.stdout
 }
 
+test test_loaded_contract_refuses_callable_reaching_foreign_stream { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-callable-stream")?
+  fp"{root}/safe_helper.xsh".write("""##! A stateless import.
+## Return a constant.
+export pure value() -> Int { 7 }
+""")
+  fp"{root}/held.xsh".write("""##! Callables reaching loaded streams.
+use safe_helper
+stream ints() [] -> Stream[Int] { yield 1; yield 2 }
+let held = ints()
+## Pull a foreign stream directly.
+export proc direct() -> Int {
+  var n = 0
+  for x in held { n += x }
+  n
+}
+proc helper() [] -> Int { direct() }
+## Pull through an ordinary call.
+export proc indirect() -> Int { helper() }
+## A callable value export.
+export let alias = helper
+let relay = helper
+let second = relay
+## Pull via a captured callable value.
+export proc captured() -> Int { second() }
+## Make a stream in the calling evaluator.
+export proc own() -> Int {
+  var n = 0
+  for x in ints() { n += x }
+  n
+}
+## Unrelated export.
+export pure safe() -> Int { safe_helper.value() }
+""")
+  let source = r"""type Direct = module { export proc direct() -> Int }
+type Indirect = module { export proc indirect() -> Int }
+type Alias = module { export let alias: proc() -> Int }
+type Captured = module { export proc captured() -> Int }
+type Own = module { export proc own() -> Int }
+type Safe = module { export pure safe() -> Int }
+let raw = module.load(Path(args[0]))?
+assert raw.require(Own)?.own() == 3
+assert raw.require(Safe)?.safe() == 7
+match raw.require(Direct) {
+  Ok(_) => print "direct accepted"
+  Err(error) => { assert error is MismatchedExport; assert "direct" in error.message; assert "a stream cannot leave the evaluator" in error.message; print "direct refused" }
+}
+match raw.require(Indirect) {
+  Ok(_) => print "indirect accepted"
+  Err(error) => { assert error is MismatchedExport; assert "indirect" in error.message; assert "a stream cannot leave the evaluator" in error.message; print "indirect refused" }
+}
+match raw.require(Captured) {
+  Ok(_) => print "captured accepted"
+  Err(error) => { assert error is MismatchedExport; assert "captured" in error.message; assert "a stream cannot leave the evaluator" in error.message; print "captured refused" }
+}
+match raw.require(Alias) {
+  Ok(_) => print "alias accepted"
+  Err(error) => { assert error is MismatchedExport; assert "alias" in error.message; assert "a stream cannot leave the evaluator" in error.message; print "alias refused" }
+}
+"""
+  expect_cached_and_uncached(ctx, source, root, [f"{root}/held.xsh"], "direct refused\nindirect refused\ncaptured refused\nalias refused\n")
+}
+
 test test_require_refuses_a_host_stream_with_no_item_contract { |ctx|
   let root = test.temp_dir(ctx, name: "contract-stream-host")?
   fp"{root}/files.xsh".write(FILES)
@@ -342,6 +405,22 @@ use settings
 export pure tune(s: settings.Settings) -> settings.Settings { s }
 """
 
+test test_generic_list_helper_checks_module_at_argument_boundary { |ctx|
+  let root = test.temp_dir(ctx, name: "module-generic-list-contract")?
+  fp"{root}/plugin.xsh".write("##! Plugin.\n## A value.\nexport pure value() -> Int { 7 }\n")
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let helper = "use plugin\npure wrap(x) { [x] }\n"
+  let good = helper + "type C = module { export pure value() -> Int }\n"
+  let wrong = helper + "type C = module { export pure value() -> Str }\n"
+  for call in ["wrap(plugin)", "wrap(x: plugin)"] {
+    let source = f"let ms: List[C] = {call}\nprint ms[0].value()\n"
+    let output = test.expect(ctx, good + source, status: 0, env: vars)?
+    assert output.stdout == "7\n", output.stdout
+    test.expect(ctx, wrong + source, status: 2, stderr: ["check.type-mismatch"], env: vars)?
+  }
+  test.expect(ctx, good + "let stored = wrap(plugin)\nlet ms: List[C] = stored\n", status: 2, stderr: ["check.type-mismatch"], env: vars)?
+}
+
 test test_map_collects_modules_at_the_declared_contract { |ctx|
   let root = test.temp_dir(ctx, name: "module-map-contract")?
   fp"{root}/plugin.xsh".write("##! Plugin.\n## A value.\nexport pure value() -> Int { 7 }\n")
@@ -375,6 +454,30 @@ test test_static_contract_compares_retained_schemas_as_require_does { |ctx|
   assert loaded.stdout == "refused\n", loaded.stdout
 }
 
+test test_erased_static_module_require_compares_owned_schemas { |ctx|
+  let root = test.temp_dir(ctx, name: "module-erased-static-schemas")?
+  fp"{root}/settings.xsh".write(SCHEMA_SETTINGS)
+  fp"{root}/tuner.xsh".write(SCHEMA_TUNER)
+  let vars = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  for schema in ["Same", "Bare"] {
+    let contract = f"use settings\nuse tuner\ntype C = module {{ export pure tune(s: settings.{schema}) -> settings.{schema} }}\n"
+    let compare = "match raw.require(C) { Ok(_) => print \"accepted\"; Err(error) => { assert error is MismatchedExport; print \"refused\" } }\n"
+    let erased = test.expect(ctx, contract + "let raw: Any = tuner\n" + compare, status: 0, env: vars)?
+    let loaded = test.expect(ctx, contract + "let raw = module.load(Path(args[0]))?\n" + compare, status: 0, args: [f"{root}/tuner.xsh"], env: vars)?
+    let expected = if schema == "Same" { "accepted\n" } else { "refused\n" }
+    assert erased.stdout == expected, f"{schema}: {erased.stdout}"
+    assert loaded.stdout == expected, f"{schema}: {loaded.stdout}"
+  }
+  let direct = test.expect(ctx, """use settings
+use tuner
+type C = module { export pure tune(s: settings.Same) -> settings.Same }
+let raw: Any = tuner
+let m = raw.require(C)?
+print m.tune(settings.Same(name: "a")).level
+""", status: 0, env: vars)?
+  assert direct.stdout == "1\n", direct.stdout
+}
+
 const SCHEMA_FORWARD = """##! Forwards.
 use tuner
 ## The tuner.
@@ -406,6 +509,7 @@ test test_static_contract_holds_every_form_as_require_does { |ctx|
     "pure id(x) { x }\nlet m: C = id(tuner)",
     "pure id(x) { x }\nproc need(m: C) -> Int { 1 }\nlet n = need(id(tuner))",
     "pure id(x) { x }\nlet ms: List[C] = [id(tuner)]",
+    "pure wrap(x) { [x] }\nlet ms: List[C] = wrap(tuner)",
     "pure field(r) { r.m }\nlet m: C = field({m: tuner})",
     "type Box[T] = {item: T}\nlet b: Box[C] = {item: tuner}",
     "type Box[T] = {item: T}\npure boxed(x) -> Box[C] { {item: x} }\nlet b = boxed(tuner)",
@@ -595,4 +699,73 @@ test test_contract_meets_another_where_its_text_guarantees_it { |ctx|
       }
     }
   }
+}
+
+
+test test_annotated_module_return_keeps_each_static_import_origin { |ctx|
+  let root = test.temp_dir(ctx, name: "contract-module-return-join")?
+  fp"{root}/settings.xsh".write("##! Settings.\n## Plain settings.\nexport type Bare = {name: Str, level: Int}\n## Settings with a distinct defaulted schema.\nexport type Defaults = {name: Str, level: Int = 1}\n")
+  let first = """##! First tuner.
+use settings
+## First adjustment.
+export pure tune(s: settings.Bare) -> settings.Bare { {name: s.name, level: s.level + 1} }
+"""
+  let second = """##! Second tuner.
+use settings
+## Second adjustment.
+export pure tune(s: settings.Bare) -> settings.Bare { {name: s.name, level: s.level + 2} }
+"""
+  fp"{root}/first.xsh".write(first)
+  fp"{root}/second.xsh".write(second)
+  fp"{root}/wrong_schema.xsh".write("""##! Wrong schema.
+use settings
+## An adjustment with a structurally equal but incompatible declaration.
+export pure tune(s: settings.Defaults) -> settings.Defaults { s }
+""")
+  let declaration = """use settings
+use first
+use second
+type C = module { export pure tune(s: settings.Bare) -> settings.Bare }
+let bound: C = first
+pure level(m: C) -> Int { m.tune({name: "ok", level: 0}).level }
+"""
+  let direct = """
+pure pick(b: Bool) -> C { if b { bound } else { second } }
+print level(pick(true))
+print level(pick(false))
+"""
+  let single_tail = """
+pure pick() -> C { second }
+print level(pick())
+"""
+  let binding = """
+pure pick(b: Bool) -> C { if b { bound } else { let selected: C = second; selected } }
+print level(pick(true))
+print level(pick(false))
+"""
+  let joined = """
+pure need(m: C) -> Int { 1 }
+let b = false
+print need(if b { bound } else { second })
+"""
+  let wrong = """
+pure pick(b: Bool) -> C { if b { bound } else { 42 } }
+print level(pick(false))
+"""
+  let wrong_schema = """
+use wrong_schema
+pure pick(b: Bool) -> C { if b { bound } else { wrong_schema } }
+print level(pick(false))
+"""
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  assert test.expect(ctx, declaration + direct, status: 0, env:)?.stdout == "1\n2\n"
+  assert test.expect(ctx, declaration + single_tail, status: 0, env:)?.stdout == "2\n"
+  assert test.expect(ctx, declaration + binding, status: 0, env:)?.stdout == "1\n2\n"
+  assert test.expect(ctx, declaration + joined, status: 0, env:)?.stdout == "1\n"
+  test.expect(ctx, declaration + wrong, status: 2, stderr: ["check.type-mismatch"], env:)?
+  test.expect(ctx, declaration + wrong_schema, status: 2, stderr: [
+    "check.type-mismatch",
+    "does not satisfy the contract's schema declarations",
+  ], env:)?
+  Ok()
 }

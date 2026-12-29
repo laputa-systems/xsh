@@ -2,7 +2,7 @@
 //! `linux.run_in_namespaces` asks the child to make before it executes.
 
 use super::{
-    Evaluator, LoweredValue, NativeArgumentValues, ProcessEnd, ProcessInvocation,
+    Evaluator, LoweredValue, NativeArgumentValues, ProcessEnd, ProcessInvocation, RunError,
     RuntimeError, Span, Value, lowered_bool_arg_or, lowered_command_arg, lowered_int_arg,
     lowered_path_arg, lowered_path_list_arg, lowered_result_ok, lowered_str_arg_owned,
     lowered_str_list_arg, run_capture_with_stderr_policy, run_inherit_with_policy,
@@ -55,20 +55,29 @@ impl Evaluator {
                     Some(entry) => entry.describe_failure(error),
                     None => error,
                 };
-                let error = error.with_span(span);
-                let end = ProcessEnd {
-                    pid: None,
-                    status: error.status.as_deref().cloned(),
-                    error: Some(error.clone()),
-                };
-                if let Some(status) = &end.status {
-                    self.last_status = Some(status.clone());
-                }
-                self.trace_process_run_end(span, &end);
-                self.blocking_wait_abort(span)?;
-                Ok(LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(error)))))
+                self.failed_process_invocation(error, span)
             }
         }
+    }
+
+    pub(super) fn failed_process_invocation(
+        &mut self,
+        error: RunError,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let error = error.with_span(span);
+        let end = ProcessEnd {
+            pid: None,
+            status: error.status.as_deref().cloned(),
+            error: Some(error.clone()),
+        };
+        if let Some(status) = &end.status {
+            self.last_status = Some(status.clone());
+        }
+        self.trace_process_run_end(span, &end);
+        self.launch_abort(&error, span)?;
+        self.blocking_wait_abort(span)?;
+        Ok(LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(error)))))
     }
 
     /// `linux.run_in_namespaces(command, unshare, join, map_root_user,
@@ -178,6 +187,12 @@ impl Evaluator {
         if map_root_user && !unshare.contains(&NamespaceKind::User) {
             return Err(invalid(
                 "map_root_user maps a new user namespace, so user must be in unshare".to_string(),
+            ));
+        }
+
+        if plan.credentials.is_some() && (uid.is_some() || gid.is_some() || drop_groups) {
+            return Err(invalid(
+                "the command has credentials, so uid, gid and drop_groups cannot name another identity".to_string(),
             ));
         }
 

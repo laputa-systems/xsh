@@ -37,6 +37,33 @@ print "after"
   assert output.stdout == "hook\n"
 }
 
+test test_signal_hook_exit_sets_the_byte_pipeline_status { |ctx|
+  for signal in ["INT", "QUIT"] {
+    let command = f"""sh -c r"kill -{signal} $PPID; exec sleep 2" """
+    let forms = [
+      f"run {command}",
+      f"let _ = run.text sleep 2 | run {command}",
+      f"run sleep 2 | run {command}",
+    ]
+    for form in forms {
+      let output = test.expect(
+        ctx,
+        f"""on {signal} [process] {{
+  print "hook"
+  exit 9
+}}
+{form}
+print "after"
+""",
+        status: 9,
+        name: f"hook-{signal}",
+      )?
+      assert output.stdout == "hook\n"
+      assert output.stderr == ""
+    }
+  }
+}
+
 test test_signal_hook_without_exit_ends_with_the_signal_status { |ctx|
   let output = test.expect(
     ctx,
@@ -82,9 +109,10 @@ proc main(...argv: List[Str]) [fs, process, env, error, io, time] {
 """,
   )
 
+  let xsh = fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}"
   let command = process.command_argv(
-    ctx.xsh_bin,
-    [ctx.xsh_bin, child_script, ready],
+    xsh,
+    [xsh, child_script, ready],
     root,
     {},
     b"",
@@ -235,7 +263,13 @@ on USR1 [process, fs, error] {
 }
 
 defer cleanup_marker.write("cleanup")?
-defer time.sleep(300ms)?
+defer {
+  var waits = 0
+  while !hook_marker.exists() and waits < 2000 {
+    time.sleep(10ms)?
+    waits += 1
+  }
+}
 let _sender = process.spawn(process.command_argv("sh", ["sh", "-c", r"sleep 0.05; kill -USR1 $PPID"]))?
 """,
     status: 0,
@@ -345,6 +379,212 @@ run sh -c r"trap '' USR1; (sleep 2; printf leaked > $1) & kill -USR1 $PPID; wait
   assert ! leaked.exists()?
 }
 
+# A hook that fails ends the script with 3 and a traceback, also when the
+# statement it interrupted takes the error as a value instead of failing.
+test test_signal_hook_failure_kept_as_a_value_still_ends_the_script { |ctx|
+  let fails = """on TERM [fs, error] {
+  print "hook"
+  let _ = p"/nonexistent/hook".read_text()?
+}
+"""
+  let fails_in_its_defer = """on TERM [fs, error] {
+  defer { let _ = p"/nonexistent/hook".read_text()? }
+  print "hook"
+}
+"""
+  let outlasts_the_deadline = """on TERM [time, error] {
+  print "hook"
+  time.sleep(10s)
+  print "hook end"
+}
+"""
+  let sender = r"""let h = spawn run sh -c r"sleep 0.2; kill -TERM $PPID; exec sleep 5" ?
+"""
+  let signal_self = """process.kill(process.current_pid()?, signal: "TERM")?"""
+  let cases = [
+    {name: "wait", hook: fails, setup: sender, statement: "let r = wait h", message: "/nonexistent/hook"},
+    {name: "wait-defer", hook: fails_in_its_defer, setup: sender, statement: "let r = wait h", message: "/nonexistent/hook"},
+    {
+      name: "within", hook: outlasts_the_deadline, setup: "",
+      statement: f"let r = within 300ms {{\n  {signal_self}\n  time.sleep(10s)\n}}",
+      message: "within",
+    },
+    {
+      name: "try-defer", hook: fails_in_its_defer, setup: "",
+      statement: f"let r = try {{\n  {signal_self}\n  time.sleep(10s)\n}}",
+      message: "/nonexistent/hook",
+    },
+  ]
+  for case in cases {
+    let {name, hook, setup, statement, message} = case
+    let forms = [
+      {place: "top", script: f"""{setup}{statement}
+print "after"
+"""},
+      {place: "proc", script: f"""proc stage() [process, fs, error, io, time] -> Result[Int] {{
+{setup}{statement}
+print "after"
+Ok(1)
+}}
+let staged = stage()
+print "after"
+"""},
+      {place: "main", script: f"""proc main() [process, fs, error, io, time] {{
+{setup}{statement}
+print "after"
+}}
+"""},
+    ]
+    for form in forms {
+      let output = test.expect(
+        ctx,
+        f"""{hook}
+errdefer {{ print "cleanup" }}
+{form.script}""",
+        status: 3,
+        name: f"hook-failure-{name}-{form.place}",
+      )?
+      assert output.stdout == "hook\ncleanup\n", f"{name} {form.place}: {output.stdout}"
+      assert message in output.stderr, f"{name} {form.place}: {output.stderr}"
+    }
+  }
+}
+
+# After a decided success the same failure makes the script a failed one: it
+# ends with 3, and the errdefer actions cleanup has not passed yet run.
+test test_signal_hook_failure_kept_as_a_value_in_cleanup_fails_the_script { |ctx|
+  let hook = """on TERM [time, error] {
+  print "hook"
+  time.sleep(10s)
+}
+"""
+  let action = """defer {
+  let r = within 300ms {
+    process.kill(process.current_pid()?, signal: "TERM")?
+    time.sleep(10s)
+  }
+}
+"""
+  let forms = [
+    {place: "top", script: f"""{hook}
+errdefer {{ print "undo" }}
+{action}
+print "body"
+"""},
+    {place: "exit", script: f"""{hook}
+errdefer {{ print "undo" }}
+{action}
+print "body"
+exit 0
+"""},
+    {place: "main", script: f"""{hook}
+proc main() [process, error, io, time] {{
+  errdefer {{ print "undo" }}
+  {action}
+  print "body"
+}}
+"""},
+    {place: "exit-in-main", script: f"""{hook}
+proc main() [process, error, io, time] {{
+  errdefer {{ print "undo" }}
+  if true {{
+    {action}
+    print "body"
+    exit 0
+  }}
+}}
+"""},
+  ]
+  for form in forms {
+    let output = test.expect(ctx, form.script, status: 3, name: f"hook-failure-cleanup-{form.place}")?
+    assert output.stdout == "body\nhook\nundo\n", f"{form.place}: {output.stdout}"
+    assert "300ms" in output.stderr, f"{form.place}: {output.stderr}"
+  }
+}
+
+# The report names the hook's own failure, not an `Err` the hook handled before,
+# and appears once when cleanup has already reported it.
+test test_signal_hook_failure_is_reported_once_and_as_itself { |ctx|
+  let handled = test.expect(
+    ctx,
+    r"""error Early = Handled(message: Str)
+pure other() -> Result[Int] {
+  Err(Early.Handled(message: "handled earlier"))
+}
+on TERM [error] {
+  let items = [1]
+  let _ = {first: other(), second: items[5]}
+}
+
+let h = spawn run sh -c r"sleep 0.2; kill -TERM $PPID; exec sleep 5" ?
+let r = wait h
+""",
+    status: 3,
+    name: "hook-failure-after-handled",
+  )?
+  assert "list index" in handled.stderr, handled.stderr
+  assert "handled earlier" not in handled.stderr, handled.stderr
+
+  let reported = test.expect(
+    ctx,
+    """on TERM [fs, error] {
+  let _ = p"/nonexistent/hook".read_text()?
+}
+
+proc main() [process, error, io, time] {
+  let r = try {
+    defer {
+      process.kill(process.current_pid()?, signal: "TERM")?
+      time.sleep(10s)
+    }
+    run false
+  }
+  print "after"
+}
+""",
+    status: 3,
+    name: "hook-failure-reported-by-cleanup",
+  )?
+  assert reported.stderr.split("os error 2").len() == 2, reported.stderr
+}
+
+# A shell without job control starts a background command that ignores INT and
+# QUIT, so the forwarded signal ends the shell and leaves its child. `run_xsh`
+# waits until the captured output closes, so the child gives up its share of it:
+# a survivor is then seen here and does not end on its own first.
+test test_an_interrupted_command_leaves_no_child_that_ignores_the_signal { |ctx|
+  let root = test.temp_dir(ctx, name: "interrupted-command")?
+  let pid_file = fp"{root}/pid"
+  let command = r"""run sh -c r"sleep 60 >/dev/null 2>&1 & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal)"""
+  let piped = r"""run sh -c r"sleep 60 2>/dev/null & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal) | run cat"""
+  let cases = [
+    {signal: "INT", hooked: false},
+    {signal: "INT", hooked: true},
+    {signal: "QUIT", hooked: true},
+  ]
+  for form in [command, piped] {
+    for item in cases {
+      for round in range(3) {
+        let label = f"{item.signal} hooked={item.hooked} round {round}: {form}"
+        let hook = if item.hooked { f"on {item.signal} [process] {{\n  exit 9\n}}\n" } else { "" }
+        let values = f"let pid_file = \"{pid_file}\"\nlet signal = \"{item.signal}\"\n"
+        let ran = test.run_xsh(ctx, source: f"{values}{hook}{form}\n")?
+        assert ran.status != 0, label
+        let child = pid_file.read_text()?.trim() as Int
+        # The kernel lists a killed process as running for a moment more.
+        var survived = true
+        for _ in range(200) {
+          survived = (process.list()? |> where .pid == child and .status != "Z" |> count()) > 0
+          break unless survived
+          time.sleep(10ms)
+        }
+        if survived { let _ = process.kill(child, signal: "KILL") }
+        assert ! survived, label
+      }
+    }
+  }
+}
+
 test test_signal_recorded_while_its_hook_is_armed_takes_the_unhooked_path { |ctx|
   let root = test.temp_dir(ctx, name: "hook-arming")?
   let hook_marker = fp"{root}/hook"
@@ -361,7 +601,7 @@ let continued = Path(args[1])
 let gate = Path(args[2])
 
 let me = process.current_pid()?
-let helper = ["sh", "-c", f"(while ! test -e {{gate.display()}}/ready; do :; done; kill -TERM {{me}}; touch {{gate.display()}}/release) >/dev/null 2>&1 &", "helper"]
+let helper = ["sh", "-c", f"(until test -e {{gate.display()}}/ready; do test -d {{gate.display()}} || exit; sleep 0.01; done; kill -TERM {{me}}; touch {{gate.display()}}/release) >/dev/null 2>&1 &", "helper"]
 let _origin = process.spawn(process.command_argv("sh", helper))?
 on TERM [process, fs, error] {{
   hook_marker.touch()?
@@ -446,6 +686,114 @@ print "decided"
       assert status == 0, f"expected success, got {status}: {errors}"
       assert output == "decided\nslept\n", output
       assert errors == "", errors
+    }
+  }
+}
+
+test test_failure_cleanup_waits_for_one_signal_but_not_two { |ctx|
+  let fixture = fp"{ctx.core_dir.parent()}/formal/Xsh/Host/SignalShutdown.lean".read_text()?
+  let opening = fixture.split("r#\"")
+  assert opening.len() == 2
+  let closing = opening[1].split("\"#")
+  assert closing.len() == 2
+  let rows = closing[0].split("\n")
+  assert rows.len() == 9 and rows[8] == ""
+  for signal in ["INT", "TERM"] {
+    for in_main in [false, true] {
+      for ending_kind in ["success", "runtime", "propagated"] {
+        let failure = ending_kind != "success"
+        let trigger = if failure { "errdefer" } else { "defer" }
+        let ending = match ending_kind {
+          "success" => "print \"decided\"\n"
+          "runtime" => "run false\n"
+          else => if in_main { "return Err(error.failure(\"primary-failure\"))\n" } else { "let failed: Result[Unit] = Err(error.failure(\"primary-failure\"))\nfailed?\n" }
+        }
+        for count in [1, 2] {
+          # The foreground command delivers the signals while its parent is
+          # waiting for it. With one signal it must be allowed to finish.
+          let wait_source = r"""run sh -c r"kill -$1 $PPID; sleep 0.3; if [ $2 = 2 ]; then kill -$1 $PPID; fi; sleep 0.3" sh SIGNAL COUNT
+"""
+          let body = trigger + " {\n" + wait_source.replace("SIGNAL", with: signal).replace("COUNT", with: f"{count}")
+            + "print \"wait-complete\"\n}\n" + ending
+          let signature = if ending_kind == "propagated" { "proc main() [process, error] -> Result[Unit] {\n" } else { "proc main() [process, error] {\n" }
+          let source = if in_main { signature + body + "}\n" } else { body }
+          for frames in [false, true] {
+            let label = f"signal={signal} main={in_main} ending={ending_kind} count={count} frames={frames}"
+            let xsh = ctx.xsh_bin
+            let script = test.temp_file(ctx, name: "cleanup.xsh", contents: bytes.from_text(source))?
+            let ran = if frames {
+              run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
+            } else {
+              run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+            }
+            let status = ran.status.shell_code()?
+            let continued = ran.stdout.ends_with("wait-complete\n")
+            let expected = (if failure { "" } else { "decided\n" })
+              + (if continued { "wait-complete\n" } else { "" })
+            assert ran.stdout == expected, f"{label}: stdout={ran.stdout} stderr={ran.stderr}"
+            let model_ending = if failure { "failure" } else { "success" }
+            let model_wait = if continued { "continued" } else { "interrupted" }
+            assert f"{signal} {model_ending} {count} {model_wait} {status}" in rows, label
+            if ending_kind == "runtime" {
+              assert "`false` exited 1" in ran.stderr, f"{label}: {ran.stderr}"
+            } else if ending_kind == "propagated" {
+              if in_main and count == 2 {
+                assert "canceled" in ran.stderr, f"{label}: {ran.stderr}"
+              } else {
+                assert "primary-failure" in ran.stderr, f"{label}: {ran.stderr}"
+              }
+            }
+            if count == 1 {
+              if failure {
+                assert ! ("cleanup error" in ran.stderr), f"{label}: {ran.stderr}"
+              } else {
+                assert ran.stderr == "", f"{label}: {ran.stderr}"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+test test_failure_cleanup_preserves_earlier_signal_and_armed_hook { |ctx|
+  for signal in ["INT", "TERM"] {
+    let prior = r"""errdefer {
+  run sleep 0.05
+  print "errcleanup"
+}
+run sh -c r"kill -SIGNAL $PPID; sleep 2"
+run false
+""".replace("SIGNAL", with: signal)
+    let hooked = r"""on SIGNAL [io] { print "hook" }
+errdefer {
+  run sh -c r"kill -SIGNAL $PPID; sleep 0.3"
+  print "wait-complete"
+}
+run false
+""".replace("SIGNAL", with: signal)
+    for frames in [false, true] {
+      for before in [false, true] {
+        let source = if before { prior } else { hooked }
+        let script = test.temp_file(ctx, name: "signal-cleanup.xsh", contents: bytes.from_text(source))?
+        let xsh = ctx.xsh_bin
+        let ran = if frames {
+          run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
+        } else {
+          run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+        }
+        assert ran.status.shell_code()? == 3, ran.stderr
+        assert ! ("cleanup error" in ran.stderr), ran.stderr
+        if before {
+          assert ran.stdout == "errcleanup\n", ran.stdout
+          assert "canceled" in ran.stderr, ran.stderr
+          assert ! ("`false` exited 1" in ran.stderr), ran.stderr
+        } else {
+          assert ran.stdout == "hook\nwait-complete\n", ran.stdout
+          assert "`false` exited 1" in ran.stderr, ran.stderr
+        }
+      }
     }
   }
 }

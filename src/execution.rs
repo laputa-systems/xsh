@@ -34,7 +34,7 @@ pub mod evaluator {
         CompactLowerBodyProbeOutput, CompactLowerConstructProbeOutput,
         CompactRuntimeDeclProbeOutput, EvalFlow, EvalOutput, Evaluator, FrontendLoweredStats,
         InteractiveCommandContext, InteractiveCommandDispatcher, LoweredFunctionBlocker,
-        LoweredFunctionKey, CallableKind, LoweredFunctionUnit, Propagation, apply_question,
+        LoweredFunctionKey, CallableKind, LoweredFunctionUnit, Propagation, SharedUnits, apply_question,
         probe_compact_lower_constructed_bodies, probe_compact_runtime_declarations,
     };
 
@@ -53,6 +53,12 @@ pub mod script {
     /// The trace file format is owned by `xsht`; this name is the small
     /// execution-side hook needed to ask the script runner to emit one.
     pub const XSH_COVERAGE_TRACE_DIR: &str = "XSH_COVERAGE_TRACE_DIR";
+
+    /// Reader opt-in to counted coverage observations for this exact directory.
+    /// Older XSHT versions only set the trace directory and require one row per
+    /// event, even if they inherit a capability for a different directory.
+    #[doc(hidden)]
+    pub const XSH_COVERAGE_COUNTED_V1_DIR: &str = "XSH_COVERAGE_COUNTED_V1_DIR";
 
     /// Inputs for one ordinary, non-interactive script run.
     #[derive(Clone, Debug, Eq, PartialEq)]

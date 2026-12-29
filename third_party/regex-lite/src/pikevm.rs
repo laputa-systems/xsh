@@ -2,7 +2,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 use crate::{
     backtrack,
-    error::BacktrackLimitExceeded,
+    error::{Interrupt, SearchStopped},
     hir::{Hir, HirKind, Look},
     int::{NonMaxUsize, U32},
     nfa::{State, StateID, NFA},
@@ -11,6 +11,10 @@ use crate::{
 };
 
 const MAX_FAST_SLOTS: usize = 16;
+
+/// The bytes a class run reads between two polls. A run reads far more bytes
+/// in the same time than the other searches do.
+const CLASS_RUN_POLL_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 struct AsciiSet([u64; 2]);
@@ -79,9 +83,10 @@ impl LinearPlan {
         start: usize,
         end: usize,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> bool {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
         if start > 0 {
-            return false;
+            return Ok(false);
         }
         let mut saved = [None; MAX_FAST_SLOTS];
         let mut pos = 0usize;
@@ -90,7 +95,7 @@ impl LinearPlan {
                 LinearStep::Literal(lit) => {
                     let next = pos + lit.len();
                     if next > end || &haystack[pos..next] != lit.as_ref() {
-                        return false;
+                        return Ok(false);
                     }
                     pos = next;
                 }
@@ -100,11 +105,21 @@ impl LinearPlan {
                         Some(m) => end.min(run_start.saturating_add(*m)),
                         None => end,
                     };
-                    while pos < limit && set.contains(haystack[pos]) {
-                        pos += 1;
+                    let mut pause =
+                        limit.min(pos.saturating_add(CLASS_RUN_POLL_BYTES));
+                    loop {
+                        while pos < pause && set.contains(haystack[pos]) {
+                            pos += 1;
+                        }
+                        if pos < pause || pause == limit {
+                            break;
+                        }
+                        interrupt.poll()?;
+                        pause = limit
+                            .min(pos.saturating_add(CLASS_RUN_POLL_BYTES));
                     }
                     if pos - run_start < *min {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 LinearStep::Save(slot) => {
@@ -113,11 +128,11 @@ impl LinearPlan {
             }
         }
         if self.anchored_end && pos != end {
-            return false;
+            return Ok(false);
         }
         let copy_len = slots.len().min(self.slot_count);
         slots[..copy_len].copy_from_slice(&saved[..copy_len]);
-        true
+        Ok(true)
     }
 }
 
@@ -319,14 +334,15 @@ impl FastAnchored {
         start: usize,
         end: usize,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> Option<bool> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<bool>, SearchStopped> {
         if start > end {
-            return Some(false);
+            return Ok(Some(false));
         }
         if end != haystack.len() {
-            return None;
+            return Ok(None);
         }
-        match self {
+        Ok(match self {
             Self::None => None,
             Self::Prefix(prefix) => {
                 if start > 0 || !haystack[..end].starts_with(prefix) {
@@ -335,8 +351,10 @@ impl FastAnchored {
                     None
                 }
             }
-            Self::Linear(plan) => Some(plan.run(haystack, start, end, slots)),
-        }
+            Self::Linear(plan) => {
+                Some(plan.run(haystack, start, end, slots, interrupt)?)
+            }
+        })
     }
 }
 
@@ -348,6 +366,78 @@ impl FastAnchored {
 pub(crate) struct PikeVM {
     nfa: NFA,
     fast: FastAnchored,
+    start_bytes: Option<StartBytes>,
+}
+
+/// The bytes a match can begin with, so that an unanchored search with no
+/// live state can pass over every other byte without stepping the NFA.
+#[derive(Clone, Debug)]
+struct StartBytes(Box<[bool; 256]>);
+
+impl StartBytes {
+    /// Returns `None` when a match can be empty, since that one can begin
+    /// before any byte, or when nothing is searched for beyond the start.
+    fn compile(nfa: &NFA) -> Option<Self> {
+        if nfa.is_backtracking() || nfa.is_start_anchored() {
+            return None;
+        }
+        let mut bytes = Box::new([false; 256]);
+        let mut seen = vec![false; nfa.len()];
+        let mut stack = vec![nfa.start()];
+        while let Some(sid) = stack.pop() {
+            if core::mem::replace(&mut seen[sid.as_usize()], true) {
+                continue;
+            }
+            match *nfa.state(sid) {
+                State::Fail => {}
+                State::Match
+                | State::Backref { .. }
+                | State::Lookaround { .. } => return None,
+                // An assertion can only rule positions out, so following it
+                // unconditionally keeps every byte that can begin a match.
+                State::Goto { target, .. } | State::Capture { target, .. } => {
+                    stack.push(target)
+                }
+                State::Splits { ref targets, .. } => stack.extend(targets),
+                State::Char { ch, .. } => {
+                    Self::add(&mut bytes, |b| b == ch, !ch.is_ascii())
+                }
+                State::Ranges { ref ranges, .. } => Self::add(
+                    &mut bytes,
+                    |b| ranges.iter().any(|&(s, e)| s <= b && b <= e),
+                    ranges.iter().any(|&(_, e)| !e.is_ascii()),
+                ),
+                State::Set { ref set, .. } => {
+                    Self::add(&mut bytes, |b| set.matches(b), true)
+                }
+            }
+        }
+        Some(Self(bytes))
+    }
+
+    /// Bytes outside ASCII stand for each other: one is part of a longer
+    /// encoding, or invalid and then decoded as U+FFFD.
+    fn add(
+        bytes: &mut [bool; 256],
+        ascii: impl Fn(char) -> bool,
+        beyond_ascii: bool,
+    ) {
+        for (byte, begins) in (0u8..=255).zip(bytes.iter_mut()) {
+            *begins |= if byte.is_ascii() {
+                ascii(char::from(byte))
+            } else {
+                beyond_ascii
+            };
+        }
+    }
+
+    /// Returns how many bytes at the front of `haystack` cannot begin a match.
+    fn skip(&self, haystack: &[u8]) -> usize {
+        haystack
+            .iter()
+            .position(|&byte| self.0[usize::from(byte)])
+            .unwrap_or(haystack.len())
+    }
 }
 
 impl PikeVM {
@@ -358,7 +448,8 @@ impl PikeVM {
         } else {
             FastAnchored::compile(hir)
         };
-        PikeVM { nfa, fast }
+        let start_bytes = StartBytes::compile(&nfa);
+        PikeVM { nfa, fast, start_bytes }
     }
 
     #[inline(always)]
@@ -368,8 +459,28 @@ impl PikeVM {
         start: usize,
         end: usize,
         slots: &mut [Option<NonMaxUsize>],
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<bool>, SearchStopped> {
+        self.fast.try_search(haystack, start, end, slots, interrupt)
+    }
+
+    /// The fast search for a caller that cannot stop, so it always answers.
+    #[inline(always)]
+    pub(crate) fn fast_search(
+        &self,
+        haystack: &[u8],
+        start: usize,
+        end: usize,
+        slots: &mut [Option<NonMaxUsize>],
     ) -> Option<bool> {
-        self.fast.try_search(haystack, start, end, slots)
+        self.try_fast_search(
+            haystack,
+            start,
+            end,
+            slots,
+            &mut Interrupt::never(),
+        )
+        .expect("a search without an interrupt cannot stop")
     }
 
     /// Return the underlying NFA used by this PikeVM.
@@ -429,8 +540,16 @@ impl PikeVM {
         earliest: bool,
         slots: &mut [Option<NonMaxUsize>],
     ) -> bool {
-        self.try_search(cache, haystack, start, end, earliest, slots)
-            .expect("backtracking limit exceeded in an infallible search")
+        self.try_search(
+            cache,
+            haystack,
+            start,
+            end,
+            earliest,
+            slots,
+            &mut Interrupt::never(),
+        )
+        .expect("backtracking limit exceeded in an infallible search")
     }
 
     pub(crate) fn try_search(
@@ -441,16 +560,17 @@ impl PikeVM {
         end: usize,
         earliest: bool,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> Result<bool, BacktrackLimitExceeded> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
         if !self.nfa.is_backtracking() {
-            return Ok(self.linear_search(
-                cache, haystack, start, end, earliest, slots,
-            ));
+            return self.linear_search(
+                cache, haystack, start, end, earliest, slots, interrupt,
+            );
         }
         if start > end {
             return Ok(false);
         }
-        backtrack::search(&self.nfa, &haystack[..end], start, slots)
+        backtrack::search(&self.nfa, &haystack[..end], start, slots, interrupt)
     }
 
     /// The implementation of standard leftmost search.
@@ -466,13 +586,16 @@ impl PikeVM {
         end: usize,
         earliest: bool,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> bool {
-        if let Some(matched) = self.fast.try_search(haystack, start, end, slots) {
-            return matched;
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
+        if let Some(matched) =
+            self.fast.try_search(haystack, start, end, slots, interrupt)?
+        {
+            return Ok(matched);
         }
         cache.setup_search(slots.len());
         if start > end {
-            return false;
+            return Ok(false);
         }
         // Why do we even care about this? Well, in our `slots` representation,
         // we use usize::MAX as a sentinel to indicate "no match." This isn't
@@ -496,6 +619,7 @@ impl PikeVM {
         // is visited in `nexts`. Technically, we know a match exists in the
         // previous iteration via `epsilon_closure`.
         let mut at = start;
+        let mut pause = start.saturating_add(interrupt.left);
         while at <= end {
             // If we have no states left to visit, then there are some cases
             // where we know we can quit early or even skip ahead.
@@ -509,6 +633,17 @@ impl PikeVM {
                 // we will never observe a match and thus can stop.
                 if anchored && at > start {
                     break;
+                }
+                if let Some(start_bytes) = &self.start_bytes {
+                    at += start_bytes.skip(&haystack[at..end.min(pause)]);
+                    if at == end {
+                        break;
+                    }
+                    if at == pause {
+                        interrupt.poll()?;
+                        pause = at.saturating_add(interrupt.left);
+                        continue;
+                    }
                 }
             }
             // Instead of using a hypothetical unanchored start state in the
@@ -566,8 +701,15 @@ impl PikeVM {
             core::mem::swap(curr, next);
             next.set.clear();
             at += len;
+            if at >= pause {
+                interrupt.poll()?;
+                pause = at.saturating_add(interrupt.left);
+            }
         }
-        matched
+        if interrupt.polls() {
+            interrupt.left = pause - at;
+        }
+        Ok(matched)
     }
 
     /// Process the active states in 'curr' to find the states (written to
@@ -862,7 +1004,7 @@ impl<'r, 'h> Iterator for FindMatches<'r, 'h> {
     type Item = (usize, usize);
 
     fn next(&mut self) -> Option<(usize, usize)> {
-        self.try_next()
+        self.try_next(&mut Interrupt::never())
             .expect("backtracking limit exceeded in an infallible search")
     }
 }
@@ -870,7 +1012,8 @@ impl<'r, 'h> Iterator for FindMatches<'r, 'h> {
 impl<'r, 'h> FindMatches<'r, 'h> {
     pub(crate) fn try_next(
         &mut self,
-    ) -> Result<Option<(usize, usize)>, BacktrackLimitExceeded> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<(usize, usize)>, SearchStopped> {
         if !self.pikevm.try_search(
             &mut self.cache,
             self.haystack,
@@ -878,13 +1021,14 @@ impl<'r, 'h> FindMatches<'r, 'h> {
             self.haystack.len(),
             false,
             &mut self.slots,
+            interrupt,
         )? {
             return Ok(None);
         }
         let mut m =
             (self.slots[0].unwrap().get(), self.slots[1].unwrap().get());
         if m.0 >= m.1 {
-            m = match self.handle_overlapping_empty_match(m)? {
+            m = match self.handle_overlapping_empty_match(m, interrupt)? {
                 Some(m) => m,
                 None => return Ok(None),
             };
@@ -909,7 +1053,8 @@ impl<'r, 'h> FindMatches<'r, 'h> {
     fn handle_overlapping_empty_match(
         &mut self,
         mut m: (usize, usize),
-    ) -> Result<Option<(usize, usize)>, BacktrackLimitExceeded> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<(usize, usize)>, SearchStopped> {
         assert!(m.0 >= m.1);
         if Some(m.1) == self.last_match_end {
             let len =
@@ -922,6 +1067,7 @@ impl<'r, 'h> FindMatches<'r, 'h> {
                 self.haystack.len(),
                 false,
                 &mut self.slots,
+                interrupt,
             )? {
                 return Ok(None);
             }
@@ -942,8 +1088,9 @@ pub(crate) struct CapturesMatches<'r, 'h> {
 impl<'r, 'h> CapturesMatches<'r, 'h> {
     pub(crate) fn try_next(
         &mut self,
-    ) -> Result<Option<Vec<Option<NonMaxUsize>>>, BacktrackLimitExceeded> {
-        Ok(self.it.try_next()?.map(|_| self.it.slots.clone()))
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<Vec<Option<NonMaxUsize>>>, SearchStopped> {
+        Ok(self.it.try_next(interrupt)?.map(|_| self.it.slots.clone()))
     }
 }
 

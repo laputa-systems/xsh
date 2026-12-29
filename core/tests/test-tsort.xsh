@@ -1,13 +1,19 @@
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
+type RawRun = {status: Int, stdout: Bytes, stderr: Bytes}
 
 # Runs core/tsort.xsh by its real path inside `root`, capturing both streams.
-proc tsort_run(ctx: TestContext, root: Path, args: List[Str], input = b"") [fs, process, error] -> Result[Ran] {
+proc tsort_run_bytes(ctx: TestContext, root: Path, args: List[Str], input = b"") [fs, process, error] -> Result[RawRun] {
   let out = fp"{root}/.out"
   let err = fp"{root}/.err"
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/tsort.xsh".display()].extend(args)
   let plan = process.command_argv(ctx.xsh_bin, argv, root, {XSH_EXECUTION_PHRASE: "", LC_ALL: "C"}, input, out, err)
   let status = process.run(plan)?
-  Ok({status: status.exit_code()?, stdout: out.read_bytes()?, stderr: err.read_text()?})
+  Ok({status: status.exit_code()?, stdout: out.read_bytes()?, stderr: err.read_bytes()?})
+}
+
+proc tsort_run(ctx: TestContext, root: Path, args: List[Str], input = b"") [fs, process, error] -> Result[Ran] {
+  let raw = tsort_run_bytes(ctx, root, args, input)?
+  Ok({status: raw.status, stdout: raw.stdout, stderr: raw.stderr as Str})
 }
 
 test test_tsort_help_version_and_invalid_short_flags { |ctx|
@@ -60,6 +66,24 @@ test test_tsort_reports_and_breaks_loops { |ctx|
   let named = tsort_run(ctx, root, ["f"])?
   assert named.stdout == b"s\nt\nb\n"
   assert named.stderr == "tsort: f: input contains a loop:\ntsort: s\ntsort: t\n", named.stderr
+}
+
+test test_tsort_cycle_diagnostics_keep_original_label_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "tsort-raw-cycle")?
+  let unrelated = tsort_run_bytes(ctx, root, [], b"a b\nb a\n\xff \xff\n")?
+  assert unrelated.status == 1
+  assert unrelated.stdout == b"\xff\na\nb\n"
+  assert unrelated.stderr == b"tsort: -: input contains a loop:\ntsort: a\ntsort: b\n"
+
+  let raw_cycle = tsort_run_bytes(ctx, root, [], b"a \xff\n\xff a\n")?
+  assert raw_cycle.status == 1
+  assert raw_cycle.stdout == b"a\n\xff\n"
+  assert raw_cycle.stderr == b"tsort: -: input contains a loop:\ntsort: a\ntsort: \xff\n"
+
+  let utf8 = tsort_run_bytes(ctx, root, [], b"e \xc3\xa9\n\xc3\xa9 e\n")?
+  assert utf8.status == 1
+  assert utf8.stdout == b"e\n\xc3\xa9\n"
+  assert utf8.stderr == b"tsort: -: input contains a loop:\ntsort: e\ntsort: \xc3\xa9\n"
 }
 
 test test_tsort_accepts_non_utf8_file_path_operands { |ctx|

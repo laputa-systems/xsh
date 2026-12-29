@@ -20,6 +20,17 @@ pub(super) struct CheckedRecordConstruction<T = Type> {
 }
 
 impl<'p> CompactLowerConstructProbe<'p, '_> {
+    fn lowered_method_at(&self, call: ExprId, name: Name) -> bool {
+        lowered_method_name(&name.as_str())
+            || self.bodies.api_calls.get(&call).is_some_and(|checked| {
+                checked.receiver == Some(crate::modules::MethodReceiver::ProcessHandle)
+                    && matches!(checked.sig.op,
+                        RuntimeOp::ProcessHandleReadStdout | RuntimeOp::ProcessHandleReadStdoutLine
+                            | RuntimeOp::ProcessHandleReadStderr
+                            | RuntimeOp::ProcessHandleWriteStdin | RuntimeOp::ProcessHandleCloseStdin)
+            })
+    }
+
     pub(super) fn canonical_alias_signature(&self, mut signature: crate::sema::types::CallableType, kind: crate::sema::types::CallableKind) -> Type {
         signature.effects = crate::sema::types::CallableEffects::from_contract(signature.effects.contract().clone().for_invocation(kind));
         self.canonicalize_checked_type(Type::Callable(Composite::new(crate::sema::types::TypedCallable { kind, sig: signature })))
@@ -205,7 +216,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &mut SlotScope, current_function: Option<Name>, item_slot: Option<usize>,
         closed_argument_type: impl Fn(&T) -> Option<Type>,
     ) -> Option<Vec<LoweredCallArg>> {
-        let span = self.program.arena.expr_span(id);
         let params = self
             .compact_function_sig_for_key(function)
             .map(|signature| signature.params.clone());
@@ -221,18 +231,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if args.iter().any(|argument| argument.splice)
             && (scheme.as_ref().is_some_and(|scheme| !scheme.type_parameters().is_empty() || !scheme.row_parameters().is_empty()) || self.bodies.call_instantiations.contains_key(&crate::sema::schemes::InstantiationSite::call(id)))
         {
-            let Some(rest_slot) = rest_slot else {
-                let splice_span = args
-                    .iter()
-                    .find(|argument| argument.splice)
-                    .map_or(span, |argument| argument.span);
-                self.last_blocker_detail = Some((
-                    splice_span,
-                    "generic positional splice must target the final rest parameter".to_string(),
-                ));
-                return None;
-            };
-            self.validate_generic_rest_splices(id, args, rest_slot)?;
+            let parameter_count = scheme.as_ref().map(|scheme| scheme.params().len()).or_else(|| params.as_ref().map(Vec::len));
+            self.validate_generic_rest_splices(id, args, rest_slot.or(parameter_count)?)?;
         }
         let fixed_slots = rest_slot.or_else(|| scheme.as_ref().map(|scheme| scheme.params().len()))
             .or_else(|| params.as_ref().map(Vec::len));
@@ -242,6 +242,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             _ => args.to_vec(),
         };
+        if rest_slot.is_none() && scheme.as_ref().is_some_and(|scheme| scheme.callable().is_quantified())
+            && let Some(argument) = expanded_args.iter().find(|argument| argument.splice)
+        {
+            self.last_blocker_detail = Some((
+                argument.span,
+                "generic positional splice must target the final rest parameter".to_string(),
+            ));
+            return None;
+        }
         if let Some(scheme) = &scheme {
             expanded_args = self.lower_function_call_argument_elaborations(id, expanded_args, scheme.params(), slots, current_function, item_slot, closed_argument_type)?;
         }
@@ -296,7 +305,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 };
                 let crate::sema::schemes::SchemeType::Parameter(parameter) = parameter_type else { continue; };
                 let Some(expected) = instance.type_arguments().get(parameter).and_then(crate::sema::schemes::SchemeType::closed_ground_type) else { continue; };
-                if !matches!(expected, Type::Any | Type::Optional(_)) { continue; }
+                let module_contract = matches!(&expected, Type::Module(module)
+                    if matches!(module.origin, crate::sema::types::ModuleOrigin::Contract(_)));
+                if !module_contract && !matches!(expected, Type::Any | Type::Optional(_)) { continue; }
                 let closed = |ty: &Type| !ty.contains_inference() && !ty.contains_recovery();
                 let actual = closed_argument_type(&argument.ty).filter(closed).or_else(|| {
                     let crate::sema::arguments::ArgumentValueSource::Expression(expression) = argument.source else { return None; };
@@ -304,13 +315,21 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 });
                 let Some(actual) = actual else { continue; };
                 if actual == expected { continue; }
+                if module_contract && (!matches!(actual, Type::Module(_)) || !actual.matches_expected(&expected)) { continue; }
                 if let Type::Optional(payload) = &expected {
                     if actual.contains_any() || matches!(actual, Type::Optional(_) | Type::Result(_, _)) { continue; }
                     if actual != Type::Null && !actual.matches_stored(payload) { return None; }
                 }
                 let value = self.lower_call_argument(argument, slots, current_function, item_slot)?;
                 let expected = self.canonicalize_checked_type(expected);
-                let check = LoweredTypeCheck { name: Arc::from(expected.to_string()), ty: expected.clone(), schema: None };
+                let name = Arc::from(expected.to_string());
+                let check = if module_contract {
+                    // Keep the producer's own type and validate the call input
+                    // with the same ground check as an explicit typed binding.
+                    super::types::compact_type_check(super::LoweredType::Module, &expected, name)?
+                } else {
+                    LoweredTypeCheck { name, ty: Arc::new(expected), schema: None }
+                };
                 let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span: argument.span });
                 argument.lowered = Some(checked);
             }
@@ -667,10 +686,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     /// bind to a script, and when the implementation module was not prepared —
     /// the latter is a preparation defect that surfaces as a missing-target
     /// diagnostic rather than as a silent fallback to a deleted native body.
-    fn lower_script_module_call(
+    pub(super) fn lower_script_module_call<T: Clone>(
         &mut self,
         call: ExprId,
-        args: &[CallArgument],
+        args: &[CallArgument<T>],
         span: Span,
         slots: &mut SlotScope,
         current_function: Option<Name>,
@@ -781,10 +800,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     ) -> Option<BuildExprId> {
         let span = self.program.arena.expr_span(id);
         let source_args = self.program.arena.call_args(args);
-        let direct_record_fields = matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Ident(_))
-            && source_args.iter().all(|arg| matches!(arg.kind, ArenaCallArgKind::Named { .. }))
+        let direct_record_fields = source_args.iter().all(|arg| matches!(arg.kind, ArenaCallArgKind::Named { .. }))
             && self.checked_record_construction(id).is_some_and(|construction| {
-                matches!(construction.schema, Type::Record(fields) if fields.values().all(|ty| *ty == Type::Int))
+                matches!(construction.schema, Type::Record(fields) if source_args.iter().all(|arg| {
+                    matches!(arg.kind, ArenaCallArgKind::Named { name, value, .. }
+                        if fields.get(&name).is_some_and(|field| self.types_its_record_field(value, field)))
+                }))
             });
         if prepared_arguments.is_none()
             && !direct_record_fields
@@ -935,9 +956,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. } = self.program.arena.expr_kind(callee)
             && self.checked_expr_type(base)
                 .or_else(|| self.concrete_checked_type(base)).is_some_and(|ty| {
-                matches!(ty, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket)
-                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket))
-                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket) && slots.postfix_receivers.contains_key(&base))
+                matches!(ty, Type::FsRoot | Type::FsFile | Type::SharedMap | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
+                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::FsFile | Type::SharedMap | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection))
+                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::FsFile | Type::SharedMap | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) && slots.postfix_receivers.contains_key(&base))
             })
         {
             let plan = self.bodies.api_calls.get(&id).filter(|plan| plan.receiver.is_some())?;
@@ -1000,6 +1021,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     } else {
                         self.lower_call_argument(arg, slots, current_function, item_slot)?
                     };
+                if let crate::sema::arguments::ArgumentValueSource::Expression(expression) = arg.source
+                    && let Type::Record(schema_fields) = &schema
+                {
+                    let field = schema_fields.get(&name)?;
+                    self.record_empty_set_context(expression, lowered, field)?;
+                }
                 fields.push(LoweredRecordEntry::Field(name, lowered));
             }
             for (name, value) in &construction.defaults {
@@ -1016,7 +1043,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let value = push_build_row!(self, expr, BuildExprRow::Record(fields));
             let check = LoweredTypeCheck {
                 schema: None,
-                ty: schema,
+                ty: Arc::new(schema),
                 name: construction.name,
             };
             return Some(push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span }));
@@ -1882,7 +1909,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     return None;
                 }
-                if !lowered_method_name(&name.as_str()) {
+                if !self.lowered_method_at(id, name) {
                     if name == "read_text"
                         && args_vec.is_empty()
                         && self.checked_path_method_arguments(id, &args_vec).is_some()
@@ -2140,6 +2167,22 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     },
                     _ => None,
                 };
+                if let Some(Type::Optional(payload) | Type::Result(payload, _)) = self.checked_expr_type(base)
+                    && let Type::Module(exports) = payload.as_ref()
+                    && let Some(ModuleExportType::Callable { sig, .. }) = exports.get(&name)
+                {
+                    let args = self.lower_function_call_args(
+                        &args_vec,
+                        Some(CheckedCallParameters::Ground(&sig.params)),
+                        self.call_argument_slots(id),
+                        None,
+                        slots,
+                        current_function,
+                        item_slot,
+                    )?;
+                    let callee = self.lower_expr(callee, slots, current_function, item_slot)?;
+                    return Some(push_build_row!(self, expr, BuildExprRow::DynamicCall { callee, args, span }));
+                }
                 if name == "call"
                     && let Some(kind) = erased_kind
                     && !self.bodies.statically_resolved_calls.contains(&id)
@@ -2487,7 +2530,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 // A checked `Path` method without a route is refused here
                 // too, instead of becoming a dynamic call that fails when run.
-                if !lowered_method_name(&name.as_str())
+                if !self.lowered_method_at(id, name)
                     && self.checked_path_method_arguments(id, &args_vec).is_some()
                 {
                     return None;
@@ -2507,7 +2550,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 .collect()
                         })
                 })?;
-                if !lowered_method_name(&name.as_str()) {
+                if !self.lowered_method_at(id, name) {
                     if let ArenaExprKind::Ident(module) = self.program.arena.expr_kind(base)
                         && let Some(call_args) = lowered_module_call_args(
                             module,
@@ -2670,7 +2713,27 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     let value = match positional.as_slice() {
                         [] => push_build_row!(self, expr, BuildExprRow::Unit),
-                        [value] => self.lower_call_argument(value, slots, current_function, item_slot)?,
+                        [argument] => {
+                            let value = self.lower_call_argument(
+                                argument, slots, current_function, item_slot,
+                            )?;
+                            // The checker gives an authored list its contextual
+                            // element type; retain that fact on the physical
+                            // payload rather than inferring it from a consumer.
+                            if let crate::sema::arguments::ArgumentValueSource::Expression(expression) = argument.source
+                                && matches!(self.program.arena.expr_kind(expression), ArenaExprKind::List(_))
+                                && let Some(ty @ Type::List(item)) = self.bodies.expr_types.get(&expression)
+                                && item.as_ref() == &Type::Any
+                            {
+                                let mut scratch = self.scratch.borrow_mut();
+                                if matches!(scratch.expressions[value.index()], BuildExprRow::List(_))
+                                    && !scratch.record_producer_context(value, ty.clone())
+                                {
+                                    return None;
+                                }
+                            }
+                            value
+                        }
                         _ => return None,
                     };
                     return Some(push_build_row!(self, expr, BuildExprRow::Ok(value)));

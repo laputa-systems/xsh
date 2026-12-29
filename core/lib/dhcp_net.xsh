@@ -1,6 +1,7 @@
 ##! Ownership-aware network configuration for a DHCP lease. The client owns
-##! exactly the addresses and routes it recorded; everything else on the
-##! interface is foreign and is never changed. A plan is computed from a
+##! exactly the addresses and routes it recorded, and the MTU while the link
+##! still has the value the client set; everything else on the interface is
+##! foreign and is never changed. A plan is computed from a
 ##! complete observation of one link, applied operation by operation with the
 ##! intent persisted first, and checked against a fresh observation afterwards.
 ##! Nothing here flushes an interface, and an interface name alone never
@@ -17,9 +18,14 @@ export type Address = {address: Int, prefix: Int, broadcast: Int}
 ## gateway and protocol as well.
 export type Route = {destination: Int, prefix: Int, gateway: Int, table: Int, tos: Int, priority: Int, protocol: Int}
 
-## What the client created on one interface index. A record for another index
-## owns nothing here.
-export type Owned = {ifindex: Int, addresses: List[Address], routes: List[Route]}
+## The client's claim on a link's MTU: the value to restore, and the values the
+## client may have set. The claim holds only while the link has one of them, so
+## an MTU that someone else set later is never undone.
+export type MtuClaim = {original: Int, applied: List[Int]}
+
+## What the client created or changed on one interface index. A record for
+## another index owns nothing here.
+export type Owned = {ifindex: Int, addresses: List[Address], routes: List[Route], mtu: MtuClaim?}
 
 ## One link with the IPv4 state attached to it, as a complete observation
 ## saw it. Routes are those whose single next hop leaves through the link.
@@ -29,6 +35,7 @@ export type Observation = {
   mac: Bytes,
   up: Bool,
   carrier: Bool,
+  mtu: Int,
   addresses: List[Address],
   routes: List[Route],
 }
@@ -36,15 +43,25 @@ export type Observation = {
 ## One change the client may make.
 export enum Operation {
   BringUp,
+  SetMtu(Int),
   AddAddress(Address),
   RemoveAddress(Address),
   AddRoute(Route),
   RemoveRoute(Route),
 }
 
-## Something foreign that stands where the client would put its own state.
-## It is reported and left untouched.
-export type Conflict = {kind: Str, subject: Str}
+## Why a wanted change did not happen: a foreign object holds the place, or the
+## kernel refused the MTU.
+export enum ConflictKind: Str {
+  ForeignAddress = "foreign_address",
+  AddressOtherPrefix = "address_other_prefix",
+  ForeignRoute = "foreign_route",
+  MtuRefused = "mtu_refused",
+}
+
+## Something foreign that stands where the client would put its own state, or an
+## MTU the kernel refused. It is reported and left untouched.
+export type Conflict = {kind: ConflictKind, subject: Str}
 
 ## What to do, why nothing else is done, and what the owned record will be if
 ## every operation succeeds. `before` is the observation the plan was made
@@ -69,6 +86,8 @@ export error ObserveReject =
   AmbiguousLink(name: Str) |
   BadValue(detail: Str)
 
+const IFLA_MTU = 4
+
 ## The main routing table.
 export const TABLE_MAIN = 254
 ## The routing protocol number the client tags its routes with.
@@ -85,7 +104,7 @@ export type Request = {message_type: Int, flags: Int, payload: Bytes}
 
 ## The empty owned record for an interface index.
 export pure empty_owned(ifindex: Int) -> Owned {
-  {ifindex: ifindex, addresses: [], routes: []}
+  {ifindex: ifindex, addresses: [], routes: [], mtu: null}
 }
 
 pure text_address(text: Str?) -> Int? {
@@ -150,6 +169,7 @@ export pure observe_link(dump: LinuxNetworkDump, name: Str) -> Result[Observatio
   fail .NoSuchLink(name) when matches.is_empty()
   fail .AmbiguousLink(name) when matches.len() > 1
   let link = matches[0]
+  guard let mtu = link.mtu else { fail .BadValue("mtu") }
   let c = linux.net_constants()
   let addresses = [entry for entry in dump.addresses if entry.family == "inet" and entry.ifindex == link.ifindex]
   let routes = [entry for entry in dump.routes if entry.family == "inet" and leaves_through(entry, link.ifindex)]
@@ -162,6 +182,7 @@ export pure observe_link(dump: LinuxNetworkDump, name: Str) -> Result[Observatio
       mac: link.address ?? b"",
       up: link.flags.bit_and(c.IFF_UP) != 0,
       carrier: link.flags.bit_and(c.IFF_LOWER_UP) != 0,
+      mtu:,
       addresses: facts,
       routes: paths,
     ),
@@ -200,7 +221,8 @@ pure dhcp_route(destination: Int, prefix: Int, gateway: Int, metric: Int) -> Rou
 ## asks for exactly those, on-link routes first because a gateway may only be
 ## reachable through one of them. Otherwise it asks for a default route through
 ## its first router, ignoring further routers, and a lease without a router
-## asks for none.
+## asks for none. A prefix of 32 connects no subnet, so the default route is
+## preceded by an on-link route to the router.
 export pure desired_routes(lease: machine.Lease, metric: Int) -> List[Route] {
   guard lease.classless.is_empty() else {
     let on_link = [dhcp_route(item.destination, item.prefix, 0, metric) for item in lease.classless if item.gateway == 0]
@@ -208,7 +230,9 @@ export pure desired_routes(lease: machine.Lease, metric: Int) -> List[Route] {
     return on_link.extend(routed)
   }
   guard ! lease.routers.is_empty() else { return [] }
-  [dhcp_route(0, 0, lease.routers[0], metric)]
+  let router = lease.routers[0]
+  let default_route = dhcp_route(0, 0, router, metric)
+  if lease.prefix == 32 { [dhcp_route(router, 32, 0, metric), default_route] } else { [default_route] }
 }
 
 pure without_address(items: List[Address], gone: Address) -> List[Address] {
@@ -228,6 +252,7 @@ pure plan_removals(desired_addresses: List[Address], desired_paths: List[Route],
     ifindex: owned.ifindex,
     addresses: [held for held in owned.addresses if holds_address(desired_addresses, held)],
     routes: [held for held in owned.routes if holds_route(desired_paths, held)],
+    mtu: owned.mtu,
   }
   {operations: operations, conflicts: [], owned_after: remaining, before: observed}
 }
@@ -244,9 +269,9 @@ pure plan_additions(desired_addresses: List[Address], desired_paths: List[Route]
         operations += [AddAddress(wanted)]
       }
     } else if present_address(view, wanted) {
-      conflicts += [{kind: "foreign_address", subject: address_key(wanted)}]
+      conflicts += [{kind: .ForeignAddress, subject: address_key(wanted)}]
     } else if same_ip_other_prefix(view, wanted) {
-      conflicts += [{kind: "address_other_prefix", subject: address_key(wanted)}]
+      conflicts += [{kind: .AddressOtherPrefix, subject: address_key(wanted)}]
     } else {
       operations += [AddAddress(wanted)]
       owned = {...owned, addresses: owned.addresses.push(wanted)}
@@ -255,13 +280,13 @@ pure plan_additions(desired_addresses: List[Address], desired_paths: List[Route]
   for wanted in desired_paths {
     if holds_route(observed.routes, wanted) {
       if ! holds_route(owned.routes, wanted) {
-        conflicts += [{kind: "foreign_route", subject: route_key(wanted)}]
+        conflicts += [{kind: .ForeignRoute, subject: route_key(wanted)}]
       }
     } else if ! slot_taken(surviving_routes(observed, base.operations), wanted) {
       operations += [AddRoute(wanted)]
       owned = {...owned, routes: owned.routes.push(wanted)}
     } else {
-      conflicts += [{kind: "foreign_route", subject: route_key(wanted)}]
+      conflicts += [{kind: .ForeignRoute, subject: route_key(wanted)}]
     }
   }
   {operations: operations, conflicts: conflicts, owned_after: owned, before: observed}
@@ -294,13 +319,32 @@ pure slot_taken(routes: List[Route], wanted: Route) -> Bool {
   false
 }
 
+pure held_mtu(owned: Owned, observed: Observation) -> MtuClaim? {
+  guard owned.ifindex == observed.ifindex else { return null }
+  guard let claim = owned.mtu else { return null }
+  if observed.mtu in claim.applied { MtuClaim(claim.original, [observed.mtu]) } else { null }
+}
+
+type MtuChange = {operations: List[Operation], claim: MtuClaim?}
+
+pure plan_mtu(wanted: Int?, owned: Owned, observed: Observation) -> MtuChange {
+  let held = held_mtu(owned, observed)
+  let original = held?.original ?? observed.mtu
+  let target = wanted ?? original
+  let operations = if target == observed.mtu { [] } else { [SetMtu(target)] }
+  let claim = if target == original { null } else { MtuClaim(original:, applied: [target]) }
+  {operations: operations, claim: claim}
+}
+
 ## The changes that bring `observed` to the lease `desired` (or, for null, to
 ## nothing), touching only what `owned` records. Owned state that is no longer
 ## wanted is removed when present and forgotten when already gone. Wanted state
 ## that a foreign object occupies is reported as a conflict and left alone, and
 ## the connected route the kernel adds with an address is not tracked: it
 ## leaves with the address. Routes are removed before addresses and added after
-## them, because a gateway must lie inside a connected subnet.
+## them, because a gateway must lie inside a connected subnet. The MTU becomes
+## the lease's, or returns to what it was before the client changed it when the
+## lease has none or is null; an MTU the client did not set is never returned.
 export pure plan(desired: machine.Lease?, metric: Int, owned: Owned, observed: Observation) -> Plan {
   let current = if owned.ifindex == observed.ifindex { owned } else { empty_owned(observed.ifindex) }
   let addresses = if let lease = desired { [desired_address(lease)] } else { [] }
@@ -308,7 +352,8 @@ export pure plan(desired: machine.Lease?, metric: Int, owned: Owned, observed: O
   let removals = plan_removals(addresses, paths, current, observed)
   let additions = plan_additions(addresses, paths, removals)
   let wake = if ! observed.up and ! addresses.is_empty() { [BringUp] } else { [] }
-  {...additions, operations: wake.extend(additions.operations)}
+  let resize = plan_mtu(desired?.mtu, current, observed)
+  {...additions, operations: wake.extend(resize.operations).extend(additions.operations), owned_after.mtu: resize.claim}
 }
 
 ## The ways a fresh observation differs from what a successful plan leaves:
@@ -319,6 +364,7 @@ export pure verify(plan: Plan, after: Observation) -> List[Str] {
     for operation in plan.operations {
       match operation {
         BringUp => yield "link_down" unless after.up
+        SetMtu(mtu) => yield f"wrong_mtu {after.mtu} not {mtu}" unless after.mtu == mtu
         AddAddress(item) => yield f"missing_address {address_key(item)}" unless present_address(after, item)
         RemoveAddress(item) => yield f"lingering_address {address_key(item)}" when present_address(after, item)
         AddRoute(item) => yield f"missing_route {route_key(item)}" unless holds_route(after.routes, item)
@@ -336,6 +382,14 @@ pure attribute(kind: Int, data: Bytes) -> Result[Bytes, Error] {
 
 pure be32(value: Int) -> Result[Bytes, Error] {
   bytes.pack_be(value, 4)
+}
+
+## The route-netlink request that sets the MTU of a link and leaves its flags
+## alone.
+export pure mtu_request(ifindex: Int, mtu: Int) -> Result[Request, Error] {
+  let c = linux.net_constants()
+  let header = bytes.concat([bytes.zero(4)?, bytes.pack_le(ifindex, 4)?, bytes.zero(8)?])
+  Ok({message_type: c.RTM_NEWLINK, flags: c.NLM_F_REQUEST.bit_or(c.NLM_F_ACK), payload: bytes.concat([header, attribute(IFLA_MTU, bytes.pack_le(mtu, 4)?)?])})
 }
 
 ## The route-netlink request that adds or removes an address on a link. An
@@ -436,8 +490,14 @@ pure union_routes(left: List[Route], right: List[Route]) -> List[Route] {
   merged
 }
 
+pure union_mtu(left: MtuClaim?, right: MtuClaim?) -> MtuClaim? {
+  guard let newer = right else { return left }
+  guard let older = left else { return newer }
+  {original: newer.original, applied: older.applied.extend([mtu for mtu in newer.applied if mtu not in older.applied])}
+}
+
 pure union_owned(left: Owned, right: Owned) -> Owned {
-  {ifindex: right.ifindex, addresses: union_addresses(left.addresses, right.addresses), routes: union_routes(left.routes, right.routes)}
+  {ifindex: right.ifindex, addresses: union_addresses(left.addresses, right.addresses), routes: union_routes(left.routes, right.routes), mtu: union_mtu(left.mtu, right.mtu)}
 }
 
 pure close(walk: Walk, settled: Settled, owned: Owned, conflicts: List[Conflict]) -> Move {
@@ -445,7 +505,7 @@ pure close(walk: Walk, settled: Settled, owned: Owned, conflicts: List[Conflict]
 }
 
 pure settled_for(conflicts: List[Conflict]) -> Settled {
-  if conflicts.is_empty() { Converged } else { Conflicted }
+  if [item for item in conflicts if item.kind != .MtuRefused].is_empty() { Converged } else { Conflicted }
 }
 
 pure plan_from(walk: Walk, observed: Observation) -> Move {
@@ -456,7 +516,7 @@ pure plan_from(walk: Walk, observed: Observation) -> Move {
     }
     return {walk: {...walk, phase: Saving, plan: planned, intent: planned.owned_after}, action: DoPersist({owned: planned.owned_after, reconcile: false})}
   }
-  let intent = union_owned(walk.owned, planned.owned_after)
+  let intent = union_owned({...walk.owned, mtu: held_mtu(walk.owned, observed)}, planned.owned_after)
   {walk: {...walk, phase: Logging, plan: planned, intent: intent}, action: DoPersist({owned: intent, reconcile: true})}
 }
 
@@ -469,6 +529,34 @@ pure retry_from(walk: Walk, observed: Observation) -> Move {
 pure next_operation(walk: Walk, rest: List[Operation]) -> Move {
   guard ! rest.is_empty() else { return {walk: {...walk, phase: Confirming, pending: []}, action: DoObserve} }
   {walk: {...walk, phase: Applying, pending: rest}, action: DoMutate(rest[0])}
+}
+
+pure after_refusal(walk: Walk, reason: Str) -> Move {
+  let failed = close(walk, Partial(reason), walk.intent, planned_conflicts(walk))
+  guard let planned = walk.plan else { return failed }
+  guard ! walk.pending.is_empty() else { return failed }
+  if let SetMtu(mtu) = walk.pending[0] {
+    let kept = {
+      ...planned,
+      operations: [item for item in planned.operations if item != SetMtu(mtu)],
+      conflicts: planned.conflicts.push({kind: .MtuRefused, subject: f"{mtu}: {reason}"}),
+      owned_after.mtu: walk.intent.mtu,
+    }
+    next_operation({...walk, plan: kept}, walk.pending |> drop(1))
+  } else {
+    failed
+  }
+}
+
+# A failed MTU request may still have taken effect, because only its reply was
+# lost, so the claim and the refusal follow the MTU the link has.
+pure confirmed(planned: Plan, desired: machine.Lease?, after: Observation) -> Plan {
+  let wanted = desired?.mtu ?? planned.owned_after.mtu?.original ?? after.mtu
+  {
+    ...planned,
+    conflicts: [item for item in planned.conflicts if item.kind != .MtuRefused or after.mtu != wanted],
+    owned_after.mtu: held_mtu(planned.owned_after, after),
+  }
 }
 
 pure planned_conflicts(walk: Walk) -> List[Conflict] {
@@ -486,7 +574,9 @@ export pure begin_walk(desired: machine.Lease?, metric: Int, owned: Owned) -> Mo
 ## Advances a reconciliation by the result of its last action. A feedback that
 ## does not fit the phase ends the reconciliation as partial rather than
 ## guessing. After a failed operation the written intent stays in the record
-## so the next reconciliation re-plans from observation.
+## so the next reconciliation re-plans from observation. A refused MTU is the
+## exception: it is reported as a conflict and the rest of the plan goes on,
+## because the lease works without it.
 export pure advance(walk: Walk, feedback: Feedback) -> Move {
   match walk.phase {
     Observing => {
@@ -505,7 +595,7 @@ export pure advance(walk: Walk, feedback: Feedback) -> Move {
     }
     Applying => {
       if let MutationFailed(reason) = feedback {
-        close(walk, Partial(reason), walk.intent, planned_conflicts(walk))
+        after_refusal(walk, reason)
       } else if let Mutated = feedback {
         next_operation(walk, walk.pending |> drop(1))
       } else {
@@ -517,7 +607,8 @@ export pure advance(walk: Walk, feedback: Feedback) -> Move {
       if let Observed(after) = feedback {
         let leftovers = verify(planned, after)
         if leftovers.is_empty() {
-          {walk: {...walk, phase: Saving, intent: planned.owned_after}, action: DoPersist({owned: planned.owned_after, reconcile: false})}
+          let settled = confirmed(planned, walk.desired, after)
+          {walk: {...walk, phase: Saving, plan: settled, intent: settled.owned_after}, action: DoPersist({owned: settled.owned_after, reconcile: false})}
         } else if walk.round + 1 >= MAX_ROUNDS {
           close(walk, Partial(f"did not converge: {leftovers.join("; ")}"), walk.intent, planned.conflicts)
         } else {

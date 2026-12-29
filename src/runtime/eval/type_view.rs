@@ -22,6 +22,7 @@ pub(super) enum ValueView<'a> {
     Key(MapKeyRef<'a>),
     Int(i64),
     Str,
+    Bytes,
     Path(&'a [u8]),
     Map(&'a BTreeMap<MapKey, LoweredValue>),
     EmptyMap,
@@ -92,9 +93,9 @@ impl<'a> ValueView<'a> {
         Some(match self {
             Self::Int(_) | Self::Key(MapKeyRef::Int(_)) => Type::Int,
             Self::Str | Self::Key(MapKeyRef::Str(_)) => Type::Str,
+            Self::Bytes | Self::Key(MapKeyRef::Bytes(_)) => Type::Bytes,
             Self::Path(_) | Self::Key(MapKeyRef::Path(_)) => Type::Path,
             Self::Key(MapKeyRef::Bool(_)) => Type::Bool,
-            Self::Key(MapKeyRef::Bytes(_)) => Type::Bytes,
             Self::Key(MapKeyRef::Duration(_)) => Type::Duration,
             Self::Runtime(value) => match value {
                 Value::Null => Type::Null,
@@ -105,6 +106,7 @@ impl<'a> ValueView<'a> {
                 Value::Str(_) => Type::Str,
                 Value::Bytes(_) => Type::Bytes,
                 Value::Digest(_) => Type::Digest,
+                Value::FsTree(_) => Type::FsTree,
                 Value::Regex(_) => Type::Regex,
                 Value::Path(_) => Type::Path,
                 Value::Status(_) => Type::Status,
@@ -116,6 +118,8 @@ impl<'a> ValueView<'a> {
                 Value::ProcessHandle(_) => Type::ProcessHandle,
                 Value::NetJob(_) => Type::NetJob,
                 Value::FsRoot(_) => Type::FsRoot,
+                Value::FsFile(_) => Type::FsFile,
+                Value::SharedMap(_) => Type::SharedMap,
                 Value::FsLock(_) => Type::FsLock,
                 Value::SshSession(_) => Type::SshSession,
                 Value::SqliteDb(_) => Type::SqliteDb,
@@ -134,6 +138,7 @@ impl<'a> ValueView<'a> {
                 LoweredValue::Str(_) | LoweredValue::StrView(_) => Type::Str,
                 LoweredValue::Bytes(_) | LoweredValue::BytesView(_) => Type::Bytes,
                 LoweredValue::Digest(_) => Type::Digest,
+                LoweredValue::FsTree(_) => Type::FsTree,
                 LoweredValue::Regex(_) => Type::Regex,
                 LoweredValue::Path(_) => Type::Path,
                 LoweredValue::EnvPathList(_) => return None,
@@ -146,13 +151,15 @@ impl<'a> ValueView<'a> {
                 LoweredValue::ProcessHandle(_) => Type::ProcessHandle,
                 LoweredValue::NetJob(_) => Type::NetJob,
                 LoweredValue::FsRoot(_) => Type::FsRoot,
+                LoweredValue::FsFile(_) => Type::FsFile,
+                LoweredValue::SharedMap(_) => Type::SharedMap,
                 LoweredValue::FsLock(_) => Type::FsLock,
                 LoweredValue::SshSession(_) => Type::SshSession,
                 LoweredValue::SqliteDb(_) => Type::SqliteDb,
                 LoweredValue::NetSocket(socket) => socket.endpoint.value_type(),
                 LoweredValue::Unit => Type::Unit,
                 LoweredValue::Tag(tag) => Type::Tag(tag.type_name),
-                LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_)
+                LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)
                 | LoweredValue::Map(_) | LoweredValue::Set(_) | LoweredValue::Stream(_)
                 | LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)
                 | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) | LoweredValue::Module(_)
@@ -227,7 +234,7 @@ impl<'a> ValueView<'a> {
         unreachable!("every runtime value view has a type name")
     }
 
-    fn integer(self) -> Option<i64> {
+    pub(super) fn integer(self) -> Option<i64> {
         match self {
             Self::Runtime(Value::Int(value)) | Self::Lowered(LoweredValue::Int(value)) => Some(*value),
             Self::Int(value) | Self::Key(MapKeyRef::Int(value)) => Some(value),
@@ -243,17 +250,18 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn list_len(self) -> Option<usize> {
+    pub(super) fn list_len(self) -> Option<usize> {
         match self {
             Self::Runtime(Value::EnvPathList(paths)) | Self::Lowered(LoweredValue::EnvPathList(paths)) => Some(paths.entries().len()),
             Self::Runtime(Value::List(items)) => Some(items.len()),
             Self::Lowered(LoweredValue::List(items)) => Some(items.len()),
             Self::Lowered(LoweredValue::SharedList(items)) => Some(items.len()),
+            Self::Lowered(LoweredValue::DenseList(items)) => Some(items.len()),
             _ => None,
         }
     }
 
-    fn all_list(self, mut accepts: impl FnMut(Self) -> bool) -> bool {
+    pub(super) fn all_list(self, mut accepts: impl FnMut(Self) -> bool) -> bool {
         match self {
             Self::Runtime(Value::EnvPathList(paths)) | Self::Lowered(LoweredValue::EnvPathList(paths)) => paths.entries().iter().all(|path| accepts(Self::Path(&path.bytes))),
             Self::Runtime(Value::List(items)) => items.iter().all(|item| accepts(Self::Runtime(item))),
@@ -263,7 +271,7 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn set(self) -> Option<&'a BTreeSet<MapKey>> {
+    pub(super) fn set(self) -> Option<&'a BTreeSet<MapKey>> {
         match self {
             Self::Runtime(Value::Set(items)) => Some(items),
             Self::Lowered(LoweredValue::Set(items)) => Some(items),
@@ -271,12 +279,12 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn map_fields(self) -> bool {
+    pub(super) fn map_fields(self) -> bool {
         matches!(self, Self::Runtime(Value::Record(_))
             | Self::Lowered(LoweredValue::Record(_) | LoweredValue::RecordVec(_)))
     }
 
-    fn all_map(self, mut accepts: impl FnMut(MapKeyRef<'_>, Self) -> bool) -> bool {
+    pub(super) fn all_map(self, mut accepts: impl FnMut(MapKeyRef<'_>, Self) -> bool) -> bool {
         match self {
             Self::Runtime(Value::Map(items)) => items.iter().all(|(key, item)| accepts(key.as_ref(), Self::Runtime(item))),
             Self::Lowered(LoweredValue::Map(items)) => items.iter().all(|(key, item)| accepts(key.as_ref(), Self::Lowered(item))),
@@ -288,7 +296,7 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn all_record_values(self, mut accepts: impl FnMut(Self) -> bool) -> bool {
+    pub(super) fn all_record_values(self, mut accepts: impl FnMut(Self) -> bool) -> bool {
         match self {
             Self::Runtime(Value::Record(fields)) => fields.values().all(|value| accepts(Self::Runtime(value))),
             Self::Lowered(LoweredValue::Record(fields)) => fields.values().all(|value| accepts(Self::Lowered(value))),
@@ -297,13 +305,13 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn is_record(self) -> bool {
+    pub(super) fn is_record(self) -> bool {
         matches!(self, Self::Runtime(Value::Record(_) | Value::FsEntry(_))
             | Self::Lowered(LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)
                 | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)))
     }
 
-    fn field(self, name: Name) -> Option<Self> {
+    pub(super) fn field(self, name: Name) -> Option<Self> {
         match self {
             Self::Runtime(Value::Record(fields) | Value::Module(fields)) => fields.get_name(name).map(Self::Runtime),
             Self::Lowered(LoweredValue::Record(fields) | LoweredValue::Module(fields)) => name.with_str(|name| fields.get::<str>(name).map(Self::Lowered)),
@@ -331,11 +339,12 @@ impl<'a> ValueView<'a> {
         match name {
             "path" if !entry.path_bytes().contains(&0) => Some(Self::Path(entry.path_bytes())),
             "name" | "ext" | "kind" => Some(Self::Str),
+            "name_bytes" => Some(Self::Bytes),
             _ => None,
         }
     }
 
-    fn module_len(self) -> Option<usize> {
+    pub(super) fn module_len(self) -> Option<usize> {
         match self {
             Self::Runtime(Value::Module(fields)) => Some(fields.len()),
             Self::Lowered(LoweredValue::Module(fields)) => Some(fields.len()),
@@ -343,7 +352,7 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn result(self) -> Option<(bool, Self)> {
+    pub(super) fn result(self) -> Option<(bool, Self)> {
         match self {
             Self::Runtime(Value::Result(ResultValue::Ok(value))) => Some((true, Self::Runtime(value))),
             Self::Runtime(Value::Result(ResultValue::Err(value))) => Some((false, Self::Runtime(value))),
@@ -353,7 +362,7 @@ impl<'a> ValueView<'a> {
         }
     }
 
-    fn error(self) -> Option<&'a RuntimeError> {
+    pub(super) fn error(self) -> Option<&'a RuntimeError> {
         match self {
             Self::Runtime(Value::Error(error)) => Some(error),
             Self::Lowered(LoweredValue::Error(value)) => Self::Runtime(value).error(),
@@ -452,12 +461,22 @@ pub(super) fn value_matches_type_with_contract_paths(
         Type::Any | Type::Unknown | Type::Invalid => true,
         Type::UInt => value.integer().is_some_and(|value| value >= 0),
         Type::Null | Type::Bool | Type::Int | Type::Float | Type::Duration
-        | Type::Str | Type::Bytes | Type::Digest | Type::Regex | Type::Path
+        | Type::Str | Type::Bytes | Type::Digest | Type::FsTree | Type::Regex | Type::Path
         | Type::Status | Type::ProcessError | Type::Function(_) | Type::Command | Type::ProcessHandle | Type::NetJob
-        | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket
+        | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection
         | Type::Unit | Type::Tag(_) => value.scalar_type().as_ref() == Some(ty),
         Type::EnvPathList => accepts_contract(value, RetainedValueContract::EnvironmentPathList, path),
-        Type::List(item) => value.all_list(|value| child(value, item, path, SchemaComponent::Item, accepts_contract)),
+        Type::List(item) => match value {
+            ValueView::Lowered(LoweredValue::DenseList(items)) => {
+                let int = LoweredValue::Int(0);
+                let null = LoweredValue::Null;
+                (!items.has_int()
+                    || child(ValueView::Lowered(&int), item, path, SchemaComponent::Item, accepts_contract))
+                    && (!items.has_null()
+                        || child(ValueView::Lowered(&null), item, path, SchemaComponent::Item, accepts_contract))
+            }
+            value => value.all_list(|value| child(value, item, path, SchemaComponent::Item, accepts_contract)),
+        },
         Type::Map(key, item) => {
             if value.map_fields() {
                 key.as_ref() == &Type::Str && value.all_record_values(|value| child(value, item, path, SchemaComponent::Value, accepts_contract))

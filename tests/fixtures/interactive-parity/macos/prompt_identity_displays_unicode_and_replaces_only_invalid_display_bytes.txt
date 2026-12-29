@@ -1,0 +1,30 @@
+== frame private_use_user cursor=2,13
+|testuser@<HOST> ~ $ USER=''
+|
+|@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ''
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame invalid_user cursor=4,16
+|testuser@<HOST> ~ $ USER=''
+|
+|@<HOST> ~ $ USER=$(printf '\200')
+|
+|\200@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ''
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+== frame restored_user cursor=6,20
+|testuser@<HOST> ~ $ USER=''
+|
+|@<HOST> ~ $ USER=$(printf '\200')
+|
+|\200@<HOST> ~ $ USER=testuser
+|
+|testuser@<HOST> ~ $
+@0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@0 fg=3 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ''
+@2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
+@6 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~

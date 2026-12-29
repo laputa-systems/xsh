@@ -13,6 +13,8 @@ use images
 use install as installations
 use internal as container_internal
 use lean
+use native
+use portable
 use prose
 use release as releases
 use stage as stages
@@ -42,6 +44,8 @@ enum ReleaseOperation {
     Validate,
     Archive,
     TestRunner,
+    Portable,
+    PublishPortable,
 }
 
 enum RunnerPlatform {
@@ -69,6 +73,8 @@ pure release_operation(value: Str) -> Result[ReleaseOperation] {
     "validate" => Validate
     "archive" => Archive
     "test-runner" => TestRunner
+    "portable" => Portable
+    "publish-portable" => PublishPortable
     else => Err(usage(f"unsupported release action {value}"))
   }
 }
@@ -100,6 +106,7 @@ enum InternalOperation {
     TestLinuxCi,
     TestLinuxSplit,
     TestLinuxCiSplit,
+    TestLinuxSplitBuild,
     GateLane,
     GateFull,
     Coverage,
@@ -112,6 +119,7 @@ pure internal_operation(value: Str) -> Result[InternalOperation] {
     "test-linux-ci" => TestLinuxCi
     "test-linux-split" => TestLinuxSplit
     "test-linux-ci-split" => TestLinuxCiSplit
+    "test-linux-split-build" | "test-linux-ci-split-build" => TestLinuxSplitBuild
     "gate-lane" => GateLane
     "gate-full" => GateFull
     "coverage" => Coverage
@@ -127,6 +135,7 @@ usage: cargo dev COMMAND [OPTIONS]
 commands:
   build
   pr-batch [PR...] [--base REF] [--exclude N...] [--skip-label LABEL] [--push]
+  native PROGRAM.xsh [--out FILE]  build one program as a static executable (default .work/native/bin/PROGRAM)
   image build  build the Linux OCI layout under .work/ (cargo dev image build)
   profile  build xsh and xsht with line tables and frame pointers
   test-health [--record]  rank the timings of the latest full test run
@@ -144,6 +153,7 @@ commands:
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
   release smoke|package|core|validate|archive|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
+  release portable|publish-portable --tag release-SHA  the xsh of a release for x86-64 processors older than v3
 
 internal container commands are intentionally omitted from public help.
 """
@@ -198,6 +208,13 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
     "image" => {
       guard args == ["build"] else { return Err(usage("image requires build")) }
       return images.build(ctx.root)
+    }
+    "native" => {
+      let options = cli.parse(args, {program: {form: "PROGRAM", default: ""}, out: {form: "--out FILE", default: ""}})?
+      return Err(usage("native requires a program")) when options.program == ""
+      let program = fp"{options.program}"
+      let out = if options.out == "" { fp"{ctx.root}/.work/native/bin/{program.with_ext("").name()}" } else { fp"{options.out}" }
+      return native.build(ctx, program, out)
     }
     "build" => {
       guard args.is_empty() else {
@@ -385,6 +402,8 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         Core => return releases.package_core(ctx, options.tag)
         Validate => return releases.validate_artifacts(ctx, options.tag, triples)
         Archive => return releases.package_archives(ctx.artifact_dir, options.tag, triples)
+        Portable => return portable.build(ctx.root, options.tag)
+        PublishPortable => return portable.publish(ctx.root, options.tag)
         TestRunner => {
           match runner_platform(options.platform)? {
             LinuxRunner => return releases.test_runner_linux(ctx)
@@ -406,6 +425,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         TestLinux => return container_internal.linux_developer_test(ctx)
         TestLinuxCi => return container_internal.linux_ci_test(ctx)
         TestLinuxSplit | TestLinuxCiSplit => return container_internal.linux_split_resource_test(ctx)
+        TestLinuxSplitBuild => return container_internal.linux_split_build(ctx)
         GateLane => {
           return container_internal.gate_lane(ctx, rest)
         }

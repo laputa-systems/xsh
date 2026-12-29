@@ -1,4 +1,4 @@
-//! Generic Linux network boundary: sockets, netlink, and ioctl.
+//! Generic Linux kernel boundary: sockets, netlink, ioctl, KVM, and seccomp.
 //!
 //! These primitives move bytes and addresses between a script and the kernel
 //! and nothing more. Packet and message layouts (ICMP, DNS, netlink payloads,
@@ -25,7 +25,7 @@ mod netlink;
 #[cfg(target_os = "linux")]
 mod sockets;
 
-/// Whether `op` is one of the socket, netlink, or ioctl primitives.
+/// Whether `op` is one of these primitives.
 pub(crate) fn handles(op: RuntimeOp) -> bool {
     operation_kind(op).is_some()
 }
@@ -70,6 +70,8 @@ fn operation_kind(op: RuntimeOp) -> Option<&'static str> {
         RuntimeOp::LinuxNetlinkRouteRequest => "linux-netlink-route-request",
         RuntimeOp::LinuxGenlFamilyId => "linux-genl-family-id",
         RuntimeOp::LinuxIoctl => "linux-ioctl",
+        RuntimeOp::LinuxKvmDirtyLog => "linux-kvm",
+        RuntimeOp::LinuxSetSeccompFilter => "linux-seccomp",
         _ => return None,
     })
 }
@@ -216,11 +218,53 @@ pub(crate) fn call(
     match op {
         RuntimeOp::LinuxNetConstants => Ok(constants()),
         RuntimeOp::LinuxIoctl => ioctl::ioctl(&args),
+        RuntimeOp::LinuxKvmDirtyLog => kvm_dirty_log(&args),
+        RuntimeOp::LinuxSetSeccompFilter => set_seccomp_filter(&args),
         RuntimeOp::LinuxNetlinkOpen
         | RuntimeOp::LinuxNetlinkRequest
         | RuntimeOp::LinuxNetlinkRouteRequest
         | RuntimeOp::LinuxGenlFamilyId => netlink::call(op, &args),
         _ => sockets::call(op, &args),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn kvm_dirty_log(args: &Args<'_>) -> Result<Value, RuntimeError> {
+    let log = super::kvm::dirty_log(args.fd(0)?, args.int_in(1, "slot")?, args.int_in(2, "pages")?);
+    ok(Value::Bytes(log.map_err(|error| args.errno(error))?))
+}
+
+/// Installs a classic BPF program as a seccomp filter on every thread.
+#[cfg(target_os = "linux")]
+fn set_seccomp_filter(args: &Args<'_>) -> Result<Value, RuntimeError> {
+    const INSTRUCTION: usize = size_of::<libc::sock_filter>();
+    let program = args.bytes(0)?;
+    let (chunks, rest) = program.as_chunks::<INSTRUCTION>();
+    let length = libc::c_ushort::try_from(chunks.len()).ok().filter(|length| *length > 0 && rest.is_empty());
+    let length = length.ok_or_else(|| args.invalid(format!("program is a list of {INSTRUCTION}-byte BPF instructions")))?;
+    let mut filter: Vec<libc::sock_filter> = chunks
+        .iter()
+        .map(|&[code0, code1, jt, jf, k0, k1, k2, k3]| libc::sock_filter {
+            code: u16::from_ne_bytes([code0, code1]),
+            jt,
+            jf,
+            k: u32::from_ne_bytes([k0, k1, k2, k3]),
+        })
+        .collect();
+    let program = libc::sock_fprog { len: length, filter: filter.as_mut_ptr() };
+    // SAFETY: the program points at `length` live instructions, which the kernel copies and verifies.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            libc::SECCOMP_FILTER_FLAG_TSYNC,
+            &raw const program,
+        )
+    };
+    match result {
+        0 => ok(Value::Unit),
+        thread if thread > 0 => Err(args.invalid(format!("thread {thread} has another seccomp filter"))),
+        _ => Err(args.errno(std::io::Error::last_os_error())),
     }
 }
 

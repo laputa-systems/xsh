@@ -3,12 +3,26 @@
 //! Each mode is something a test needs from a real process and cannot get from
 //! a standard tool on both Linux and macOS: the exact bytes of its argument
 //! vector, its session, the descriptors it inherited, or scripted signal and
-//! process-group behavior. `xsh-test-helper MODE ARGS...` selects the mode.
-
-#![allow(clippy::single_call_fn)]
+//! process-group behavior. The Linux keepers hold what only a live process can:
+//! file locks, traced processes, IPC objects and blocked semaphore operations.
+//! `xsh-test-helper MODE ARGS...` selects the mode.
 
 mod fifo;
+#[cfg(target_os = "linux")]
+mod ipc;
+#[cfg(target_os = "linux")]
+mod keeper;
+#[cfg(target_os = "linux")]
+mod locks;
+#[cfg(target_os = "linux")]
+mod owner_exit;
+#[cfg(target_os = "linux")]
+mod semaphores;
 mod show_fds;
+#[cfg(target_os = "linux")]
+mod sysv;
+#[cfg(target_os = "linux")]
+mod unprivileged;
 
 use std::ffi::OsString;
 use std::io;
@@ -17,6 +31,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 static TRAPPED: AtomicBool = AtomicBool::new(false);
+
+/// How long a mode waits for the signal its test sends. A killed test run
+/// sends none, and a helper that waited forever would outlive it.
+const SIGNAL_WAIT: Duration = Duration::from_secs(120);
+/// Replaces `SIGNAL_WAIT`, in milliseconds.
+const SIGNAL_WAIT_VARIABLE: &str = "XSH_TEST_HELPER_SIGNAL_WAIT_MS";
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -27,15 +47,26 @@ fn main() {
     let result = match mode.as_str() {
         "completion-output" => completion_output(args),
         "fifo-write-acked" => fifo::write_acked_chunks(args),
-        "bytes-echo" => bytes_echo(args),
-        "bytes-prefix" => bytes_prefix(args),
-        "bytes-sink-marker" => bytes_sink_marker(args),
         "delayed-marker" => delayed_marker(args),
         "fork-new-session-leak" => fork_new_session_leak(args),
         "group-leak" => group_leak(args),
+        #[cfg(target_os = "linux")]
+        "ipc-keeper" => ipc::keeper(args),
+        #[cfg(target_os = "linux")]
+        "lock-keeper" => locks::keeper(args),
+        #[cfg(target_os = "linux")]
+        "lock-keeper-nondumpable" => locks::nondumpable_keeper(args),
+        #[cfg(target_os = "linux")]
+        "owner-exit-observer" => owner_exit::observe(args),
         "foreground-ready" => foreground_ready(args),
         "ready-sleep" => ready_sleep(args),
         "self-signal" => self_signal(args),
+        #[cfg(target_os = "linux")]
+        "semaphore-keeper" => semaphores::keeper(),
+        #[cfg(target_os = "linux")]
+        "semaphore-probe" => semaphores::probe(args),
+        #[cfg(target_os = "linux")]
+        "semaphore-waiter" => semaphores::waiter(args),
         "session" => session(args),
         "show-argv" => show_argv(args),
         "show-fds" => {
@@ -46,6 +77,8 @@ fn main() {
         "signal-parent-sequence" => signal_parent_sequence(args),
         "signal-parent-then-sleep" => signal_parent_after(args, true),
         "trap-and-wait" => trap_and_wait(args),
+        #[cfg(target_os = "linux")]
+        "unprivileged-ipc-keeper" => unprivileged::keeper(),
         _ => Err(format!("unknown mode `{mode}`")),
     };
 
@@ -82,52 +115,6 @@ fn completion_output(mut args: impl Iterator<Item = OsString>) -> Result<(), Str
     std::process::exit(code);
 }
 
-fn bytes_echo(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    use std::io::{Read, Write};
-    let copy_stderr = args.next().is_some_and(|arg| arg == "stderr");
-    let mut buffer = [0u8; 8192];
-    loop {
-        let count = std::io::stdin()
-            .read(&mut buffer)
-            .map_err(|error| error.to_string())?;
-        if count == 0 {
-            return Ok(());
-        }
-        std::io::stdout()
-            .write_all(&buffer[..count])
-            .map_err(|error| error.to_string())?;
-        if copy_stderr {
-            std::io::stderr()
-                .write_all(&buffer[..count])
-                .map_err(|error| error.to_string())?;
-        }
-    }
-}
-
-fn bytes_prefix(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    use std::io::{Read, Write};
-    let count = args
-        .next()
-        .and_then(|arg| arg.into_string().ok())
-        .ok_or("count is required")?
-        .parse::<usize>()
-        .map_err(|error| error.to_string())?;
-    let mut buffer = vec![0; count];
-    std::io::stdin()
-        .read_exact(&mut buffer)
-        .map_err(|error| error.to_string())?;
-    std::io::stdout()
-        .write_all(&buffer)
-        .map_err(|error| error.to_string())
-}
-
-fn bytes_sink_marker(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    let marker = required_path(&mut args, "marker")?;
-    let count = std::io::copy(&mut std::io::stdin(), &mut std::io::sink())
-        .map_err(|error| error.to_string())?;
-    write_file(&marker, count.to_string().as_bytes())
-}
-
 fn delayed_marker(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let marker = required_path(&mut args, "marker")?;
     let delay = required_duration_ms(&mut args, "delay_ms")?;
@@ -150,16 +137,12 @@ fn fork_new_session_leak(mut args: impl Iterator<Item = OsString>) -> Result<(),
         write_file(&ready, format!("{pid}\n").as_bytes()).unwrap_or_else(|error| fatal(&error));
         std::thread::sleep(Duration::from_millis(700));
         write_file(&leak, b"leaked").unwrap_or_else(|error| fatal(&error));
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        fatal(&wait_for_signal().unwrap_or_else(|error| error));
     }
 
     ignore_signal(libc::SIGTERM)?;
     ignore_signal(libc::SIGINT)?;
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    Err(wait_for_signal()?)
 }
 
 fn group_leak(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -180,17 +163,30 @@ fn group_leak(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     write_file(&ready, b"ready")?;
     ignore_signal(libc::SIGTERM)?;
     ignore_signal(libc::SIGINT)?;
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    Err(wait_for_signal()?)
 }
 
 fn ready_sleep(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let marker = required_path(&mut args, "marker")?;
     write_file(&marker, b"ready")?;
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
+    Err(wait_for_signal()?)
+}
+
+fn signal_wait() -> Result<Duration, String> {
+    match std::env::var(SIGNAL_WAIT_VARIABLE) {
+        Ok(value) => value
+            .parse()
+            .map(Duration::from_millis)
+            .map_err(|error| format!("invalid {SIGNAL_WAIT_VARIABLE}: {error}")),
+        Err(_) => Ok(SIGNAL_WAIT),
     }
+}
+
+/// Waits for a signal to end this process and returns the failure to report
+/// when none did.
+fn wait_for_signal() -> Result<String, String> {
+    std::thread::sleep(signal_wait()?);
+    Ok("no signal ended the helper".to_owned())
 }
 
 fn foreground_ready(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -296,11 +292,15 @@ fn trap_and_wait(mut args: impl Iterator<Item = OsString>) -> Result<(), String>
     let caught = required_path(&mut args, "caught")?;
     let signal = required_signal(&mut args)?;
     install_trap(signal)?;
+    let deadline = std::time::Instant::now() + signal_wait()?;
     write_file(&ready, b"ready")?;
     loop {
         if TRAPPED.load(Ordering::SeqCst) {
             write_file(&caught, b"caught")?;
             return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("the trapped signal did not arrive".to_owned());
         }
         std::thread::sleep(Duration::from_millis(10));
     }

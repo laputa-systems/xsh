@@ -223,6 +223,9 @@ impl Evaluator {
             self.last_status = Some(status);
         }
         self.trace_process_run_end(span, &execution.end);
+        if let Some(error) = &execution.end.error {
+            self.launch_abort(error, span)?;
+        }
         self.blocking_wait_abort(span)?;
         let value = execution.value?;
         let mut value = lowered_value_from_runtime_any(&value).ok_or_else(|| {
@@ -271,6 +274,8 @@ impl Evaluator {
                         error: Some(error.clone()),
                     },
                 );
+                self.launch_abort(&error, span)?;
+                self.blocking_wait_abort(span)?;
                 let value = lowered_process_run_error(error);
                 if (crate::runtime::run::RunErrorBoundary::Pipeline { head }).propagates(invocations.iter().any(crate::runtime::run::status_form_fallible)) {
                     let value = self.lowered_question_propagation_value(value, span)?;

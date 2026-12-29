@@ -10,8 +10,10 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >>
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
@@ -31,12 +33,15 @@
 |testuser@<HOST> ~ $
 @0 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @0 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@0 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >
 @2 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @2 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 echo
+@2 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 >>
 @4 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @4 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
 @8 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 @8 fg=2 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 cat
+@8 fg=6 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 <
 @12 fg=10 bg=default bold=0 dim=0 italic=0 underline=0 inverse=0 ~
 == effect f.txt
 |first

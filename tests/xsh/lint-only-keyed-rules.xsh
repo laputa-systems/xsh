@@ -114,6 +114,42 @@ assert value > 0
   assert checked.status.exited_with(0), checked.stderr
 }
 
+test test_item_shorthand_keeps_a_program_that_runs_running { |ctx|
+  let root = test.temp_dir(ctx, name: "item-shorthand-narrowed-field")?
+  let main = fp"{root}/main.xsh"
+  let blocks = [
+    {block: "{ |n| n.verdict != null and n.verdict != \"a\" }", shorthand: ".verdict != null and .verdict != \"a\""},
+    {block: "{ |n| n.verdict == null or n.verdict > \"a\" }", shorthand: ".verdict == null or .verdict > \"a\""},
+    {block: "{ |n| n.part != null and n.part.name != null }", shorthand: ".part != null and .part.name != null"},
+    {block: "{ |n| if n.size != null { n.size > 1 } else { false } }", shorthand: "{ if .size != null { .size > 1 } else { false } }"},
+  ]
+  for case in blocks {
+    main.write(f"""
+type Part = {{name: Str?}}
+type Node = {{verdict: Str?, size: Int?, part: Part?}}
+
+pure matching(nodes: List[Node]) -> Int {{
+  nodes |> where {case.block} |> count()
+}}
+
+print ${{matching([
+  {{verdict: "b", size: 2, part: {{name: null}}}},
+  {{verdict: "a", size: null, part: null}},
+  {{verdict: null, size: 1, part: {{name: "p"}}}},
+])}}
+""")
+    let before = run.capture --text "xsh" $main
+    assert before.status.exited_with(0), before.stderr
+    let _ = run.capture --text "xsht" lint --fix --only lint.prefer-item-shorthand $main
+    let fixed = main.read_text()?
+    assert f"where {case.shorthand} |>" in fixed, fixed
+    let checked = run.capture --text "xsht" check $main
+    assert checked.status.exited_with(0), checked.stderr
+    let after = run.capture --text "xsh" $main
+    assert after.status.exited_with(0) and after.stdout == before.stdout, after.stderr
+  }
+}
+
 # A project whose `check --annotate` writes return annotations keeps them: the
 # two rules that remove a return stay off there however they are asked for.
 test test_only_does_not_remove_returns_that_annotate_writes { |ctx|

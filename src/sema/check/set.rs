@@ -156,7 +156,7 @@ impl Checker {
                 span,
                 format!("call the `.{name}` method"),
                 format!("{receiver}.{name}({item})"),
-            ));
+            ).exact());
         }
         self.diagnostics.push(diagnostic);
         match receiver_ty {

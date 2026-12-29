@@ -97,10 +97,36 @@ export proc read_chunk(source: Source, offset: Int, count = operand_io.CHUNK) [f
     fail "input is unbounded and stdout is not flushed incrementally"
   }
 
+  return read_block_device(source.path, offset, count) when source.kind == 6
+
   match bytes.read_at(source.path, 0, count) {
     Ok(data) => Ok(data)
     Err(failure) => if failure.message.find("failed to fill") != null { Ok(b"") } else { Err(failure) }
   }
+}
+
+# A read that runs past the end of a block device fails as a whole, so shorter
+# reads collect what is left before the end.
+proc read_block_device(path: Path, offset: Int, count: Int) [fs, error] -> Result[Bytes, Error] {
+  var done = 0
+  var want = count
+
+  let parts = collect {
+    while want > 0 and done < count {
+      match bytes.read_at(path, offset + done, want) {
+        Ok(data) => {
+          yield data
+          done += want
+        }
+        Err(failure) => {
+          return Err(failure) when failure.message.find("failed to fill") == null
+          want = want / 2
+        }
+      }
+    }
+  }
+
+  Ok(bytes.concat(parts))
 }
 
 ## Whether a read failed because the operand is a directory.
@@ -158,7 +184,8 @@ export proc is_unsafe_overwrite(source: Source, out: Str, written: Int) [fs, err
 ## ..., `Q`); an overflowing value clamps to `MAX_COUNT`. Returns null for
 ## text that is not a count.
 export pure parse_count(text: Str) -> Int? {
-  let parts = rx"^([0-9]*)(.*)$".captures(text)
+  let parts = rx"\A([0-9]*)([^\n]*)\z".captures(text)
+  return null when parts.is_empty()
   let digits = parts[1]
   let suffix = parts[2]
 

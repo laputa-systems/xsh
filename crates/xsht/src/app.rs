@@ -2,9 +2,10 @@ use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
     AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
     api_command, query_syntax, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
-    highlight_script, lint_files_timed, refactor_scripts, trace_script,
+    highlight_script, lint_files_selected_timed, module_graph, refactor_scripts, surface_command, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
+use crate::xsht::guide;
 use crate::xsht::help::{command_help as generated_command_help, root_help, topic_help};
 use crate::xsht::test::{TestOptions, test_scripts};
 #[cfg(feature = "native-tests")]
@@ -48,13 +49,6 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    #[cfg(feature = "native-tests")]
-    if args.first().is_some_and(|arg| arg == "test")
-        && let Err(error) = install_test_cancellation_signal_handlers()
-    {
-        eprintln!("xsht: failed to install signal handlers: {error}");
-        return ExitCode::from(2);
-    }
     match parse_tool(args) {
         Ok(Command::Help(text) | Command::Text(text)) => {
             print!("{text}");
@@ -77,17 +71,40 @@ pub fn main() -> ExitCode {
             fix,
             runless,
             only,
+            exact,
             deny_notes,
         }) => finish_timed("lint", |timings| {
-            lint_files_timed(&files, fix, runless, only, deny_notes, timings)
+            lint_files_selected_timed(&files, fix, runless, only, exact, deny_notes, timings)
         }),
         Ok(Command::Ast { script, at, kind, name, json }) => finish_command(|| query_syntax(&script, at, kind.as_deref(), name.as_deref(), json)),
+        Ok(Command::ModuleGraph { root, entries }) => finish_command(|| module_graph(&root, &entries)),
+        Ok(Command::Surface { root, files }) => finish_command(|| surface_command(root.as_deref(), &files)),
         Ok(Command::Highlight { script }) => finish_command(|| highlight_script(&script)),
         Ok(Command::Desugar { script }) => finish_command(|| desugar_script(&script)),
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
         Ok(Command::Profile { options }) => finish_command(|| profile_script(options)),
         Ok(Command::Api { options }) => finish_command(|| api_command(&options)),
-        Ok(Command::Test { options }) => finish_command(|| test_scripts(options)),
+        Ok(Command::Test { options }) => {
+            // The isolation parent drains supervised workers even after a
+            // repeated interruption. Its private test worker still uses the
+            // normal native test cancellation behavior.
+            #[cfg(feature = "native-tests")]
+            if !options.isolate_files && let Err(error) = install_test_cancellation_signal_handlers() {
+                eprintln!("xsht: failed to install signal handlers: {error}");
+                return ExitCode::from(2);
+            }
+            finish_command(|| test_scripts(options))
+        }
+        #[cfg(feature = "native-tests")]
+        Ok(Command::TestFileSupervisor { directory, parent, options }) => {
+            match crate::xsht::test::supervise_test_file(&directory, parent, &options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("xsht: {}", error.detail());
+                    ExitCode::from(error.exit_code())
+                }
+            }
+        }
         Ok(Command::Grep { pattern, files }) => finish_command(|| grep_scripts(&pattern, &files)),
         Ok(Command::Refactor {
             pattern,
@@ -138,6 +155,7 @@ enum Command {
         fix: bool,
         runless: bool,
         only: Option<Vec<DiagnosticCode>>,
+        exact: bool,
         deny_notes: bool,
     },
     Ast {
@@ -146,6 +164,14 @@ enum Command {
         kind: Option<String>,
         name: Option<String>,
         json: bool,
+    },
+    ModuleGraph {
+        root: String,
+        entries: Vec<String>,
+    },
+    Surface {
+        root: Option<String>,
+        files: Vec<String>,
     },
     Highlight {
         script: String,
@@ -163,6 +189,8 @@ enum Command {
     Test {
         options: TestOptions,
     },
+    #[cfg(feature = "native-tests")]
+    TestFileSupervisor { directory: std::path::PathBuf, parent: rustix::process::Pid, options: Vec<String> },
     Grep {
         pattern: String,
         files: Vec<String>,
@@ -191,13 +219,16 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
 
     match command {
         "--help" | "-h" => Ok(Command::Help(root_help())),
-        "--version" | "-V" => Ok(Command::Text(format!("{}\n", xsh::version::version_line("xsht", env!("CARGO_PKG_VERSION"))))),
+        "--version" | "-V" => Ok(Command::Text(xsh::version::version_output("xsht", env!("CARGO_PKG_VERSION"), &std::io::stdout()))),
         "--startup" => Ok(Command::Text(String::new())),
         "help" => parse_help(&args[1..]),
+        "guide" => parse_guide(&args[1..]),
         "check" => parse_check(&args[1..]),
         "fmt" => parse_fmt(&args[1..]),
         "lint" => parse_lint(&args[1..]),
         "ast" => parse_ast(&args[1..]),
+        "module-graph" => parse_module_graph(&args[1..]),
+        "surface" => parse_surface(&args[1..]),
         "grammar" => parse_grammar(&args[1..]),
         "highlight" => parse_highlight(&args[1..]),
         "desugar" => parse_desugar(&args[1..]),
@@ -206,6 +237,24 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
         "api" => parse_api(&args[1..]),
         "ir-tags" => parse_ir_tags(&args[1..]),
         "test" => parse_test(&args[1..]),
+        #[cfg(feature = "native-tests")]
+        "__test-file-worker" => {
+            let Some(directory) = args.get(1) else { return Err("missing file worker directory".into()); };
+            match parse_test(&args[2..])? {
+                Command::Test { mut options } => {
+                    if options.isolate_files { return Err("a file worker cannot itself isolate files".into()); }
+                    options.worker_directory = Some(directory.into());
+                    Ok(Command::Test { options })
+                }
+                _ => Err("invalid file worker request".into()),
+            }
+        }
+        #[cfg(feature = "native-tests")]
+        "__test-file-supervisor" => {
+            let [_, directory, parent, options @ ..] = args.as_slice() else { return Err("invalid file supervisor request".into()); };
+            let parent = parent.parse::<i32>().ok().and_then(rustix::process::Pid::from_raw).ok_or("invalid file supervisor parent")?;
+            Ok(Command::TestFileSupervisor { directory: directory.into(), parent, options: options.to_vec() })
+        }
         "grep" => parse_grep(&args[1..]),
         "refactor" => parse_refactor(&args[1..]),
         #[cfg(feature = "native-tests")]
@@ -278,7 +327,6 @@ fn parse_test_fake_run(args: &[String]) -> Result<Command, String> {
     })
 }
 
-#[allow(clippy::single_call_fn)]
 fn parse_help(args: &[String]) -> Result<Command, String> {
     match args {
         [] => Ok(Command::Help(root_help())),
@@ -291,7 +339,6 @@ fn parse_help(args: &[String]) -> Result<Command, String> {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn help_for_command(command: &str) -> Option<String> {
     generated_command_help(command)
 }
@@ -438,6 +485,8 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
                 list_json,
                 exact,
                 exact_ids,
+                isolate_files: parsed.flag("--isolate-files"),
+                worker_directory: None,
                 exact_ids_file,
                 events_jsonl,
                 progress: parsed.flag("--progress"),
@@ -471,6 +520,59 @@ fn parse_ast(args: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_module_graph(args: &[String]) -> Result<Command, String> {
+    parse_command("module-graph", args, |parsed| {
+        if !parsed.positionals.is_empty() {
+            return Err("`xsht module-graph` takes its modules from `--entry MODULE`".to_string());
+        }
+        if !matches!(parsed.value("--format"), None | Some("json")) {
+            return Err("`xsht module-graph --format` accepts json".to_string());
+        }
+        let roots = parsed.occurrences("--root");
+        let [Some(root)] = roots.as_slice() else {
+            return Err("`xsht module-graph` requires one `--root DIR`".to_string());
+        };
+        let entries: Vec<String> = parsed.values("--entry").into_iter().map(str::to_string).collect();
+        if entries.is_empty() {
+            return Err("`xsht module-graph` requires at least one `--entry MODULE`".to_string());
+        }
+        if let Some(repeated) = entries.iter().enumerate().find_map(|(index, entry)| entries[..index].contains(entry).then_some(entry)) {
+            return Err(format!("`xsht module-graph --entry {repeated}` is given twice"));
+        }
+        Ok(Command::ModuleGraph { root: root.to_string(), entries })
+    })
+}
+
+fn parse_surface(args: &[String]) -> Result<Command, String> {
+    parse_command("surface", args, |parsed| {
+        if parsed.occurrences("--format").len() > 1 {
+            return Err("`xsht surface --format` may be given once".to_string());
+        }
+        match parsed.value("--format") {
+            None | Some("jsonl") => {}
+            Some(other) => {
+                return Err(format!(
+                    "`xsht surface --format` accepts only jsonl, not `{other}`"
+                ));
+            }
+        }
+        if parsed.occurrences("--root").len() > 1 {
+            return Err("`xsht surface --root` may be given once".to_string());
+        }
+        let root = parsed.value("--root").map(str::to_string);
+        if root.is_some() && !parsed.positionals.is_empty() {
+            return Err("`xsht surface` takes either `--root DIR` or FILE paths, not both".to_string());
+        }
+        if root.is_none() && parsed.positionals.is_empty() {
+            return Err("`xsht surface` requires FILE paths or `--root DIR`".to_string());
+        }
+        Ok(Command::Surface {
+            root,
+            files: parsed.positionals,
+        })
+    })
+}
+
 fn parse_desugar(args: &[String]) -> Result<Command, String> {
     parse_command("desugar", args, |parsed| {
         match parsed.positionals.as_slice() {
@@ -492,6 +594,18 @@ fn parse_highlight(args: &[String]) -> Result<Command, String> {
             }),
             _ => Err("`xsht highlight` accepts exactly one SCRIPT".to_string()),
         }
+    })
+}
+
+fn parse_guide(args: &[String]) -> Result<Command, String> {
+    parse_command("guide", args, |parsed| {
+        if !parsed.flag("--list") {
+            return guide::guide(&parsed.positionals).map(Command::Text);
+        }
+        if !parsed.positionals.is_empty() {
+            return Err("`xsht guide --list` takes no arguments".to_string());
+        }
+        Ok(Command::Text(guide::list()))
     })
 }
 
@@ -686,18 +800,27 @@ fn parse_trace(args: &[String]) -> Result<Command, String> {
     })
 }
 
+/// The `--only` name for repairs individually marked exact.
+const EXACT_REPAIRS: &str = "exact";
+
 fn parse_lint(args: &[String]) -> Result<Command, String> {
     parse_command("lint", args, |parsed| {
         let mut only: Option<Vec<DiagnosticCode>> = None;
+        let mut exact = false;
         for selection in parsed.values("--only") {
             for name in selection.split(',') {
+                if name == EXACT_REPAIRS {
+                    exact = true;
+                    only.get_or_insert_with(Vec::new);
+                    continue;
+                }
                 let code = DiagnosticCode::from_name(name)
                     .filter(|code| code.lint_selectable())
                     .ok_or_else(|| {
                         let unknown = format!("unknown lint rule '{name}' for `xsht lint --only`");
                         match DiagnosticCode::nearest(name, lint_selectable_codes()) {
                             Some(nearby) => format!("{unknown}; did you mean '{nearby}'?"),
-                            None => unknown,
+                            None => format!("{unknown}; '{EXACT_REPAIRS}' selects every repair with one meaning"),
                         }
                     })?;
                 only.get_or_insert_with(Vec::new).push(code);
@@ -723,6 +846,7 @@ fn parse_lint(args: &[String]) -> Result<Command, String> {
             fix,
             runless,
             only,
+            exact,
             deny_notes,
         })
     })
@@ -940,6 +1064,20 @@ mod tests {
     }
 
     #[test]
+    fn lint_only_exact_selects_no_repair_that_chooses_for_the_author() {
+        let selected = |only: &str| {
+            let args = ["--fix", "--only", only].map(str::to_string);
+            let Ok(Command::Lint { only: Some(codes), exact, .. }) = parse_lint(&args) else {
+                panic!("--only {only} is a valid selection");
+            };
+            (exact, codes.iter().map(|code| code.name()).collect::<Vec<_>>())
+        };
+        assert_eq!(selected("exact"), (true, vec![]));
+        assert_eq!(selected("exact,lint.prefer-in"), (true, vec!["lint.prefer-in"]));
+        assert_eq!(selected("check.ignored-result"), (false, vec!["check.ignored-result"]));
+    }
+
+    #[test]
     fn lint_list_preserves_the_rule_catalog_and_fixable_alias_order() {
         let lint_codes = crate::xsht::lint::lint_rule_codes().collect::<Vec<_>>();
         let aliases = DiagnosticCode::ALL
@@ -947,8 +1085,8 @@ mod tests {
             .copied()
             .filter(|code| code.family() != DiagnosticFamily::Lint && code.fixable())
             .collect::<Vec<_>>();
-        assert_eq!(lint_codes.len(), 146);
-        assert_eq!(aliases.len(), 9);
+        assert_eq!(lint_codes.len(), 150);
+        assert_eq!(aliases.len(), 16);
         assert!(aliases.iter().all(|code| code.lint_selectable()));
 
         let expected = lint_codes

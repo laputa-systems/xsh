@@ -30,6 +30,35 @@ test test_a_queue_hands_out_items_in_the_order_they_were_pushed {
   assert seen == ["a", "b", "c"]
 }
 
+test test_comprehension_queue_uses_the_projected_element_type { |ctx|
+  let output = test.expect(ctx, r"""let numbers = [n for n in range(3)].to_queue()
+let words = [word for word in ["a", "skip", "c"] if word != "skip"]
+let filtered = words.to_queue()
+for n in numbers { print ${n + 1} }
+for word in filtered { print ${word + "!"} }
+""", status: 0)?
+  assert output.stdout == "1\n2\n3\na!\nc!\n", output.stdout
+}
+
+test test_comprehension_queue_still_rejects_a_mismatched_push { |ctx|
+  test.expect(ctx, r"""let work = [n for n in range(3)].to_queue()
+work.push("not a number")
+""", status: 2, stderr: ["[check.type-mismatch]"])?
+}
+
+test test_other_generic_list_methods_still_accept_comprehensions {
+  let collected = [n for n in range(3)].collect()
+  let selected = [n for n in range(3)].get(1)?
+  let set = [n for n in range(3)].to_set()
+  let pushed = [n for n in range(2)].push(2)
+  let extended = [n for n in range(2)].extend([2])
+  assert collected == [0, 1, 2]
+  assert selected == 1
+  assert 2 in set
+  assert pushed == [0, 1, 2]
+  assert extended == [0, 1, 2]
+}
+
 test test_a_drained_queue_refuses_more_items { |ctx|
   test.expect(ctx, """
 let work = [1].to_queue()
@@ -73,6 +102,41 @@ test test_a_work_list_delivers_results_in_completion_order {
     seen += [name]
   }
   assert seen == ["fast", "slow"]
+}
+
+# An item sees what the loop body wrote before it was dispatched, also after an
+# item on the same worker failed.
+test test_each_item_starts_from_the_current_state {
+  let work = [0].to_queue()
+  var level = 0
+  var seen: List[Str] = []
+  for outcome in work |> par-map(jobs: 1, settle: true) { |n|
+    assert n != 3, "three fails"
+    f"{n}:{level}"
+  } {
+    seen += [outcome ?? { |failure| failure.message }]
+    level += 1
+    if level < 5 { work.push(level) }
+  }
+  assert seen.len() == 5, seen.join(",")
+  assert seen[0..3] == ["0:0", "1:1", "2:2"], seen.join(",")
+  assert "three fails" in seen[3], seen.join(",")
+  assert seen[4] == "4:4", seen.join(",")
+}
+
+# The environment an item changes is its own: the next item and the caller see
+# the environment the loop body was dispatched under.
+test test_an_items_environment_is_its_own {
+  let overlay = {XSH_TEST_ITEM_ENV: "caller"}
+  let seen: List[Str] = env (overlay) {
+    [1, 2, 3, 4] |> par-map(jobs: 2) { |n|
+      let before = e"XSH_TEST_ITEM_ENV" ?? "unset"
+      let inside = env ({XSH_TEST_ITEM_ENV: f"item{n}"}) { e"XSH_TEST_ITEM_ENV" ?? "unset" }
+      f"{n}:{before}:{inside ?? "failed"}"
+    }
+  } ?? []
+  assert seen == ["1:caller:item1", "2:caller:item2", "3:caller:item3", "4:caller:item4"], seen.join(",")
+  assert (e"XSH_TEST_ITEM_ENV" ?? "unset") == "unset"
 }
 
 test test_a_par_map_over_a_list_stays_in_input_order {

@@ -128,6 +128,28 @@ test test_a_client_acquires_probes_configures_publishes_and_records_the_lease { 
   assert "\"state\":\"bound\"" in fp"{h.root}/run/eth0.status".read_text()?
 }
 
+test test_a_carrier_that_came_up_before_the_event_subscription_is_not_missed { |ctx|
+  let h = harness(ctx, "early-carrier")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let world = fake.world_of(h.link, 1000, rules, [after(5000, "ask", "stop")])
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: null, observed: {...fake.observed_in(world), carrier: false}, admin_down: false)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  assert session.machine.state == .Bound
+}
+
+test test_an_interface_recreated_before_the_event_subscription_is_followed { |ctx|
+  let h = harness(ctx, "early-recreate")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let world = fake.world_of({...h.link, ifindex: 13}, 1000, rules, [after(5000, "ask", "stop")])
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: null, observed: {...fake.observed_in(world), ifindex: h.link.ifindex}, admin_down: false)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  assert session.context.link.ifindex == 13
+  assert session.machine.state == .Bound
+  assert session.record.owned.ifindex == 13
+}
+
 pure destinations(world: fake.World, message: Int) -> List[Int] {
   [item.destination for item in world.sent if item.kind == "dhcp" and item.message == message]
 }
@@ -177,6 +199,83 @@ test test_an_acknowledged_renewal_with_new_options_reconfigures_routes_and_dns {
   let resolv = fp"{h.root}/etc/resolv.conf".read_text()?
   assert "nameserver 192.168.50.53" in resolv and "192.168.50.1\n" not in resolv
   assert result.world.kernel.addresses.len() == 1
+}
+
+pure ack_sized(lease: Int, mtu: Int?) -> types.Reply {
+  {...ack_with(lease), mtu: mtu}
+}
+
+test test_an_offered_mtu_follows_renewals_and_an_omitted_one_restores_the_link { |ctx|
+  let rules = [
+    script.always("discover", [offer_with(20)]),
+    script.only("request", 1, [ack_sized(20, 1460)]),
+    script.only("request", 2, [ack_sized(20, 1400)]),
+    script.from("request", 3, [ack_sized(20, null)]),
+  ]
+  for stage in [{name: "first", stop: 6000, mtu: 1460}, {name: "changed", stop: 14000, mtu: 1400}, {name: "omitted", stop: 25000, mtu: 1500}] {
+    let h = harness(ctx, f"mtu-{stage.name}")?
+    let result = play(h, rules, [after(stage.stop, "ask", "stop")])?
+    assert result.world.kernel.mtu == stage.mtu, f"{stage.name}: {result.world.kernel.mtu}"
+    assert result.world.kernel.addresses.len() == 1
+  }
+}
+
+test test_releasing_the_lease_restores_the_mtu_the_link_had { |ctx|
+  let h = harness(ctx, "mtu-release")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 1460)])]
+  let result = play(h, rules, [after(5000, "ask", "down"), after(8000, "ask", "stop")])?
+  assert result.world.kernel.addresses.is_empty() and result.world.kernel.mtu == 1500
+}
+
+test test_a_restart_finishes_an_mtu_change_a_crash_interrupted { |ctx|
+  let h = harness(ctx, "mtu-crash")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 1460)])]
+  let first = play(h, rules, [after(5000, "ask", "stop")])?
+  assert first.world.kernel.mtu == 1460
+  let root = fs.open_root(h.settings.lease_dir)?
+  guard let settled = store.load(root, "eth0")? else {
+    assert false, "the first run left no record"
+    return
+  }
+  guard let lease = settled.lease else {
+    assert false, "the first run left no lease"
+    return
+  }
+  store.save(root, {...settled, lease: {...lease, mtu: 1400}, owned.mtu: network.MtuClaim(1500, [1460, 1400]), reconcile: true})
+  let world = {...fake.world_of(h.link, 6000, [script.always("request", [ack_sized(600, 1400)])], [after(9000, "ask", "stop")]), kernel: first.world.kernel}
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: store.load(root, "eth0")?, observed: fake.observed_in(world), admin_down: false)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  assert fake.load(h.settings)?.kernel.mtu == 1400
+  assert session.record.owned.mtu == network.MtuClaim(1500, [1400]) and ! session.record.reconcile
+}
+
+test test_an_unusable_mtu_never_costs_the_lease { |ctx|
+  let small = harness(ctx, "mtu-small")?
+  let low = play(small, [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 576)])], [after(5000, "ask", "stop")])?
+  assert low.world.kernel.mtu == 1500 and low.world.kernel.addresses.len() == 1
+
+  let refused = harness(ctx, "mtu-refused")?
+  let high = play(refused, [script.always("discover", [offer_with(600)]), script.always("request", [ack_sized(600, 9000)])], [after(1001, "fail_next", ""), after(5000, "ask", "stop")])?
+  assert high.world.kernel.mtu == 1500 and high.world.kernel.addresses.len() == 1
+  assert counted(high.session, "configure_failed") == 0
+  assert "mtu_refused" in fp"{refused.root}/run/eth0.status".read_text()?
+}
+
+test test_a_host_prefix_lease_reaches_a_router_outside_it { |ctx|
+  let gateway = 3232248321
+  let host_only = {...ack_with(600), mask: "255.255.255.255"}
+  let cases = [
+    {name: "option-3", reply: host_only},
+    {name: "option-121", reply: {...host_only, classless: ["192.168.50.1/32 0.0.0.0", "0.0.0.0/0 192.168.50.1"]}},
+  ]
+  for case in cases {
+    let h = harness(ctx, f"host-prefix-{case.name}")?
+    let result = play(h, [script.always("discover", [offer_with(600)]), script.always("request", [case.reply])], [after(5000, "ask", "stop")])?
+    let routes = [f"{route.destination}/{route.prefix} {route.gateway}" for route in result.world.kernel.routes]
+    assert routes == [f"{gateway}/32 0", f"0/0 {gateway}"], f"{case.name}: {routes.join(",")}"
+    assert result.world.kernel.addresses[0].prefix == 32
+  }
 }
 
 test test_a_slow_host_after_a_nak_never_asks_for_a_negative_wait { |ctx|
@@ -335,6 +434,33 @@ test test_an_operator_admin_down_link_is_never_brought_up { |ctx|
   assert counted(session, "observe_failed") >= 1
   assert ! end.kernel.up, "an operator AdminDown keeps the re-enumerated link down"
   assert end.kernel.addresses.is_empty()
+  assert session.machine.state == .AdminDown and ! session.machine.carrier
+}
+
+proc play_admin_down(h: Harness, rules: List[types.Rule], carrier: Bool, happenings: List[fake.Happening]) [fs, process, net, time, error] -> Result[Outcome, Error] {
+  let initial = fake.world_of(h.link, 1000, rules, happenings)
+  let world = {...initial, kernel.carrier: carrier}
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: null, observed: fake.observed_in(world), admin_down: true)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  {session: session, world: fake.load(h.settings)?}
+}
+
+test test_a_carrier_restored_during_admin_down_is_used_on_admin_up { |ctx|
+  let h = harness(ctx, "admin-down-carrier-return")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let result = play_admin_down(h, rules, false, [after(2000, "carrier", "up"), after(3000, "ask", "up"), after(9000, "ask", "stop")])?
+  assert result.session.machine.state == .Bound
+  assert sent_kinds(result.world)[..2] == [1, 3]
+  assert [item for item in result.world.sent if item.at < 3000].is_empty()
+}
+
+test test_a_carrier_lost_during_admin_down_is_not_used_on_admin_up { |ctx|
+  let h = harness(ctx, "admin-down-carrier-loss")?
+  let result = play_admin_down(h, [], true, [after(2000, "carrier", "down"), after(3000, "ask", "up"), after(9000, "ask", "stop")])?
+  assert result.session.machine.state == .NoLink
+  assert ! result.session.machine.carrier
+  assert [item for item in result.world.sent if item.at >= 2000].is_empty()
 }
 
 test test_a_failed_send_is_counted_and_the_client_acquires_once_sending_works { |ctx|

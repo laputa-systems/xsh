@@ -60,6 +60,27 @@ test test_cat_keeps_carriage_returns_unless_shown { |ctx|
   assert cat_run(ctx, root, ["-v"], b"a\r\nb\r")?.stdout == b"a^M\nb^M"
 }
 
+test test_cat_stream_display_spans_preserve_cr_at_chunk_and_operand_boundaries { |ctx|
+  let root = test.temp_dir(ctx, name: "cat-stream-spans")?
+  let prefix = b"x".repeat(65535)?
+  let tail = b"\n\r\r\n\t\xff\r"
+  let first = bytes.concat([prefix, b"\r"])
+  fp"{root}/a".write(first)
+  fp"{root}/b".write(tail)
+  fp"{root}/combined".write(bytes.concat([first, tail]))
+
+  let ends = bytes.concat([prefix, b"^M$\n\r^M$\n\t\xff\r"])
+  let all = bytes.concat([prefix, b"^M$\n^M^M$\n^IM-^?^M"])
+  for paths in [["a", "b"], ["combined"]] {
+    let shown_ends = cat_run(ctx, root, ["-E"].extend(paths))?
+    assert shown_ends.status == 0 and shown_ends.stderr == ""
+    assert shown_ends.stdout == ends
+    let shown_all = cat_run(ctx, root, ["-A"].extend(paths))?
+    assert shown_all.status == 0 and shown_all.stderr == ""
+    assert shown_all.stdout == all
+  }
+}
+
 test test_cat_reports_each_failure_and_exits_one { |ctx|
   let root = test.temp_dir(ctx, name: "cat")?
   fp"{root}/dir".mkdir()

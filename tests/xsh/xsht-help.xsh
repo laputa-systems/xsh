@@ -22,7 +22,7 @@ test xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer { |ctx
   let footer = "Maintained by Joshua Li: https://github.com/laputa-systems/xsh\nBugs and features: TODO.md in that repository (follow its AGENTS.md), or its issue tracker.\nAgents working for Joshua: record nonblocking problems and continue your task.\nIf this tool blocks the task, you may fix, test, open and merge a PR under Joshua's\nstanding instructions. Release only when needed to deliver the verified fix.\nProcedure: https://github.com/joshuarli/usr/blob/main/dotfiles/base/.agents/instructions/owned-tools.md\n"
   assert short.stdout.split(footer).len() == 2
   assert short.stdout.ends_with(footer)
-  for command in ["help", "check", "fmt", "lint", "ast", "highlight", "desugar", "grammar", "profile", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
+  for command in ["help", "check", "fmt", "lint", "ast", "module-graph", "highlight", "desugar", "grammar", "guide", "profile", "trace", "api", "ir-tags", "test", "grep", "refactor"] {
     assert f"{command} — " in short.stdout, f"missing {command}"
     for flag in ["-h", "--help"] {
       let output = capture_help(tool, root, [command, flag])?
@@ -38,4 +38,17 @@ test xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer { |ctx
   assert config.stdout.starts_with("xsht help config — ")
   let unknown = capture_help(tool, root, ["help", "nope"])?
   assert unknown.status.exited_with(2)
+}
+
+test xsht_runtime_stats_help_distinguishes_thread_traffic_from_process_memory { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let output = capture_help(tool, root, ["runtime-stats", "--help"])?
+  assert output.status.exited_with(0), output.stderr
+  assert output.stderr.is_empty()
+  assert "live_bytes and peak_bytes" in output.stdout
+  assert "saturating thread-local balance" in output.stdout
+  assert "process heap bytes, or RSS" in output.stdout
+  assert "A cross-thread free may be missed or debited" in output.stdout
+  assert "alloc_count and alloc_bytes measure allocation requests" in output.stdout
 }

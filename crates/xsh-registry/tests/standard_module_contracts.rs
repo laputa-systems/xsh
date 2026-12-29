@@ -36,6 +36,27 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ),
     ("module.sqlite.memory", &["busy_timeout defaults to 5s"]),
     (
+        "module.sqlite.rows",
+        &[
+            "Two result columns with the same name fail with SqliteError.InvalidArgument, also when there are no rows",
+            "The statement has run by then",
+        ],
+    ),
+    (
+        "module.sqlite.migrate",
+        &[
+            "no write and no write lock",
+            "one immediate transaction",
+            "a failed or killed upgrade leaves the old version",
+            "the caller commits or rolls back",
+            "fails with SqliteError.Newer",
+        ],
+    ),
+    (
+        "module.sqlite.check",
+        &["does not run it", "Parameters are only counted"],
+    ),
+    (
         "method.SqliteDb.execute",
         &[
             "exactly one statement",
@@ -138,6 +159,10 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "snapshots the policy and system root bytes",
             "permanently rejects further HTTPS requests from that client",
             "Plain HTTP does not load TLS policy or roots",
+            "HTTP_PROXY is ignored",
+            "localhost names and loopback addresses always connect directly",
+            "never appear in an error",
+            "never falls back to a direct connection",
         ],
     ),
     (
@@ -180,10 +205,40 @@ const REQUIRED: &[(&str, &[&str])] = &[
     (
         "module.fs.scan",
         &[
-            "without following symbolic links",
-            "one_file_system to true",
-            "keeps the entries read before it",
-            "report their first recorded read error",
+            "larger than that of its directory",
+            "never followed below path",
+            "listed but not entered",
+            "could not be read in full, and the scan continues",
+            "held in memory",
+        ],
+    ),
+    (
+        "module.fs.remove_scanned",
+        &[
+            "must be the one that was scanned",
+            "a file replaced since then is removed",
+            "directories above a failure are stale",
+            "The given tree does not change",
+        ],
+    ),
+    (
+        "module.fs.discover",
+        &[
+            "returned and not entered",
+            "unless keep matches it too",
+            "applies only directly inside path",
+            "never followed",
+            "returned with its error set",
+        ],
+    ),
+    (
+        "module.fs.tree_is_stale",
+        &[
+            "were last modified and last changed before before_ns",
+            "stops at the first entry that fails",
+            "vanishes meanwhile fails",
+            "never followed",
+            "nothing stops a later change",
         ],
     ),
     ("module.fs.walk", &["metadata-unavailable", ".gitignore"]),
@@ -385,7 +440,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ),
     // Required argument labels
     ("method.Path.copy", &["required label to:", "check.named-arg"]),
-    ("method.Path.rename", &["required label to:", "check.named-arg"]),
+    ("method.Path.rename", &["by name with to:", "check.named-arg"]),
     ("method.Path.hardlink", &["required label at:", "check.named-arg"]),
     ("method.Path.symlink", &["required label to:", "check.named-arg"]),
     ("method.Str.replace", &["required label with:", "check.named-arg"]),
@@ -500,6 +555,14 @@ const REQUIRED: &[(&str, &[&str])] = &[
         "module.unix.connect_stream",
         &["close-on-exec", "finite Duration", "ECONNREFUSED"],
     ),
+    (
+        "module.unix.listen_stream",
+        &["mode 0600", "EADDRINUSE", "stays untouched", "removes the file after use", "107 bytes on Linux, 103 on macOS"],
+    ),
+    (
+        "module.unix.accept_stream",
+        &["close-on-exec", "Timeout", "zero timeout", "left before this call"],
+    ),
     // Process
     ("module.process", &["failure.errno"]),
     ("module.process.signals", &["EXIT pseudo-signal (0)"]),
@@ -511,6 +574,12 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ("module.process.io_priority", &["calling thread", "negative or missing pid"]),
     ("module.process.set_signal_action", &["survive unix.exec", "disables the runtime's cancellation"]),
     ("module.process.wait_timeout", &["consumes nothing"]),
+    ("module.process.with_cgroup", &["before the program starts", "Nothing creates or removes the cgroup", "never starts the program outside", "Only Linux"]),
+    ("module.process.with_confinement", &["linux.run_confined", "never starts the program unconfined", "stays open", "leaves it confined", "Only Linux"]),
+    (
+        "module.process.with_credentials",
+        &["exactly groups", "never starts the program as the caller", "failure after the change leaves it changed", "Only Linux"],
+    ),
     // Standard streams
     ("module.io", &["EBADF", "unix.redirect_fd and unix.dup_fd can reopen"]),
     ("module.io.flush_stdout", &["EPIPE", "process.set_signal_action(\"PIPE\", \"default\")"]),

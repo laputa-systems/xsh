@@ -116,6 +116,13 @@ pure find_loop(top: List[List[Int]], done: List[Bool], order: List[Int]) -> List
   []
 }
 
+# Report the original node label, never its byte-ordering key.
+proc report_cycle_label(label: Bytes) [process, io] {
+  let prefix = bytes.from_text(f"{gnu.prog()}: ")
+  let _ = io.write_stderr_bytes(bytes.concat([prefix, label, b"\n"]))
+  let _ = io.flush_stderr()
+}
+
 # Operands are raw bytes so a file name that is not UTF-8 can still be opened.
 proc read_input(name: Bytes) [fs, error, io] -> Result[Bytes, Error] {
   return io.stdin_bytes() when name == b"-"
@@ -238,7 +245,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
         let first = cycle[0]
 
         for node in cycle {
-          gnu.error(keys[node])
+          report_cycle_label(labels[node])
         }
 
         var closing_edge = 0
@@ -275,7 +282,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
                   while walk >= 0 {
                     let next = link[walk]
 
-                    gnu.error(keys[walk])
+                    report_cycle_label(labels[walk])
 
                     if walk == node {
                       count[chain] -= 1

@@ -1,6 +1,6 @@
-use crate::xsht::format::Formatter;
-use xsh::diagnostic::{DiagnosticCode, DiagnosticRenderer};
-use xsh::frontend::source::{SourceMap, Span};
+use crate::xsht::lint::lint_code_selected;
+use xsh::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticFamily, DiagnosticRenderer, FixHint};
+use xsh::frontend::source::{SourceId, SourceMap, Span};
 use xsh::frontend::syntax::cst::TriviaKind;
 use xsh::frontend::syntax::lexer::Lexer;
 use xsh::frontend::syntax::parser::Parser;
@@ -32,26 +32,6 @@ pub(crate) fn migration_lint_code(code: Option<DiagnosticCode>) -> Option<Diagno
         }
         _ => None,
     }
-}
-
-pub(crate) fn apply_cst_guarded_edits(
-    file: &str,
-    text: &str,
-    edits: &[SourceEdit],
-    line_width: usize,
-) -> Result<Option<String>, String> {
-    apply_cst_edits(file, text, edits, Some(line_width))
-}
-
-/// Removed vocabulary and `xsht lint --only` fixes change exact tokens.
-/// Preserve unrelated literal bytes, line endings and layout while the caller
-/// rechecks the result.
-pub(crate) fn apply_cst_guarded_migration_edits(
-    file: &str,
-    text: &str,
-    edits: &[SourceEdit],
-) -> Result<Option<String>, String> {
-    apply_cst_edits(file, text, edits, None)
 }
 
 /// Whether replacing `span` loses none of its comments. A replacement that
@@ -95,11 +75,12 @@ fn replacement_keeps_comments(
     kept.is_some_and(|kept| kept == comments)
 }
 
-fn apply_cst_edits(
+/// Replaces exactly the text of `edits` and keeps every other byte, line
+/// ending and layout as written. The caller rechecks the result.
+pub(crate) fn apply_cst_guarded_edits(
     file: &str,
     text: &str,
     edits: &[SourceEdit],
-    line_width: Option<usize>,
 ) -> Result<Option<String>, String> {
     let mut sources = SourceMap::new();
     let source_id = sources.add_file(file, text);
@@ -123,6 +104,101 @@ fn apply_cst_edits(
         return Err(DiagnosticRenderer::new().render(&parsed.diagnostics, &sources));
     }
 
+    let Some(rewritten) = splice_edits(parsed.cst.get(), source_id, text, edits) else {
+        return Ok(None);
+    };
+
+    let rewritten_parse = Parser::parse_source_arena_only(source_id, &rewritten);
+    if !rewritten_parse.diagnostics.is_empty() {
+        return Err(DiagnosticRenderer::new().render(&rewritten_parse.diagnostics, &sources));
+    }
+    Ok(Some(rewritten))
+}
+
+/// A named code admits all its fixes; the exact profile admits only edits
+/// marked exact at their producer, never the other edits sharing their code.
+pub(crate) fn selected_fix_hint(
+    only: Option<&[DiagnosticCode]>,
+    exact: bool,
+    diagnostic: &Diagnostic,
+    hint: &FixHint,
+) -> bool {
+    lint_code_selected(only, diagnostic.code) || (exact && hint.exact)
+}
+
+/// Keep the old exact-code diagnostics visible even when no edit is
+/// available (for example, a mixed logical expression with two readings).
+/// A mixed code is included only when this finding offers an exact edit.
+/// This does not grant permission to apply any edit.
+pub(crate) fn selected_diagnostic(
+    only: Option<&[DiagnosticCode]>,
+    exact: bool,
+    diagnostic: &Diagnostic,
+) -> bool {
+    lint_code_selected(only, diagnostic.code)
+        || (exact
+            && (diagnostic.code.is_some_and(DiagnosticCode::exact)
+                || diagnostic.fix_hints.iter().any(|hint| {
+                    hint.exact && !hint.dangerous && hint.span.is_some() && hint.replacement.is_some()
+                })))
+}
+
+/// Rewrites the spellings the parser rejects with one exact replacement, so
+/// that a file it refused can be checked. Only `fixable` parse codes that
+/// `only` selects are applied, and only while parse errors get fewer: other
+/// errors stay for the ordinary report.
+pub(crate) fn repair_rejected_spelling(
+    text: &str,
+    only: Option<&[DiagnosticCode]>,
+    exact: bool,
+) -> Option<String> {
+    let source_id = SourceId::new(0);
+    let mut parsed = Parser::parse_source_arena_only(source_id, text);
+    let mut repaired = None;
+    while !parsed.diagnostics.is_empty() {
+        let edits = parsed
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.code.is_some_and(|code| {
+                    code.family() == DiagnosticFamily::Parse
+                        && code.fixable()
+                })
+            })
+            .flat_map(|diagnostic| diagnostic.fix_hints.iter().filter(move |hint| {
+                selected_fix_hint(only, exact, diagnostic, hint)
+            }))
+            .filter(|hint| !hint.dangerous)
+            .filter_map(|hint| {
+                let span = hint.span?;
+                Some(SourceEdit {
+                    start: span.start(),
+                    end: span.end(),
+                    replacement: hint.replacement.clone()?,
+                })
+            })
+            .collect::<Vec<_>>();
+        let current = repaired.as_deref().unwrap_or(text);
+        let Some(next) = splice_edits(parsed.cst.get(), source_id, current, &edits) else {
+            break;
+        };
+        let reparsed = Parser::parse_source_arena_only(source_id, &next);
+        if reparsed.diagnostics.len() >= parsed.diagnostics.len() {
+            break;
+        }
+        parsed = reparsed;
+        repaired = Some(next);
+    }
+    repaired
+}
+
+/// Applies the edits that keep every comment, or nothing when none does.
+fn splice_edits(
+    cst: &xsh::frontend::syntax::cst::SyntaxTree,
+    source_id: SourceId,
+    text: &str,
+    edits: &[SourceEdit],
+) -> Option<String> {
     let mut applied = false;
     let mut rewritten = text.to_string();
     // Lint and check fixes arrive as separate lists; apply the earliest of
@@ -146,30 +222,12 @@ fn apply_cst_edits(
             continue;
         }
         let span = Span::new(source_id, edit.start, edit.end);
-        if !replacement_keeps_comments(parsed.cst.get(), text, span, &edit.replacement) {
+        if !replacement_keeps_comments(cst, text, span, &edit.replacement) {
             continue;
         }
         rewritten.replace_range(edit.start..edit.end, &edit.replacement);
         applied = true;
     }
 
-    if !applied {
-        return Ok(None);
-    }
-
-    if migrating_syntax || line_width.is_none() {
-        let rewritten_parse = Parser::parse_source_arena_only(source_id, &rewritten);
-        if !rewritten_parse.diagnostics.is_empty() {
-            return Err(DiagnosticRenderer::new().render(&rewritten_parse.diagnostics, &sources));
-        }
-        return Ok(Some(rewritten));
-    }
-
-    let formatted = Formatter::new()
-        .with_line_width(line_width.expect("formatted edit width"))
-        .format_source(source_id, &rewritten);
-    if !formatted.diagnostics.is_empty() {
-        return Err(DiagnosticRenderer::new().render(&formatted.diagnostics, &sources));
-    }
-    Ok(Some(formatted.formatted))
+    applied.then_some(rewritten)
 }

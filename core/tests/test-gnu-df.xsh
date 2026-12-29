@@ -57,11 +57,34 @@ test test_gnu_df_total_unprocessed_log { |ctx|
   uu.stderr_is(missing, "df: _does_not_exist_: No such file or directory\n")
 }
 
+# Check the native mount table and the same default selection of mounts as
+# df, without letting a failure in the tested applet decide the capability.
+proc require_mount_measurement() [fs, error] {
+  let mounts = try { fs.mounts()?.collect() } ?? { |failure|
+    assert failure.errno == 1 or failure.errno == 2 or failure.errno == 13, failure.message
+    test.skip("df cannot enumerate the mounted filesystems")
+    return
+  }
+  var devices = []
+  for mount in mounts {
+    continue when mount.fstype in ["proc", "sysfs", "devpts", "cgroup", "cgroup2", "mqueue", "securityfs", "pstore", "debugfs", "tracefs", "autofs"]
+    continue when mount.device in devices
+    let stats = fs.statvfs(mount.mounted_on) ?? { |failure|
+      assert failure.errno == 1 or failure.errno == 2 or failure.errno == 13, failure.message
+      test.skip("df cannot enumerate the mounted filesystems")
+      return
+    }
+    continue when stats.blocks == 0
+    devices += [mount.device]
+  }
+  assert ! devices.is_empty(), "no measurable filesystem to verify"
+}
+
 # origin: gnu df/total-verify.log
 test test_gnu_df_total_verify_log { |ctx|
   let s = uu.scene(ctx)?
-  let probe = uu.invoke(s, "df", [], timeout: 10s)?
-  if probe.status != 0 { test.skip("df cannot enumerate the mounted filesystems"); return }
+  require_mount_measurement()
+  uu.succeeds(uu.invoke(s, "df", [], timeout: 10s)?)
   for args in [["--total", "-P", "--block-size=512"], ["--total", "-i", "-P"]] {
     let r = uu.invoke(s, "df", args)?
     uu.succeeds(r)
