@@ -624,8 +624,13 @@ fn probe_pending_signals_shared() -> bool {
                 }
             });
             let _ = ready_rx.recv();
-            // SAFETY: kill targets this process with a valid signal number.
-            unsafe { libc::kill(libc::getpid(), signal) };
+            // SAFETY: SIGURG is a valid signal number and the target is this process.
+            unsafe {
+                let _ = rustix::process::kill_process(
+                    rustix::process::getpid(),
+                    rustix::process::Signal::from_raw_unchecked(signal),
+                );
+            }
             let _ = go_tx.send(());
             let sees = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
             let _ = probe.join();
