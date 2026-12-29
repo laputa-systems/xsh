@@ -252,12 +252,12 @@ pub(crate) fn spawn_process_group_native(
 
 pub(crate) fn spawn_process_group_with_stdio_native(
     invocation: &ProcessInvocation,
-    stdout: File,
-    stderr: File,
+    open_logs: impl FnOnce() -> Result<(File, File), RuntimeError>,
     notify: bool,
     span: Span,
 ) -> Result<SpawnedChild, RuntimeError> {
     let mut command = spawn_command_from_invocation(invocation, span)?;
+    let (stdout, stderr) = open_logs()?;
     command
         .stdin(ChildStdio::Null)
         .stdout(ChildStdio::Fd(stdout.into()))

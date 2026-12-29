@@ -61,10 +61,11 @@ test test_unix_spawn_rejects_an_unowned_cpu_limit { |ctx|
   test.expect(ctx, r"""let limited = process.command_argv("true", ["true"], cpu_max: 80)
 let plain = process.command_argv("true", ["true"])
 assert unix.spawn_process_group(limited) is Err(_)
-assert unix.spawn_process_group_log(limited, Path(args[0])) is Err(_)
+let log = Path(args[0])
+assert unix.spawn_process_group_log(limited, log) is Err(_)
+assert ! log.parent().exists()?
 assert unix.spawn_logged_process_group(limited, plain) is Err(_)
 assert unix.spawn_logged_process_group(plain, limited) is Err(_)
-""", status: 0, args: [fp"{root}/log"], env: {XSH_CGROUP_ROOT: root})?
-  let _ = fp"{root}/log".remove()
+""", status: 0, args: [fp"{root}/logs/stdout"], env: {XSH_CGROUP_ROOT: root})?
   assert (fs.children(root)? |> count()) == 0
 }
