@@ -153,7 +153,7 @@ commands:
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
   release smoke|package|core|validate|archive|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
-  release portable|publish-portable --tag release-SHA  the xsh of a release for x86-64 processors older than v3
+  release portable|publish-portable --tag release-SHA  xsh and xsht of a release for x86-64 processors older than v3
 
 internal container commands are intentionally omitted from public help.
 """
