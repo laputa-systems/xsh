@@ -121,7 +121,7 @@ pub(super) fn append_checked_local_record_list(
     let [ResolvedAssignStep::Field(field)] = path else {
         return Ok(Some(value));
     };
-    let crate::sema::types::Type::List(item) = &check.ty else {
+    let crate::sema::types::Type::List(item) = check.ty.as_ref() else {
         return Ok(Some(value));
     };
     if !matches!(item.as_ref(), crate::sema::types::Type::UInt)
@@ -135,7 +135,7 @@ pub(super) fn append_checked_local_record_list(
     if !indexed_assignment_takes_target(current, op, &value, singleton) {
         return Ok(Some(value));
     }
-    let suffix_type = if singleton { item.as_ref() } else { &check.ty };
+    let suffix_type = if singleton { item.as_ref() } else { check.ty.as_ref() };
     if !lowered_value_fits(current, &check.ty) || !lowered_value_fits(&value, suffix_type) {
         return Err(assignment_constraint_error(check, span));
     }
@@ -536,7 +536,7 @@ fn checked_owned_record_append_reuses_unique_list_and_detaches_real_snapshot() {
     crate::symbol::SymbolOwner::new().with_current(|| {
         let field = Name::intern("items");
         let check = LoweredTypeCheck {
-            ty: Type::List(Box::new(Type::UInt)),
+            ty: Arc::new(Type::List(Box::new(Type::UInt))),
             name: Arc::from("List[UInt]"),
             schema: None,
         };

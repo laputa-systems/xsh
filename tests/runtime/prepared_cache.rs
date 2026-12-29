@@ -462,8 +462,9 @@ fn envelope(bytes: &[u8]) -> Envelope {
 }
 
 fn reseal(mut bytes: Vec<u8>) -> Vec<u8> {
+    let payload = envelope(&bytes).payload;
+    let checksum = *blake3::hash(&bytes[payload]).as_bytes();
     let body = bytes.len() - CHECKSUM_BYTES;
-    let checksum = *blake3::hash(&bytes[..body]).as_bytes();
     bytes[body..].copy_from_slice(&checksum);
     bytes
 }
@@ -2792,7 +2793,7 @@ fn entry_payload(bytes: &[u8]) -> std::ops::Range<usize> {
     let payload = envelope(bytes).payload;
     assert_eq!(&bytes[..8], b"XSHPREP1");
     assert_eq!(payload.end + CHECKSUM_BYTES, bytes.len(), "the stored length covers the payload");
-    assert_eq!(*blake3::hash(&bytes[..payload.end]).as_bytes(), bytes[payload.end..], "the entry is sealed");
+    assert_eq!(*blake3::hash(&bytes[payload.clone()]).as_bytes(), bytes[payload.end..], "the entry is sealed");
     payload
 }
 

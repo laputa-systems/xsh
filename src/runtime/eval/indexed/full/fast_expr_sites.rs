@@ -128,14 +128,8 @@ impl FullExecution<'_> {
             {
                 return None;
             }
-            let mut ty = program.expression_return_type(self.owner, instruction, &PreparedInvocationBindings::default()).ok()?;
-            loop {
-                match ty {
-                    Some(crate::sema::types::Type::Stream(_)) => return None,
-                    Some(crate::sema::types::Type::Result(ok, _) | crate::sema::types::Type::Optional(ok)) => ty = Some(*ok),
-                    _ => break,
-                }
-            }
+            let stream = program.expression_return_is_stream(self.owner, instruction, &PreparedInvocationBindings::default()).ok()?;
+            if stream == Some(true) { return None; }
         }
         if self.is_in_place(instruction) || (tag.is_eager_atom() && tag != FullTag::ExprParam) {
             return Some(InlineExpr(0));

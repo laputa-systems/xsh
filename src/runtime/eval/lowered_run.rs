@@ -1925,7 +1925,7 @@ fn prepare_dynamic_module(
             let started = profile.is_some().then(super::profile::SiteStart::now);
             let (store, layout) = publication.as_ref()?;
             let (decoded, proof) = super::indexed::full::program_image::load_module_image(
-                stored.image(), stored.proof(), &shared_sources, store.image.digests(), &owner, layout, store.image.proof_policy(),
+                stored.image(), stored.image_digest(), stored.proof(), &shared_sources, store.image.digests(), &owner, layout, store.image.proof_policy(),
             )?;
             if !units.link_root(&decoded) { return None; }
             let identities = decoded.function_identities().ok()?;
@@ -5187,7 +5187,7 @@ fn validate_unsigned_runtime_args(
             continue;
         };
         let valid = if header.param_rest[index] {
-            let Type::List(item) = &check.ty else {
+            let Type::List(item) = check.ty.as_ref() else {
                 continue;
             };
             args.get(index..)
@@ -11388,7 +11388,7 @@ export let tuned = tune
         let mut sealed = original[..range.start - 8].to_vec();
         sealed.extend_from_slice(&(forged.len() as u64).to_le_bytes());
         sealed.extend_from_slice(&forged);
-        let checksum = *blake3::hash(&sealed).as_bytes();
+        let checksum = *blake3::hash(&forged).as_bytes();
         sealed.extend_from_slice(&checksum);
         std::fs::write(&path, &sealed).unwrap();
         (path, original)
@@ -11616,7 +11616,7 @@ export let tuned = tune
         let mut sealed = honest[..honest_range.start - 8].to_vec();
         sealed.extend_from_slice(&(resealed.len() as u64).to_le_bytes());
         sealed.extend_from_slice(&resealed);
-        let checksum = *blake3::hash(&sealed).as_bytes();
+        let checksum = *blake3::hash(&resealed).as_bytes();
         sealed.extend_from_slice(&checksum);
         std::fs::write(&path, &sealed).unwrap();
     }
@@ -12186,7 +12186,7 @@ export pure value(x: Int) -> Int {{ base.base(x) }}
         let mut sealed = sealed_proof[..payload.start - 8].to_vec();
         sealed.extend_from_slice(&(proof.len() as u64).to_le_bytes());
         sealed.extend_from_slice(&proof);
-        let checksum = *blake3::hash(&sealed).as_bytes();
+        let checksum = *blake3::hash(&proof).as_bytes();
         sealed.extend_from_slice(&checksum);
         sealed
     }
@@ -12369,12 +12369,13 @@ export pure value(x: Int) -> Int {{ base.base(x) }}
                 let [other] = &stored_units(&other_cache)[..] else { panic!("{label}: one forged unit image") };
                 std::fs::write(&library, PORT_LIB).unwrap();
                 let raw = std::fs::read(other).unwrap();
+                let payload = sealed_payload(&raw);
                 let (body, seal) = raw.split_at(raw.len() - 32);
-                assert_eq!(blake3::hash(body).as_bytes().as_slice(), seal, "{label}: the unit image ends with its checksum");
+                assert_eq!(blake3::hash(&raw[payload.clone()]).as_bytes().as_slice(), seal, "{label}: the unit image ends with its checksum");
                 let mut body = body.to_vec();
                 assert!(replace_all(&mut body, blake3::hash(forged.as_bytes()).as_bytes(), blake3::hash(PORT_LIB.as_bytes()).as_bytes()) > 0, "{label}: the image names its source digest");
                 assert_eq!(replace_all(&mut body, &unit_key(other), &unit_key(honest)), 1, "{label}: the image names its key once");
-                let checksum = *blake3::hash(&body).as_bytes();
+                let checksum = *blake3::hash(&body[payload]).as_bytes();
                 body.extend_from_slice(&checksum);
                 std::fs::write(honest, &body).unwrap();
                 let warm = run_host(&plugin, &roots, PORT_HOST, &cache);

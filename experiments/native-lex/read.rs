@@ -1112,7 +1112,7 @@ pub(super) fn requirement(program: &FullProgram, index: usize, id: u32) -> Resul
         let execution = view.execution()?;
         let (tag, payload) = execution.instruction_id(id)?;
         let ExprView::Require { check, .. } = ExprView::decode(&execution, tag, payload)? else { return Ok(None) };
-        Ok(Some(LoweredTypeCheck { ty: check.ty.materialize()?, name: check.name.into(), schema: check.schema.cloned() }))
+        Ok(Some(LoweredTypeCheck { ty: check.ty.materialize()?.into(), name: check.name.into(), schema: check.schema.cloned() }))
     };
     read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no requirement {id}"))
 }

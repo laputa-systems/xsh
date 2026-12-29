@@ -1186,7 +1186,7 @@ struct FullStore {
     scalar_calls: std::sync::OnceLock<scalar_calls::ScalarCallSites>,
     fast_pattern_ifs: std::sync::OnceLock<scalar_calls::FastPatternIfSites>,
     static_calls: static_calls::StaticCallSites,
-    checked_types: DecodedRows<Type>,
+    checked_types: DecodedRows<Arc<Type>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1199,6 +1199,13 @@ impl<T> Default for DecodedRows<T> {
 }
 
 impl<T> DecodedRows<T> {
+    /// Installs the row slots once the store's row count is known, so the
+    /// first call does not allocate and initialize a table proportional to
+    /// the program.
+    fn preallocate(&self, rows: usize) {
+        let _ = self.0.set((0..rows).map(|_| std::sync::OnceLock::new()).collect());
+    }
+
     fn get(&self, rows: usize, index: usize, decode: impl FnOnce() -> Result<T, IrVerifyError>) -> Result<&T, IrVerifyError> {
         let slots = self.0.get_or_init(|| (0..rows).map(|_| std::sync::OnceLock::new()).collect());
         let slot = slots.get(index).ok_or_else(|| IrVerifyError::new("decoded row is out of bounds"))?;
@@ -1376,6 +1383,12 @@ fn link_plain_type(ty: &Type) -> bool {
 }
 
 impl FullStore {
+    /// The semantic type materialized once and shared by the program's
+    /// headers and runtime checks, keyed by its type id.
+    fn checked_type(&self, id: TypeId) -> Result<Arc<Type>, IrVerifyError> {
+        self.checked_types.get(self.semantic.type_count(), id.index(), || self.semantic.to_type(id).map(Arc::new)).cloned()
+    }
+
     /// The contract a program assumes for a function of another unit, or
     /// `None` when the name is not one of its links.
     fn link_contract(&self, function: QualifiedName) -> Result<Option<(CallableKind, CallableType)>, IrVerifyError> {
@@ -2238,6 +2251,26 @@ thread_local! {
 }
 
 impl FullProgram {
+    /// Prepares the constant tables derived from the store's columns.
+    ///
+    /// Their shapes depend only on the program, not on which functions run,
+    /// so building them with the program keeps the first call from allocating
+    /// and scanning in proportion to the whole program.
+    pub(super) fn preinitialize_tables(&mut self) {
+        let functions = self.store.functions.len();
+        self.headers.preallocate(functions);
+        self.parameter_contracts.preallocate(functions);
+        self.traceback_names.preallocate(functions);
+        self.leaf_rows.preallocate(functions);
+        self.store.checked_types.preallocate(self.store.semantic.type_count());
+        let tags = &self.store.tags;
+        let _ = self.store.scalar_calls.set(scalar_calls::ScalarCallSites::from_tags(tags, functions));
+        let _ = self.store.fast_pattern_ifs.set(scalar_calls::FastPatternIfSites::from_tags(tags));
+        self.store.static_calls.preinitialize(tags);
+        let identities = self.resolve_identities().ok();
+        let _ = self.identities.set(identities);
+    }
+
     pub(in crate::runtime::eval) fn shared_sources(&self) -> Arc<SourceMap> {
         Arc::clone(&self.sources)
     }
@@ -2252,7 +2285,7 @@ impl FullProgram {
         let schemes::FullSchemeBodyFactValue::Assignment(ty) = facts[index].value else { return Err(IrVerifyError::new("assignment storage fact is invalid")) };
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&self.store);
         let ty = verify_schemes::instantiate_bound_type(&self.store, ty, &invocation.substitution, &mut budget, 0)?;
-        Ok(ty.has_unsigned_constraint().then(|| LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None }))
+        Ok(ty.has_unsigned_constraint().then(|| LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: Arc::new(ty), schema: None }))
     }
 
     fn invocation_at<'a>(&self, owner: u32, instruction: u32, invocation: &'a PreparedInvocationBindings) -> Result<&'a PreparedInvocationBindings, IrVerifyError> {
@@ -2980,6 +3013,45 @@ impl FullProgram {
         }
     }
 
+    /// Whether the expression's checked return type is a stream, looking
+    /// through `Optional` and `Result`, without materializing the type tree.
+    /// `None` when the expression has no checked return type fact. The
+    /// stream-factory fast paths ask this question on every module call and
+    /// method; materializing their record return types there was quadratic
+    /// in the program's types, so only a real stream factory materializes.
+    fn expression_return_is_stream(&self, owner: u32, instruction: u32, invocation: &PreparedInvocationBindings) -> Result<Option<bool>, IrVerifyError> {
+        use super::semantic::TypeTag;
+        // Validate the caller's invocation here, but pass the caller's own
+        // bindings on: `expression_return_type` validates and scopes them again.
+        let _scoped = self.invocation_at(owner, instruction, invocation)?;
+        let executable = ExecutableOwner::from_raw(owner)?;
+        let range = match executable {
+            ExecutableOwner::Function(function) => self.store.function_instruction_range(function.index())?,
+            ExecutableOwner::Driver(driver) => self.store.driver_instruction_range(driver)?,
+        };
+        if !range.contains(&(instruction as usize)) { return Err(IrVerifyError::new("stream factory instruction belongs to another owner")); }
+        if let ExecutableOwner::Function(function) = executable
+            && let FullCallableContract::Scheme(_) = self.store.functions[function.index()].contract
+        {
+            return Ok(self.expression_return_type(owner, instruction, invocation)?.map(|ty| stream_factory_item_type(&ty).is_some()));
+        }
+        let Ok(index) = self.store.checked_expr_types.binary_search_by_key(&instruction, |fact| fact.instruction) else { return Ok(None); };
+        let fact = self.store.checked_expr_types[index];
+        if !fact.is_contract() { return Ok(None); }
+        let mut id = fact.type_id;
+        for _ in 0..=crate::sema::constraints::MAX_TYPE_DEPTH {
+            match self.store.semantic.type_tag(id)? {
+                TypeTag::Stream => return Ok(Some(true)),
+                TypeTag::Result | TypeTag::Optional => {
+                    let payload = self.store.semantic.type_payload(id)?;
+                    id = TypeId::from_raw(payload.lhs).ok_or_else(|| IrVerifyError::new("stream return type is invalid"))?;
+                }
+                _ => return Ok(Some(false)),
+            }
+        }
+        Err(IrVerifyError::new("semantic type nesting is too deep"))
+    }
+
     fn expression_return_type(&self, owner: u32, instruction: u32, invocation: &PreparedInvocationBindings) -> Result<Option<Type>, IrVerifyError> {
         let invocation = self.invocation_at(owner, instruction, invocation)?;
         let owner = ExecutableOwner::from_raw(owner)?;
@@ -3323,7 +3395,7 @@ impl FullProgram {
     }
 
     fn owned_validation(check: decode::TypeCheckView<'_>) -> Result<LoweredTypeCheck, IrVerifyError> {
-        Ok(LoweredTypeCheck { ty: check.ty.materialize()?, schema: check.schema.cloned(), name: Arc::from(check.name) })
+        Ok(LoweredTypeCheck { ty: Arc::new(check.ty.materialize()?), schema: check.schema.cloned(), name: Arc::from(check.name) })
     }
 
     fn validation_rows(&self, decoder: &FullDecoder<'_>, declaration: Option<Span>, scopes: &verify_schemes::VerifiedSchemeScopes, records: &mut Vec<super::super::body_contract::PreparedValidationRecord>) -> Result<(), IrVerifyError> {
@@ -3741,7 +3813,8 @@ impl FullProgram {
         }
         let execution = view.execution()?;
         let Some(first) = execution.immediate_rows_of(view.body(&execution)?.0) else { return Ok(None) };
-        let mut blocks = vec![first];
+        let mut blocks = smallvec::SmallVec::<[u32; 8]>::new();
+        blocks.push(first);
         while let Some(mut row) = blocks.pop() {
             loop {
                 match execution.immediate_row(row) {
@@ -5166,8 +5239,9 @@ impl<'a> FullFunctionView<'a> {
                         signature,
                         offset,
                     )?;
-                    LoweredParamKind::Typed(lowered_type_from_type(
-                        &self.program.store.semantic.to_type(type_id)?,
+                    LoweredParamKind::Typed(lowered_type_from_semantic(
+                        &self.program.store,
+                        type_id,
                     )?)
                 }
                 (FullCallableContract::Scheme(_), Some(scheme_params)) => {
@@ -5199,7 +5273,7 @@ impl<'a> FullFunctionView<'a> {
                     .ok_or_else(|| IrVerifyError::new("validation id is out of bounds"))?;
                 Some(LoweredTypeCheck {
                     schema: None,
-                    ty: self.program.store.semantic.to_type(validation.type_id)?,
+                    ty: self.program.store.checked_type(validation.type_id)?,
                     name: Arc::from(self.program.store.string(validation.name)?),
                 })
             });
@@ -5237,9 +5311,7 @@ impl<'a> FullFunctionView<'a> {
             decoded_captures.push(LoweredTopLevelSlot {
                 name: Name::intern(self.program.store.string(capture.name)?),
                 slot: (capture.slot_and_flags & !(1 << 31)) as usize,
-                kind: lowered_type_from_type(
-                    &self.program.store.semantic.to_type(capture.type_id)?,
-                )?,
+                kind: lowered_type_from_semantic(&self.program.store, capture.type_id)?,
                 checked_type: self
                     .program
                     .store
@@ -5256,37 +5328,39 @@ impl<'a> FullFunctionView<'a> {
         }
         let (return_kind, return_check) = match contract {
             FullCallableContract::Ground(signature) => {
-                let return_type = self.program.store.semantic.to_type(
-                    self.program.store.semantic.signature_return_type(signature)?,
-                )?;
-                let return_check = return_type
-                    .has_unsigned_constraint()
-                    .then(|| LoweredTypeCheck {
+                let return_id = self.program.store.semantic.signature_return_type(signature)?;
+                let return_check = if self.program.store.semantic.type_has_unsigned_constraint(return_id)? {
+                    let return_type = self.program.store.checked_type(return_id)?;
+                    Some(LoweredTypeCheck {
                         name: Arc::from(return_type.to_string()),
-                        ty: return_type.clone(),
+                        ty: return_type,
                         schema: None,
-                    });
-                (lowered_return_kind(return_type)?, return_check)
+                    })
+                } else {
+                    None
+                };
+                (lowered_return_kind_from_semantic(&self.program.store, return_id)?, return_check)
             }
             FullCallableContract::Scheme(scheme_id) => {
                 let scheme = self.program.store.scheme(scheme_id)?;
                 let return_node = self.program.store.scheme_type(scheme.return_type)?;
-                let checked_return = if return_node.tag == schema::FullSchemeTypeTag::Ground {
+                let return_check = if return_node.tag == schema::FullSchemeTypeTag::Ground {
                     let type_id = TypeId::from_raw(return_node.first).ok_or_else(|| {
                         IrVerifyError::new("scheme ground return type id is invalid")
                     })?;
-                    Some(self.program.store.semantic.to_type(type_id)?)
+                    if self.program.store.semantic.type_has_unsigned_constraint(type_id)? {
+                        let return_type = self.program.store.checked_type(type_id)?;
+                        Some(LoweredTypeCheck {
+                            name: Arc::from(return_type.to_string()),
+                            ty: return_type,
+                            schema: None,
+                        })
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
-                let return_check = checked_return
-                    .as_ref()
-                    .filter(|return_type| return_type.has_unsigned_constraint())
-                    .map(|return_type| LoweredTypeCheck {
-                        name: Arc::from(return_type.to_string()),
-                        ty: return_type.clone(),
-                        schema: None,
-                    });
                 (
                     scheme_return_kind(&self.program.store, scheme.return_type)?,
                     return_check,
@@ -5932,6 +6006,7 @@ impl FullBuilder {
         program.store.checked_expr_types.shrink_to_fit();
         program.statement_match_indexes =
             statement_matches::StatementMatchIndexes::from_tags(&program.store.tags);
+        program.preinitialize_tables();
         Ok(program)
     }
 
@@ -7988,6 +8063,83 @@ fn typed_callable_kind(ty: &Type) -> Option<CallableKind> {
     }
 }
 
+fn lowered_type_from_semantic(store: &FullStore, id: TypeId) -> Result<LoweredType, IrVerifyError> {
+    use super::semantic::TypeTag;
+    let semantic = &store.semantic;
+    let id = semantic.unvalidated_type_id(id)?;
+    Ok(match semantic.type_tag(id)? {
+        TypeTag::Any | TypeTag::Null | TypeTag::Optional | TypeTag::Union => LoweredType::Any,
+        TypeTag::Bool => LoweredType::Bool,
+        TypeTag::Int | TypeTag::UInt => LoweredType::Int,
+        TypeTag::Float => LoweredType::Float,
+        TypeTag::Duration => LoweredType::Duration,
+        TypeTag::Str => LoweredType::Str,
+        TypeTag::Bytes => LoweredType::Bytes,
+        TypeTag::Digest => LoweredType::Digest,
+        TypeTag::FsTree => LoweredType::FsTree,
+        TypeTag::Regex => LoweredType::Regex,
+        TypeTag::Path => LoweredType::Path,
+        TypeTag::List | TypeTag::EnvPathList => LoweredType::List,
+        TypeTag::Map => LoweredType::Map,
+        TypeTag::Stream => LoweredType::Stream,
+        TypeTag::Record | TypeTag::ErasedRecord => LoweredType::Record,
+        TypeTag::Module | TypeTag::ExactModule | TypeTag::DynamicModule => LoweredType::Module,
+        TypeTag::Result => LoweredType::Result,
+        TypeTag::Status => LoweredType::Status,
+        TypeTag::Error | TypeTag::ErrorFamily | TypeTag::ErrorVariant | TypeTag::ErrorFacet | TypeTag::ProcessError => LoweredType::Error,
+        TypeTag::Function => LoweredType::Function(
+            CallableKind::from_encoded(semantic.type_payload(id)?.lhs)
+                .ok_or_else(|| IrVerifyError::new("function kind is invalid"))?,
+        ),
+        TypeTag::Callable => LoweredType::Function(semantic.typed_callable_kind(id)?),
+        TypeTag::SchemeCallable => LoweredType::SchemeCallable,
+        TypeTag::Command => LoweredType::Command,
+        TypeTag::ProcessHandle => LoweredType::ProcessHandle,
+        TypeTag::NetJob => LoweredType::NetJob,
+        TypeTag::FsRoot => LoweredType::FsRoot,
+        TypeTag::FsFile => LoweredType::FsFile,
+        TypeTag::SharedMap => LoweredType::SharedMap,
+        TypeTag::FsLock => LoweredType::FsLock,
+        TypeTag::SshSession => LoweredType::SshSession,
+        TypeTag::SqliteDb => LoweredType::SqliteDb,
+        TypeTag::TcpListener => LoweredType::TcpListener,
+        TypeTag::TcpConnection => LoweredType::TcpConnection,
+        TypeTag::UdpSocket => LoweredType::UdpSocket,
+        TypeTag::HttpStream => LoweredType::HttpStream,
+        TypeTag::Http2Connection => LoweredType::Http2Connection,
+        TypeTag::Unit => LoweredType::Unit,
+        TypeTag::Tag => LoweredType::Tag,
+        TypeTag::Set => LoweredType::Set,
+        TypeTag::Validated | TypeTag::Nominal | TypeTag::Bounded => {
+            return Err(IrVerifyError::new("unvalidated type id still names a wrapper tag"));
+        }
+    })
+}
+
+fn lowered_return_kind_from_semantic(store: &FullStore, id: TypeId) -> Result<LoweredReturnKind, IrVerifyError> {
+    use super::semantic::TypeTag;
+    let semantic = &store.semantic;
+    match semantic.type_tag(id)? {
+        TypeTag::Result => {
+            let payload = semantic.type_payload(id)?;
+            let ok = TypeId::from_raw(payload.lhs)
+                .ok_or_else(|| IrVerifyError::new("result ok type id is invalid"))?;
+            Ok(LoweredReturnKind::Result(lowered_type_from_semantic(store, ok)?))
+        }
+        TypeTag::Optional => {
+            let payload = semantic.type_payload(id)?;
+            let inner = TypeId::from_raw(payload.lhs)
+                .ok_or_else(|| IrVerifyError::new("optional payload type id is invalid"))?;
+            if semantic.type_tag(inner)? == TypeTag::Result {
+                Ok(LoweredReturnKind::OptionalResult)
+            } else {
+                Ok(LoweredReturnKind::Plain(lowered_type_from_semantic(store, id)?))
+            }
+        }
+        _ => Ok(LoweredReturnKind::Plain(lowered_type_from_semantic(store, id)?)),
+    }
+}
+
 fn lowered_type_from_type(ty: &Type) -> Result<LoweredType, IrVerifyError> {
     match ty {
         Type::ErrorFacet(_) => Ok(LoweredType::Error),
@@ -8093,9 +8245,7 @@ fn scheme_type_physical_kind(
         schema::FullSchemeTypeTag::Ground => {
             let type_id = TypeId::from_raw(node.first)
                 .ok_or_else(|| IrVerifyError::new("scheme ground type id is invalid"))?;
-            Some(lowered_type_from_type(
-                &store.semantic.to_type(type_id)?,
-            )?)
+            Some(lowered_type_from_semantic(store, type_id)?)
         }
         schema::FullSchemeTypeTag::SchemeCallable => Some(LoweredType::SchemeCallable),
         schema::FullSchemeTypeTag::Parameter => None,
@@ -8141,7 +8291,7 @@ fn scheme_return_kind(
         schema::FullSchemeTypeTag::Ground => {
             let type_id = TypeId::from_raw(node.first)
                 .ok_or_else(|| IrVerifyError::new("scheme ground return type id is invalid"))?;
-            lowered_return_kind(store.semantic.to_type(type_id)?)?
+            lowered_return_kind_from_semantic(store, type_id)?
         }
         schema::FullSchemeTypeTag::Validated => {
             let inner = SchemeTypeId::new(node.first as usize)
@@ -8445,6 +8595,10 @@ impl<'p> FullExecution<'p> {
     fn resolve_stream_factory_contract(
         &self, instruction: u32, invocation: &PreparedInvocationBindings, root: Option<&Arc<FullProgram>>, marks: Option<&InstructionMarks>,
     ) -> Result<Option<Arc<crate::runtime::eval::PreparedStreamContract>>, IrVerifyError> {
+        if self.program().expression_return_is_stream(self.owner, instruction, invocation)? != Some(true) {
+            self.learn_plain_factory(marks, instruction);
+            return Ok(None);
+        }
         let Some(ty) = self.program().expression_return_type(self.owner, instruction, invocation)? else {
             self.learn_plain_factory(marks, instruction);
             return Ok(None);
@@ -11031,7 +11185,7 @@ impl<'a> FullDecoder<'a> {
                     verify_driver_annotation(
                         annotation,
                         ty,
-                        validation.as_ref().map(|validation| &validation.ty),
+                        validation.as_ref().map(|validation| validation.ty.as_ref()),
                         Some(&checked_type),
                     )?;
                 }
@@ -11072,7 +11226,7 @@ impl<'a> FullDecoder<'a> {
                                 &validation.ty,
                             )?;
                         }
-                        Some(validation.ty)
+                        Some(validation.ty.as_ref().clone())
                     }
                     None if ty == Some(LoweredType::Any) => Some(Type::Any),
                     None if matches!(decoder.expression_view(value_instruction)?, schema::ExprView::ListBuild(_))
@@ -25047,6 +25201,16 @@ impl FullCodec for FormatSpec {
     }
 }
 
+impl FullCodec for Arc<Type> {
+    fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
+        (**self).encode(builder, output)
+    }
+
+    fn decode(decoder: &FullDecoder<'_>, input: &mut FullCursor<'_>) -> Result<Self, IrVerifyError> {
+        Type::decode(decoder, input).map(Arc::new)
+    }
+}
+
 impl FullCodec for Type {
     fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
         output.push(
@@ -32429,7 +32593,7 @@ assert order == "LU123"
                 Option::<LoweredType>::decode(&decoder, &mut payload).unwrap();
                 let start = payload.index;
                 let check = Option::<LoweredTypeCheck>::decode(&decoder, &mut payload).unwrap().unwrap();
-                assert_eq!(check.ty, Type::UInt);
+                assert_eq!(check.ty.as_ref(), &Type::UInt);
                 assert!(check.schema.is_none());
                 Some((step, start, payload.index))
             }).unwrap();
@@ -54748,7 +54912,7 @@ assert unrelated("kept") == "kept"
                 Option::<LoweredType>::decode(&decoder, &mut payload).unwrap();
                 let start = payload.index;
                 let check = Option::<LoweredTypeCheck>::decode(&decoder, &mut payload).unwrap().unwrap();
-                assert_eq!(check.ty, Type::Result(Box::new(Type::UInt), Box::new(Type::Str)));
+                assert_eq!(check.ty.as_ref(), &Type::Result(Box::new(Type::UInt), Box::new(Type::Str)));
                 assert!(check.schema.is_none());
                 Some((step, start, payload.index))
             }).unwrap();
@@ -61924,7 +62088,7 @@ pure outer() -> Int { by_scale() + by_measure() }
             let enums = crate::sema::wire_enums::PreparedWireEnums::default();
             let span = Span::new(duplicated.store.source_id, 0, 0);
             for policy in [UnknownFields::Preserve, UnknownFields::Reject, UnknownFields::Strip] {
-                let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile_boundary(&empty, &enums, policy)), ty: empty.clone(), name: Arc::from("empty shape") };
+                let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile_boundary(&empty, &enums, policy)), ty: Arc::new(empty.clone()), name: Arc::from("empty shape") };
                 let raw = LoweredValue::RecordVec(Arc::new(vec![(Name::intern("future"), LoweredValue::Int(1))]));
                 let checked = super::super::super::require::require_value(&evaluator, raw, &check, span);
                 match policy {
@@ -63635,7 +63799,7 @@ let rejected = captured(stopped)
             let validation = Option::<LoweredTypeCheck>::decode(&decoder, &mut payload).unwrap().unwrap();
             let annotation = Option::<Type>::decode(&decoder, &mut payload).unwrap().unwrap();
             assert!(matches!(&annotation, Type::Validated(validated) if validated.validation() == crate::sema::validated::Validation::RelPath));
-            assert_eq!(validation.ty, annotation);
+            assert_eq!(validation.ty.as_ref(), &annotation);
             let relative_type = absolute_path.store.driver_slots.iter().find(|slot| slot.name != IR_NONE && absolute_path.store.string(slot.name).unwrap() == "relative").unwrap().type_id;
             let word = step.data.range().bounds(absolute_path.store.extra.len()).unwrap().start + validation_start + 1;
             assert_eq!(absolute_path.store.extra[word], relative_type.raw());

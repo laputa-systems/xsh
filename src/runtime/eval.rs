@@ -1851,7 +1851,7 @@ struct LoweredTopLevelBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct LoweredTypeCheck {
     schema: Option<Arc<require::PreparedSchema>>,
-    ty: Type,
+    ty: Arc<Type>,
     name: Arc<str>,
 }
 

@@ -905,7 +905,7 @@ fn prepared_from_cache(
         Unread::Refused => Lookup::Rejected,
     };
     let policy = cache.proof_policy();
-    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), source_id, policy);
+    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.image_digest(), stored.proof(), sources, entry.digests(), source_id, policy);
     let (stored, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
         Ok(stored) => {
             let loaded = load(&stored).ok_or(Lookup::Rejected)?;

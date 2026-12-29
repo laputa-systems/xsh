@@ -7320,7 +7320,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let check = check
                     .map(|check| {
                         Ok(LoweredTypeCheck {
-                            ty: check.ty.materialize()?,
+                            ty: Arc::new(check.ty.materialize()?),
                             name: Arc::from(check.name),
                             schema: check.schema.map(Arc::clone),
                         })
@@ -7482,7 +7482,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let check = check
                     .map(|check| {
                         Ok(LoweredTypeCheck {
-                            ty: check.ty.materialize()?,
+                            ty: Arc::new(check.ty.materialize()?),
                             name: Arc::from(check.name),
                             schema: check.schema.map(Arc::clone),
                         })
@@ -8474,7 +8474,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let evaluated = if evaluator.observes_scalar_calls() {
             let call = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: span };
-            evaluator.observe_scalar_plan(caller.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
+            evaluator.observe_scalar_plan(caller.sources(), call, (plan.statement_spans(), plan.needs_frame_for_observation), |calls| plan.evaluate_direct_observed(caller.program(), slots, calls))
         } else {
             plan.evaluate_direct(caller.program(), slots)
         };
@@ -8511,7 +8511,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let function = crate::runtime::eval::indexed::full::scalar_calls::callable_function(callable)
                 .expect("callable identity is interned");
             let call = ScalarCallSite { function, definition_span: plan.definition_span, call_span };
-            self.evaluator.observe_scalar_plan(self.calls[index].execution.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_from_values_observed(program, args, calls))
+            self.evaluator.observe_scalar_plan(self.calls[index].execution.sources(), call, (plan.statement_spans.as_slice(), plan.needs_frame_for_observation), |calls| plan.evaluate_from_values_observed(program, args, calls))
         } else {
             plan.evaluate_from_values(program, args)
         };
@@ -8538,7 +8538,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let args = &int_args[..argc];
         let evaluated = if evaluator.observes_scalar_calls() {
             let call = site.observed_call(slots, plan).expect("callable identity is interned");
-            evaluator.observe_scalar_plan(execution.sources(), call, (&plan.statement_spans, plan.needs_frame_for_observation), |calls| plan.evaluate_int_args_observed(args, calls))
+            evaluator.observe_scalar_plan(execution.sources(), call, (plan.statement_spans.as_slice(), plan.needs_frame_for_observation), |calls| plan.evaluate_int_args_observed(args, calls))
         } else {
             plan.evaluate_int_args(args)
         };
@@ -10329,7 +10329,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         let value = super::lowered_index_value(base, value, span)?;
                         self.push_value(index, FrameValue::Value(value), *next);
                     } else if check == PreparedIndexKeyCheck::UInt && !crate::runtime::eval::type_view::value_matches_runtime_type(crate::runtime::eval::ValueView::Lowered(&value), &crate::sema::types::Type::UInt) {
-                        let value = crate::runtime::eval::require::require_value(self.evaluator, value, &LoweredTypeCheck { ty: crate::sema::types::Type::UInt, name: Arc::from("UInt"), schema: None }, key_span);
+                        let value = crate::runtime::eval::require::require_value(self.evaluator, value, &LoweredTypeCheck { ty: Arc::new(crate::sema::types::Type::UInt), name: Arc::from("UInt"), schema: None }, key_span);
                         let next = FrameContinuation::IndexValue(Box::new(IndexValueState { base, check: PreparedIndexKeyCheck::Ordinary, span, key_span, next }));
                         self.push_value(index, FrameValue::Value(value), FrameContinuation::Try { span: key_span, next: Box::new(next) });
                     } else {
