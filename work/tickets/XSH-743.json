@@ -1,1 +1,1 @@
-{"kind":"ticket","ref":{"id":"XSH-743","repo":"laputa-systems/xsh"},"state":"open","title":"Trace a bounded Linux workload without disclosing process arguments or buffers","version":2}
+{"campaign":"xsh-linux-observability","gate_ids":["linux-syscall-census"],"kind":"ticket","priority":"P1","ref":{"id":"XSH-743","repo":"laputa-systems/xsh"},"scope":["core/lib/workload_trace.xsh","core/tests/test-workload-trace.xsh"],"state":"open","title":"Trace a bounded Linux workload without disclosing process arguments or buffers","version":2}
