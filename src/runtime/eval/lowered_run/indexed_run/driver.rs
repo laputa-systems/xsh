@@ -541,6 +541,7 @@ impl Evaluator {
 
     pub(in crate::runtime::eval) fn share_indexed_root_value(value: LoweredValue) -> LoweredValue {
         match value {
+            LoweredValue::List(values) if values.is_empty() => LoweredValue::SharedList(crate::runtime::eval::empty_shared_list()),
             LoweredValue::List(values) => LoweredValue::SharedList(Arc::new(values)),
             value => value,
         }

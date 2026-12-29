@@ -119,7 +119,12 @@ pub(super) fn lowered_map_literal_key(
     value: &LoweredValue,
     span: Span,
 ) -> Result<MapKey, RuntimeError> {
-    Ok(lowered_map_key_ref(value, span)?.to_owned())
+    match value {
+        // Keep the shared backing of a stored key; `to_owned` copies the text.
+        LoweredValue::Str(text) => Ok(MapKey::Str(Arc::clone(text))),
+        LoweredValue::Bytes(bytes) => Ok(MapKey::Bytes(Arc::clone(bytes))),
+        _ => Ok(lowered_map_key_ref(value, span)?.to_owned()),
+    }
 }
 
 pub(super) fn require_lowered_map_key_domain(
@@ -251,6 +256,16 @@ pub(super) fn lowered_binary_value(
     if let (Some(left_text), Some(right_text)) =
         (lowered_str_value(&left), lowered_str_value(&right))
     {
+        if op == BinaryOp::Add {
+            // The empty string is the concatenation identity and keeps a
+            // shared view on the other operand instead of copying it.
+            if left_text.is_empty() {
+                return Ok(right.clone());
+            }
+            if right_text.is_empty() {
+                return Ok(left.clone());
+            }
+        }
         return match op {
             BinaryOp::Add => Ok(LoweredValue::Str(arc_str_concat(
                 [left_text, right_text].into_iter(),
@@ -592,13 +607,12 @@ pub(super) fn lowered_assertion_value_detail(value: &LoweredValue) -> String {
 mod assertion_detail_tests {
     use super::{LoweredValue, lowered_assertion_value_detail};
     use crate::symbol::{Name, SymbolOwner};
-    use std::sync::Arc;
 
     #[test]
     fn assertion_record_vec_details_bound_field_names() {
         SymbolOwner::new().with_current(|| {
             let field = Name::intern("large_field".repeat(1000));
-            let value = LoweredValue::RecordVec(Arc::new(vec![(field, LoweredValue::Null)]));
+            let value = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(field, LoweredValue::Null)]));
             let detail = lowered_assertion_value_detail(&value);
             assert!(
                 detail.len() < 512,
@@ -794,6 +808,9 @@ pub(super) fn lowered_trim_str_value(
     let trimmed = slice.trim();
     let trim_start = trimmed.as_ptr() as usize - slice.as_ptr() as usize;
     let trim_len = trimmed.len();
+    if trim_start == 0 && trim_len == slice.len() {
+        return Ok(value.clone());
+    }
     Ok(lowered_str_view_value(
         text,
         start + trim_start,
@@ -1176,19 +1193,19 @@ pub(super) fn lowered_find_bytes(haystack: &[u8], needle: &[u8], start: i64) -> 
         .unwrap_or(-1)
 }
 
-pub(super) fn lowered_byte_slice_text(
-    text: &str,
+fn lowered_byte_slice_bounds(
+    len: usize,
     offset: i64,
     length: Option<i64>,
     span: Span,
-) -> Result<Arc<str>, RuntimeError> {
+) -> Result<(usize, usize), RuntimeError> {
     if offset < 0 {
         return Err(
             RuntimeError::new("text-byte-slice", "offset cannot be negative").with_span(span),
         );
     }
     let offset = offset as usize;
-    if offset > text.len() {
+    if offset > len {
         return Err(
             RuntimeError::new("text-byte-slice", "offset is past end of text").with_span(span),
         );
@@ -1199,16 +1216,29 @@ pub(super) fn lowered_byte_slice_text(
                 RuntimeError::new("text-byte-slice", "length cannot be negative").with_span(span),
             );
         }
-        Some(length) => offset.saturating_add(length as usize).min(text.len()),
-        None => text.len(),
+        Some(length) => offset.saturating_add(length as usize).min(len),
+        None => len,
     };
-    if !text.is_char_boundary(offset) || !text.is_char_boundary(end) {
+    Ok((offset, end))
+}
+
+/// Native generated code slices a checked `&str` receiver into its own owned
+/// value; script code uses the shared view instead.
+#[cfg(feature = "native-lex")]
+pub(super) fn lowered_byte_slice_text(
+    text: &str,
+    offset: i64,
+    length: Option<i64>,
+    span: Span,
+) -> Result<Arc<str>, RuntimeError> {
+    let (start, end) = lowered_byte_slice_bounds(text.len(), offset, length, span)?;
+    if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
         return Err(
             RuntimeError::new("text-byte-slice", "slice must align to UTF-8 boundaries")
                 .with_span(span),
         );
     }
-    Ok(text[offset..end].into())
+    Ok(text[start..end].into())
 }
 
 pub(super) fn lowered_join_list(
@@ -1508,7 +1538,7 @@ pub(super) fn lowered_value_from_runtime(value: &Value, kind: LoweredType) -> Op
             fields: fields
                 .iter()
                 .map(lowered_value_from_runtime_any)
-                .collect::<Option<Vec<_>>>()?,
+                .collect::<Option<crate::runtime::eval::LoweredTagFields>>()?,
         }))),
         (LoweredType::Result, Value::Result(value)) => lowered_result_from_runtime(value),
         _ => None,
@@ -1562,7 +1592,7 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
             fields: fields
                 .iter()
                 .map(lowered_value_from_runtime_any)
-                .collect::<Option<Vec<_>>>()?,
+                .collect::<Option<crate::runtime::eval::LoweredTagFields>>()?,
         }))),
         Value::Result(value) => lowered_result_from_runtime(value),
     }
@@ -1648,15 +1678,17 @@ pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
             *value = LoweredValue::Bytes(Arc::from(view.as_slice()));
         }
         LoweredValue::Stats { blanks, code, comments } => {
-            *value = LoweredValue::RecordVec(Arc::new(
+            *value = LoweredValue::RecordVec(super::record_fields_from_vec(
                 super::lowered_inline_stats_to_record_vec(*blanks, *code, *comments),
             ));
         }
         LoweredValue::StatsBlob(stats) => {
             for item in stats.blobs.values_mut() { normalize_binding_item(item); }
-            *value = LoweredValue::RecordVec(Arc::new(super::lowered_stats_to_record_vec(
-                stats.blanks, std::mem::take(&mut stats.blobs), stats.code, stats.comments,
-            )));
+            *value = LoweredValue::RecordVec(super::record_fields_from_vec(
+                super::lowered_stats_to_record_vec(
+                    stats.blanks, std::mem::take(&mut stats.blobs), stats.code, stats.comments,
+                ),
+            ));
         }
         value if needs_binding_normalization(value) => {
             value.visit_children_mut(&mut normalize_binding_item, &mut |_| {});
@@ -1670,6 +1702,7 @@ pub(super) fn stored_binding_value(mut value: LoweredValue) -> LoweredValue {
     match value {
         LoweredValue::UnavailableBinding => unreachable!("unavailable root binding cannot be published"),
         LoweredValue::OmittedArgument => unreachable!("omitted argument escaped callee entry"),
+        LoweredValue::List(values) if values.is_empty() => LoweredValue::SharedList(super::empty_shared_list()),
         LoweredValue::List(values) => LoweredValue::SharedList(Arc::new(values)),
         value => value,
     }
@@ -1776,7 +1809,7 @@ pub(super) fn lowered_record_from_runtime(value: &RecordMap) -> Option<LoweredVa
             std::mem::swap(&mut later.1, &mut retained.1);
             true
         });
-        return Some(LoweredValue::RecordVec(Arc::new(record)));
+        return Some(LoweredValue::RecordVec(super::record_fields_from_vec(record)));
     }
     let mut record = BTreeMap::new();
     for (key, value) in value.owned_key_iter() {
@@ -2603,10 +2636,10 @@ pub(super) fn lowered_str_method_value(
         "replace" if args.len() == 2 => {
             let from = lowered_str_arg(&args[0], "replace", span)?;
             let to = lowered_str_arg(&args[1], "replace", span)?;
-            if let LoweredValue::Str(shared) = text
-                && (from == to || !crate::runtime::text_bytes::contains_bytes(text_value.as_bytes(), from.as_bytes()))
+            if (from == to || !crate::runtime::text_bytes::contains_bytes(text_value.as_bytes(), from.as_bytes()))
+                && matches!(text, LoweredValue::Str(_) | LoweredValue::StrView(_))
             {
-                return Ok(LoweredValue::Str(Arc::clone(shared)));
+                return Ok(text.clone());
             }
             Ok(LoweredValue::Str(text_value.replace(from, to).into()))
         }
@@ -2745,9 +2778,24 @@ pub(super) fn lowered_str_method_value(
                 }
                 None => None,
             };
-            Ok(LoweredValue::Str(lowered_byte_slice_text(
-                text_value, *offset, length, span,
-            )?))
+            let (backing, view_start, view_end) =
+                lowered_str_parts(text).expect("checked Str receiver");
+            let bounds = lowered_byte_slice_bounds(
+                view_end - view_start, *offset, length, span,
+            )?;
+            let slice = &backing[view_start..view_end];
+            if !slice.is_char_boundary(bounds.0) || !slice.is_char_boundary(bounds.1) {
+                return Err(RuntimeError::new(
+                    "text-byte-slice",
+                    "slice must align to UTF-8 boundaries",
+                )
+                .with_span(span));
+            }
+            Ok(lowered_str_view_value(
+                backing,
+                view_start + bounds.0,
+                view_start + bounds.1,
+            ))
         }
         "find" if args.len() == 1 || args.len() == 2 => {
             let needle = lowered_str_arg(&args[0], "find", span)?;
@@ -3534,7 +3582,7 @@ pub(super) fn lowered_record_field_mut(
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_)
     ) {
         let stats = std::mem::replace(value, LoweredValue::Unit);
-        *value = LoweredValue::RecordVec(Arc::new(match stats {
+        *value = LoweredValue::RecordVec(super::record_fields_from_vec(match stats {
             LoweredValue::Stats {
                 blanks,
                 code,
@@ -3547,7 +3595,7 @@ pub(super) fn lowered_record_field_mut(
     let selected = match value {
         LoweredValue::Record(fields) => Arc::make_mut(fields).get_mut(field.as_str().as_str()),
         LoweredValue::RecordVec(fields) => super::lowered_record_vec_get_mut(
-            Arc::make_mut(fields).as_mut_slice(),
+            Arc::make_mut(fields),
             field,
         ),
         _ => {
@@ -4267,17 +4315,17 @@ mod record_update_tests {
         let _symbols = symbols.enter();
         let record = RecordMap::from([(Arc::from("alpha"), Value::Int(1)), (Arc::from("zeta"), Value::Int(2))]);
         let projected = lowered_record_from_runtime(&record).unwrap();
-        let unordered = LoweredValue::RecordVec(Arc::new(vec![(Name::intern("zeta"), LoweredValue::Int(2)), (Name::intern("alpha"), LoweredValue::Int(1))]));
+        let unordered = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(Name::intern("zeta"), LoweredValue::Int(2)), (Name::intern("alpha"), LoweredValue::Int(1))]));
         assert!(super::super::lowered_values_semantically_equal(&projected, &unordered));
         assert!(super::super::lowered_values_semantically_equal(&unordered, &projected));
-        let different = LoweredValue::RecordVec(Arc::new(vec![(Name::intern("zeta"), LoweredValue::Int(3)), (Name::intern("alpha"), LoweredValue::Int(1))]));
+        let different = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(Name::intern("zeta"), LoweredValue::Int(3)), (Name::intern("alpha"), LoweredValue::Int(1))]));
         assert!(!super::super::lowered_values_semantically_equal(&projected, &different));
         let [a, b, c] = ["a", "b", "c"].map(Name::intern);
         let mut left = LoweredValue::Int(1);
         let mut right = LoweredValue::Int(1);
         for _ in 0..32 {
-            left = LoweredValue::RecordVec(Arc::new(vec![(a, left), (b, LoweredValue::Int(2)), (c, LoweredValue::Int(3))]));
-            right = LoweredValue::RecordVec(Arc::new(vec![(a, right), (c, LoweredValue::Int(3)), (b, LoweredValue::Int(2))]));
+            left = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, left), (b, LoweredValue::Int(2)), (c, LoweredValue::Int(3))]));
+            right = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, right), (c, LoweredValue::Int(3)), (b, LoweredValue::Int(2))]));
         }
         assert!(super::super::lowered_values_semantically_equal(&left, &right));
     }
@@ -4295,12 +4343,12 @@ mod record_update_tests {
             (Arc::from("a"), LoweredValue::Int(1)),
             (Arc::from("z"), LoweredValue::Int(2)),
         ])));
-        let sorted = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (z, LoweredValue::Int(2))]));
-        let unsorted = LoweredValue::RecordVec(Arc::new(vec![(z, LoweredValue::Int(2)), (a, LoweredValue::Int(1))]));
-        let shorter = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1))]));
-        let other_field = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (b, LoweredValue::Int(2))]));
-        let duplicate = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(1)), (a, LoweredValue::Int(3))]));
-        let duplicate_reverse = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Int(3)), (a, LoweredValue::Int(1))]));
+        let sorted = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, LoweredValue::Int(1)), (z, LoweredValue::Int(2))]));
+        let unsorted = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(z, LoweredValue::Int(2)), (a, LoweredValue::Int(1))]));
+        let shorter = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, LoweredValue::Int(1))]));
+        let other_field = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, LoweredValue::Int(1)), (b, LoweredValue::Int(2))]));
+        let duplicate = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, LoweredValue::Int(1)), (a, LoweredValue::Int(3))]));
+        let duplicate_reverse = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, LoweredValue::Int(3)), (a, LoweredValue::Int(1))]));
         for left in [&map, &sorted, &unsorted] {
             for right in [&map, &sorted, &unsorted] {
                 assert_eq!(super::compare_lowered_sort_keys(left, right), Ordering::Equal);
@@ -4313,16 +4361,16 @@ mod record_update_tests {
         let dynamic_map = LoweredValue::Record(Arc::new(BTreeMap::from([
             (Arc::from(dynamic_name), LoweredValue::Int(1)),
         ])));
-        let dynamic_vec = LoweredValue::RecordVec(Arc::new(vec![(Name::intern(dynamic_name), LoweredValue::Int(1))]));
+        let dynamic_vec = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(Name::intern(dynamic_name), LoweredValue::Int(1))]));
         assert_eq!(super::compare_lowered_sort_keys(&dynamic_map, &dynamic_vec), Ordering::Equal);
         assert_eq!(super::compare_lowered_sort_keys(&dynamic_vec, &dynamic_map), Ordering::Equal);
-        let nested_a = LoweredValue::RecordVec(Arc::new(vec![(a, unsorted.clone())]));
-        let nested_b = LoweredValue::RecordVec(Arc::new(vec![(a, sorted.clone())]));
+        let nested_a = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, unsorted.clone())]));
+        let nested_b = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, sorted.clone())]));
         assert_eq!(super::compare_lowered_sort_keys(&nested_a, &nested_b), Ordering::Equal);
         let span = Span::new(SourceId::new(0), 0, 1);
-        let nan = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Float(FloatValue::new(f64::NAN)))]));
+        let nan = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, LoweredValue::Float(FloatValue::new(f64::NAN)))]));
         assert!(super::validate_lowered_extrema_item(&nan, span).is_err());
-        let mismatch = LoweredValue::RecordVec(Arc::new(vec![(a, LoweredValue::Bool(true))]));
+        let mismatch = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(a, LoweredValue::Bool(true))]));
         assert!(super::validate_lowered_extrema_pair(&sorted, &mismatch, span).is_err());
         assert!(super::validate_lowered_extrema_pair(&map, &unsorted, span).is_ok());
         assert_eq!(super::compare_lowered_extrema(&nested_a, &nested_b), Ordering::Equal);
@@ -4409,9 +4457,9 @@ mod record_update_tests {
         let b = Name::intern("b");
         let c = Name::intern("c");
         let untouched = Name::intern("untouched");
-        let inner = Arc::new(vec![(b, LoweredValue::Int(1)), (c, LoweredValue::Int(2))]);
-        let retained = Arc::new(vec![(b, LoweredValue::Int(5))]);
-        let base = Arc::new(vec![
+        let inner = crate::runtime::eval::record_fields_from_vec(vec![(b, LoweredValue::Int(1)), (c, LoweredValue::Int(2))]);
+        let retained = crate::runtime::eval::record_fields_from_vec(vec![(b, LoweredValue::Int(5))]);
+        let base = crate::runtime::eval::record_fields_from_vec(vec![
             (a, LoweredValue::RecordVec(inner.clone())),
             (untouched, LoweredValue::RecordVec(retained.clone())),
         ]);
@@ -4447,10 +4495,10 @@ mod record_update_tests {
         let _symbols = symbols.enter();
         let span = Span::new(SourceId::new(0), 0, 1);
         let items = Name::intern("items");
-        let base = Arc::new(vec![(items, LoweredValue::List(Vec::new()))]);
+        let base = crate::runtime::eval::record_fields_from_vec(vec![(items, LoweredValue::List(Vec::new()))]);
         let large = vec![LoweredValue::Int(1); 16];
         let updated = lowered_record_update_batch(
-            LoweredValue::RecordVec(Arc::clone(&base)),
+            LoweredValue::RecordVec(base.clone()),
             vec![(vec![items], LoweredValue::List(large), span)],
             span,
         )
@@ -4461,7 +4509,7 @@ mod record_update_tests {
         assert!(matches!(&fields[0].1, LoweredValue::DenseList(values) if values.len() == 16));
         let strings = vec![LoweredValue::Str("x".into()); 16];
         let updated = lowered_record_update_batch(
-            LoweredValue::RecordVec(Arc::clone(&base)),
+            LoweredValue::RecordVec(base.clone()),
             vec![(vec![items], LoweredValue::List(strings), span)],
             span,
         )

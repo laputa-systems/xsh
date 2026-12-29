@@ -257,6 +257,7 @@ impl RawFullProgram {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            shared_strings: super::SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
             native: std::sync::OnceLock::new(),
         }
@@ -690,6 +691,28 @@ impl<T: ImageCodec> ImageCodec for crate::sema::types::Composite<T> {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         Ok(Self::new(T::take(input)?))
+    }
+}
+
+impl<A: smallvec::Array> ImageCodec for smallvec::SmallVec<A>
+where
+    A::Item: ImageCodec,
+{
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        output.len(self.len())?;
+        self.iter().try_for_each(|value| value.put(output))
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        let len = input.len()?;
+        let mut values = Self::new();
+        for index in 0..len {
+            if index & 4095 == 4095 {
+                crate::runtime::process::preparation_checkpoint();
+            }
+            values.push(A::Item::take(input)?);
+        }
+        Ok(values)
     }
 }
 

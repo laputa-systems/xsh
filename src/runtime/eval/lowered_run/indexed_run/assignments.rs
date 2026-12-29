@@ -152,7 +152,8 @@ pub(super) fn append_checked_local_record_list(
         *target = LoweredValue::List(dense.to_values());
     }
     if let LoweredValue::List(items) = target {
-        *target = LoweredValue::SharedList(Arc::new(std::mem::take(items)));
+        let items = std::mem::take(items);
+        *target = LoweredValue::SharedList(if items.is_empty() { crate::runtime::eval::empty_shared_list() } else { Arc::new(items) });
     }
     let LoweredValue::SharedList(items) = target else {
         unreachable!("checked append target was a list")
@@ -543,7 +544,7 @@ fn checked_owned_record_append_reuses_unique_list_and_detaches_real_snapshot() {
         let mut initial = Vec::with_capacity(64);
         initial.resize(16, LoweredValue::Int(1));
         let initial_backing = initial.as_ptr();
-        let mut record = LoweredValue::RecordVec(Arc::new(vec![(field, LoweredValue::List(initial))]));
+        let mut record = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(field, LoweredValue::List(initial))]));
         let path = [ResolvedAssignStep::Field(field)];
         let span = Span::new(crate::source::SourceId::new(0), 0, 0);
         let append = |record: &mut LoweredValue, n| {
