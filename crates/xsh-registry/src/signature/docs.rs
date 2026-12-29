@@ -2514,13 +2514,23 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             ),
             "read_at" => (
                 "Copies bytes from the mapping into Bytes.",
-                "offset and length are byte counts from the start of the mapping; offset plus length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Reads copy the mapped bytes; use load_u32 or fence for cross-process ordering. A closed, released or foreign handle fails with fs-map.",
+                "offset and length are byte counts from the start of the mapping; offset plus length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Reads copy the mapped bytes; use load_u16, load_u32 or fence for cross-process ordering. A closed, released or foreign handle fails with fs-map.",
                 &["filesystem", "memory", "mapping", "read"],
             ),
             "write_at" => (
                 "Copies all bytes into the mapping.",
-                "offset is a byte offset from the start of the mapping; offset plus the data length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Writes store directly into the shared mapping, so other mappings of the file observe them; use store_u32 or fence for ordering. A closed, released or foreign handle fails with fs-map.",
+                "offset is a byte offset from the start of the mapping; offset plus the data length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Writes store directly into the shared mapping, so other mappings of the file observe them; use store_u16, store_u32 or fence for ordering. A closed, released or foreign handle fails with fs-map.",
                 &["filesystem", "memory", "mapping", "write"],
+            ),
+            "load_u16" => (
+                "Atomically loads a 16-bit halfword at an aligned offset with the given memory order.",
+                "offset must be a multiple of 2 and offset plus 2 must not exceed length(); otherwise the call fails with fs-map without touching memory. order is fs.MemoryOrder: Relaxed, Acquire or SeqCst; Release and AcqRel fail with fs-map. The halfword is read with a 16-bit atomic load and returned as UInt in 0..65535. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
+            ),
+            "store_u16" => (
+                "Atomically stores a 16-bit halfword at an aligned offset with the given memory order.",
+                "offset must be a multiple of 2 and offset plus 2 must not exceed length(); otherwise the call fails with fs-map without touching memory. value must be at most 65535. order is fs.MemoryOrder: Relaxed, Release or SeqCst; Acquire and AcqRel fail with fs-map. The halfword is written with a 16-bit atomic store. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
             ),
             "load_u32" => (
                 "Atomically loads a 32-bit word at an aligned offset with the given memory order.",

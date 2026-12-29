@@ -1683,6 +1683,16 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::FsMapWriteAt,
                 ),
                 method(
+                    "load_u16",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::UInt),
+                    Effectful,
+                    RuntimeOp::FsMapLoadU16,
+                ),
+                method(
                     "load_u32",
                     vec![
                         param("offset", Type::UInt),
@@ -1691,6 +1701,17 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     result(Type::UInt),
                     Effectful,
                     RuntimeOp::FsMapLoadU32,
+                ),
+                method(
+                    "store_u16",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("value", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapStoreU16,
                 ),
                 method(
                     "store_u32",
