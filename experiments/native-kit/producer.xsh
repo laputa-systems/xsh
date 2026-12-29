@@ -6,7 +6,7 @@ use targets
 const revision = "8683578ae302d75f7b4631708b4646dcb0ad7aa3"
 const triple = "x86_64-unknown-linux-musl"
 const features = "native-lex,allocator-bun,net,ssh,tools"
-const crabc_sha = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
+const crabc_sha = "313290822e228acd2decb339f97a7a994ba26d592451bac9305b561eda9db912"
 type CrabcEnv = {XSH_CRABC: Str, CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST: Str, CARGO_TARGET_APPLIES_TO_HOST: Str,
   CARGO_UNSTABLE_HOST_CONFIG: Str, CARGO_HOST_LINKER: Str, CFLAGS_x86_64_unknown_linux_musl: Str,
   CC_x86_64_unknown_linux_musl: Str, CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: Str,
@@ -42,7 +42,7 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
   let envelope = args[8]
   let host_linker = fp"{args[9]}".resolve()?
   guard rx"^[0-9a-f]{64}$".matches(envelope) and fs.stat(archive, follow_symlinks: false)?.kind == "file" and
-    archive.resolve()? == archive and fs.stat(archive)?.size == 2000916 and hash.sha256(archive)?.hex() == crabc_sha else {
+    archive.resolve()? == archive and fs.stat(archive)?.size == 2005652 and hash.sha256(archive)?.hex() == crabc_sha else {
     fail "missing locked toolchain envelope or Crabc archive"
   }
   guard !crabc.display().starts_with(f"{root}/") and !crabc.display().starts_with(f"{work}/") else {

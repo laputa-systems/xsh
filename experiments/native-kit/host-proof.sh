@@ -4,7 +4,7 @@ set -euo pipefail
 pin=8683578ae302d75f7b4631708b4646dcb0ad7aa3
 triple=x86_64-unknown-linux-musl
 buildlib_pin=c15befa75a744f5b6f6e3b48de2b0691a8894096
-crabc_sha=2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888
+crabc_sha=313290822e228acd2decb339f97a7a994ba26d592451bac9305b561eda9db912
 bootstrap_sha=52b5b07121a97041d2d8781b439dbbaa3a1b1b4e6c5bc966fc69973a67db4c78
 # Set by the job. These are checkout paths on the host; the consumer sees
 # no checkout, .git, producer source, runner credentials or Docker socket.
@@ -158,7 +158,7 @@ prepare() {
       printf 'native-kit prepare: Crabc lock row read failed status=%s\n' "$rc" >&2
       return "$rc"
     }
-    guard_eq crabc-lock-target "$target" "$triple" && guard_eq crabc-lock-sha256 "$sha" "$crabc_sha" && guard_eq crabc-lock-size "$size" 2000916 && test -z "$extra" || return $?
+    guard_eq crabc-lock-target "$target" "$triple" && guard_eq crabc-lock-sha256 "$sha" "$crabc_sha" && guard_eq crabc-lock-size "$size" 2005652 && test -z "$extra" || return $?
     fetch "$url" "$size" "$sha" "$inputs/crabc.tar.xz"
     XSH_PREPARED_CACHE=off XSH_MODULE_PATH="$modules" "$inputs/xsh" "$proof/prep-crabc.xsh" -- "$inputs/crabc.tar.xz" "$inputs/crabc-extract"
     mv "$inputs/crabc-extract/crabc-static-$triple" "$inputs/crabc"
