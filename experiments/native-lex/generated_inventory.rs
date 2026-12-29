@@ -58,22 +58,26 @@ impl Image {
 }
 
 fn xsh_0_field(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(0);
 return Ok(match s0.text_entry(s1) { Some(value) => value.to_owned(), None => V::null() });
 }
 
 fn xsh_1_object(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(1);
 let mut s2 = match { let value = s0.to_owned(); rt.require(value, &image.checks[0], At(0, 1731, 1752)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; { return Err::<V, Exit>(failure("dependency inventory record is not an object"));
  unreachable!("a guard body that ends") } } };
 return Ok::<V, Exit>(s2);
 }
 
 fn xsh_2_text(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(2);
 let mut s3 = match { let value = { let a0 = s0; let a1 = s1; rt.enter_call(0); let result = xsh_0_field(rt, image, a0, a1); result }?; rt.require(value, &image.checks[1], At(0, 1910, 1940)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; { return Err::<V, Exit>(failure(({ let mut text = String::new(); text.push_str("dependency inventory field "); text.push_str(s1); text.push_str(" is malformed"); V::string(text) }).borrow().text()));
  unreachable!("a guard body that ends") } } };
 return Ok::<V, Exit>(s3);
 }
 
 fn xsh_3_optional_text(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(3);
 let mut s3 = { let a0 = s0; let a1 = s1; rt.enter_call(0); let result = xsh_0_field(rt, image, a0, a1); result }?;
 if s3.borrow().is_null() { return Ok::<V, Exit>(V::null());
  }
@@ -83,12 +87,14 @@ return Ok::<V, Exit>(s4);
 }
 
 fn xsh_4_boolean(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<bool, Exit> {
+let _profile_frame = rt.profile_frame(4);
 let mut s3 = match { let value = { let a0 = s0; let a1 = s1; rt.enter_call(0); let result = xsh_0_field(rt, image, a0, a1); result }?; rt.require(value, &image.checks[3], At(0, 2358, 2389)) }.map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; { return Err::<bool, Exit>(failure(({ let mut text = String::new(); text.push_str("dependency inventory field "); text.push_str(s1); text.push_str(" is malformed"); V::string(text) }).borrow().text()));
  unreachable!("a guard body that ends") } } };
 return Ok::<bool, Exit>(s3);
 }
 
 fn xsh_5_items(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(5);
 if s0.is_null() { return Ok::<V, Exit>(V::empty_list());
  }
 let mut s2 = match { let value = s0.to_owned(); rt.require(value, &image.checks[4], At(0, 2578, 2602)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; { return Err::<V, Exit>(failure("dependency inventory record is not a list"));
@@ -97,6 +103,7 @@ return Ok::<V, Exit>(s2);
 }
 
 fn xsh_6_choice(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str, s2: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(6);
 let mut s4 = match { let a0 = s0; let a1 = s1; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 2771, 2787))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 2771, 2788))) };
 if !rt.member(s4.borrow(), s2, At(0, 2826, 2845))? { return Err::<V, Exit>(failure(({ let mut text = String::new(); text.push_str("invalid "); text.push_str(s1); text.push_str(": "); text.push_str(s4.text()); V::string(text) }).borrow().text()));
  }
@@ -104,41 +111,49 @@ return Ok::<V, Exit>(s4);
 }
 
 fn xsh_7_input(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(7);
 let mut s2 = match { let a0 = s0; rt.enter_call(1); let result = xsh_1_object(rt, image, a0); result.map_err(|exit| rt.left(exit, 1, At(0, 2926, 2939))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 2926, 2940))) };
 return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "path"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 2953, 2971))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 2953, 2972))) }; let f1 = match { let a0 = s2.borrow(); let a1 = "blob"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 2980, 2998))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 2980, 2999))) }; image.shape0.record([f1, f0]) });
 }
 
 fn xsh_8_project(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(8);
 let mut s2 = match { let a0 = s0; rt.enter_call(1); let result = xsh_1_object(rt, image, a0); result.map_err(|exit| rt.left(exit, 1, At(0, 3071, 3084))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3071, 3085))) };
 return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "id"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3096, 3112))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3096, 3113))) }; let f1 = match { let a0 = s2.borrow(); let a1 = "ecosystem"; let a2 = image.constants[0].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 3126, 3163))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3126, 3164))) }; let f2 = match { let a0 = s2.borrow(); let a1 = "directory"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3177, 3200))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3177, 3201))) }; image.shape1.record([f2, f1, f0]) });
 }
 
 fn xsh_9_component(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(9);
 let mut s2 = match { let a0 = s0; rt.enter_call(1); let result = xsh_1_object(rt, image, a0); result.map_err(|exit| rt.left(exit, 1, At(0, 3277, 3290))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3277, 3291))) };
 return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "purl"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3309, 3327))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3309, 3328))) }; let f1 = match { let a0 = s2.borrow(); let a1 = "ecosystem"; let a2 = image.constants[0].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 3345, 3382))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3345, 3383))) }; let f2 = match { let a0 = s2.borrow(); let a1 = "name"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3395, 3413))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3395, 3414))) }; let f3 = match { let a0 = s2.borrow(); let a1 = "display_name"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3434, 3460))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3434, 3461))) }; image.shape2.record([f3, f1, f2, f0]) });
 }
 
 fn xsh_10_instance(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(10);
 let mut s2 = match { let a0 = s0; rt.enter_call(1); let result = xsh_1_object(rt, image, a0); result.map_err(|exit| rt.left(exit, 1, At(0, 3539, 3552))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3539, 3553))) };
 return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "id"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3569, 3585))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3569, 3586))) }; let f1 = match { let a0 = s2.borrow(); let a1 = "purl"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3598, 3616))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3598, 3617))) }; let f2 = match { let a0 = s2.borrow(); let a1 = "component"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3634, 3657))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3634, 3658))) }; let f3 = match { let a0 = s2.borrow(); let a1 = "version"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 3673, 3703))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3673, 3704))) }; let f4 = match { let a0 = s2.borrow(); let a1 = "source_kind"; let a2 = image.constants[1].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 3723, 3759))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3723, 3760))) }; let f5 = match { let a0 = s2.borrow(); let a1 = "context"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 3775, 3796))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3775, 3797))) }; let f6 = match { let a0 = s2.borrow(); let a1 = "registry_url"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 3817, 3852))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3817, 3853))) }; let f7 = match { let a0 = s2.borrow(); let a1 = "repository_url"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 3875, 3912))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3875, 3913))) }; let f8 = match { let a0 = s2.borrow(); let a1 = "vcs_url"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 3928, 3958))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3928, 3959))) }; let f9 = match { let a0 = s2.borrow(); let a1 = "commit"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 3973, 4002))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 3973, 4003))) }; let f10 = match { let a0 = s2.borrow(); let a1 = "first_party"; rt.enter_call(4); let result = xsh_4_boolean(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 4, At(0, 4022, 4050))) }.map(V::bool) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4022, 4051))) }; image.shape3.record([f9, f2, f5, f10, f0, f1, f6, f7, f4, f8, f3]) });
 }
 
 fn xsh_11_evidence(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(11);
 let mut s2 = match { let a0 = s0; rt.enter_call(1); let result = xsh_1_object(rt, image, a0); result.map_err(|exit| rt.left(exit, 1, At(0, 4129, 4142))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4129, 4143))) };
 return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "path"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 4156, 4174))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4156, 4175))) }; let f1 = match { let a0 = s2.borrow(); let a1 = "locator"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 4186, 4207))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4186, 4208))) }; image.shape4.record([f1, f0]) });
 }
 
 fn xsh_12_edge(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(12);
 let mut s2 = match { let a0 = s0; rt.enter_call(1); let result = xsh_1_object(rt, image, a0); result.map_err(|exit| rt.left(exit, 1, At(0, 4274, 4287))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4274, 4288))) };
 return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "from"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 4309, 4327))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4309, 4328))) }; let f1 = match { let a0 = s2.borrow(); let a1 = "to"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 4341, 4357))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4341, 4358))) }; let f2 = match { let a0 = s2.borrow(); let a1 = "relation"; let a2 = image.constants[2].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 4374, 4424))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4374, 4425))) }; let f3 = match { let a0 = s2.borrow(); let a1 = "scope"; let a2 = image.constants[3].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 4438, 4590))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4438, 4591))) }; let f4 = match { let a0 = s2.borrow(); let a1 = "optional"; rt.enter_call(4); let result = xsh_4_boolean(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 4, At(0, 4607, 4632))) }.map(V::bool) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4607, 4633))) }; let f5 = match { let a0 = s2.borrow(); let a1 = "constraint"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 4651, 4684))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4651, 4685))) }; let f6 = match { let a0 = s2.borrow(); let a1 = "resolved_version"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 4709, 4748))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4709, 4749))) }; let f7 = match { let a0 = s2.borrow(); let a1 = "condition"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 4766, 4798))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4766, 4799))) }; let f8 = match { let a0 = s2.borrow(); let a1 = "source_kind"; let a2 = image.constants[1].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 4818, 4854))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4818, 4855))) }; let f9 = match { let a0 = s2.borrow(); let a1 = "resolution"; let a2 = image.constants[4].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 4873, 4971))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4873, 4972))) }; let f10 = { let mut items = Vec::new(); { let list = match { let a0 = { let a0 = s2.borrow(); let a1 = "evidence"; rt.enter_call(0); let result = xsh_0_field(rt, image, a0, a1); result }?; rt.enter_call(5); let result = xsh_5_items(rt, image, a0.borrow()); result.map_err(|exit| rt.left(exit, 5, At(0, 5017, 5047))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 5017, 5048))) }; let mut position = 0; while let Some(value) = list.borrow().get(position) { rt.poll(At(0, 5005, 5048))?; position += 1; let mut s3 = value; let item = match { let a0 = s3; rt.enter_call(11); let result = xsh_11_evidence(rt, image, a0); result.map_err(|exit| rt.left(exit, 11, At(0, 4989, 5003))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 4989, 5004))) }; items.push(item); } } V::list(items) }; image.shape5.record([f7, f5, f10, f0, f4, f2, f9, f6, f3, f8, f1]) });
 }
 
 fn xsh_13_issue(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(13);
 let mut s2 = match { let a0 = s0; rt.enter_call(1); let result = xsh_1_object(rt, image, a0); result.map_err(|exit| rt.left(exit, 1, At(0, 5121, 5134))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 5121, 5135))) };
 return Ok::<V, Exit>({ let f0 = match { let a0 = s2.borrow(); let a1 = "kind"; let a2 = image.constants[5].borrow(); rt.enter_call(6); let result = xsh_6_choice(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 6, At(0, 5153, 5180))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 5153, 5181))) }; let f1 = match { let a0 = s2.borrow(); let a1 = "message"; rt.enter_call(2); let result = xsh_2_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 2, At(0, 5196, 5217))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 5196, 5218))) }; let f2 = match { let a0 = s2.borrow(); let a1 = "path"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 5230, 5257))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 5230, 5258))) }; let f3 = match { let a0 = s2.borrow(); let a1 = "locator"; rt.enter_call(3); let result = xsh_3_optional_text(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 3, At(0, 5273, 5303))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 5273, 5304))) }; image.shape6.record([f0, f3, f1, f2]) });
 }
 
 fn xsh_14_parse_repository(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(14);
 let mut s2 = match { let value = s0.to_owned(); rt.require(value, &image.checks[5], At(0, 5405, 5429)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; { return Err::<V, Exit>(failure("dependency inventory file is malformed"));
  unreachable!("a guard body that ends") } } };
 let mut s3 = match { let value = { let a0 = s2.borrow(); let a1 = "tags"; rt.enter_call(0); let result = xsh_0_field(rt, image, a0, a1); result }?; rt.require(value, &image.checks[6], At(0, 5504, 5542)) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; { return Err::<V, Exit>(failure("dependency inventory repository file is malformed"));

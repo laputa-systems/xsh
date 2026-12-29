@@ -103,10 +103,21 @@ impl<I: Send + Sync> Embedded<I> {
         };
         let script = sources.files().first().map_or_else(String::new, |source| source.name().to_owned());
         let options = RunOptions { script, args, coverage_trace_dir: None };
+        // Report the embedded image's verification phases in the prepared-cache receipt format
+        // when the caller asked for a receipt (`xsht profile --hybrid` merges them into its report).
+        crate::prepared_cache::receipt::begin_entry_recording();
         let mut output = match self.prepare(&options, sources) {
-            Ok(prepared) => finish_run_attempt(&options, prepared.run()),
+            Ok(prepared) => {
+                let profiling = crate::runtime::eval::native_profile::begin();
+                let output = finish_run_attempt(&options, prepared.run());
+                if profiling {
+                    crate::runtime::eval::native_profile::finish();
+                }
+                output
+            }
             Err(output) => output,
         };
+        crate::prepared_cache::receipt::write_if_requested();
         if std::env::var_os("XSH_NATIVE_BOUNDARY_STATS").is_some_and(|value| value != "0") {
             let (calls, ns) = crate::runtime::eval::native_lex::native_boundary_stats();
             let (interpreted_calls, interpreted_ns) = crate::runtime::eval::native_lex::interpreted_boundary_stats();
