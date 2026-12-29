@@ -4,12 +4,22 @@
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;
-use xsh::native_lex::At;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, PackEndian, Part, Pattern, Returns, Stage, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Effect, Expr, Function, PackEndian, Part, Pattern, Returns, Stage, Step, Stmt, Ty};
+use xsh::native_lex::{effect_bits, At, Boundary, BoundaryReturn};
 
 type Emit<T = String> = Result<T, String>;
 
 fn refuse<T>(construct: impl Into<String>) -> Emit<T> { Err(construct.into()) }
+
+/// The Rust code of a covered function and the boundary calls it makes.
+struct Emitted {
+    code: String,
+    boundaries: Vec<Boundary>,
+}
+
+fn effect_names(effects: &[Effect]) -> String {
+    effects.iter().map(Effect::as_str).collect::<Vec<_>>().join(", ")
+}
 
 fn scalar(ty: &Ty) -> bool { matches!(ty, Ty::Int | Ty::Bool) }
 
@@ -420,6 +430,12 @@ struct Translator<'f> {
     /// The slots whose only remaining use is in the expression at hand.
     last: Vec<usize>,
     tables: &'f mut Tables,
+    /// The functions compiled in this translation, in hybrid mode; `None` compiles every call directly.
+    covered: Option<&'f [bool]>,
+    /// The effects the calling function's verified contract allows, when it has a finite one.
+    allowed_effects: Option<u8>,
+    /// The boundary calls this function makes, in the order they were emitted.
+    boundaries: Vec<Boundary>,
 }
 
 impl Translator<'_> {
@@ -2105,6 +2121,9 @@ impl Translator<'_> {
     }
 
     fn call(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
+        if self.covered.is_some_and(|covered| !covered.get(function).copied().unwrap_or(false)) {
+            return self.call_boundary(function, args, span);
+        }
         let callee = &self.functions[function];
         let left = match callee.returns {
             Returns::Result(_) => format!(".map_err(|exit| rt.left(exit, {function}, {}))", at(span)),
@@ -2136,6 +2155,84 @@ impl Translator<'_> {
             let _ = write!(names, ", a{index}{part}");
         }
         Ok(format!("{code}let prior = rt.enter_call({function}, {}); let result = {}(rt, image{names}); rt.leave_call(prior); result{left} }}", at(span), symbol(callee)))
+    }
+
+    /// A direct call to an interpreted function through a verified boundary.
+    fn call_boundary(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
+        let callee = &self.functions[function];
+        let name = callee.name.clone();
+        if let Some(slot) = callee.rest {
+            return refuse(format!("a call to {name}, which is not covered: rest parameter {slot}"));
+        }
+        if let Some((_, captured)) = used_capture(callee) {
+            return refuse(format!("a call to {name}, which is not covered: it uses the captured variable {captured}"));
+        }
+        let params = callee.params.clone();
+        let defaults = callee.defaults.clone();
+        let returns = callee.returns.clone();
+        let callee_effects = callee.effects.clone();
+        if let Some(ty) = params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_))) {
+            return refuse(format!("a call to {name}, which is not covered: a parameter of {}", described(ty)));
+        }
+        let (shape, returned) = match &returns {
+            Returns::Plain(Ty::Unit) => (BoundaryReturn::Unit, Ty::Unit),
+            Returns::Plain(ty) => (BoundaryReturn::Plain, ty.clone()),
+            Returns::Result(ty) => (BoundaryReturn::Result, ty.clone()),
+            Returns::Other(kind) => return refuse(format!("a call to {name}, which is not covered: it returns {kind}")),
+        };
+        if unsigned(&returned) || matches!(returned, Ty::Other(_)) {
+            return refuse(format!("a call to {name}, which is not covered: a result of {}", described(&returned)));
+        }
+        let Some(allowed) = self.allowed_effects else {
+            return refuse(format!("a call to {name}, which is not covered: the caller has no finite effect contract"));
+        };
+        let Some(target_effects) = callee_effects else {
+            return refuse(format!("a call to {name}, which is not covered: the callee has no finite effect contract"));
+        };
+        if effect_bits(&target_effects) & !allowed != 0 {
+            let caller_effects = self.function.effects.as_deref().unwrap_or(&[]);
+            return refuse(format!(
+                "a call to {name}, which is not covered: its effects [{}] are not within the caller's [{}]",
+                effect_names(&target_effects), effect_names(caller_effects),
+            ));
+        }
+        let args: Vec<&Expr> = (0..params.len()).map(|slot| match args.get(slot) {
+            Some(Expr::Omitted(_)) | None => match &defaults[slot] {
+                Some(default) if literal(default).is_some() => Ok(default),
+                _ => refuse(format!("a computed default of {name}")),
+            },
+            Some(arg) => Ok(arg),
+        }).collect::<Emit<_>>()?;
+        let mut code = String::from("{ ");
+        for (index, (arg, param)) in args.iter().zip(&params).enumerate() {
+            let ty = self.ty(arg)?;
+            if !fits(&ty, param) { return refuse(format!("an argument {ty:?} for a parameter {param:?}")); }
+            let value = if *param == Ty::Int {
+                format!("V::int({})", self.value(arg, &Ty::Int)?)
+            } else if *param == Ty::Bool {
+                format!("V::bool({})", self.value(arg, &Ty::Bool)?)
+            } else {
+                self.value(arg, param)?
+            };
+            let _ = write!(code, "let a{index} = {value}; ");
+        }
+        let slot = self.boundaries.len();
+        self.boundaries.push(Boundary { target: function, arity: params.len(), returns: shape, effects: allowed });
+        let names = (0..params.len()).map(|index| format!("a{index}")).collect::<Vec<_>>().join(", ");
+        let conversion = match shape {
+            BoundaryReturn::Unit => ".map(|_| ())",
+            BoundaryReturn::Plain | BoundaryReturn::Result => match returned {
+                Ty::Int => ".map(|value| value.borrow().int())",
+                Ty::Bool => ".map(|value| value.borrow().bool())",
+                Ty::Unit => ".map(|_| ())",
+                _ => "",
+            },
+        };
+        let own = self.function.index;
+        Ok(format!(
+            "{code}let prior = rt.enter_call({function}, {}); let result = rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {}); rt.leave_call(prior); result{conversion} }}",
+            at(span), at(span),
+        ))
     }
 
     /// The Exit that returning an Err stands for.
@@ -2621,20 +2718,25 @@ fn rust_type(ty: &Ty, param: bool) -> &'static str {
     }
 }
 
-/// The name of the Rust function for a function.
-fn symbol(function: &Function) -> String {
-    let name = function.name.rsplit('.').next().unwrap_or_default();
-    format!("xsh_{}_{name}", function.index)
-}
-
-fn function(functions: &[Function], function: &Function, tables: &mut Tables) -> Emit {
+/// The first captured variable the body actually reads or writes.
+fn used_capture<'f>(function: &'f Function) -> Option<&'f (usize, String)> {
     let mut captured = None;
     walk(&function.body, &mut |node| {
         if let Node::Expr(Expr::Slot(slot)) | Node::Stmt(Stmt::Assign { slot, .. } | Stmt::Store { slot, .. }) = node {
             captured = captured.or(function.captured.iter().find(|capture| capture.0 == *slot));
         }
     });
-    if let Some((_, name)) = captured { return refuse(format!("the captured variable {name}")); }
+    captured
+}
+
+/// The name of the Rust function for a function.
+fn symbol(function: &Function) -> String {
+    let name = function.name.rsplit('.').next().unwrap_or_default();
+    format!("xsh_{}_{name}", function.index)
+}
+
+fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>) -> Emit<Emitted> {
+    if let Some((_, name)) = used_capture(function) { return refuse(format!("the captured variable {name}")); }
     let returned = match &function.returns {
         Returns::Plain(ty) | Returns::Result(ty) if unsigned(ty) => return refuse("a UInt result"),
         Returns::Plain(ty) | Returns::Result(ty) => ty,
@@ -2645,7 +2747,11 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
-    let mut translator = Translator { functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), tables };
+    let allowed_effects = function.effects.as_ref().map(|effects| effect_bits(effects));
+    let mut translator = Translator {
+        functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), tables,
+        covered, allowed_effects, boundaries: Vec::new(),
+    };
     while translator.infer(&function.body)? {}
     let taken = taken(function);
     let mut body: String = taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect();
@@ -2669,10 +2775,11 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
         (_, Ty::Unit) => "Ok(())\n",
         _ => "unreachable!(\"a body without a value\")\n",
     };
-    Ok(format!(
+    let code = format!(
         "\nfn {}(rt: &mut Runtime<'_>, image: &Image{params}) -> Result<{}, Exit> {{\n{body}{end}}}\n",
         symbol(function), rust_type(returned, false),
-    ))
+    );
+    Ok(Emitted { code, boundaries: translator.boundaries })
 }
 
 /// The functions that the roots call, directly or not, and the roots.
@@ -2696,10 +2803,15 @@ enum Cover {
 /// Why a function does not compile: what stops it outright, and every construct that must be
 /// admitted before it can compile, its refused callees included.
 #[derive(Clone)]
-struct Refusal { direct: String, required: Vec<String> }
+struct Refusal {
+    direct: String,
+    required: Vec<String>,
+    /// The refused callee that holds the function back, when that is the direct reason.
+    callee: Option<usize>,
+}
 
 impl Refusal {
-    fn alone(construct: &str) -> Self { Self { direct: construct.into(), required: vec![construct.into()] } }
+    fn alone(construct: &str) -> Self { Self { direct: construct.into(), required: vec![construct.into()], callee: None } }
 }
 
 /// Decides which functions are covered, together with every function they call.
@@ -2730,7 +2842,7 @@ impl Coverage<'_> {
             }
         }
         self.open.pop();
-        let cover = match function(self.functions, own, &mut Tables::default()) {
+        let cover = match function(self.functions, own, &mut Tables::default(), None) {
             Err(construct) => {
                 let mut direct: Vec<String> = refused(&own.body).into_iter().map(str::to_string).collect();
                 direct.retain(|other| *other != construct);
@@ -2741,7 +2853,7 @@ impl Coverage<'_> {
                 }
                 required.sort();
                 required.dedup();
-                Cover::Refused(Refusal { direct, required })
+                Cover::Refused(Refusal { direct, required, callee: None })
             }
             Ok(_) => match first_refused {
                 None => Cover::Depth(depth + 1),
@@ -2750,7 +2862,7 @@ impl Coverage<'_> {
                     required.sort();
                     required.dedup();
                     let direct = format!("a call to {}, which is not covered", self.functions[callee].name);
-                    Cover::Refused(Refusal { direct, required })
+                    Cover::Refused(Refusal { direct, required, callee: Some(callee) })
                 }
             },
         };
@@ -2768,29 +2880,136 @@ pub struct Translation {
     /// Every construct that must be admitted before each refused function can compile, its
     /// refused callees included, sorted and unique.
     pub required: Vec<(usize, Vec<String>)>,
+    /// The boundary calls of each covered function, in emission order.
+    pub boundaries: Vec<(usize, Vec<Boundary>)>,
 }
 
 /// Translates the functions at the given indexes. Those they call have to be among them.
 pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> {
+    translate_with(functions, wanted, false)
+}
+
+/// Translates with hybrid admission: a direct call to a refused in-program function becomes a
+/// verified boundary call instead of refusing its caller.
+pub fn translate_hybrid(functions: &[Function], wanted: &[usize]) -> Emit<Translation> {
+    translate_with(functions, wanted, true)
+}
+
+/// The static native-call depth of a covered function, its own call included.
+fn depth_of(index: usize, functions: &[Function], covered: &[bool], memo: &mut [Option<usize>]) -> usize {
+    if let Some(depth) = memo[index] { return depth; }
+    memo[index] = Some(usize::MAX);
+    let mut depth = 1;
+    for callee in &functions[index].calls {
+        if covered.get(*callee).copied().unwrap_or(false) {
+            depth = depth.max(1usize.saturating_add(depth_of(*callee, functions, covered, memo)));
+        }
+    }
+    memo[index] = Some(depth);
+    depth
+}
+
+fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emit<Translation> {
     let mut coverage = Coverage { functions, open: Vec::new(), known: vec![None; functions.len()] };
+    for index in wanted { let _ = coverage.of(*index); }
+    let mut covered_flags = vec![false; functions.len()];
+    let mut refusal_reasons: Vec<Option<String>> = vec![None; functions.len()];
+    for index in wanted {
+        match coverage.known.get(*index) {
+            Some(Some(Cover::Depth(_))) => covered_flags[*index] = true,
+            Some(Some(Cover::Refused(refusal))) => refusal_reasons[*index] = Some(refusal.direct.clone()),
+            _ => {}
+        }
+    }
+    if hybrid {
+        let candidates: Vec<usize> = wanted.iter().copied().filter(|index| {
+            matches!(coverage.known.get(*index), Some(Some(Cover::Refused(refusal))) if refusal.callee.is_some())
+        }).collect();
+        let is_candidate: Vec<bool> = {
+            let mut flags = vec![false; functions.len()];
+            for index in &candidates { flags[*index] = true; }
+            flags
+        };
+        let mut queue: std::collections::VecDeque<usize> = candidates.iter().copied().collect();
+        let mut queued = vec![false; functions.len()];
+        for index in &candidates { queued[*index] = true; }
+        let mut waiters: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
+        while let Some(index) = queue.pop_front() {
+            queued[index] = false;
+            if covered_flags[index] { continue; }
+            let mut probe_tables = Tables::default();
+            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags)) {
+                Ok(_) => {
+                    covered_flags[index] = true;
+                    let wake = std::mem::take(&mut waiters[index]);
+                    for waiter in wake {
+                        if is_candidate[waiter] && !covered_flags[waiter] && !queued[waiter] {
+                            queued[waiter] = true;
+                            queue.push_back(waiter);
+                        }
+                    }
+                }
+                Err(_) => {
+                    let waiting: Vec<usize> = functions[index].calls.iter().copied()
+                        .filter(|callee| !covered_flags[*callee]).collect();
+                    for callee in waiting { waiters[callee].push(index); }
+                }
+            }
+        }
+        for index in candidates {
+            if covered_flags[index] { continue; }
+            let mut probe_tables = Tables::default();
+            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags)) {
+                Ok(_) => return refuse(format!("hybrid admission did not cover {}", functions[index].name)),
+                Err(reason) => refusal_reasons[index] = Some(reason),
+            }
+        }
+    }
+    let mut depths = vec![None; functions.len()];
     let mut tables = Tables::default();
     let mut code = String::new();
+    let mut boundary_consts = String::new();
     let mut entries = String::new();
     let mut covered = 0;
     let mut refusals = Vec::new();
     let mut required = Vec::new();
+    let mut boundaries = Vec::new();
     for index in wanted {
         let own = &functions[*index];
-        let depth = match coverage.of(*index) {
-            Cover::Depth(depth) => depth,
-            Cover::Refused(refusal) => {
-                refusals.push((*index, refusal.direct));
-                required.push((*index, refusal.required));
-                continue;
-            }
-        };
+        if !covered_flags[*index] {
+            let refusal = match coverage.known.get(*index) {
+                Some(Some(Cover::Refused(refusal))) => refusal,
+                _ => return refuse(format!("{} has no coverage decision", own.name)),
+            };
+            refusals.push((*index, refusal_reasons[*index].clone().unwrap_or_else(|| refusal.direct.clone())));
+            required.push((*index, refusal.required.clone()));
+            continue;
+        }
         covered += 1;
-        code.push_str(&function(functions, own, &mut tables)?);
+        let depth = depth_of(*index, functions, &covered_flags, &mut depths);
+        let Emitted { code: body, boundaries: function_boundaries } =
+            function(functions, own, &mut tables, hybrid.then_some(&covered_flags))?;
+        code.push_str(&body);
+        let boundary_list = if function_boundaries.is_empty() {
+            "&[]".to_string()
+        } else {
+            let mut list = String::new();
+            for boundary in &function_boundaries {
+                let returns = match boundary.returns {
+                    BoundaryReturn::Plain => "BoundaryReturn::Plain",
+                    BoundaryReturn::Result => "BoundaryReturn::Result",
+                    BoundaryReturn::Unit => "BoundaryReturn::Unit",
+                };
+                let _ = writeln!(
+                    list,
+                    "    Boundary {{ target: {}, arity: {}, returns: {returns}, effects: {} }},",
+                    boundary.target, boundary.arity, boundary.effects,
+                );
+            }
+            let _ = writeln!(boundary_consts, "const BOUNDARIES_{index}: &[Boundary] = &[\n{list}];\n");
+            boundaries.push((*index, function_boundaries));
+            format!("BOUNDARIES_{index}")
+        };
         let handed = taken(own);
         let args: String = own.params.iter().zip(&own.defaults).enumerate().map(|(slot, (ty, default))| {
             let own = if handed.iter().any(|taken| taken.param == slot) { ".to_owned()" } else { part(ty) };
@@ -2807,7 +3026,7 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
         };
         let _ = writeln!(
             entries,
-            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: |rt, image, args| {}(rt, image{args}){value} }},",
+            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: |rt, image, args| {}(rt, image{args}){value}, boundaries: {boundary_list} }},",
             own.name, matches!(own.returns, Returns::Result(_)), symbol(own),
         );
     }
@@ -2837,10 +3056,11 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Boundary, BoundaryReturn, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\n{boundary_consts}pub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,
         required,
+        boundaries,
     })
 }
