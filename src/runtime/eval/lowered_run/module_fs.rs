@@ -986,7 +986,9 @@ impl Evaluator {
                 RuntimeOp::FsMapLen => "length",
                 RuntimeOp::FsMapReadAt => "read_at",
                 RuntimeOp::FsMapWriteAt => "write_at",
+                RuntimeOp::FsMapLoadU16 => "load_u16",
                 RuntimeOp::FsMapLoadU32 => "load_u32",
+                RuntimeOp::FsMapStoreU16 => "store_u16",
                 RuntimeOp::FsMapStoreU32 => "store_u32",
                 RuntimeOp::FsMapFence => "fence",
                 _ => unreachable!("unexpected shared map operation"),
@@ -1046,6 +1048,19 @@ impl Evaluator {
                     }
                 };
                 lowered_unit_result(mapping.write_bytes(offset, &data, span))
+            } else if op == RuntimeOp::FsMapLoadU16 {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let order = lowered_memory_order_arg(values.get(2), operation, span)?;
+                match mapping.load_u16(offset, order, span) {
+                    Ok(halfword) => lowered_result_ok(LoweredValue::Int(i64::from(halfword))),
+                    Err(error) => lowered_result_err_value(error),
+                }
             } else if op == RuntimeOp::FsMapLoadU32 {
                 let offset = lowered_byte_count_arg(
                     values.get(1).cloned(),
@@ -1059,6 +1074,23 @@ impl Evaluator {
                     Ok(word) => lowered_result_ok(LoweredValue::Int(i64::from(word))),
                     Err(error) => lowered_result_err_value(error),
                 }
+            } else if op == RuntimeOp::FsMapStoreU16 {
+                let offset = lowered_byte_count_arg(
+                    values.get(1).cloned(),
+                    "offset",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let stored = lowered_byte_count_arg(
+                    values.get(2).cloned(),
+                    "value",
+                    operation,
+                    "fs-map",
+                    span,
+                )?;
+                let order = lowered_memory_order_arg(values.get(3), operation, span)?;
+                lowered_unit_result(mapping.store_u16(offset, stored, order, span))
             } else if op == RuntimeOp::FsMapStoreU32 {
                 let offset = lowered_byte_count_arg(
                     values.get(1).cloned(),

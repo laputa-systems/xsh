@@ -14,7 +14,7 @@ use rustix::fs::{
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock, Mutex};
 use xsh_registry::errors::ErrorFacet;
 
@@ -3483,6 +3483,43 @@ impl SharedMapping {
         Ok(())
     }
 
+    pub(crate) fn load_u16(&self, offset: u64, order: MemoryOrder, span: Span) -> Result<u16, RuntimeError> {
+        let ordering = order.load_ordering().ok_or_else(|| {
+            map_error("load_u16 requires Relaxed, Acquire or SeqCst memory order", span)
+        })?;
+        if offset % 2 != 0 {
+            return Err(map_error("load_u16 offset must be aligned to 2 bytes", span));
+        }
+        let (start, _) = self.range(offset, 2, span)?;
+        // SAFETY: the mapping is live and 2-byte aligned at `start`; the checked
+        // range guarantees the halfword lies within the mapping.
+        let halfword = unsafe { AtomicU16::from_ptr(self.bytes().add(start).cast::<u16>()) };
+        Ok(halfword.load(ordering))
+    }
+
+    pub(crate) fn store_u16(
+        &self,
+        offset: u64,
+        value: u64,
+        order: MemoryOrder,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        let ordering = order.store_ordering().ok_or_else(|| {
+            map_error("store_u16 requires Relaxed, Release or SeqCst memory order", span)
+        })?;
+        let halfword = u16::try_from(value)
+            .map_err(|_| map_error("store_u16 value must fit in 16 bits", span))?;
+        if offset % 2 != 0 {
+            return Err(map_error("store_u16 offset must be aligned to 2 bytes", span));
+        }
+        let (start, _) = self.range(offset, 2, span)?;
+        // SAFETY: the mapping is live and 2-byte aligned at `start`; the checked
+        // range guarantees the halfword lies within the mapping.
+        let target = unsafe { AtomicU16::from_ptr(self.bytes().add(start).cast::<u16>()) };
+        target.store(halfword, ordering);
+        Ok(())
+    }
+
     pub(crate) fn load_u32(&self, offset: u64, order: MemoryOrder, span: Span) -> Result<u32, RuntimeError> {
         let ordering = order.load_ordering().ok_or_else(|| {
             map_error("load_u32 requires Relaxed, Acquire or SeqCst memory order", span)
@@ -4310,6 +4347,129 @@ mod tests {
 
     fn test_span() -> Span {
         Span::new(SourceId::new(0), 0, 0)
+    }
+
+    #[test]
+    fn shared_map_u16_round_trips_across_mappings_and_orders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data");
+        std::fs::write(&path, vec![0u8; 16]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let other = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let first = super::map_shared(&file, 16, test_span()).unwrap();
+        let second = super::map_shared(&other, 16, test_span()).unwrap();
+        first
+            .store_u16(0, 0x1234, super::MemoryOrder::Relaxed, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u16(0, super::MemoryOrder::Relaxed, test_span()).unwrap(),
+            0x1234
+        );
+        assert_eq!(first.read_bytes(0, 2, test_span()).unwrap(), 0x1234u16.to_ne_bytes());
+        second
+            .store_u16(2, u64::from(u16::MAX), super::MemoryOrder::Release, test_span())
+            .unwrap();
+        assert_eq!(
+            first.load_u16(2, super::MemoryOrder::Acquire, test_span()).unwrap(),
+            u16::MAX
+        );
+        first
+            .store_u16(14, 7, super::MemoryOrder::SeqCst, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u16(14, super::MemoryOrder::SeqCst, test_span()).unwrap(),
+            7
+        );
+        first
+            .store_u32(4, 0x1122_3344, super::MemoryOrder::Release, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u32(4, super::MemoryOrder::Acquire, test_span()).unwrap(),
+            0x1122_3344
+        );
+        assert_eq!(
+            first.read_bytes(4, 4, test_span()).unwrap(),
+            0x1122_3344u32.to_ne_bytes()
+        );
+        assert_eq!(
+            first.read_bytes(2, 2, test_span()).unwrap(),
+            u16::MAX.to_ne_bytes()
+        );
+    }
+
+    #[test]
+    fn shared_map_u16_refuses_misaligned_out_of_range_value_and_orders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data");
+        std::fs::write(&path, vec![0xABu8; 16]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mapping = super::map_shared(&file, 16, test_span()).unwrap();
+        let before = mapping.read_bytes(0, 16, test_span()).unwrap();
+        let span = test_span();
+        let error = mapping.load_u16(1, super::MemoryOrder::SeqCst, span).unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "load_u16 offset must be aligned to 2 bytes");
+        let error = mapping
+            .store_u16(1, 0x0102, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "store_u16 offset must be aligned to 2 bytes");
+        for offset in [16u64, 18] {
+            let error = mapping.load_u16(offset, super::MemoryOrder::SeqCst, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(error.message, "range exceeds the mapped length");
+            let error = mapping
+                .store_u16(offset, 1, super::MemoryOrder::SeqCst, span)
+                .unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(error.message, "range exceeds the mapped length");
+        }
+        let error = mapping
+            .store_u16(0, 65_536, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "store_u16 value must fit in 16 bits");
+        for order in [super::MemoryOrder::Release, super::MemoryOrder::AcqRel] {
+            let error = mapping.load_u16(0, order, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(
+                error.message,
+                "load_u16 requires Relaxed, Acquire or SeqCst memory order"
+            );
+        }
+        for order in [super::MemoryOrder::Acquire, super::MemoryOrder::AcqRel] {
+            let error = mapping.store_u16(0, 1, order, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(
+                error.message,
+                "store_u16 requires Relaxed, Release or SeqCst memory order"
+            );
+        }
+        let error = mapping.load_u32(2, super::MemoryOrder::SeqCst, span).unwrap_err();
+        assert_eq!(error.message, "load_u32 offset must be aligned to 4 bytes");
+        let error = mapping
+            .store_u32(2, 1, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.message, "store_u32 offset must be aligned to 4 bytes");
+        let error = mapping
+            .store_u32(0, 1 << 32, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.message, "store_u32 value must fit in 32 bits");
+        for order in [super::MemoryOrder::Release, super::MemoryOrder::AcqRel] {
+            let error = mapping.load_u32(0, order, span).unwrap_err();
+            assert_eq!(
+                error.message,
+                "load_u32 requires Relaxed, Acquire or SeqCst memory order"
+            );
+        }
+        assert_eq!(mapping.read_bytes(0, 16, span).unwrap(), before);
+        mapping
+            .store_u16(14, 0x0102, super::MemoryOrder::Relaxed, span)
+            .unwrap();
+        assert_eq!(
+            mapping.load_u16(14, super::MemoryOrder::Relaxed, span).unwrap(),
+            0x0102
+        );
     }
 
     #[test]
