@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 732
+Next: 734
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -203,6 +203,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** A program polls one UDP socket and one TLS `TcpConnection` (and a file) in a single `net.wait_ready` call: a datagram arrives, the TLS socket has decrypted bytes, and the file is readable, each reported by position; a timeout returns the empty result; the existing TcpConnection/TcpListener/Http2Connection cases are unchanged; a dataplane ping-pong between two XSH processes runs in one loop.
 - **Fix with:** os-boundaries
 - **Effort:** M
+- **Shape chosen (2026-12-29, with xnet):** a new one-poll call `net.wait_any(udp, tls_readable, tls_writable, listeners, files, timeout)` returning index lists (`udp_readable`, `udp_writable`, `readable`, `writable`, `listeners`, `files`), leaving `net.wait_ready`/`NetReady` untouched; lane started on `feat/net-wait-ready`.
 
 ### XSH-729 · P3 · The XSH TLS client stack inside a Crabc-linked compiled closure is unproven
 
@@ -213,6 +214,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** A recorded measurement of a Crabc-linked static binary with the XSH TLS client stack (size breakdown, handshake and echo throughput, no OpenSSL) or a stated blocker showing why it cannot fit; the direct/relay parity gates (101%/100%, 96.99% DERP) unchanged by any change.
 - **Fix with:** none
 - **Effort:** L
+- **Scope (2026-12-29, CoS):** measurement-only P3, blocked on closure specialization (roadmap "Expand deployment" step 6) existing; re-scope and measure when it does.
 
 ### XSH-730 · P1 · SharedMap has no 16-bit atomic load/store
 
@@ -233,3 +235,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** In one process: create a SharedMap, register a nonempty KVM slot, overwrite or delete the slot with a length-0 registration (or close the VM fd as `kvm.destroy` does), and `close` the mapping — the pages are released without exiting the process; `close` while a slot still names the mapping fails with the documented facet and the mapping stays pinned; a failed VM start after the first slot registration cleans up RAM and starts a second VM in the same process. Qualified through the real xvmm consumer witness: xvmm's VM-lifecycle reclaim test (failed start then clean restart in one monitor) runs against the fixed XSH (coordinate with the xvmm captain), and the xvmm Known limits paragraph is updated.
 - **Fix with:** os-boundaries
 - **Effort:** M
+
+### XSH-732 · P3 · `lslocks` can repeat a lock row the reference prints once
+
+- **Area:** Core commands / lslocks, `/proc/locks` parsing
+- **Where:** `core/lib/locks.xsh` `collect` (reads `/proc/locks` once, one row per parsed line) and `core/tests/test-lslocks.xsh::test_lslocks_filter_non_utf8_outside_literal`
+- **Problem:** In the aarch64-linux release `Test Linux target` job of `dab860e79` (2026-12-29T03:41Z; 18,861 passed, 1 failed) the test failed: the system oracle printed one `python3 <pid> POSIX WRITE … non-utf8-filter` row for the script's `lockf` lock, and xsh `lslocks -- -p <pid> -Q '\xff PID > 0'` printed the same row twice. The same test passed on GitHub Test for the same commit, so this is either a race in what `/proc/locks` showed during the two invocations (a lock listed twice while it is being created or removed) or xsh emitting a duplicate row for one lock; the assertion output is truncated by the log so the second half of xsh's stdout is not visible.
+- **Recommendation:** Reproduce in the xsh-test container under load (the test's python3 helper holds a POSIX `lockf` lock; loop the oracle and xsh invocations while a second process churns locks on the same file) and check whether `/proc/locks` itself ever lists the same lock twice during the transition; if xsh's `collect` rows are unique per `/proc/locks` line, dedupe identical `/proc/locks` (id, pid, inode, start, end, mode) lines in the applet instead — the oracle does not repeat them; if the oracle also repeats them sometimes, retry the test invocation when oracle and xsh differ only by duplicated rows.
+- **Acceptance:** Either `lslocks` never prints the same `/proc/locks` lock twice (dedupe by id making the applet's output match the oracle under churn), or the test retries a race-only difference and a wrong row still fails; the loop described above runs 100 iterations without a mismatch.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-733 · P2 · xnet native-compilation M0: no compiled hello binary for the reachable closure exists
+
+- **Area:** Native compilation, closure specialization, deployment
+- **Where:** `experiments/native-lex` (`native-lex package` + `native-program`, behind the `native-lex` Cargo feature); `docs/roadmap.md` "Expand deployment" step 6; xnet `docs/n6-native-compilation.md` and its `dev/n6/native-compile/closure.json` manifest (42 reachable modules, 651,954 B; xnet main 0be3086, owner gap-closure review bd1a31ba)
+- **Problem:** Campaign ask, not a ticket-sized change (recorded 2026-12-29 from the xnet gap-closure direction "drive the M0 hello binary with XSH's compiler, then closure specialization"). xnet needs a compiled hello/daemon binary for its reachable closure to measure size and close `N6-B-UNIT-002`; today the native compiler is the opt-in experiment: `native-lex package` compiles covered functions (xld: 1,270/1,459 default, 1,352/1,459 with `--hybrid` verified native→interpreted boundaries, 92.66% of functions / 98.99% profile-weighted) into a `native-program` that embeds the generic ~31 MB runtime (xld's binary is ~108 MB), whole-program effectful compilation (effects `net`/`fs`/`sqlite`/`process`/`linux`/`tls_*`/`unix.*`, recursion, `defer`, deadlines/signals) is still refused in `translate.rs`, and closure-driven specialization/runtime trimming has not started.
+- **Recommendation:** Treat as the next structural campaign after the current codegen/coverage lanes: (1) first small step — a manifest-driven reachable-set check in XSH that consumes xnet's `closure.json` and reports reachable modules/capabilities vs the manifest (xnet can provide the format); (2) whole-program effectful admission on top of hybrid boundaries; (3) closure specialization and runtime trimming (include only reachable modules + transitive stdlib; omit tooling, unused stdlib, generic runtime surface); (4) a compiler interface taking entrypoints/manifest and emitting static `x86_64-linux-musl`/`aarch64-linux-musl` binaries with per-component size and refused-function reports; then measure xnet's M0 (size, handshake/echo, memory, throughput) against the `N6-B-UNIT-002` gates (≤2 MiB closure, ≤5 MiB idle private memory, ≥95% direct throughput).
+- **Acceptance:** A compiled hello/daemon binary for xnet's reachable closure exists with a size breakdown and passes or states the gap against the N6 gates; the reachable-set check fails on manifest drift; no xnet repository edits (all through XSH).
+- **Manifest format (xnet, 2026-12-29, main d910aac):** `dev/n6/native-compile/closure.json` (`schema_version: 1`; generator `dev/n6/native-compile/closure.xsh`; deterministic, sorted, no timestamps): `entrypoints` (6 scripts: src/control/controller.xsh, src/node/{agent,daemon,node}.xsh, src/path/agent.xsh, src/relay/relay.xsh), `pending_entrypoints`, `reachable_modules` / `unreachable_modules` (list of `{path, bytes, lines}`; 42 reachable = 653,502 B, 9 unreachable = 44,542 B), `totals` (`{all, reachable, unreachable}` of `{bytes, lines, modules}`), `xsh_modules` (13 entries `{name, symbols: [Str], used_by: [module path]}` — the runtime-surface input for closure specialization), `xsh_method_calls` (`{name, used_by}`), `generator`. xnet also ships `dev/n6/native-compile/closure-check.xsh` (verify == recomputed closure, fail on drift, `--write` to regenerate) as the reference implementation.
+- **Fix with:** none
+- **Effort:** L
