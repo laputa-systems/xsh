@@ -2549,6 +2549,7 @@
         "NetTcpSend",
         "NetTcpSendSome",
         "NetWaitReady",
+        "NetWaitAny",
         "NetTcpShutdown",
         "NetTcpTlsAccept",
         "NetTcpTlsConnect",
