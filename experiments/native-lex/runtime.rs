@@ -1030,6 +1030,38 @@ impl<'e> Runtime<'e> {
         }
     }
 
+    /// `slot = bytes.with_bytes(slot, offset, patch) ?? slot`: a sole owner patches in place.
+    ///
+    /// The slot hands over its bytes, which the patch changes in place when no
+    /// other value shares them; a range that does not fit puts the original back.
+    pub fn bytes_with_handover(&self, data: &mut V, offset: i64, patch: R<'_>, _at: At) -> Option<V> {
+        let value = std::mem::replace(&mut data.0, LoweredValue::Null);
+        match value {
+            LoweredValue::Bytes(bytes) => match crate::modules::bytes::with_bytes_arc(bytes, offset, patch.bytes()) {
+                Ok(bytes) => Some(V(LoweredValue::Bytes(bytes))),
+                Err(bytes) => {
+                    data.0 = LoweredValue::Bytes(bytes);
+                    None
+                }
+            },
+            LoweredValue::BytesView(view) => {
+                let owned: Arc<[u8]> = Arc::from(view.as_slice());
+                match crate::modules::bytes::with_bytes_arc(owned, offset, patch.bytes()) {
+                    Ok(bytes) => Some(V(LoweredValue::Bytes(bytes))),
+                    Err(_) => {
+                        data.0 = LoweredValue::BytesView(view);
+                        None
+                    }
+                }
+            }
+            other => {
+                let name = other.type_name();
+                data.0 = other;
+                unreachable!("a checked Bytes, not {name}")
+            }
+        }
+    }
+
     #[inline(always)]
     fn word_shift(&self, count: i64, at: At) -> Result<u32, Exit> {
         u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at.0, at.1, at.2))
@@ -2179,6 +2211,42 @@ fn a_field_list_store_keeps_a_sole_owner_in_place_and_copies_a_shared_record() {
             ExitKind::Raised(_) => panic!("a fault"),
         }
         assert_eq!(addresses(&shape, &record), copied, "a failed store changes nothing");
+    });
+}
+
+#[test]
+fn bytes_with_handover_patches_a_sole_value_in_place_and_copies_a_shared_one() {
+    let mut program = Program::load("bytes-handover.xsh", "pure identity(n: Int) -> Int { n }").expect("program");
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let address = |value: &V| match &value.0 {
+            LoweredValue::Bytes(bytes) => Arc::as_ptr(bytes) as *const u8 as usize,
+            other => panic!("bytes, got {other:?}"),
+        };
+        let patch = V::bytes(b"XY");
+        let mut value = V::bytes(b"abcdef");
+        let owned = address(&value);
+        let patched = runtime.bytes_with_handover(&mut value, 1, patch.borrow(), at).expect("a fitting range");
+        assert!(matches!(value.0, LoweredValue::Null), "the slot is left for the result");
+        assert_eq!(patched.borrow().bytes(), b"aXYdef");
+        assert_eq!(address(&patched), owned, "a sole owner is patched in place");
+        value = patched;
+        assert_eq!(value.borrow().bytes(), b"aXYdef");
+
+        let shared = V::bytes(b"abcdef");
+        let snapshot = shared.clone();
+        let mut shared_slot = shared;
+        let shared_address = address(&shared_slot);
+        let copied = runtime.bytes_with_handover(&mut shared_slot, 1, patch.borrow(), at).expect("a fitting range");
+        assert_ne!(address(&copied), shared_address, "a shared value is copied");
+        assert_eq!(copied.borrow().bytes(), b"aXYdef");
+        assert_eq!(snapshot.borrow().bytes(), b"abcdef");
+
+        let mut kept = V::bytes(b"abc");
+        let kept_address = address(&kept);
+        assert!(runtime.bytes_with_handover(&mut kept, 4, patch.borrow(), at).is_none(), "past the end");
+        assert_eq!(kept.borrow().bytes(), b"abc");
+        assert_eq!(address(&kept), kept_address, "a failed patch puts the original back");
     });
 }
 

@@ -1166,6 +1166,34 @@ impl Translator<'_> {
         Ok(format!("({}).borrow()", self.value(expr, &Ty::Any)?))
     }
 
+    /// `slot = bytes.with_bytes(slot, offset, patch) ?? slot`: the slot hands
+    /// its bytes to the patch, which copies only when another binding shares
+    /// them, and puts the original back when the range does not fit.
+    fn bytes_with_handover(&mut self, slot: usize, value: &Expr) -> Emit<Option<String>> {
+        let (with, missing) = match value {
+            Expr::Fallback { left, right } => (&**left, &**right),
+            Expr::Match { value, arms } => match &arms[..] {
+                [(Pattern::Is(Expr::Null), missing), (Pattern::Bind(bound), Expr::Slot(arm))] if *arm == *bound => {
+                    (&**value, missing)
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let Expr::BytesWith { data, offset, patch, at: with_at } = with else { return Ok(None) };
+        let (Expr::Slot(data_slot), Expr::Slot(fallback_slot)) = (&**data, missing) else { return Ok(None) };
+        if *data_slot != slot || *fallback_slot != slot || self.reference(slot) { return Ok(None); }
+        if self.ty(data)? != Ty::Bytes || self.ty(offset)? != Ty::Int || self.ty(patch)? != Ty::Bytes { return Ok(None); }
+        if uses(offset).contains(&slot) || uses(patch).contains(&slot) { return Ok(None); }
+        if writes(offset) || writes(patch) { return Ok(None); }
+        let with_at = at(*with_at);
+        let offset = self.value(offset, &Ty::Int)?;
+        let patch = self.bind_r("patch", patch)?;
+        Ok(Some(format!(
+            "{{ let offset = {offset}; {patch}match rt.bytes_with_handover(&mut s{slot}, offset, patch, {with_at}) {{ Some(value) => s{slot} = value, None => () }} }}"
+        )))
+    }
+
     /// An Option of what the expression finds, for a caller that replaces a failure.
     fn option(&mut self, expr: &Expr) -> Emit<(String, Found)> {
         if let Expr::BytesWith { data, offset, patch, at: span } = expr {
@@ -2851,6 +2879,11 @@ impl Translator<'_> {
             Stmt::Assign { slot, op, value, check, at: span } => {
                 if self.param(*slot) { return refuse("an assignment to a parameter"); }
                 let ty = self.slots[*slot].clone();
+                if *op == AssignOp::Set && check.is_none() && ty == Ty::Bytes
+                    && let Some(code) = self.bytes_with_handover(*slot, value)?
+                {
+                    return Ok(format!("{code};"));
+                }
                 let code = match (op, &ty, value) {
                     (AssignOp::Set, ..) => {
                         let outer = self.last.len();

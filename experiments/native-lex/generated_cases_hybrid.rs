@@ -74,7 +74,7 @@ impl Image {
         let shape13 = rt.shape(["leaf", "name", "scores"]);
         let shape14 = rt.shape(["count", "items", "labels"]);
         let shape15 = rt.shape(["codes", "flags", "rows"]);
-        let mut constants = Vec::with_capacity(149);
+        let mut constants = Vec::with_capacity(151);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -224,6 +224,8 @@ impl Image {
         constants.push(V::bytes(&[98]));
         constants.push(V::bytes(&[192]));
         constants.push(V::str("changed"));
+        constants.push(V::bytes(&[90]));
+        constants.push(V::bytes(&[81]));
         let mut checks = Vec::with_capacity(3);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
@@ -1510,6 +1512,25 @@ s15 = { let value = (1_i64); rt.add(s15, value, At(0, 46186, 46193))? };
 return Ok::<i64, Exit>(s14);
 }
 
+fn xsh_153_case_bytes_patch_handover(rt: &mut Runtime<'_>, image: &Image, call_site: CallSite, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s3 = (if (s0 < (0_i64)) { { (0_i64) } } else if (s0 > (60_i64)) { { (60_i64) } } else { { s0 } });
+let mut s4 = V::bytes(s1.as_bytes());
+let mut s5 = s4.clone();
+let mut s6 = image.constants[67].clone();
+let mut s7 = (0_i64);
+while (s7 < s3) { rt.poll_while(call_site, At(0, 46553, 46638))?; { let offset = rt.rem(s7, (7_i64), At(0, 46603, 46608))?; let patch = s6.borrow(); match rt.bytes_with_handover(&mut s5, offset, patch, At(0, 46581, 46616)) { Some(value) => s5 = value, None => () } };
+s7 = { let value = (1_i64); rt.add(s7, value, At(0, 46628, 46635))? };
+ }
+let mut s10 = match rt.bytes_with(s5.borrow(), (100000_i64), s6.borrow(), At(0, 46654, 46690)) { None => s5.clone(), Some(value) => { let s9 = value; s9.clone() } };
+let mut s11 = s5.clone();
+{ let offset = (0_i64); let patch = image.constants[149].borrow(); match rt.bytes_with_handover(&mut s5, offset, patch, At(0, 46724, 46754)) { Some(value) => s5 = value, None => () } };
+let mut s13 = rt.slice_value(s4.borrow(), Option::<i64>::None, Some((2_i64)), At(0, 46775, 46784))?;
+{ let offset = (1_i64); let patch = image.constants[150].borrow(); match rt.bytes_with_handover(&mut s13, offset, patch, At(0, 46794, 46825)) { Some(value) => s13 = value, None => () } };
+s5 = match rt.bytes_with(s5.borrow(), (1_i64), (rt.slice_value(s5.borrow(), Option::<i64>::None, Some((1_i64)), At(0, 46867, 46875))?).borrow(), At(0, 46842, 46876)) { None => s5.clone(), Some(value) => { let s15 = value; s15.clone() } };
+let mut s17 = match rt.bytes_with(s4.borrow(), (100000_i64), s6.borrow(), At(0, 46898, 46935)) { None => image.constants[38].clone(), Some(value) => { let s16 = value; s16.clone() } };
+return Ok::<V, Exit>(V::concat(&[({ let a0 = s4.borrow(); rt.bytes_hex(a0) }).borrow().text(), "|", ({ let a0 = s5.borrow(); rt.bytes_hex(a0) }).borrow().text(), "|", ({ let a0 = s10.borrow(); rt.bytes_hex(a0) }).borrow().text(), "|", ({ let a0 = s11.borrow(); rt.bytes_hex(a0) }).borrow().text(), "|", ({ let a0 = s13.borrow(); rt.bytes_hex(a0) }).borrow().text(), "|", ({ let a0 = s17.borrow(); rt.bytes_hex(a0) }).borrow().text()]));
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -1655,4 +1676,5 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 150, name: "case_str_match_result", depth: 2, fallible: true, run: |rt, image, args| xsh_150_case_str_match_result(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
     Native { index: 151, name: "case_bytes_predicates", depth: 1, fallible: false, run: |rt, image, args| xsh_151_case_bytes_predicates(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
     Native { index: 152, name: "case_field_list_store", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_152_case_field_list_store(rt, image, call_site, args.at(0).int(), args.at(1).text()).map(V::int) }, boundaries: &[] },
+    Native { index: 153, name: "case_bytes_patch_handover", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_153_case_bytes_patch_handover(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
 ];
