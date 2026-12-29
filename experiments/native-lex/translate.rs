@@ -1166,6 +1166,34 @@ impl Translator<'_> {
         Ok(format!("({}).borrow()", self.value(expr, &Ty::Any)?))
     }
 
+    /// `slot = bytes.with_bytes(slot, offset, patch) ?? slot`: the slot hands
+    /// its bytes to the patch, which copies only when another binding shares
+    /// them, and puts the original back when the range does not fit.
+    fn bytes_with_handover(&mut self, slot: usize, value: &Expr) -> Emit<Option<String>> {
+        let (with, missing) = match value {
+            Expr::Fallback { left, right } => (&**left, &**right),
+            Expr::Match { value, arms } => match &arms[..] {
+                [(Pattern::Is(Expr::Null), missing), (Pattern::Bind(bound), Expr::Slot(arm))] if *arm == *bound => {
+                    (&**value, missing)
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let Expr::BytesWith { data, offset, patch, at: with_at } = with else { return Ok(None) };
+        let (Expr::Slot(data_slot), Expr::Slot(fallback_slot)) = (&**data, missing) else { return Ok(None) };
+        if *data_slot != slot || *fallback_slot != slot || self.reference(slot) { return Ok(None); }
+        if self.ty(data)? != Ty::Bytes || self.ty(offset)? != Ty::Int || self.ty(patch)? != Ty::Bytes { return Ok(None); }
+        if uses(offset).contains(&slot) || uses(patch).contains(&slot) { return Ok(None); }
+        if writes(offset) || writes(patch) { return Ok(None); }
+        let with_at = at(*with_at);
+        let offset = self.value(offset, &Ty::Int)?;
+        let patch = self.bind_r("patch", patch)?;
+        Ok(Some(format!(
+            "{{ let offset = {offset}; {patch}match rt.bytes_with_handover(&mut s{slot}, offset, patch, {with_at}) {{ Some(value) => s{slot} = value, None => () }} }}"
+        )))
+    }
+
     /// An Option of what the expression finds, for a caller that replaces a failure.
     fn option(&mut self, expr: &Expr) -> Emit<(String, Found)> {
         if let Expr::BytesWith { data, offset, patch, at: span } = expr {
@@ -2851,6 +2879,11 @@ impl Translator<'_> {
             Stmt::Assign { slot, op, value, check, at: span } => {
                 if self.param(*slot) { return refuse("an assignment to a parameter"); }
                 let ty = self.slots[*slot].clone();
+                if *op == AssignOp::Set && check.is_none() && ty == Ty::Bytes
+                    && let Some(code) = self.bytes_with_handover(*slot, value)?
+                {
+                    return Ok(format!("{code};"));
+                }
                 let code = match (op, &ty, value) {
                     (AssignOp::Set, ..) => {
                         let outer = self.last.len();
@@ -2952,6 +2985,27 @@ impl Translator<'_> {
                         format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; let mut row = rt.list_at(s{slot}.borrow(), outer, {at})?.to_owned(); rt.int_map_store(&mut row, inner, value); rt.list_store(&mut s{slot}, outer, row, {at})?; }}")
                     }
                     other => return refuse(format!("a nested store into a list of {other:?}")),
+                }
+            }
+            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } if matches!(&path[..], [Step::Field(_), Step::Index(_)]) => {
+                let [Step::Field(name), Step::Index(index)] = &path[..] else { unreachable!("a field and an index") };
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                let ty = self.slots[*slot].clone();
+                let list_field = match &ty {
+                    Ty::Record(fields) => fields.iter().position(|known| known.0 == *name)
+                        .is_some_and(|field| matches!(fields[field].1, Ty::List(_))),
+                    _ => false,
+                };
+                if !list_field || self.ty(index)? != Ty::Int {
+                    self.path_store(&format!("s{slot}"), &ty, path, AssignOp::Set, value, *span)?
+                } else {
+                    let (shape, field) = self.field(&ty, name)?;
+                    let key = self.value(index, &Ty::Int)?;
+                    let stored = self.value(value, &Ty::Any)?;
+                    format!(
+                        "{{ let key = {key}; let value = {stored}; image.shape{shape}.field_list_store(&mut s{slot}, {field}, key, value, {})?; }}",
+                        at(*span),
+                    )
                 }
             }
             Stmt::Store { slot, path, op, value, check: None, at: span } if path.len() > 1 && matches!(&path[0], Step::Field(_)) => {
