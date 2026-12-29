@@ -635,6 +635,25 @@ fn compare(paths: &[String]) -> Result<(), String> {
             return Err(format!("unexpected list emission for {source}: {refusals:?}"));
         }
     }
+    // A while loop reports its function's logical call site, which the entry and callers pass on.
+    let (call_site_code, refusals) = translate_roots(
+        "call-site.xsh",
+        "pure spin(text: Str) -> Int {\n  var turn = 0\n  while text == \"spin\" { turn += 1 }\n  turn\n}\npure caller(text: Str) -> Int { spin(text) }\npure plain(n: Int) -> Int { n + 1 }\n",
+        |name| name == "caller" || name == "plain",
+    )?;
+    for expected in [
+        "fn xsh_0_spin(rt: &mut Runtime<'_>, image: &Image, call_site: CallSite",
+        "rt.poll_while(call_site, ",
+        "fn xsh_1_caller(rt: &mut Runtime<'_>, image: &Image, call_site: CallSite",
+        "xsh_0_spin(rt, image, call_site.called_at(",
+    ] {
+        if !refusals.is_empty() || !call_site_code.contains(expected) {
+            return Err(format!("unexpected call-site emission, missing {expected:?}: {refusals:?}"));
+        }
+    }
+    if call_site_code.contains("fn xsh_2_plain(rt: &mut Runtime<'_>, image: &Image, call_site") {
+        return Err("a function without a while loop or such a callee was given a call site".into());
+    }
     for (source, construct) in REFUSED {
         let (_, refusals) = translate_roots("refused.xsh", source, |name| name == "f")?;
         if !refusals.iter().any(|refusal| refusal.contains(construct)) {
