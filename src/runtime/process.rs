@@ -546,13 +546,21 @@ pub(crate) fn record_signal(signal: i32) {
     ring_signal_wake();
 }
 
-/// Whether a pending signal belongs to the whole process (a Linux kernel) or
-/// only to the thread that blocked it (XNU). XNU leaves a process-directed
-/// signal pending on the thread that had it blocked when every thread did,
-/// even after another thread unblocks the signal, so the joining thread's
-/// relay consumes and re-raises it. A Linux kernel keeps it in the shared
-/// pending set and delivers it to whichever thread unblocks it, and a
-/// `sigwait` in the joining thread races that delivery and can block forever.
+/// Whether a pending signal belongs to the whole process or to the thread
+/// that blocked it. On a Linux kernel a process-directed signal that every
+/// thread blocks waits in the shared pending set, and the first thread to
+/// unblock it receives it before its `sigprocmask` call returns. XNU attaches
+/// such a signal to the thread that blocked it (the joining thread) and leaves
+/// it there when another thread unblocks the signal, so the joining thread has
+/// to consume and re-raise it for a blocking worker to see it. A `sigwait` on
+/// the joining thread is only safe on XNU: on a shared-pending kernel the
+/// worker can take the signal between `sigpending` and `sigwait`, and the
+/// joining thread blocks forever. That includes an apple-darwin binary run on
+/// a Linux kernel (Darling), whose `sigpending` emulation also hides shared
+/// pending signals from every thread but the main one, so asking a spawned
+/// thread's `sigpending` cannot tell the kernels apart. This probe decides
+/// once per process, before the script's worker starts, by observing whether
+/// a thread that unblocks a pending signal receives it.
 #[cfg(target_os = "macos")]
 pub(crate) fn pending_signals_are_shared() -> bool {
     static SHARED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -564,98 +572,78 @@ fn probe_pending_signals_shared() -> bool {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
-    static HANDLED: AtomicUsize = AtomicUsize::new(0);
+    // The thread the probe's handler ran on.
+    static RECEIVED: AtomicUsize = AtomicUsize::new(0);
 
-    extern "C" fn count(_: libc::c_int) {
-        HANDLED.fetch_add(1, Ordering::SeqCst);
+    extern "C" fn record(_: libc::c_int) {
+        // SAFETY: pthread_self is async-signal-safe and takes no arguments.
+        RECEIVED.store(unsafe { libc::pthread_self() } as usize, Ordering::SeqCst);
     }
 
-    // SIGURG has no hook and its default action ignores the signal; a script
-    // using it through `unix.signal_setup` has not started yet.
+    // SIGURG has no hook and its default action ignores the signal; no script
+    // code has run yet.
     let signal = libc::SIGURG;
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = count as *const () as usize;
+    action.sa_sigaction = record as *const () as usize;
     // SAFETY: action is initialized storage and the mask is emptied before use.
     unsafe { libc::sigemptyset(&mut action.sa_mask) };
-    for _ in 0..8 {
-        let before = HANDLED.load(Ordering::SeqCst);
-        let mut previous_action: libc::sigaction = unsafe { std::mem::zeroed() };
-        // SAFETY: action and previous_action are live and signal is a valid
-        // catchable signal.
-        if unsafe { libc::sigaction(signal, &action, &mut previous_action) } != 0 {
-            return false;
-        }
-        let mut previous_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // SAFETY: selected and previous_mask are initialized and writable.
-        let blocked = unsafe {
-            let mut selected: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut selected);
-            libc::sigaddset(&mut selected, signal);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &selected, &mut previous_mask) == 0
-        };
-        if !blocked {
-            // SAFETY: previous_action came from sigaction for this signal.
-            unsafe { libc::sigaction(signal, &previous_action, std::ptr::null_mut()) };
-            return false;
-        }
-        let sees = std::thread::scope(|scope| {
-            let (ready_tx, ready_rx) = mpsc::channel();
-            let (go_tx, go_rx) = mpsc::channel::<()>();
-            let (seen_tx, seen_rx) = mpsc::channel::<bool>();
-            let probe = scope.spawn(move || {
-                let _ = ready_tx.send(());
-                if go_rx.recv().is_ok() {
-                    // SAFETY: pending is initialized storage and signal is valid.
-                    let sees = unsafe {
-                        let mut pending: libc::sigset_t = std::mem::zeroed();
-                        libc::sigpending(&mut pending) == 0
-                            && libc::sigismember(&pending, signal) == 1
-                    };
-                    let _ = seen_tx.send(sees);
-                    // Drain the signal if it landed on this thread.
-                    // SAFETY: the mask is initialized and applies to this thread.
-                    unsafe {
-                        let mut selected: libc::sigset_t = std::mem::zeroed();
-                        libc::sigemptyset(&mut selected);
-                        libc::sigaddset(&mut selected, signal);
-                        libc::pthread_sigmask(libc::SIG_UNBLOCK, &selected, std::ptr::null_mut());
-                        libc::pthread_sigmask(libc::SIG_BLOCK, &selected, std::ptr::null_mut());
-                    }
-                }
-            });
-            let _ = ready_rx.recv();
-            // SAFETY: SIGURG is a valid signal number and the target is this process.
-            unsafe {
-                let _ = rustix::process::kill_process(
-                    rustix::process::getpid(),
-                    rustix::process::Signal::from_raw_unchecked(signal),
-                );
-            }
-            let _ = go_tx.send(());
-            let sees = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false);
-            let _ = probe.join();
-            sees
-        });
-        // SAFETY: selected is initialized and both calls apply to this thread;
-        // previous_mask came from pthread_sigmask and previous_action from
-        // sigaction for this signal.
-        unsafe {
-            let mut selected: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut selected);
-            libc::sigaddset(&mut selected, signal);
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &selected, std::ptr::null_mut());
-            libc::pthread_sigmask(libc::SIG_SETMASK, &previous_mask, std::ptr::null_mut());
-            libc::sigaction(signal, &previous_action, std::ptr::null_mut());
-        }
-        if sees {
-            return true;
-        }
-        if HANDLED.load(Ordering::SeqCst) == before {
-            return false;
-        }
-        // Another thread consumed the probe signal; try again.
+    let mut previous_action: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: action and previous_action are live and signal is a valid
+    // catchable signal.
+    if unsafe { libc::sigaction(signal, &action, &mut previous_action) } != 0 {
+        return false;
     }
-    false
+    let mut selected: libc::sigset_t = unsafe { std::mem::zeroed() };
+    let mut previous_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // SAFETY: selected and previous_mask are initialized and writable.
+    let blocked = unsafe {
+        libc::sigemptyset(&mut selected);
+        libc::sigaddset(&mut selected, signal);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &selected, &mut previous_mask) == 0
+    };
+    if !blocked {
+        // SAFETY: previous_action came from sigaction for this signal.
+        unsafe { libc::sigaction(signal, &previous_action, std::ptr::null_mut()) };
+        return false;
+    }
+    let shared = std::thread::scope(|scope| {
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let probe = scope.spawn(move || {
+            let _ = ready_tx.send(());
+            if go_rx.recv().is_err() {
+                return false;
+            }
+            // SAFETY: selected is initialized and the call applies to this
+            // thread, which inherited the blocked set.
+            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &selected, std::ptr::null_mut()) };
+            // A shared-pending kernel delivers the pending signal to this
+            // thread before `pthread_sigmask` returns; a thread-private one
+            // leaves it on the thread that blocked it.
+            // SAFETY: pthread_self is async-signal-safe and takes no arguments.
+            RECEIVED.load(Ordering::SeqCst) == unsafe { libc::pthread_self() } as usize
+        });
+        let _ = ready_rx.recv();
+        // SAFETY: signal is a valid signal number and the target is this process.
+        unsafe {
+            let _ = rustix::process::kill_process(
+                rustix::process::getpid(),
+                rustix::process::Signal::from_raw_unchecked(signal),
+            );
+        }
+        let _ = go_tx.send(());
+        probe.join().unwrap_or(false)
+    });
+    // Drain the signal if the kernel left it pending on this thread, then
+    // restore this thread's mask and the signal's disposition.
+    // SAFETY: selected and previous_mask are initialized, previous_action came
+    // from sigaction, and both calls apply to this thread.
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &selected, std::ptr::null_mut());
+        libc::pthread_sigmask(libc::SIG_SETMASK, &previous_mask, std::ptr::null_mut());
+        libc::sigaction(signal, &previous_action, std::ptr::null_mut());
+    }
+    shared
 }
 
 /// Blocks every signal on a thread that only waits for a worker, so the
