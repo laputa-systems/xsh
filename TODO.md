@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 732
+Next: 733
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -233,3 +233,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** In one process: create a SharedMap, register a nonempty KVM slot, overwrite or delete the slot with a length-0 registration (or close the VM fd as `kvm.destroy` does), and `close` the mapping — the pages are released without exiting the process; `close` while a slot still names the mapping fails with the documented facet and the mapping stays pinned; a failed VM start after the first slot registration cleans up RAM and starts a second VM in the same process. Qualified through the real xvmm consumer witness: xvmm's VM-lifecycle reclaim test (failed start then clean restart in one monitor) runs against the fixed XSH (coordinate with the xvmm captain), and the xvmm Known limits paragraph is updated.
 - **Fix with:** os-boundaries
 - **Effort:** M
+
+### XSH-732 · P3 · `lslocks` can repeat a lock row the reference prints once
+
+- **Area:** Core commands / lslocks, `/proc/locks` parsing
+- **Where:** `core/lib/locks.xsh` `collect` (reads `/proc/locks` once, one row per parsed line) and `core/tests/test-lslocks.xsh::test_lslocks_filter_non_utf8_outside_literal`
+- **Problem:** In the aarch64-linux release `Test Linux target` job of `dab860e79` (2026-12-29T03:41Z; 18,861 passed, 1 failed) the test failed: the system oracle printed one `python3 <pid> POSIX WRITE … non-utf8-filter` row for the script's `lockf` lock, and xsh `lslocks -- -p <pid> -Q '\xff PID > 0'` printed the same row twice. The same test passed on GitHub Test for the same commit, so this is either a race in what `/proc/locks` showed during the two invocations (a lock listed twice while it is being created or removed) or xsh emitting a duplicate row for one lock; the assertion output is truncated by the log so the second half of xsh's stdout is not visible.
+- **Recommendation:** Reproduce in the xsh-test container under load (the test's python3 helper holds a POSIX `lockf` lock; loop the oracle and xsh invocations while a second process churns locks on the same file) and check whether `/proc/locks` itself ever lists the same lock twice during the transition; if xsh's `collect` rows are unique per `/proc/locks` line, dedupe identical `/proc/locks` (id, pid, inode, start, end, mode) lines in the applet instead — the oracle does not repeat them; if the oracle also repeats them sometimes, retry the test invocation when oracle and xsh differ only by duplicated rows.
+- **Acceptance:** Either `lslocks` never prints the same `/proc/locks` lock twice (dedupe by id making the applet's output match the oracle under churn), or the test retries a race-only difference and a wrong row still fails; the loop described above runs 100 iterations without a mismatch.
+- **Fix with:** none
+- **Effort:** S
