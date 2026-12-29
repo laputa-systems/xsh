@@ -4,8 +4,10 @@
 //! evaluator's own values and operations without widening the visibility of any of them.
 
 pub mod read;
+pub use super::native_profile::FunctionFrame;
 
 use super::indexed::full::PreparedInvocationBindings;
+use super::native_profile;
 use super::lower;
 use super::lowered_ops;
 use super::lowered_run;
@@ -287,6 +289,7 @@ impl Table {
             }
         }
         verify_program_boundaries(runtime.program, natives)?;
+        native_profile::install_functions(runtime.program, natives);
         for native in natives {
             let (image, run) = (Arc::clone(&image), native.run);
             table.0[native.index] = Some(Entry {
@@ -310,10 +313,6 @@ impl Entry {
     /// Whether the call may open as many calls as the function and those below it do, and `limit` may be open.
     pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit }
 
-    // A signal hook can observe the ordinary stack. Until nested native frames
-    // are available to hooks, only a native leaf can enter with an armed hook.
-    pub(super) fn fits_hook(&self, hooks_armed: bool) -> bool { !hooks_armed || self.depth == 1 }
-
     #[cold]
     fn witness(&self) {
         if !self.witnessed.swap(true, Ordering::Relaxed) {
@@ -324,9 +323,21 @@ impl Entry {
     /// Runs the call whose frame is the innermost of the evaluator's call stack.
     pub(super) fn run(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue], call_span: Span) -> Ran {
         let started = std::time::Instant::now();
+        // The compiled body's own profile guard counts the call; this frame only carries the
+        // attribution across the setup before it runs.
+        let _frame = native_profile::enter_frame_only(self.index as u32);
         let ran = self.run_inner(evaluator, program, slots, call_span);
+        let ns = started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX);
         NATIVE_BOUNDARY_CALLS.fetch_add(1, Ordering::Relaxed);
-        NATIVE_BOUNDARY_NS.fetch_add(started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX), Ordering::Relaxed);
+        NATIVE_BOUNDARY_NS.fetch_add(ns, Ordering::Relaxed);
+        native_profile::record_boundary(
+            "native",
+            self.index as u32,
+            call_span.source_id.raw() as u32,
+            call_span.start() as u32,
+            call_span.end() as u32,
+            ns,
+        );
         ran
     }
 
@@ -593,6 +604,12 @@ impl<'e> Runtime<'e> {
         }
     }
 
+    /// Attributes samples, allocations and collection copies made while the compiled function runs to it.
+    #[inline(always)]
+    pub fn profile_frame(&self, function: usize) -> FunctionFrame {
+        native_profile::enter_function(function as u32)
+    }
+
     /// The call site the function entry passes to its while loops.
     #[inline(always)]
     pub fn entry_call_site(&self) -> CallSite { CallSite(self.call_span) }
@@ -630,11 +647,15 @@ impl<'e> Runtime<'e> {
     /// interpreter recorded; a plain callee yields its value; a fault stays a fault.
     pub fn call_interpreted(&mut self, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
         let started = Instant::now();
+        // Work inside the interpreted callee is attributed to it for this profile.
+        let _frame = native_profile::enter_function(boundary.target as u32);
         let result = self.call_interpreted_inner(boundary, args, at);
         // The callee ran interpreted code, so any cached local checkpoint state is stale.
         self.checkpoint = 0;
+        let ns = started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX);
         INTERPRETED_BOUNDARY_CALLS.fetch_add(1, Ordering::Relaxed);
-        INTERPRETED_BOUNDARY_NS.fetch_add(started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX), Ordering::Relaxed);
+        INTERPRETED_BOUNDARY_NS.fetch_add(ns, Ordering::Relaxed);
+        native_profile::record_boundary("interpreted", boundary.target as u32, at.0, at.1, at.2, ns);
         result
     }
 

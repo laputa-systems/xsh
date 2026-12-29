@@ -15,6 +15,31 @@ pub struct ProfileOptions {
     pub folded: Option<String>,
     pub quiet: bool,
     pub compare: Option<(String, String, f64)>,
+    pub mode: ProfileMode,
+}
+
+/// Which execution engine `xsht profile` profiles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProfileMode {
+    Interpreted,
+    Native,
+    Hybrid,
+}
+
+impl ProfileMode {
+    /// The mode's name in a report's `execution.mode` and in the summary line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Interpreted => "interpreted",
+            Self::Native => "native",
+            Self::Hybrid => "hybrid",
+        }
+    }
+
+    /// Whether the mode profiles compiled execution and needs a native build.
+    pub fn is_native(self) -> bool {
+        !matches!(self, Self::Interpreted)
+    }
 }
 
 /// The `format` of a script profile report.
@@ -47,7 +72,7 @@ impl CompareOutcome {
 #[derive(deser::Serialize)]
 struct Location { file: String, start: usize, end: usize }
 #[derive(deser::Serialize)]
-struct Site { kind: String, name: String, file: String, line: usize, definition_span: Option<Location>, call_site_span: Option<Location>, calls: u64, scalar_plan_calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64 }
+struct Site { kind: String, name: String, file: String, line: usize, definition_span: Option<Location>, call_site_span: Option<Location>, calls: u64, scalar_plan_calls: u64, inclusive_ns: u64, exclusive_ns: u64, blocked_ns: u64, alloc_count: u64, alloc_bytes: u64, #[deser(skip_serializing_if = Option::is_none)] samples: Option<u64>, #[deser(skip_serializing_if = Option::is_none)] inclusive_samples: Option<u64> }
 #[derive(deser::Serialize)]
 struct Edge { caller: u32, callee: u32, calls: u64 }
 #[derive(deser::Serialize)]
@@ -55,7 +80,112 @@ struct Opaque { kind: String, span: Option<Location>, wall_ns: u64, count: u64, 
 #[derive(deser::Serialize)]
 struct Completeness { mode: &'static str, overhead_ns_per_hook: u64, dropped: u64, omitted_path_calls: u64, blocked_time_rule: &'static str, opaque_regions: Vec<Opaque> }
 #[derive(deser::Serialize)]
-struct Report<'a> { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: &'a [Site], edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite<'a>>, critical_path_kind: &'static str, unobserved: Vec<&'static str> }
+struct Report<'a> { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: &'a [Site], edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite<'a>>, critical_path_kind: &'static str, unobserved: Vec<&'static str>, #[deser(skip_serializing_if = Option::is_none)] execution: Option<ExecutionReport>, #[deser(skip_serializing_if = Option::is_none)] allocations: Option<AllocationReport>, #[deser(skip_serializing_if = Option::is_none)] cow: Option<CowReport> }
+
+/// What a native or hybrid profile ran, and what the sampler observed.
+#[derive(deser::Serialize)]
+struct ExecutionReport {
+    mode: &'static str,
+    compiled_functions: usize,
+    interpreted_functions: usize,
+    rate_hz: u32,
+    samples: u64,
+    dropped: u64,
+    wall_ns: u64,
+    boundary: BoundaryReport,
+    #[deser(skip_serializing_if = Option::is_none)]
+    prepared_cache_phases: Option<Vec<PhaseReport>>,
+    #[deser(skip_serializing_if = Option::is_none)]
+    timing_phases: Option<Vec<TimingPhase>>,
+}
+
+/// One phase of the program's own timing marks, as `XLD_TIMING` records them.
+#[derive(deser::Serialize)]
+struct TimingPhase { name: String, wall_ns: u64, cpu_ticks: u64, rss_kb: u64, hwm_kb: u64 }
+
+#[derive(deser::Serialize)]
+struct PhaseReport { name: String, count: u64, ns: u64 }
+
+#[derive(deser::Serialize)]
+struct BoundaryReport { native_calls: u64, native_ns: u64, interpreted_calls: u64, interpreted_ns: u64, sites: Vec<BoundarySiteReport> }
+
+#[derive(deser::Serialize)]
+struct BoundarySiteReport { kind: &'static str, name: String, file: String, line: usize, call_site_span: Option<Location>, calls: u64, ns: u64 }
+
+/// A callable kind of the program's function table.
+#[derive(Clone, Copy)]
+enum FunctionKind { Pure, Proc, Stream }
+
+impl FunctionKind {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "pure" => Some(Self::Pure),
+            "proc" => Some(Self::Proc),
+            "stream" => Some(Self::Stream),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self { Self::Pure => "pure", Self::Proc => "proc", Self::Stream => "stream" }
+    }
+}
+
+/// The direction of a compiled/interpreted boundary call.
+#[derive(Clone, Copy)]
+enum BoundaryKind { Native, Interpreted }
+
+impl BoundaryKind {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "native" => Some(Self::Native),
+            "interpreted" => Some(Self::Interpreted),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self { Self::Native => "native", Self::Interpreted => "interpreted" }
+    }
+}
+
+/// Why a collection was copied or cloned, as the raw profile names it.
+#[derive(Clone, Copy)]
+enum NativeCowKind { ListCopyOnWrite, ListAppendCopyOnWrite, BytesCopyOnWrite }
+
+impl NativeCowKind {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "list-copy-on-write" => Some(Self::ListCopyOnWrite),
+            "list-append-copy-on-write" => Some(Self::ListAppendCopyOnWrite),
+            "bytes-copy-on-write" => Some(Self::BytesCopyOnWrite),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ListCopyOnWrite => "list-copy-on-write",
+            Self::ListAppendCopyOnWrite => "list-append-copy-on-write",
+            Self::BytesCopyOnWrite => "bytes-copy-on-write",
+        }
+    }
+}
+
+#[derive(deser::Serialize)]
+struct AllocationReport { total_count: u64, total_bytes: u64, live_bytes: u64, peak_live_bytes: u64, sites: Vec<AllocationSiteReport> }
+
+#[derive(deser::Serialize)]
+struct AllocationSiteReport { name: String, file: String, line: usize, alloc_count: u64, alloc_bytes: u64, live_bytes: i64, peak_live_bytes: u64 }
+
+#[derive(deser::Serialize)]
+struct CowReport { events: u64, items: u64, bytes: u64, kinds: Vec<CowKindReport>, sites: Vec<CowSiteReport> }
+
+#[derive(deser::Serialize)]
+struct CowKindReport { kind: &'static str, events: u64, items: u64, bytes: u64 }
+
+#[derive(deser::Serialize)]
+struct CowSiteReport { name: String, file: String, line: usize, events: u64, items: u64, bytes: u64 }
 #[derive(deser::Serialize)]
 struct Worker { items: u64, start_delay_ns: u64, setup_ns: u64, busy_ns: u64, wall_ns: u64, worker_alloc_peak_bytes: u64 }
 #[derive(deser::Serialize)]
@@ -90,6 +220,9 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
     fn failure(message: String) -> CliOutput {
         CliOutput { status: 2, stdout: Vec::new(), stderr: text_bytes(message), trace_text: String::new(), syscall_summary: None }
     }
+    if options.mode.is_native() {
+        return native::profile_native(options);
+    }
     if let Some((base, new, threshold)) = &options.compare {
         if options.quiet { return failure("xsht profile: --quiet cannot be combined with --compare\n".into()); }
         return compare_profiles(base, new, *threshold, options.json.as_deref());
@@ -122,7 +255,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
             let path = std::path::Path::new(module.as_ref());
             std::env::current_dir().ok().and_then(|cwd| path.strip_prefix(cwd).ok().map(|path| path.to_string_lossy().into_owned())).unwrap_or_else(|| module.to_string())
         })).unwrap_or_else(|| site_name(sources, site.key.definition, site.key.call_site, kind));
-        sites.push(Site { kind: kind.to_string(), name, file: loc.as_ref().map_or_else(String::new, |loc| loc.file.clone()), line: loc.map_or(0, |loc| loc.line), definition_span: location(sources, site.key.definition), call_site_span: location(sources, site.key.call_site), calls: site.calls, scalar_plan_calls: site.scalar_plan_calls, inclusive_ns: site.inclusive_ns, exclusive_ns: site.exclusive_ns, blocked_ns: site.blocked_ns, alloc_count: site.alloc_count, alloc_bytes: site.alloc_bytes });
+        sites.push(Site { kind: kind.to_string(), name, file: loc.as_ref().map_or_else(String::new, |loc| loc.file.clone()), line: loc.map_or(0, |loc| loc.line), definition_span: location(sources, site.key.definition), call_site_span: location(sources, site.key.call_site), calls: site.calls, scalar_plan_calls: site.scalar_plan_calls, inclusive_ns: site.inclusive_ns, exclusive_ns: site.exclusive_ns, blocked_ns: site.blocked_ns, alloc_count: site.alloc_count, alloc_bytes: site.alloc_bytes, samples: None, inclusive_samples: None });
         for (&callee, &calls) in &site.children { edges.push(Edge { caller: index as u32, callee, calls }); }
     }
     edges.sort_by_key(|edge| (edge.caller, edge.callee));
@@ -156,7 +289,7 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         }
         next = dominant_child[index];
     }
-    let report = Report { complete: profile.dropped == 0, execution_status: status, format: PROFILE_FORMAT, completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites: &sites, edges, stages, critical_path, critical_path_kind: CRITICAL_PATH_KIND, unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"] };
+    let report = Report { complete: profile.dropped == 0, execution_status: status, format: PROFILE_FORMAT, completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites: &sites, edges, stages, critical_path, critical_path_kind: CRITICAL_PATH_KIND, unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"], execution: None, allocations: None, cow: None };
     if let Some(path) = options.json {
         if let Err(error) = write_json_report(&path, &report) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
@@ -241,7 +374,7 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
             if report.complete != Some(true) { reasons.push(format!("{label} profile is incomplete or missing completeness")); }
             match report.completeness {
                 Some(meta) => {
-                    if meta.mode.as_deref() != Some("attribution") { reasons.push(format!("{label} profile has missing or unsupported collection mode")); }
+                    if !matches!(meta.mode.as_deref(), Some("attribution") | Some("sampling")) { reasons.push(format!("{label} profile has missing or unsupported collection mode")); }
                     if meta.dropped != Some(0) || meta.omitted_path_calls.unwrap_or(0) != 0 { reasons.push(format!("{label} profile has dropped or unknown attribution")); }
                     if let Some(value) = meta.overhead_ns_per_hook { overhead = overhead.max(value); }
                     else { reasons.push(format!("{label} profile has no calibration")); }
@@ -270,7 +403,58 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
         let mut unmatched = [0u128; 2];
         let mut matched = 0usize;
         let mut any_regression = false;
-        for ((kind, name, file), [before, after]) in groups {
+        type SideMap = std::collections::BTreeMap<ProfileLocation, Totals>;
+        let mut entries: Vec<((String, String, String), [SideMap; 2])> = groups.into_iter().collect();
+        let empty_entry = || ((String::new(), String::new(), String::new()), [SideMap::new(), SideMap::new()]);
+        // A compiled profile names a function with its qualified module path where the
+        // interpreted profile names only the declared member. A one-sided group whose only
+        // location is the same definition or call site as exactly one related group on the
+        // other side matches it by location; unrelated names stay added and removed.
+        let related_name = |left: &str, right: &str| {
+            left.ends_with(&format!(".{right}")) || left.ends_with(&format!("/{right}"))
+                || right.ends_with(&format!(".{left}")) || right.ends_with(&format!("/{left}"))
+        };
+        let mut candidate: Vec<Option<usize>> = vec![None; entries.len()];
+        for left in 0..entries.len() {
+            let ((left_kind, left_name, left_file), [left_before, left_after]) = &entries[left];
+            if left_before.is_empty() || !left_after.is_empty() || left_before.len() != 1 { continue; }
+            let (left_location, _) = left_before.iter().next().expect("one location");
+            if left_location.0 > 1 || left_location.1.is_none() { continue; }
+            let candidates: Vec<usize> = (0..entries.len()).filter(|right| {
+                if *right == left { return false; }
+                let ((right_kind, right_name, right_file), [right_before, right_after]) = &entries[*right];
+                right_kind == left_kind && right_file == left_file && related_name(left_name, right_name)
+                    && right_before.is_empty() && right_after.len() == 1
+                    && right_after.iter().next().is_some_and(|(location, _)| location == left_location)
+            }).collect();
+            if candidates.len() == 1 { candidate[left] = Some(candidates[0]); }
+        }
+        let mut pair_of: Vec<Option<usize>> = vec![None; entries.len()];
+        for left in 0..entries.len() {
+            let Some(right) = candidate[left] else { continue };
+            if (0..entries.len()).filter(|other| candidate[*other] == Some(right)).count() == 1 {
+                pair_of[left] = Some(right);
+                pair_of[right] = Some(left);
+            }
+        }
+        let mut used = vec![false; entries.len()];
+        for index in 0..entries.len() {
+            if used[index] { continue; }
+            used[index] = true;
+            let ((kind, mut name, file), [mut before, mut after]) = std::mem::replace(&mut entries[index], empty_entry());
+            let mut cross_name = false;
+            if before.is_empty() != after.is_empty()
+                && let Some(other) = pair_of[index]
+                && !used[other]
+            {
+                used[other] = true;
+                let ((_, other_name, _), [other_before, other_after]) = std::mem::replace(&mut entries[other], empty_entry());
+                if before.is_empty() { before = other_before; } else { after = other_after; }
+                cross_name = true;
+                if related_name(&other_name, &name) && other_name.len() > name.len() {
+                    name = other_name;
+                }
+            }
             let identifiable = !file.is_empty() && !name.is_empty()
                 && before.keys().all(|location| location.0 < 2) && after.keys().all(|location| location.0 < 2);
             let exact = identifiable && !before.is_empty() && before.keys().eq(after.keys());
@@ -286,7 +470,7 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
                     let inclusive_delta_ns = i128::from(after.inclusive_ns) - i128::from(before.inclusive_ns);
                     let calls_delta = i128::from(after.calls) - i128::from(before.calls);
                     text.push_str(&format!("{delta:+} {inclusive_delta_ns:+} {calls_delta:+} {name} {file} matched{}\n", if regressed { " REGRESSED" } else { "" }));
-                    rows.push(ComparisonRow { kind: kind.clone(), name: name.clone(), file: file.clone(), definition_start: if before_location.0 == 0 { before_location.1 } else { None }, new_definition_start: if after_location.0 == 0 { after_location.1 } else { None }, match_method: if before_location == after_location { "location" } else { "unique-name" }, side: None, status: "matched", exclusive_delta_ns: delta, inclusive_delta_ns, calls_delta, regressed });
+                    rows.push(ComparisonRow { kind: kind.clone(), name: name.clone(), file: file.clone(), definition_start: if before_location.0 == 0 { before_location.1 } else { None }, new_definition_start: if after_location.0 == 0 { after_location.1 } else { None }, match_method: if cross_name { "kind-file-location" } else if before_location == after_location { "location" } else { "unique-name" }, side: None, status: "matched", exclusive_delta_ns: delta, inclusive_delta_ns, calls_delta, regressed });
                 }
             } else {
                 let ambiguous = !before.is_empty() && !after.is_empty();
@@ -325,6 +509,98 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
     }
 }
 
+/// The `xsht-native-profile/1` document written by compiled programs under the sampler.
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeProfile {
+    format: String,
+    mode: String,
+    rate_hz: u32,
+    samples: u64,
+    dropped: u64,
+    functions: Vec<NativeFunction>,
+    stacks: Vec<NativeStack>,
+    allocations: NativeAllocations,
+    cow: NativeCow,
+    boundaries: Vec<NativeBoundary>,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeFunction {
+    index: u32,
+    name: String,
+    file: String,
+    line: usize,
+    start: usize,
+    end: usize,
+    kind: String,
+    has_definition: bool,
+    compiled: bool,
+    calls: u64,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeStack {
+    leaf: Option<String>,
+    frames: Vec<String>,
+    count: u64,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeAllocations {
+    alloc_count: u64,
+    alloc_bytes: u64,
+    live_bytes: u64,
+    peak_live_bytes: u64,
+    by_function: Vec<NativeFunctionAllocation>,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeFunctionAllocation {
+    index: u32,
+    alloc_count: u64,
+    alloc_bytes: u64,
+    live_bytes: i64,
+    peak_bytes: u64,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeCow {
+    events: u64,
+    items: u64,
+    bytes: u64,
+    by_kind: Vec<NativeKindCow>,
+    by_function: Vec<NativeFunctionCow>,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeKindCow {
+    kind: String,
+    events: u64,
+    items: u64,
+    bytes: u64,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeFunctionCow {
+    index: u32,
+    events: u64,
+    items: u64,
+    bytes: u64,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeBoundary {
+    kind: String,
+    function: u32,
+    file: String,
+    start: u32,
+    end: u32,
+    calls: u64,
+    ns: u64,
+}
+
+mod native;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +620,25 @@ mod tests {
             assert!(help.contains(&row), "profile help lacks {row}");
         }
         assert!(help.contains(&format!("{COMPARE_INVALID_STATUS} for invalid input or a write error")));
+    }
+
+    /// A sampling report names a compiled function with its qualified module path while the
+    /// interpreted report names the member; the same definition location matches them.
+    #[test]
+    fn compare_matches_a_sampling_site_to_an_attribution_site_by_location() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let base = directory.path().join("base.json");
+        let new = directory.path().join("new.json");
+        let out = directory.path().join("comparison.json");
+        fs::write(&base, r#"{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{"mode":"attribution","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0},"sites":[{"kind":"proc","name":"assign","file":"src/version/assign.xsh","definition_span":{"start":10,"end":90},"call_site_span":null,"calls":100,"inclusive_ns":5000,"exclusive_ns":4000}]}"#).unwrap();
+        fs::write(&new, r#"{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{"mode":"sampling","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0},"sites":[{"kind":"proc","name":"version/assign.xsh.assign","file":"src/version/assign.xsh","definition_span":{"start":10,"end":90},"call_site_span":null,"calls":100,"inclusive_ns":6000,"exclusive_ns":5000,"samples":5,"inclusive_samples":6}]}"#).unwrap();
+        let output = compare_profiles(base.to_str().unwrap(), new.to_str().unwrap(), 10.0, Some(out.to_str().unwrap()));
+        assert_eq!(output.status, 1, "{}", String::from_utf8_lossy(&output.stderr));
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("version/assign.xsh.assign"), "{text}");
+        assert!(text.contains("matched REGRESSED"), "{text}");
+        let comparison = fs::read_to_string(&out).unwrap();
+        assert!(comparison.contains("\"match_method\":\"kind-file-location\""), "{comparison}");
+        assert!(comparison.contains("\"outcome\":\"regressed\""), "{comparison}");
     }
 }

@@ -3185,8 +3185,8 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     };
     let call_site_param = if needs_call_site { ", call_site: CallSite" } else { "" };
     let code = format!(
-        "\nfn {}(rt: &mut Runtime<'_>, image: &Image{call_site_param}{params}) -> Result<{}, Exit> {{\n{body}{end}}}\n",
-        symbol(function), rust_type(returned, false),
+        "\nfn {}(rt: &mut Runtime<'_>, image: &Image{call_site_param}{params}) -> Result<{}, Exit> {{\nlet _profile_frame = rt.profile_frame({});\n{body}{end}}}\n",
+        symbol(function), rust_type(returned, false), function.index,
     );
     Ok(Emitted { code, boundaries: translator.boundaries })
 }

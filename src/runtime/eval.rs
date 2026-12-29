@@ -50,6 +50,9 @@ use xsh_root::Root;
 #[path = "profile.rs"]
 pub mod profile;
 use profile::{ProfileState, SiteKey, SiteKind};
+#[cfg(feature = "native-lex")]
+#[path = "native_profile.rs"]
+pub(crate) mod native_profile;
 
 mod body_contract;
 pub use body_contract::{CheckedBodyContract, CheckedBodyContractError, checked_body_contracts};
@@ -3514,10 +3517,20 @@ struct SharedListEvidence {
 /// holder still references copies on write.
 fn make_mut_shared_list(items: &mut Arc<Vec<LoweredValue>>) -> (&mut Vec<LoweredValue>, SharedListEvidence) {
     let evidence = take_shared_list_evidence(items);
-    if std::sync::Arc::strong_count(items) == 1 && std::sync::Arc::weak_count(items) > 0 {
+    let strong = std::sync::Arc::strong_count(items);
+    if strong == 1 && std::sync::Arc::weak_count(items) > 0 {
         forget_shared_list_caches(Arc::as_ptr(items));
     }
-    (Arc::make_mut(items), evidence)
+    let list = Arc::make_mut(items);
+    #[cfg(feature = "native-lex")]
+    if strong > 1 {
+        crate::runtime::eval::native_profile::record_cow(
+            crate::runtime::eval::native_profile::CowKind::ListCopyOnWrite,
+            list.len(),
+            list.len() * std::mem::size_of::<LoweredValue>(),
+        );
+    }
+    (list, evidence)
 }
 
 fn take_shared_list_evidence(items: &Arc<Vec<LoweredValue>>) -> SharedListEvidence {
@@ -3575,6 +3588,8 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     let evidence = take_shared_list_evidence(items);
     let inert = evidence.facts.inert && suffix.iter().all(LoweredValue::is_inert);
     let context_plain = inert || evidence.facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
+    #[cfg(feature = "native-lex")]
+    let shared = std::sync::Arc::strong_count(items) > 1;
     if std::sync::Arc::strong_count(items) == 1 {
         if std::sync::Arc::weak_count(items) > 0 {
             forget_shared_list_caches(Arc::as_ptr(items));
@@ -3599,7 +3614,16 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     }
     let source = Arc::downgrade(items);
     let prefix = items.len();
-    Arc::make_mut(items).append(suffix);
+    let list = Arc::make_mut(items);
+    list.append(suffix);
+    #[cfg(feature = "native-lex")]
+    if shared {
+        crate::runtime::eval::native_profile::record_cow(
+            crate::runtime::eval::native_profile::CowKind::ListAppendCopyOnWrite,
+            list.len(),
+            list.len() * std::mem::size_of::<LoweredValue>(),
+        );
+    }
     if context_plain {
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
     }
@@ -11323,7 +11347,11 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
         // Measure allocation traffic on the thread that executes the script;
         // both calls are inert unless allocation counting is enabled.
         crate::mem_track::begin_stage();
+        #[cfg(feature = "native-lex")]
+        native_profile::bind_thread();
         let result = f();
+        #[cfg(feature = "native-lex")]
+        native_profile::unbind_thread();
         crate::mem_track::record_eval_traffic(crate::mem_track::end_stage());
         result
     };
@@ -11339,6 +11367,11 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// signal the caller had.
 pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
     let parent_death_signal = inherited_parent_death_signal();
+    // Probe before the script's worker runs: the signal relay's behavior
+    // depends on whether pending signals are process-wide (a Linux kernel) or
+    // thread-private (XNU).
+    #[cfg(target_os = "macos")]
+    let _ = crate::runtime::process::pending_signals_are_shared();
     let work = std::sync::Mutex::new(Some(f));
     let progress = crate::runtime::process::WorkerProgress::for_this_thread();
     let execute = || {

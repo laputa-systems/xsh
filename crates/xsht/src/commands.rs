@@ -500,10 +500,12 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         summary: "Profile a script's calls and waits",
         quick_label: "Profile a script",
         args: "SCRIPT [-- ARGS...] | --compare BASE.json NEW.json [--threshold PCT]",
-        usage: &[&[UsagePart::Opt("--json"), UsagePart::Opt("--folded"), UsagePart::Opt("--quiet"), UsagePart::Opt("--compare"), UsagePart::Opt("--threshold"), UsagePart::Args]],
+        usage: &[&[UsagePart::Opt("--json"), UsagePart::Opt("--folded"), UsagePart::Opt("--native"), UsagePart::Opt("--hybrid"), UsagePart::Opt("--quiet"), UsagePart::Opt("--compare"), UsagePart::Opt("--threshold"), UsagePart::Args]],
         options: &[
             OptionSpec { names: &["--json"], arg: OptionArg::value_or_equals("PATH"), repeatable: false, description: "Write a versioned JSON report to PATH" },
             OptionSpec { names: &["--folded"], arg: OptionArg::value_or_equals("PATH"), repeatable: false, description: "Write folded stacks to PATH" },
+            OptionSpec { names: &["--native"], arg: OptionArg::Flag, repeatable: false, description: "Profile the compiled native execution of the script" },
+            OptionSpec { names: &["--hybrid"], arg: OptionArg::Flag, repeatable: false, description: "Profile hybrid execution: compiled functions with verified interpreted boundaries" },
             OptionSpec { names: &["--quiet"], arg: OptionArg::Flag, repeatable: false, description: "Suppress the profile summary in script mode" },
             OptionSpec { names: &["--compare"], arg: OptionArg::Flag, repeatable: false, description: "Compare two JSON profiles" },
             OptionSpec { names: &["--threshold"], arg: OptionArg::value_or_equals("PCT"), repeatable: false, description: "Regression threshold in percent (default 10)" },
@@ -512,7 +514,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         options_end_at_first_argument: true,
         details: help_text::PROFILE,
         notes: &[],
-        examples: &["xsht profile --json profile.json script.xsh", "xsht profile --compare base.json new.json --threshold 10"],
+        examples: &["xsht profile --json profile.json script.xsh", "xsht profile --hybrid --json profile.json script.xsh", "xsht profile --compare base.json new.json --threshold 10"],
     },
     CommandSpec {
         name: "trace",

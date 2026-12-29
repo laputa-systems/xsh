@@ -18,6 +18,20 @@ proc site(name: Str, offset: Int, elapsed: Int) [error] -> Result[Str] {
   })
 }
 
+proc sampling_site(name: Str, offset: Int, elapsed: Int, samples: Int) [error] -> Result[Str] {
+  json.encode({
+    kind: "pure",
+    name,
+    file: "a.xsh",
+    definition_span: {start: offset},
+    calls: 1,
+    inclusive_ns: elapsed,
+    exclusive_ns: elapsed,
+    samples,
+    inclusive_samples: samples,
+  })
+}
+
 proc compare(
   ctx: TestContext,
   before: Str,
@@ -70,13 +84,13 @@ test test_profile_compare_rejects_unusable_collection_metadata { |ctx|
     "\"complete\":false,\"completeness\":{\"mode\":\"attribution\",\"dropped\":0,\"overhead_ns_per_hook\":1}",
     "\"complete\":true,\"completeness\":{\"mode\":\"attribution\",\"dropped\":1,\"overhead_ns_per_hook\":1}",
     "\"complete\":true,\"completeness\":{\"mode\":\"attribution\",\"dropped\":0,\"omitted_path_calls\":1,\"overhead_ns_per_hook\":1}",
-    "\"complete\":true,\"completeness\":{\"mode\":\"sampling\",\"dropped\":0,\"overhead_ns_per_hook\":1}",
+    "\"complete\":true,\"completeness\":{\"mode\":\"sampled\",\"dropped\":0,\"overhead_ns_per_hook\":1}",
     "\"completeness\":{\"overhead_ns_per_hook\":1}",
   ] {
     assert "inconclusive" in compare(ctx, valid, document(metadata, row), "bad-metadata", 3, "inconclusive")?
   }
 
-  let unsupported = valid.replace("attribution", with: "sampling")
+  let unsupported = valid.replace("attribution", with: "sampled")
   let _ = compare(ctx, unsupported, unsupported, "unsupported", 3, "inconclusive")?
   let different = valid.replace("\"execution_status\":0", with: "\"execution_status\":1")
   assert "workload exit statuses differ" in compare(ctx, valid, different, "status", 3, "inconclusive")?
@@ -112,4 +126,12 @@ test test_profile_compare_reports_ambiguous_and_unmatched_work { |ctx|
   let removed = site("old", 10, 1000)? |> document(VALID, _)
   let text = document(VALID, site("new", 10, 1000)?) |> compare(ctx, removed, _, "changed", 3, "inconclusive")?
   assert "added" in text and "removed" in text
+}
+
+test test_profile_compare_matches_a_qualified_sampling_site_by_location { |ctx|
+  let base = site("assign", 10, 4000)? |> document(VALID, _)
+  let row = sampling_site("version/assign.xsh.assign", 10, 5000, 5)?
+  let new = "{\"format\":\"xsht-profile/1\",\"execution_status\":0,\"complete\":true,\"completeness\":{\"mode\":\"sampling\",\"dropped\":0,\"omitted_path_calls\":0,\"overhead_ns_per_hook\":0},\"sites\":[" + row + "]}"
+  let text = compare(ctx, base, new, "cross-mode", 1, "regressed")?
+  assert "version/assign.xsh.assign a.xsh matched REGRESSED" in text
 }
