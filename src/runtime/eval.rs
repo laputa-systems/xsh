@@ -5804,6 +5804,7 @@ impl Evaluator {
     /// children the way an unhooked SIGTERM does and raises one `canceled`
     /// error, which unwinds through ordinary cleanup; a forced request aborts
     /// without cleanup.
+    #[cold]
     fn deliver_test_cancel(
         &mut self,
         request: TestCancelRequest,
@@ -5883,6 +5884,7 @@ impl Evaluator {
 
     /// A cancellation checkpoint for `within`: fails with the error that
     /// unwinds to the scope whose deadline has passed.
+    #[cold]
     pub(super) fn check_within_deadline(&mut self, span: Span) -> Result<(), RuntimeError> {
         let Some(index) = self.due_within_deadline() else {
             return Ok(());
@@ -6015,6 +6017,58 @@ impl Evaluator {
         self.service_pending_signal_at(|| span)
     }
 
+    /// Whether every local condition a checkpoint tests is quiet and stays quiet
+    /// until some in-thread code that can change them runs. It leaves out the
+    /// process-wide signal snapshot, which a native loop loads at every back edge.
+    /// Stage abandonment and test cancellation can be raised from another thread,
+    /// so a set-up worker or test is never called quiet here.
+    #[inline(always)]
+    pub(super) fn checkpoint_local_quiet(&self) -> bool {
+        let stage_quiet = self.stage_abandon_delivered || self.stage_abandoned.is_none();
+        #[cfg(feature = "native-tests")]
+        let cancel_quiet = self.test_cancellation.is_none();
+        #[cfg(not(feature = "native-tests"))]
+        let cancel_quiet = true;
+        stage_quiet
+            & self.within_deadlines.is_empty()
+            & self.process_handles.is_empty()
+            & cancel_quiet
+            & !self.signal_state.shutdown_complete
+    }
+
+    /// The exact checkpoint sequence: stage abandonment, deadlines, children, test
+    /// cancellation, signal snapshot and shutdown, in that order, with the span built
+    /// only when one is delivered.
+    #[cold]
+    #[inline(never)]
+    fn service_interruption(&mut self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal_at(&span)?;
+        self.shutdown_abort_at(span)
+    }
+
+    /// The checkpoint sequence with its location as its three parts.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn service_interruption_at(&mut self, file: u32, start: u32, end: u32) -> Result<(), RuntimeError> {
+        self.service_interruption(|| Span::new(SourceId::new(file as usize), start as usize, end as usize))
+    }
+
+    /// The checkpoint sequence for a while loop, whose span is its function's logical
+    /// call site, borrowed so a quiet checkpoint does not copy it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn service_interruption_while(
+        &mut self,
+        call_span: &Option<Span>,
+        file: u32,
+        start: u32,
+        end: u32,
+    ) -> Result<(), RuntimeError> {
+        self.service_interruption(|| {
+            call_span.unwrap_or_else(|| Span::new(SourceId::new(file as usize), start as usize, end as usize))
+        })
+    }
+
     /// `service_pending_signal` with its span built only when an interruption is delivered.
     #[inline(always)]
     pub(super) fn service_pending_signal_at(&mut self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
@@ -6049,6 +6103,7 @@ impl Evaluator {
         .with_span(span)
     }
 
+    #[cold]
     #[inline(never)]
     fn drive_checkpoint_input(&mut self) {
         for live in self.process_handles.values_mut() {
