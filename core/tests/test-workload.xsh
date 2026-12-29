@@ -183,16 +183,22 @@ test test_workload_cancellation_ends_a_detached_descendant { |ctx|
   defer { if ! reaped { let _ = process.kill(reporter.pid, signal: "TERM"); let _ = process.wait_any([reporter]) } }
   wait until (pid_file.read_text() ?? "") != "" within 20s every 10ms
   let descendant = pid_file.read_text()?.trim() as Int
+  var scoped = false
+  defer { if ! scoped { let _ = process.kill(descendant, signal: "KILL") } }
   let groups = [line[3..] for line in fp"/proc/{descendant}/cgroup".read_lines()? if line.starts_with("0::")]
   assert groups.len() == 1 and groups[0] != lines[0]
   let nested = fp"/sys/fs/cgroup{groups[0]}"
   let work = nested.parent()
+  assert nested.basename() == "nested" and work.parent().resolve()? == home.resolve()? and work.basename().starts_with(f"workload-{reporter.pid}-"), f"nested={nested}, work={work}, home={home}, reporter={reporter.pid}"
   defer {
-    let _ = process.kill(descendant, signal: "KILL")
-    wait until "populated 0" in (fp"{work}/cgroup.events".read_lines() ?? ["populated 0"]) within 10s every 10ms
-    let _ = nested.remove_dir()
-    let _ = work.remove_dir()
+    if work.exists() ?? false {
+      let _ = fp"{work}/cgroup.kill".write("1")
+      wait until "populated 0" in (fp"{work}/cgroup.events".read_lines() ?? ["populated 0"]) within 10s every 10ms
+      let _ = nested.remove_dir()
+      let _ = work.remove_dir()
+    }
   }
+  scoped = true
   process.kill(reporter.pid, signal: "TERM")
   let _ = process.wait_any([reporter])?
   reaped = true
