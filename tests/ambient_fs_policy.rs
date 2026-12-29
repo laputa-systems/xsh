@@ -74,6 +74,14 @@ const ALLOWED: &[(&str, &str)] = &[
         "developer tooling owns temporary syscall trace files",
     ),
     (
+        "crates/xsht/src/cli/profile.rs",
+        "xsht profile reads user-supplied packages and writes the report to the output path supplied on its command line",
+    ),
+    (
+        "crates/xsht/src/cli/profile/native.rs",
+        "xsht profile native mode reads profile JSON, cache receipts and timing files from user-supplied build directories",
+    ),
+    (
         "src/docs.rs",
         "documentation generation operates on repository paths",
     ),
