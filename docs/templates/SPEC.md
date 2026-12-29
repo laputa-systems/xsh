@@ -1415,10 +1415,12 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   `FsFile` and `length` a positive byte count no larger than the file's
   current size; the mapping starts at offset zero and is shared, so stores
   reach the file and other mappings of it. `length`, `read_at`, `write_at`,
-  `load_u32`, `store_u32`, `fence` and `close` operate on the mapping; byte
-  and word operations check their ranges against the mapped length, words
-  require a 4-byte aligned offset, and failures never touch memory outside
-  the mapping. Atomic operations take a `fs.MemoryOrder` (`Relaxed`,
+  `load_u16`, `store_u16`, `load_u32`, `store_u32`, `fence` and `close`
+  operate on the mapping; byte and word operations check their ranges against
+  the mapped length, 16-bit operations require a 2-byte aligned offset and
+  `store_u16` a value at most 65535, `load_u32` and `store_u32` require a
+  4-byte aligned offset, and failures never touch memory outside the mapping.
+  Atomic operations take a `fs.MemoryOrder` (`Relaxed`,
   `Acquire`, `Release`, `AcqRel` or `SeqCst`); a load accepts `Relaxed`,
   `Acquire` or `SeqCst`, a store accepts `Relaxed`, `Release` or `SeqCst`,
   and a fence accepts `Acquire`, `Release`, `AcqRel` or `SeqCst`. A

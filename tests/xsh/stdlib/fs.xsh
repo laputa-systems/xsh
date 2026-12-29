@@ -1651,10 +1651,59 @@ test test_fs_shared_map_byte_and_atomic_operations { |ctx|
   test.error_kind(alias.length(), "fs-map", message: "shared map is not active")
   test.error_kind(alias.read_at(0, 1), "fs-map", message: "shared map is not active")
   test.error_kind(alias.write_at(0, b"x"), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.load_u16(0, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.store_u16(0, 1, .SeqCst), "fs-map", message: "shared map is not active")
   test.error_kind(alias.load_u32(0, .SeqCst), "fs-map", message: "shared map is not active")
   test.error_kind(alias.store_u32(0, 1, .SeqCst), "fs-map", message: "shared map is not active")
   test.error_kind(alias.fence(.SeqCst), "fs-map", message: "shared map is not active")
   test.error_kind(alias.close(), "fs-map", message: "shared map is not active")
+  file.close()
+}
+
+test test_fs_shared_map_u16_atomic_operations { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-u16")?
+  let path = fp"{dir}/data"
+  let file = fs.open_file(path, create: true)?
+  file.write_at(0, "0123456789abcdef")
+  let first = fs.map_shared(file, 16)?
+  let second_file = fs.open_file(path)?
+  let second = fs.map_shared(second_file, 16)?
+  assert first.read_at(0, 2)? == b"01"
+  first.store_u16(0, 4660, .Relaxed)
+  assert second.load_u16(0, .Relaxed)? == 4660
+  assert second.read_at(0, 2)? == bytes.from_ints([52, 18])?
+  second.store_u16(2, 65535, .Release)
+  assert first.load_u16(2, .Acquire)? == 65535
+  assert first.read_at(2, 2)? == bytes.from_ints([255, 255])?
+  first.store_u16(14, 7, .SeqCst)
+  assert second.load_u16(14, .SeqCst)? == 7
+  assert second.read_at(14, 2)? == bytes.from_ints([7, 0])?
+  let before = first.read_at(0, 16)?
+  test.error_kind(first.load_u16(1, .SeqCst), "fs-map", message: "load_u16 offset must be aligned to 2 bytes")
+  test.error_kind(first.store_u16(1, 9, .SeqCst), "fs-map", message: "store_u16 offset must be aligned to 2 bytes")
+  test.error_kind(first.store_u16(0, 65536, .SeqCst), "fs-map", message: "store_u16 value must fit in 16 bits")
+  assert first.read_at(0, 16)? == before
+  test.error_kind(first.load_u16(16, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(first.store_u16(16, 1, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(first.load_u16(0, .Release), "fs-map")
+  test.error_kind(first.load_u16(0, .AcqRel), "fs-map")
+  test.error_kind(first.store_u16(0, 1, .Acquire), "fs-map")
+  test.error_kind(first.store_u16(0, 1, .AcqRel), "fs-map")
+  assert first.read_at(0, 16)? == before
+  first.store_u32(4, 287454020, .Release)
+  assert second.load_u32(4, .Acquire)? == 287454020
+  second.store_u32(8, 1432778632, .SeqCst)
+  assert first.load_u32(8, .SeqCst)? == 1432778632
+  test.error_kind(first.load_u32(2, .SeqCst), "fs-map", message: "load_u32 offset must be aligned to 4 bytes")
+  test.error_kind(first.store_u32(2, 1, .SeqCst), "fs-map", message: "store_u32 offset must be aligned to 4 bytes")
+  test.error_kind(first.load_u32(12, .Release), "fs-map")
+  test.error_kind(first.store_u32(12, 1, .Acquire), "fs-map")
+  let alias = first
+  first.close()
+  test.error_kind(alias.load_u16(0, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.store_u16(0, 1, .SeqCst), "fs-map", message: "shared map is not active")
+  second.close()
+  second_file.close()
   file.close()
 }
 
