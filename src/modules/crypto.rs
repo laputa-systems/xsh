@@ -8,6 +8,45 @@ use graviola::key_agreement::x25519 as x25519_agreement;
 use graviola::signing::ecdsa::{P256, SigningKey, VerifyingKey};
 use graviola::signing::eddsa::{Ed25519SigningKey, Ed25519VerifyingKey};
 use graviola::signing::rsa::VerifyingKey as RsaVerifyingKey;
+use hmac::{KeyInit, Mac};
+
+type HmacSha1 = hmac::Hmac<sha1::Sha1>;
+
+pub(crate) fn constant_time_equal(a: &[u8], b: &[u8]) -> bool {
+    ctutils::CtEq::ct_eq(a, b).into()
+}
+
+fn hmac_sha1_of(key: &[u8], message: &[u8], span: Span) -> Result<HmacSha1, RuntimeError> {
+    let mut mac = HmacSha1::new_from_slice(key)
+        .map_err(|_| RuntimeError::new("crypto-hmac-provider", "invalid HMAC key length").with_span(span))?;
+    mac.update(message);
+    Ok(mac)
+}
+
+pub(crate) fn hmac_sha1(key: &[u8], message: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    hmac_sha1_of(key, message, span).map(|mac| mac.finalize().into_bytes().to_vec())
+}
+
+pub(crate) fn hmac_sha1_128_verify(key: &[u8], message: &[u8], tag: &[u8], span: Span) -> Result<bool, RuntimeError> {
+    Ok(tag.len() == 16 && hmac_sha1_of(key, message, span)?.verify_truncated_left(tag).is_ok())
+}
+
+pub(crate) fn aes128_key_unwrap(key: &[u8], wrapped: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let cipher = aes_kw::KwAes128::new_from_slice(key).map_err(|_| {
+        RuntimeError::new("crypto-aes128-key-length", "AES-128 wrapping key must be 16 bytes").with_span(span)
+    })?;
+    if wrapped.len() < 24 || !wrapped.len().is_multiple_of(aes_kw::IV_LEN) {
+        return Err(RuntimeError::new(
+            "crypto-aes128-wrapped-length",
+            "RFC 3394 wrapped input must be at least 24 bytes and a multiple of 8 bytes",
+        ).with_span(span));
+    }
+    let mut plaintext = vec![0; wrapped.len() - aes_kw::IV_LEN];
+    cipher.unwrap_key(wrapped, &mut plaintext).map_err(|_| {
+        RuntimeError::new("crypto-aes128-integrity", "AES key unwrap integrity check failed").with_span(span)
+    })?;
+    Ok(plaintext)
+}
 
 fn hmac_sha256_of(key: &[u8], message: &[u8], span: Span) -> Result<Hmac<Sha256>, RuntimeError> {
     graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-hmac-hardware", error.to_string()).with_span(span))?;
@@ -26,7 +65,6 @@ pub(crate) fn hmac_sha256_verify(key: &[u8], message: &[u8], tag: &[u8], span: S
 
 /// The most HMAC rounds one key derivation runs, a few seconds of work.
 const PBKDF2_ROUNDS: u32 = 10_000_000;
-const SHA256_BYTES: usize = 32;
 
 /// Graviola's HMAC-SHA256 as the pseudorandom function of the `pbkdf2` crate.
 #[derive(Clone)]
@@ -62,6 +100,38 @@ impl digest::FixedOutput for Prf {
     }
 }
 
+fn pbkdf2_bounds(
+    iterations: i64,
+    length: i64,
+    block_bytes: usize,
+    span: Span,
+) -> Result<(u32, usize), RuntimeError> {
+    let range = |message: String| RuntimeError::new("crypto-pbkdf2-range", message).with_span(span);
+    let rounds = u32::try_from(iterations).ok().filter(|rounds| *rounds > 0)
+        .ok_or_else(|| range(format!("iterations must be between 1 and {PBKDF2_ROUNDS}")))?;
+    let length = usize::try_from(length).ok().filter(|length| *length > 0)
+        .ok_or_else(|| range("length must be positive".into()))?;
+    let total = u64::from(rounds).saturating_mul(length.div_ceil(block_bytes) as u64);
+    if total > u64::from(PBKDF2_ROUNDS) {
+        return Err(range(format!("iterations times {block_bytes}-byte blocks is {total}, more than {PBKDF2_ROUNDS}")));
+    }
+    Ok((rounds, length))
+}
+
+pub(crate) fn pbkdf2_hmac_sha1(
+    password: &[u8],
+    salt: &[u8],
+    iterations: i64,
+    length: i64,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let (rounds, length) = pbkdf2_bounds(iterations, length, 20, span)?;
+    let mut key = vec![0; length];
+    pbkdf2::pbkdf2::<HmacSha1>(password, salt, rounds, &mut key)
+        .map_err(|error| RuntimeError::new("crypto-pbkdf2-provider", error.to_string()).with_span(span))?;
+    Ok(key)
+}
+
 pub(crate) fn pbkdf2_hmac_sha256(
     password: &[u8],
     salt: &[u8],
@@ -69,15 +139,7 @@ pub(crate) fn pbkdf2_hmac_sha256(
     length: i64,
     span: Span,
 ) -> Result<Vec<u8>, RuntimeError> {
-    let range = |message: String| RuntimeError::new("crypto-pbkdf2-range", message).with_span(span);
-    let rounds = u32::try_from(iterations).ok().filter(|rounds| *rounds > 0)
-        .ok_or_else(|| range(format!("iterations must be between 1 and {PBKDF2_ROUNDS}")))?;
-    let length = usize::try_from(length).ok().filter(|length| *length > 0)
-        .ok_or_else(|| range("length must be positive".into()))?;
-    let total = u64::from(rounds).saturating_mul(length.div_ceil(SHA256_BYTES) as u64);
-    if total > u64::from(PBKDF2_ROUNDS) {
-        return Err(range(format!("iterations times 32-byte blocks is {total}, more than {PBKDF2_ROUNDS}")));
-    }
+    let (rounds, length) = pbkdf2_bounds(iterations, length, 32, span)?;
     graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-hmac-hardware", error.to_string()).with_span(span))?;
     let mut key = vec![0; length];
     pbkdf2::pbkdf2::<Prf>(password, salt, rounds, &mut key)

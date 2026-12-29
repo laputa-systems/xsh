@@ -7318,6 +7318,34 @@ impl Evaluator {
                 let message = lowered_bytes_arg(&values[1], "crypto.ed25519_sign", span)?;
                 lowered_runtime_result(crypto_module::ed25519_sign(&secret, &message, span).map(Value::Bytes), span)?
             }
+            callable; RuntimeOp::CryptoConstantTimeEqual if values.len() == 2 => {
+                let a = lowered_bytes_arg(&values[0], "crypto.constant_time_equal", span)?;
+                let b = lowered_bytes_arg(&values[1], "crypto.constant_time_equal", span)?;
+                LoweredValue::Bool(crypto_module::constant_time_equal(a, b))
+            }
+            callable; RuntimeOp::CryptoHmacSha1 if values.len() == 2 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha1", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha1", span)?;
+                lowered_runtime_result(crypto_module::hmac_sha1(key, message, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoHmacSha1_128Verify if values.len() == 3 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha1_128_verify", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha1_128_verify", span)?;
+                let tag = lowered_bytes_arg(&values[2], "crypto.hmac_sha1_128_verify", span)?;
+                lowered_runtime_result(crypto_module::hmac_sha1_128_verify(key, message, tag, span).map(Value::Bool), span)?
+            }
+            callable; RuntimeOp::CryptoPbkdf2HmacSha1 if values.len() == 4 => {
+                let password = lowered_bytes_arg(&values[0], "crypto.pbkdf2_hmac_sha1", span)?;
+                let salt = lowered_bytes_arg(&values[1], "crypto.pbkdf2_hmac_sha1", span)?;
+                let iterations = lowered_int_arg(values.get(2).cloned(), "crypto.pbkdf2_hmac_sha1", span)?;
+                let length = lowered_int_arg(values.get(3).cloned(), "crypto.pbkdf2_hmac_sha1", span)?;
+                lowered_runtime_result(crypto_module::pbkdf2_hmac_sha1(password, salt, iterations, length, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoAes128KeyUnwrap if values.len() == 2 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_key_unwrap", span)?;
+                let wrapped = lowered_bytes_arg(&values[1], "crypto.aes128_key_unwrap", span)?;
+                lowered_runtime_result(crypto_module::aes128_key_unwrap(key, wrapped, span).map(Value::Bytes), span)?
+            }
             callable; RuntimeOp::CryptoHmacSha256 if values.len() == 2 => {
                 let key = lowered_bytes_arg(&values[0], "crypto.hmac_sha256", span)?;
                 let message = lowered_bytes_arg(&values[1], "crypto.hmac_sha256", span)?;

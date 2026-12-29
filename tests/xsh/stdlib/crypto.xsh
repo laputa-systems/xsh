@@ -170,6 +170,52 @@ test test_crypto_hmac_sha256_verify_refuses_any_other_tag {
   assert !crypto.hmac_sha256_verify(key, b"other", tag)?
 }
 
+test test_crypto_constant_time_equal {
+  assert crypto.constant_time_equal(b"", b"")
+  assert crypto.constant_time_equal(b"\x00abc", b"\x00abc")
+  assert !crypto.constant_time_equal(b"xabc", b"\x00abc")
+  assert !crypto.constant_time_equal(b"\x00abc", b"\x00abd")
+  assert !crypto.constant_time_equal(b"abc", b"abcd")
+  assert !crypto.constant_time_equal(b"abcd", b"abc")
+}
+
+test test_crypto_hmac_sha1_rfc2202_and_fixed_128_bit_tag {
+  let key = b"Jefe"
+  let message = b"what do ya want for nothing?"
+  let tag = b"\xef\xfc\xdf\x6a\xe5\xeb\x2f\xa2\xd2\x74\x16\xd5\xf1\x84\xdf\x9c\x25\x9a\x7c\x79"
+  assert crypto.hmac_sha1(key, message)? == tag
+  assert crypto.hmac_sha1_128_verify(key, message, tag[0..16])?
+  assert !crypto.hmac_sha1_128_verify(key, b"changed", tag[0..16])?
+  assert !crypto.hmac_sha1_128_verify(key, message, tag[0..15])?
+  assert !crypto.hmac_sha1_128_verify(key, message, tag)?
+  assert !crypto.hmac_sha1_128_verify(key, message, tag[4..20])?
+  assert !crypto.hmac_sha1_128_verify(key, message, b"")?
+}
+
+test test_crypto_pbkdf2_hmac_sha1_rfc6070 {
+  let derived = crypto.pbkdf2_hmac_sha1(
+    password: b"passwordPASSWORDpassword",
+    salt: b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+    iterations: 4096,
+    length: 25,
+  )?
+  assert derived.hex() == "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038"
+  assert crypto.pbkdf2_hmac_sha1(b"pass\x00word", b"sa\x00lt", 4096, 16)?.hex() == "56fa6aa75548099dcc37d7f03425e0c3"
+  test.error_kind(crypto.pbkdf2_hmac_sha1(b"p", b"s", 5000001, 21), "crypto-pbkdf2-range")
+}
+
+test test_crypto_aes128_key_unwrap_rfc3394 {
+  let key = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f"
+  let wrapped = b"\x1f\xa6\x8b\x0a\x81\x12\xb4\x47\xae\xf3\x4b\xd8\xfb\x5a\x7b\x82\x9d\x3e\x86\x23\x71\xd2\xcf\xe5"
+  assert crypto.aes128_key_unwrap(key, wrapped)?.hex() == "00112233445566778899aabbccddeeff"
+  let changed = bytes.concat([wrapped[0..23], b"\xe4"])
+  test.error_kind(crypto.aes128_key_unwrap(key, changed), "crypto-aes128-integrity")
+  test.error_kind(crypto.aes128_key_unwrap(bytes.zero(16)?, wrapped), "crypto-aes128-integrity")
+  test.error_kind(crypto.aes128_key_unwrap(key[0..15], wrapped), "crypto-aes128-key-length")
+  test.error_kind(crypto.aes128_key_unwrap(key, wrapped[0..16]), "crypto-aes128-wrapped-length")
+  test.error_kind(crypto.aes128_key_unwrap(key, bytes.concat([wrapped, b"x"])), "crypto-aes128-wrapped-length")
+}
+
 test test_crypto_pbkdf2_hmac_sha256_matches_published_keys {
   # The first three are RFC 6070's inputs with SHA-256, the fourth is the salted
   # password of RFC 7677's login, and the last has a key longer than a block.
@@ -230,5 +276,6 @@ test test_crypto_pbkdf2_hmac_sha256_bounds_its_work {
   ]
   for limits in refused {
     test.error_kind(crypto.pbkdf2_hmac_sha256(b"p", b"s", ...limits), "crypto-pbkdf2-range")
+    test.error_kind(crypto.pbkdf2_hmac_sha1(b"p", b"s", ...limits), "crypto-pbkdf2-range")
   }
 }

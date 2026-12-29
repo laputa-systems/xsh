@@ -1242,6 +1242,66 @@ fn crypto_module() -> ModuleSig {
             ),
         ),
         (
+            "constant_time_equal",
+            sig(
+                vec![param("a", Type::Bytes), param("b", Type::Bytes)],
+                Type::Bool,
+                true,
+                RuntimeOp::CryptoConstantTimeEqual,
+            ),
+        ),
+        (
+            "hmac_sha1",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("message", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoHmacSha1,
+            ),
+        ),
+        (
+            "hmac_sha1_128_verify",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("message", Type::Bytes),
+                    param("tag", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoHmacSha1_128Verify,
+            ),
+        ),
+        (
+            "pbkdf2_hmac_sha1",
+            sig(
+                vec![
+                    param("password", Type::Bytes),
+                    param("salt", Type::Bytes),
+                    param("iterations", Type::Int),
+                    param("length", Type::Int),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoPbkdf2HmacSha1,
+            ),
+        ),
+        (
+            "aes128_key_unwrap",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("wrapped", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoAes128KeyUnwrap,
+            ),
+        ),
+        (
             "hmac_sha256",
             sig(
                 vec![param("key", Type::Bytes), param("message", Type::Bytes)],
