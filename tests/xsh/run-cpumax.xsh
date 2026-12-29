@@ -29,3 +29,42 @@ print ${first_status.ok} ${second_status.ok}
   assert output.stdout == "true true\n"
   assert (fs.children(root)? |> count()) == 0
 }
+
+test test_cpu_limit_joins_before_the_program_starts { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("cgroups are Linux-only"); return }
+  let root = test.temp_dir(ctx, name: "cpu-limit-before-exec")?
+  test.expect(ctx, r"""let observed = run.text --cpumax=80 sh -c r"cat $XSH_CGROUP_ROOT/*/cgroup.procs"
+assert observed == "0", observed
+""", status: 0, env: {XSH_CGROUP_ROOT: root})?
+  assert (fs.children(root)? |> count()) == 0
+}
+
+test test_cpu_limit_rejects_an_explicit_cgroup { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("cgroups are Linux-only"); return }
+  let root = test.temp_dir(ctx, name: "cpu-limit-conflict")?
+  let marker = fp"{root}/started"
+  let procs = fp"{root}/cgroup.procs"
+  procs.write("")
+  test.expect(ctx, r"""let marker = Path(args[0])
+let command = process.command_argv("touch", ["touch", marker], cpu_max: 80)
+let placed = process.with_cgroup(command, marker.parent())
+assert process.run(placed) is Err(_)
+assert ! marker.exists()?
+""", status: 0, args: [marker], env: {XSH_CGROUP_ROOT: root})?
+  procs.remove()
+  assert (fs.children(root)? |> count()) == 0
+}
+
+test test_unix_spawn_rejects_an_unowned_cpu_limit { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("cgroups are Linux-only"); return }
+  let root = test.temp_dir(ctx, name: "unix-cpu-limit")?
+  test.expect(ctx, r"""let limited = process.command_argv("true", ["true"], cpu_max: 80)
+let plain = process.command_argv("true", ["true"])
+assert unix.spawn_process_group(limited) is Err(_)
+assert unix.spawn_process_group_log(limited, Path(args[0])) is Err(_)
+assert unix.spawn_logged_process_group(limited, plain) is Err(_)
+assert unix.spawn_logged_process_group(plain, limited) is Err(_)
+""", status: 0, args: [fp"{root}/log"], env: {XSH_CGROUP_ROOT: root})?
+  let _ = fp"{root}/log".remove()
+  assert (fs.children(root)? |> count()) == 0
+}

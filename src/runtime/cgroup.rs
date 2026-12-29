@@ -90,30 +90,8 @@ impl CgroupScope {
         create_cpu_scope(cpu_max, prefix)
     }
 
-    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn path(&self) -> Option<&Path> {
         self.path.as_deref()
-    }
-
-    pub(crate) fn assign_pid(&self, pid: i64) -> Result<(), CgroupError> {
-        let Some(path) = &self.path else {
-            return Ok(());
-        };
-        write_control_file(
-            &path.join("cgroup.procs"),
-            &format!("{pid}\n"),
-            self.fake_root,
-            false,
-        )
-        .map_err(|error| {
-            CgroupError::new(
-                "cgroup",
-                format!(
-                    "failed to move pid {pid} into '{}': {error}",
-                    path.display()
-                ),
-            )
-        })
     }
 }
 
@@ -159,6 +137,9 @@ fn create_cpu_scope_in_root(
             format!("failed to access cgroup root '{}': {error}", root.display()),
         )
     })?;
+    let quota = cpu_max
+        .checked_mul(1000)
+        .ok_or_else(|| CgroupError::new("cgroup", "cpu_max is too large for cgroup cpu.max"))?;
     let id = NEXT_SCOPE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = root.join(format!("{prefix}-{}-{id}", std::process::id()));
     fs::create_dir(&path).map_err(|error| {
@@ -167,14 +148,19 @@ fn create_cpu_scope_in_root(
             format!("failed to create cgroup '{}': {error}", path.display()),
         )
     })?;
-    let quota = cpu_max
-        .checked_mul(1000)
-        .ok_or_else(|| CgroupError::new("cgroup", "cpu_max is too large for cgroup cpu.max"))?;
+    if fake_root {
+        if let Err(error) = write_control_file(&path.join("cgroup.procs"), "", true) {
+            let message = match fs::remove_dir(&path) {
+                Ok(()) => format!("failed to create cgroup.procs: {error}"),
+                Err(cleanup) => format!("failed to create cgroup.procs: {error}; failed to remove '{}': {cleanup}", path.display()),
+            };
+            return Err(CgroupError::new("cgroup", message));
+        }
+    }
     if let Err(error) = write_control_file(
         &path.join("cpu.max"),
         &format!("{quota} {CPU_PERIOD_US}\n"),
         fake_root,
-        true,
     ) {
         let scope = CgroupScope {
             path: Some(path),
@@ -232,19 +218,13 @@ fn write_control_file(
     path: &Path,
     content: &str,
     fake_root: bool,
-    replace: bool,
 ) -> std::io::Result<()> {
     use std::io::Write as _;
 
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
     if fake_root {
-        options.create(true);
-        if replace {
-            options.truncate(true);
-        } else {
-            options.append(true);
-        }
+        options.create(true).truncate(true);
     }
     let mut file = options.open(path)?;
     file.write_all(content.as_bytes())
@@ -254,7 +234,7 @@ fn write_control_file(
 mod tests {
     #[cfg(target_os = "linux")]
     #[test]
-    fn fake_root_writes_cpu_max_and_pid_then_cleans_up() {
+    fn fake_root_writes_cpu_max_and_joins_then_cleans_up() {
         use super::*;
 
         let root = tempfile::tempdir().expect("tempdir");
@@ -266,13 +246,22 @@ mod tests {
             "80000 100000\n"
         );
 
-        scope.assign_pid(1234).expect("assign pid");
+        let mut join = join_hook(&path).expect("prepare join");
+        join().expect("join");
         assert_eq!(
             std::fs::read_to_string(path.join("cgroup.procs")).expect("cgroup.procs"),
-            "1234\n"
+            "0"
         );
 
         drop(scope);
         assert!(!path.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn oversized_cpu_limit_leaves_no_scope() {
+        let root = tempfile::tempdir().expect("tempdir");
+        assert!(super::create_cpu_scope_in_root(i64::MAX, "test", root.path().to_path_buf(), true).is_err());
+        assert_eq!(std::fs::read_dir(root.path()).expect("root").count(), 0);
     }
 }

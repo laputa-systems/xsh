@@ -32,9 +32,7 @@ export type Workload = {
   left_running: Figure,
 }
 
-# The program's cgroup. `own` is where this process moved to, so that `home`
-# may count memory for each of its children.
-type Scope = {home: Path, work: Path, own: Path?, note: Str?}
+type Scope = {work: Path, note: Str?}
 
 type Waits = {last: Map[Int, Int], total: Int}
 
@@ -52,6 +50,10 @@ pure unavailable(note: Str) -> Figure {
   Figure(value: null, status: "unavailable", note:)
 }
 
+pure observed(value: Int, populated: Bool) -> Figure {
+  if ! populated { complete(value) } else { partial(value, "the workload still has running processes; this count stops at the program's end") }
+}
+
 proc open_scope() [fs, process, env, error] -> Result[Scope] {
   guard system.uname()?.sysname == "Linux" else { fail "this system has no cgroups" }
   let lines = p"/proc/self/cgroup".read_lines()?
@@ -59,37 +61,38 @@ proc open_scope() [fs, process, env, error] -> Result[Scope] {
   guard mine.len() == 1 else { fail "cgroup v2 is not mounted" }
   let home = fp"{CGROUPS}{mine[0]}"
   let pid = process.current_pid()?
-  let work = fp"{home}/workload-{pid}"
-  if fs.access(fp"{home}/cgroup.procs", write: true) is Err(_) or work.mkdir() is Err(_) {
+  if fs.access(fp"{home}/cgroup.procs", write: true) is Err(_) {
     fail "this process may not divide its cgroup"
   }
-
-  let own = fp"{home}/workload-{pid}-report"
-  match count_memory(home, own, pid) {
-    Ok(_) => Scope(home:, work:, own:, note: null)
-    Err(problem) => {
-      let _ = fp"{home}/cgroup.procs".write(f"{pid}")
-      let _ = own.remove_dir()
-      Scope(home:, work:, own: null, note: f"the cgroup cannot count memory for its children: {problem.message}")
+  for attempt in range(1000) {
+    let work = fp"{home}/workload-{pid}-{attempt}"
+    if work.mkdir(parents: false) is Ok(_) {
+      let note: Str? = if fp"{work}/memory.peak".read_text() is Ok(_) { null } else { "memory.peak is unavailable in the workload cgroup" }
+      return Scope(work:, note:)
     }
+    if ! work.exists()? { fail "this process may not divide its cgroup" }
   }
+  fail "no free workload cgroup name"
 }
 
-# A cgroup counts memory for its children only while no process is in it.
-proc count_memory(home: Path, own: Path, pid: Int) [fs, error] {
-  own.mkdir()
-  fp"{own}/cgroup.procs".write(f"{pid}")
-  fp"{home}/cgroup.subtree_control".write("+memory")
+proc close_scope(scope: Scope) [fs, error] {
+  return when "populated 1" in fp"{scope.work}/cgroup.events".read_lines()?
+  remove_scope_tree(scope.work)
 }
 
-proc close_scope(scope: Scope) [fs, process, env, error] {
-  # The kernel refuses while a descendant still runs, and the report names it.
-  return when scope.work.remove_dir() is Err(_)
-  if let own = scope.own {
-    fp"{scope.home}/cgroup.subtree_control".write("-memory")
-    fp"{scope.home}/cgroup.procs".write(f"{process.current_pid()?}")
-    own.remove_dir()
+proc remove_scope_tree(work: Path) [fs, error] {
+  for entry in fs.children(work)? {
+    if entry.kind == "dir" { remove_scope_tree(entry.path) }
   }
+  work.remove_dir()
+}
+
+proc abort_scope(scope: Scope) [fs, time, error] {
+  if "populated 1" in fp"{scope.work}/cgroup.events".read_lines()? {
+    fp"{scope.work}/cgroup.kill".write("1")
+    wait until "populated 0" in (fp"{scope.work}/cgroup.events".read_lines()?) within 10s every 10ms
+  }
+  remove_scope_tree(scope.work)
 }
 
 proc read_waits(work: Path, waits: Waits) [fs, error] -> Waits {
@@ -139,12 +142,14 @@ proc finish(child: ProcessHandle, work: Path?) [fs, process, error] -> Result[En
 export proc measure(command: Command, argv: List[Str]) [fs, process, env, time, error] -> Result[Workload, Error] {
   let opened = open_scope()
   let plan = if let Ok(scope) = opened { process.with_cgroup(command, scope.work) } else { command }
-  defer { if let Ok(scope) = opened { close_scope(scope) } }
+  var ended = false
+  defer { if let Ok(scope) = opened { if ended { close_scope(scope) } else { abort_scope(scope) } } }
   let sampled: Path? = if let Ok(scope) = opened { if pressure(scope.work) is Err(_) { scope.work } else { null } } else { null }
 
   let started = time.monotonic()?
   let child = spawn plan?
   let {status, waited_ns} = finish(child, sampled)?
+  ended = true
   let wall_us = (time.monotonic()? - started) / 1000
   let usage = status.usage()?
   let signal: Int? = if let Ok(number) = status.signal_number() { number } else { null }
@@ -154,14 +159,15 @@ export proc measure(command: Command, argv: List[Str]) [fs, process, env, time, 
     Ok(scope) => {
       let stat = fp"{scope.work}/cpu.stat".read_lines()?
       let left = fp"{scope.work}/cgroup.procs".read_lines()?.len()
+      let populated = counter(fp"{scope.work}/cgroup.events".read_lines()?, "populated")? != 0
       Ok({
         ...common,
-        cpu_user_us: complete(counter(stat, "user_usec")?),
-        cpu_system_us: complete(counter(stat, "system_usec")?),
-        cpu_pressure_us: if let Ok(total) = pressure(scope.work) { complete(total) } else { unavailable("this kernel does not report pressure") },
-        cpu_wait_us: if sampled != null { partial(waited_ns / 1000, "threads that ended between samples of 100 ms are missing") } else { unavailable("not sampled where the kernel reports pressure") },
-        peak_memory_bytes: if let note = scope.note { partial(usage.max_rss_bytes, f"the largest single process; {note}") } else { complete(fp"{scope.work}/memory.peak".read_text()?.trim() as Int) },
-        left_running: if left == 0 { complete(0) } else { partial(left, f"still running in {scope.work}, so the figures stop at the program's end") },
+        cpu_user_us: observed(counter(stat, "user_usec")?, populated),
+        cpu_system_us: observed(counter(stat, "system_usec")?, populated),
+        cpu_pressure_us: if let Ok(total) = pressure(scope.work) { observed(total, populated) } else { unavailable("this kernel does not report pressure") },
+        cpu_wait_us: if sampled != null { partial(waited_ns / 1000, "threads in nested cgroups and threads that ended between samples of 100 ms are missing") } else { unavailable("not sampled where the kernel reports pressure") },
+        peak_memory_bytes: if let note = scope.note { partial(usage.max_rss_bytes, f"the largest single process; {note}") } else { observed(fp"{scope.work}/memory.peak".read_text()?.trim() as Int, populated) },
+        left_running: if ! populated { complete(0) } else { partial(left, f"processes still run in {scope.work}; the count excludes nested cgroups and figures stop at the program's end") },
       })
     }
     Err(problem) => {
