@@ -17,7 +17,7 @@ use crate::map_key::MapKey;
 use crate::sema::types::{CallableKind, Type};
 use crate::source::Span;
 use crate::trace::{TracebackFrame, TracebackFrameKind};
-pub use crate::syntax::node::{AssignOp, BinaryOp};
+pub use crate::syntax::node::{AssignOp, BinaryOp, Effect};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Ty {
@@ -234,8 +234,72 @@ pub struct Function {
     /// What a call that omits a parameter passes for it.
     pub defaults: Vec<Option<Expr>>,
     pub returns: Returns,
+    /// The slot of the rest parameter, when the function has one.
+    pub rest: Option<usize>,
+    /// The effects the verified signature permits, or `None` when unknown or unresolved.
+    pub effects: Option<Vec<Effect>>,
     pub slots: usize,
     pub body: Vec<Stmt>,
+}
+
+/// What a boundary declaration is verified against, without reading the body.
+#[derive(Clone, Debug)]
+pub(super) struct Facts {
+    pub name: String,
+    pub arity: usize,
+    pub rest: Option<usize>,
+    pub returns: Returns,
+    pub effects: Option<Vec<Effect>>,
+}
+
+impl Function {
+    pub(super) fn facts(&self) -> Facts {
+        Facts {
+            name: self.name.clone(),
+            arity: self.params.len(),
+            rest: self.rest,
+            returns: self.returns.clone(),
+            effects: self.effects.clone(),
+        }
+    }
+}
+
+pub(super) fn facts_at(functions: &[Function], index: usize) -> Result<Facts, String> {
+    functions.get(index)
+        .filter(|function| function.index == index)
+        .map(Function::facts)
+        .ok_or_else(|| format!("function {index} is absent from the function table"))
+}
+
+/// The verified facts of a function of the program, without reading its body.
+pub(super) fn facts(program: &FullProgram, index: usize) -> Result<Facts, String> {
+    let _symbols = program.symbol_owner().enter();
+    let (key, kind) = program.function_identity(index).map_err(|error| error.message.to_string())?;
+    let view = program.function_view_at(index).ok_or_else(|| format!("function {index} is absent"))?;
+    let header = view.header().map_err(|error| error.message.to_string())?;
+    let mut facts = Facts {
+        name: key.display_name(),
+        arity: header.params.len(),
+        rest: header.param_rest.iter().position(|rest| *rest),
+        returns: Returns::Other("a stream".into()),
+        effects: None,
+    };
+    let signature = match program.verified_callable_type(key, kind) {
+        Some(signature) if kind != CallableKind::Stream => signature,
+        _ => {
+            facts.returns = Returns::Other(if kind == CallableKind::Stream { "a stream".into() } else { "a generic function".into() });
+            return Ok(facts);
+        }
+    };
+    facts.arity = signature.params.len();
+    facts.rest = signature.params.iter().position(|param| param.rest);
+    facts.effects = signature.effects.concrete().ok().flatten();
+    facts.returns = match (header.return_kind, ty(&signature.return_ty)) {
+        (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
+        (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),
+        (kind, _) => Returns::Other(format!("{kind:?}")),
+    };
+    Ok(facts)
 }
 
 type Read<T> = Result<T, IrVerifyError>;
@@ -1059,6 +1123,8 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
         params: Vec::new(),
         defaults: header.param_defaults.iter().map(|default| default.as_ref().map(constant)).collect(),
         returns: Returns::Other("a stream".into()),
+        rest: None,
+        effects: None,
         slots: header.slot_count,
         body: Vec::new(),
     };
@@ -1077,10 +1143,12 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
         if let Stmt::Default { slot, value } = statement { read.defaults[*slot] = Some(value.clone()); }
     }
     read.calls = reader.calls;
+    read.rest = signature.params.iter().position(|param| param.rest);
     read.params = signature.params.iter().map(|param| match param.rest {
         true => Ty::Other("rest parameter".into()),
         false => ty(&param.ty),
     }).collect();
+    read.effects = signature.effects.concrete().ok().flatten();
     read.returns = match (header.return_kind, ty(&signature.return_ty)) {
         (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
         (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),

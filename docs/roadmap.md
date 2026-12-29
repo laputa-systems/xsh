@@ -58,8 +58,9 @@ effect handlers, generational references and a query-based compiler. Approved, i
 **HTML is not a campaign (owner, 2026-12-24).** Typed templates, HTML parsing, selectors and
 reversible templates were considered and not started. A function with typed inputs that returns an
 `f"..."` string is already checked, `template.render` has two users outside tests, and an `Html` type
-found no mistake in Stuff's dashboard for 7% more code. A program that has to parse HTML reopens the
-question.
+found no mistake in Stuff's dashboard for 7% more code. Programs that have to parse HTML came up in
+[#1789](https://github.com/laputa-systems/xsh/issues/1789), so `stdlib.html` parses, reads and writes
+it. Typed and reversible templates still wait for a consumer.
 
 **Library ideas (owner, 2026-12-25).** Approved: a deadline stops a wait for a file lock, decoding can
 refuse unknown fields, and one redaction helper replaces the fleet's copies. Waiting for a consumer:

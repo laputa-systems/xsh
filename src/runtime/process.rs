@@ -506,6 +506,7 @@ pub fn cancellation_escalated_signal() -> Option<i32> {
     signal_snapshot().escalation
 }
 
+#[inline]
 pub(crate) fn signal_snapshot() -> SignalSnapshot {
     SignalSnapshot {
         primary: match PRIMARY_SIGNAL.load(Ordering::SeqCst) {
