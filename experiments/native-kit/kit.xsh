@@ -1,5 +1,5 @@
 ##! Detached proof machinery. See README; not wired into the native builder.
-const revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
+const revision = "8683578ae302d75f7b4631708b4646dcb0ad7aa3"
 const triple = "x86_64-unknown-linux-musl"
 const crabc_digest = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
 const entry = "experiments/native-lex/program.rs"

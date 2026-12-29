@@ -4,7 +4,7 @@ name: Native kit proof
 on:
   push:
     branches:
-      - research/prebuilt-native-kit-1686b0f6
+      - research/prebuilt-native-kit-8683578a
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           sparse-checkout: experiments/native-kit
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 1686b0f62c31e0207204fd186e3462ca664cea28
+          ref: 8683578ae302d75f7b4631708b4646dcb0ad7aa3
           path: baseline
           lfs: true
           persist-credentials: false
@@ -104,7 +104,7 @@ jobs:
       # No source or checkout is mounted in either consumer container.
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 1686b0f62c31e0207204fd186e3462ca664cea28
+          ref: 8683578ae302d75f7b4631708b4646dcb0ad7aa3
           path: baseline
           persist-credentials: false
           sparse-checkout-cone-mode: false

@@ -4,7 +4,7 @@ use locks
 use release_assets
 use safe_extract
 
-const revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
+const revision = "8683578ae302d75f7b4631708b4646dcb0ad7aa3"
 const triple = "x86_64-unknown-linux-musl"
 type Entry = {name: Str, size: Int, sha256: Str, mode: Int}
 type Manifest = {source_revision: Str, target: Str, profile: Str, envelope: Str, members: List[Entry]}

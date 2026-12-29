@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hosted proof plumbing only. All package/compile/extraction logic stays XSH.
 set -euo pipefail
-pin=1686b0f62c31e0207204fd186e3462ca664cea28
+pin=8683578ae302d75f7b4631708b4646dcb0ad7aa3
 triple=x86_64-unknown-linux-musl
 buildlib_pin=c15befa75a744f5b6f6e3b48de2b0691a8894096
 crabc_sha=2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888
