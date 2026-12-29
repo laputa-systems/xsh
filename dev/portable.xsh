@@ -97,14 +97,14 @@ export proc build(root: Path, tag: Str) [fs, process, env, time, error, io] -> R
 export proc publish(root: Path, tag: Str) [fs, process, error, io] -> Result[Unit, Error] {
   let sha = released_commit(root, tag)?
   let portable_tag = f"portable-{sha}"
-  var assets: List[Path] = []
+  var assets = []
   for product in ["xsh", "xsht"] {
     let binary = asset(root, sha, product)
     let checksum = fp"{binary}.sha256"
     refuse(f"{checksum} does not match {binary}") when checksum.read_text()? != release.checksum_line(binary)?
     let version = run.text $binary --version
     refuse(f"{binary} is {version.trim()}") unless version.trim().ends_with(f"({sha})")
-    assets = assets.push(binary).push(checksum)
+    assets += [binary, checksum]
   }
 
   let draft = run.text gh release view $tag --repo $repository --json isDraft --jq .isDraft
