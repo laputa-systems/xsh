@@ -160,3 +160,25 @@ test test_requests_without_a_structure_take_an_integer_or_nothing {
     test.error_kind(linux.ioctl(fd, number, b"", 1), "invalid-argument")
   }
 }
+
+test test_kvm_queries_require_exact_integer_widths {
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("linux.ioctl requires Linux")
+    return
+  }
+  let c = linux.net_constants()
+  let fd = unix.open_fd(p"/dev/null")?
+  defer unix.close_fd(fd)
+  let capability = bytes.pack_le(3, 4)?
+  assert [c.KVM_GET_API_VERSION, c.KVM_CHECK_EXTENSION, c.KVM_GET_VCPU_MMAP_SIZE] == [44544, 44547, 44548]
+  for number in [c.KVM_GET_API_VERSION, c.KVM_GET_VCPU_MMAP_SIZE] {
+    assert errno_of(linux.ioctl(fd, number, b"", 4)) == 25
+    test.error_kind(linux.ioctl(fd, number, capability, 4), "invalid-argument")
+    test.error_kind(linux.ioctl(fd, number, b"", 0), "invalid-argument")
+  }
+  assert errno_of(linux.ioctl(fd, c.KVM_CHECK_EXTENSION, capability, 4)) == 25
+  test.error_kind(linux.ioctl(fd, c.KVM_CHECK_EXTENSION, b"", 4), "invalid-argument")
+  test.error_kind(linux.ioctl(fd, c.KVM_CHECK_EXTENSION, bytes.pack_le(4294967295, 4)?, 4), "invalid-argument")
+  test.error_kind(linux.ioctl(fd, c.KVM_CHECK_EXTENSION, capability, 8), "invalid-argument")
+  test.error_kind(linux.ioctl(fd, 44545, b"", 4), "invalid-argument")
+}
