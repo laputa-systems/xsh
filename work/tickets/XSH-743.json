@@ -1,0 +1,1 @@
+{"kind":"ticket","ref":{"id":"XSH-743","repo":"laputa-systems/xsh"},"state":"open","title":"Trace a bounded Linux workload without disclosing process arguments or buffers","version":2}
