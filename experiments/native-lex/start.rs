@@ -109,8 +109,11 @@ impl<I: Send + Sync> Embedded<I> {
         };
         if std::env::var_os("XSH_NATIVE_BOUNDARY_STATS").is_some_and(|value| value != "0") {
             let (calls, ns) = crate::runtime::eval::native_lex::native_boundary_stats();
+            let (interpreted_calls, interpreted_ns) = crate::runtime::eval::native_lex::interpreted_boundary_stats();
             let mut stderr = std::mem::take(&mut output.stderr);
-            stderr.extend_from_slice(format!("xsh-native-boundary calls={calls} ns={ns}\n").as_bytes());
+            stderr.extend_from_slice(format!(
+                "xsh-native-boundary calls={calls} ns={ns} interpreted_calls={interpreted_calls} interpreted_ns={interpreted_ns}\n"
+            ).as_bytes());
             output.stderr = stderr;
         }
         output

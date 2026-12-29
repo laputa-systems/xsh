@@ -20,23 +20,77 @@ use crate::runtime::value::{RecordMap, Value, error_constructor, identified_stru
 use crate::source::{SourceId, SourceMap, Span};
 use crate::sema::types::CallableKind;
 use crate::symbol::Name;
-use crate::syntax::node::BinaryOp;
+use crate::syntax::node::{BinaryOp, Effect};
 use crate::syntax::parser::Parser;
 use crate::trace::{TracebackFrame, TracebackRenderer};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Calls that entered compiled code from the interpreter, and the wall nanoseconds they took:
 /// argument and result passing included.
 static NATIVE_BOUNDARY_CALLS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_BOUNDARY_NS: AtomicU64 = AtomicU64::new(0);
 
+/// Calls that left compiled code for an interpreted function, and the wall nanoseconds they took.
+static INTERPRETED_BOUNDARY_CALLS: AtomicU64 = AtomicU64::new(0);
+static INTERPRETED_BOUNDARY_NS: AtomicU64 = AtomicU64::new(0);
+
 /// The boundary calls made so far, and the wall time spent in them.
 pub fn native_boundary_stats() -> (u64, u64) {
     (NATIVE_BOUNDARY_CALLS.load(Ordering::Relaxed), NATIVE_BOUNDARY_NS.load(Ordering::Relaxed))
+}
+
+/// The native-to-interpreted boundary calls made so far, and the wall time spent in them.
+pub fn interpreted_boundary_stats() -> (u64, u64) {
+    (INTERPRETED_BOUNDARY_CALLS.load(Ordering::Relaxed), INTERPRETED_BOUNDARY_NS.load(Ordering::Relaxed))
+}
+
+/// The shape of the value a boundary call expects from its interpreted callee.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundaryReturn {
+    /// A plain value.
+    Plain,
+    /// A `Result`: an `Ok` payload, or an `Err` raised to the caller.
+    Result,
+    /// A `Unit`-returning function.
+    Unit,
+}
+
+/// One native-to-interpreted call site, as the compiled module declares it.
+#[derive(Clone, Copy, Debug)]
+pub struct Boundary {
+    /// The interpreted function, at its index in the program's function table.
+    pub target: usize,
+    /// The fixed number of arguments the call passes.
+    pub arity: usize,
+    /// The return shape the compiled call site expects.
+    pub returns: BoundaryReturn,
+    /// Bits of the effects the calling function permits at this boundary.
+    pub effects: u8,
+}
+
+/// The bit of one effect in a boundary's effect mask, in `Effect::ALL` order.
+pub fn effect_bits(effects: &[Effect]) -> u8 {
+    let mut bits = 0u8;
+    for effect in effects {
+        if let Some(index) = Effect::ALL.iter().position(|known| known == effect) {
+            bits |= 1 << index;
+        }
+    }
+    bits
+}
+
+fn all_effect_bits() -> u8 { effect_bits(&Effect::ALL) }
+
+fn effect_names(bits: u8) -> String {
+    Effect::ALL.iter().enumerate()
+        .filter(|(index, _)| bits & (1 << index) != 0)
+        .map(|(_, effect)| effect.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// An owned XSH value, in the evaluator's own representation.
@@ -100,6 +154,8 @@ pub struct Native<I> {
     /// Whether the function returns a `Result`.
     pub fallible: bool,
     pub run: fn(&mut Runtime<'_>, &I, Args<'_>) -> Result<V, Exit>,
+    /// The interpreted callees this function may call through a verified boundary.
+    pub boundaries: &'static [Boundary],
 }
 
 /// The checked arguments of a call.
@@ -161,6 +217,9 @@ impl Table {
             if identities.get(native.index).is_none_or(|(key, _)| key.display_name() != native.name) {
                 return Err(format!("function {} of the program is not {}", native.index, native.name));
             }
+        }
+        verify_program_boundaries(runtime.program, natives)?;
+        for native in natives {
             let (image, run) = (Arc::clone(&image), native.run);
             table.0[native.index] = Some(Entry {
                 depth: native.depth,
@@ -213,7 +272,9 @@ impl Entry {
             // Replaying after a fault can swallow that interruption (and
             // discard its original source attribution).
             Err(Exit::Fault(error)) => return Ran::Failed(error),
-            _ if runtime.caught.get() => return Ran::Handled,
+            // Replaying assumes compiled code performed no effect; a boundary that
+            // admitted an effectful callee cannot be run a second time.
+            _ if runtime.caught.get() && !runtime.effectful.get() => return Ran::Handled,
             Ok(value) => return Ran::Returned(if self.fallible { V::ok(value).0 } else { value.0 }),
             Err(Exit::Raised(raised)) => raised,
         };
@@ -399,6 +460,8 @@ pub struct Runtime<'e> {
     program: &'e FullProgram,
     /// Whether the code handled an error that a `?` had propagated.
     caught: Cell<bool>,
+    /// Whether a boundary call permitted effects beyond error propagation.
+    effectful: Cell<bool>,
     /// Ordinary while checkpoints use the logical function call's span.
     call_span: Option<Span>,
     /// Test-only real entry witnesses, shared across all calls of a program.
@@ -408,7 +471,7 @@ pub struct Runtime<'e> {
 impl<'e> Runtime<'e> {
     fn new(evaluator: &'e mut Evaluator, program: &'e FullProgram) -> Self {
         let witness = program.native.get().is_some_and(|table| table.1);
-        Self { evaluator, program, caught: Cell::new(false), call_span: None, witness }
+        Self { evaluator, program, caught: Cell::new(false), effectful: Cell::new(false), call_span: None, witness }
     }
 
     /// Change the checkpoint location only after the arguments have been evaluated.
@@ -445,6 +508,70 @@ impl<'e> Runtime<'e> {
                 Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
             }
             Err(fault) => Err(fault),
+        }
+    }
+
+    /// Calls the interpreted function that `boundary` names with already-evaluated arguments.
+    ///
+    /// The callee runs on the evaluator's own call path, on the same state: its frames, defers,
+    /// deadline and signal checkpoints and depth limit are the interpreter's. A `Result`-returning
+    /// callee yields its `Ok` payload, or raises its `Err` to the caller with the traceback that the
+    /// interpreter recorded; a plain callee yields its value; a fault stays an `Exit::Fault`.
+    pub fn call_interpreted(&mut self, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
+        let started = Instant::now();
+        let result = self.call_interpreted_inner(boundary, args, at);
+        INTERPRETED_BOUNDARY_CALLS.fetch_add(1, Ordering::Relaxed);
+        INTERPRETED_BOUNDARY_NS.fetch_add(started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX), Ordering::Relaxed);
+        result
+    }
+
+    fn call_interpreted_inner(&mut self, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
+        if args.len() != boundary.arity {
+            return Err(Exit::Fault(RuntimeError::new(
+                "native-boundary",
+                format!("function {} takes {} arguments through its boundary, but {} were passed", boundary.target, boundary.arity, args.len()),
+            ).with_span(at.span())));
+        }
+        let error_bit = effect_bits(&[Effect::Error]);
+        if boundary.effects & !error_bit != 0 {
+            self.effectful.set(true);
+        }
+        let outer_frames = self.evaluator.call_stack.len();
+        let values: Vec<LoweredValue> = args.into_iter().map(|value| value.0).collect();
+        let result = self.evaluator.eval_indexed_boundary(self.program, boundary.target, values, at.span());
+        match result {
+            Err(error) => Err(Exit::Fault(error)),
+            Ok(LoweredValue::ResultErr(error)) if boundary.returns == BoundaryReturn::Result => {
+                let pending = self.evaluator.pending_traceback.take();
+                let path = pending.and_then(|traceback| {
+                    let expected = crate::trace::TraceError::from_propagated_value(&error);
+                    if traceback.operation_kind != "result.propagate" || traceback.error != expected {
+                        return None;
+                    }
+                    let frames = traceback.frames.get(outer_frames..).unwrap_or(&[]);
+                    let mut path: Vec<TracebackFrame> = frames.to_vec();
+                    path.reverse();
+                    Some((traceback.failing_span.unwrap_or_else(|| at.span()), path))
+                });
+                Err(Exit::Raised(Box::new(Raised { error: *error, path })))
+            }
+            Ok(LoweredValue::ResultOk(value)) if boundary.returns == BoundaryReturn::Result => Ok(V(*value)),
+            Ok(LoweredValue::Unit) if boundary.returns == BoundaryReturn::Unit => Ok(V::unit()),
+            Ok(value)
+                if boundary.returns == BoundaryReturn::Plain
+                    && !matches!(value, LoweredValue::ResultOk(_) | LoweredValue::ResultErr(_)) =>
+            {
+                Ok(V(value))
+            }
+            Ok(value) => Err(Exit::Fault(RuntimeError::new(
+                "native-boundary",
+                format!(
+                    "function {} returned {}, but its boundary expects {:?}",
+                    boundary.target,
+                    value.type_name(),
+                    boundary.returns,
+                ),
+            ).with_span(at.span()))),
         }
     }
 
@@ -1492,6 +1619,93 @@ impl Evaluator {
     }
 }
 
+/// Verifies every boundary of the compiled functions against the verified functions of the program.
+///
+/// A boundary is admitted only when its target exists in the function table, takes the declared
+/// number of fixed arguments, has the declared return shape, and requires only effects the
+/// boundary declares within the caller's own effect contract.
+pub fn verify_boundaries(functions: &[read::Function], groups: &[(usize, &[Boundary])]) -> Result<(), String> {
+    let mut cache: BTreeMap<usize, read::Facts> = BTreeMap::new();
+    for (caller, boundaries) in groups {
+        if boundaries.is_empty() { continue; }
+        let caller_facts = read::facts_at(functions, *caller)?;
+        for boundary in *boundaries {
+            let target_facts = cached_facts(&mut cache, boundary.target, |index| read::facts_at(functions, index))?;
+            verify_boundary(*caller, &caller_facts, boundary, &target_facts)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_program_boundaries<I>(program: &FullProgram, natives: &[Native<I>]) -> Result<(), String> {
+    let mut cache: BTreeMap<usize, read::Facts> = BTreeMap::new();
+    for native in natives {
+        if native.boundaries.is_empty() { continue; }
+        let caller_facts = read::facts(program, native.index)?;
+        for boundary in native.boundaries {
+            let target_facts = cached_facts(&mut cache, boundary.target, |index| read::facts(program, index))?;
+            verify_boundary(native.index, &caller_facts, boundary, &target_facts)?;
+        }
+    }
+    Ok(())
+}
+
+fn cached_facts(
+    cache: &mut BTreeMap<usize, read::Facts>,
+    index: usize,
+    read: impl FnOnce(usize) -> Result<read::Facts, String>,
+) -> Result<read::Facts, String> {
+    if let Some(facts) = cache.get(&index) {
+        return Ok(facts.clone());
+    }
+    let facts = read(index)?;
+    cache.insert(index, facts.clone());
+    Ok(facts)
+}
+
+fn verify_boundary(caller: usize, caller_facts: &read::Facts, boundary: &Boundary, target: &read::Facts) -> Result<(), String> {
+    let from = format!("boundary from {} ({caller}) to {} ({})", caller_facts.name, target.name, boundary.target);
+    if boundary.effects & !all_effect_bits() != 0 {
+        return Err(format!("{from} declares unknown effect bits {:#x}", boundary.effects));
+    }
+    if let Some(slot) = target.rest {
+        return Err(format!("{from}: target parameter {slot} is a rest parameter"));
+    }
+    if target.arity != boundary.arity {
+        return Err(format!("{from} passes {} arguments, but {} takes {}", boundary.arity, target.name, target.arity));
+    }
+    let shape = match &target.returns {
+        read::Returns::Plain(read::Ty::Unit) => BoundaryReturn::Unit,
+        read::Returns::Plain(_) => BoundaryReturn::Plain,
+        read::Returns::Result(_) => BoundaryReturn::Result,
+        read::Returns::Other(kind) => return Err(format!("{from}: target returns {kind}, which has no boundary shape")),
+    };
+    if shape != boundary.returns {
+        return Err(format!("{from} expects {:?}, but {} returns {:?}", boundary.returns, target.name, shape));
+    }
+    let Some(caller_effects) = caller_facts.effects.as_ref() else {
+        return Err(format!("{from}: caller {} has no finite effect contract", caller_facts.name));
+    };
+    let caller_bits = effect_bits(caller_effects);
+    if boundary.effects & !caller_bits != 0 {
+        return Err(format!(
+            "{from} declares effects [{}], outside {}'s [{}]",
+            effect_names(boundary.effects), caller_facts.name, effect_names(caller_bits),
+        ));
+    }
+    let Some(target_effects) = target.effects.as_ref() else {
+        return Err(format!("{from}: target {} has no finite effect contract", target.name));
+    };
+    let target_bits = effect_bits(target_effects);
+    if target_bits & !boundary.effects != 0 {
+        return Err(format!(
+            "{from} declares effects [{}], but {} requires [{}]",
+            effect_names(boundary.effects), target.name, effect_names(target_bits),
+        ));
+    }
+    Ok(())
+}
+
 /// What stops a running program from outside.
 #[derive(Clone, Copy, Debug)]
 pub enum Interruption { Deadline, Signal }
@@ -1524,7 +1738,12 @@ impl Program {
             return Err(format!("{:?}", parsed.diagnostics));
         }
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-        evaluator.prepare_compact_indexed_only(&parsed.arena, source).ok_or("the program was not lowered")?;
+        let lowered = parsed.arena.symbol_owner().with_current(|| {
+            evaluator.prepare_compact_indexed_only_or_diagnostic(&parsed.arena, source, false)
+        });
+        if let Err(diagnostic) = lowered {
+            return Err(format!("the program was not lowered: {} at {:?}", diagnostic.message, diagnostic.span));
+        }
         let program = Arc::clone(evaluator.indexed_program.as_ref().ok_or("no indexed program")?);
         Ok(Self { evaluator, program, source })
     }
@@ -1616,5 +1835,285 @@ impl Program {
             self.evaluator.record_returned_failure(&raised.error, span, frames);
         }
         Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::super::lowered_run::indexed_run::explicit_run::MAX_CALL_DEPTH;
+    use super::*;
+
+    fn index_of(program: &FullProgram, name: &str) -> usize {
+        let _symbols = program.symbol_owner().enter();
+        program.function_identities().expect("function identities").iter()
+            .position(|(key, _)| key.display_name() == name)
+            .unwrap_or_else(|| panic!("no function {name}"))
+    }
+
+    fn runtime_index(rt: &Runtime<'_>, name: &str) -> usize { index_of(rt.program, name) }
+
+    fn constants(_: &Runtime<'_>) -> Result<(), String> { Ok(()) }
+
+    fn install(
+        program: &mut Program,
+        caller: &str,
+        depth: usize,
+        fallible: bool,
+        run: fn(&mut Runtime<'_>, &(), Args<'_>) -> Result<V, Exit>,
+        boundary: Boundary,
+    ) -> Result<(), String> {
+        let index = index_of(&program.program, caller);
+        let name: &'static str = Box::leak(caller.to_string().into_boxed_str());
+        let boundaries: &'static [Boundary] = Box::leak(vec![boundary].into_boxed_slice());
+        let natives: &'static [Native<()>] = Box::leak(vec![Native { index, name, depth, fallible, run, boundaries }].into_boxed_slice());
+        program.evaluator.install_native(natives, constants)
+    }
+
+    fn boundary_for(program: &FullProgram, target: &str, arity: usize, returns: BoundaryReturn) -> Boundary {
+        Boundary { target: index_of(program, target), arity, returns, effects: 0 }
+    }
+
+    fn call(rt: &mut Runtime<'_>, target: &str, arity: usize, returns: BoundaryReturn, args: Vec<V>, at: At) -> Result<V, Exit> {
+        let boundary = Boundary { target: runtime_index(rt, target), arity, returns, effects: 0 };
+        let prior = rt.enter_call(boundary.target, at);
+        let result = rt.call_interpreted(boundary, args, at);
+        rt.leave_call(prior);
+        result
+    }
+
+    fn install_simple(
+        program: &mut Program,
+        caller: &str,
+        target: &str,
+        arity: usize,
+        returns: BoundaryReturn,
+        depth: usize,
+        fallible: bool,
+        run: fn(&mut Runtime<'_>, &(), Args<'_>) -> Result<V, Exit>,
+    ) -> Result<(), String> {
+        let boundary = boundary_for(&program.program, target, arity, returns);
+        install(program, caller, depth, fallible, run, boundary)
+    }
+
+    fn run_deep(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+        call(rt, "deep", 1, BoundaryReturn::Plain, vec![args.at(0).to_owned()], At(0, 0, 0))
+    }
+
+    fn run_spin(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+        call(rt, "spin", 1, BoundaryReturn::Plain, vec![args.at(0).to_owned()], At(0, 0, 0))
+    }
+
+    fn run_outer(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+        let sources = rt.program.shared_sources();
+        let file = sources.files().first().expect("source");
+        let text = file.text();
+        let start = text.find("inner(n)").expect("inner call site");
+        let at = At(file.id().raw() as u32, start as u32, (start + "inner(n)".len()) as u32);
+        call(rt, "inner", 1, BoundaryReturn::Result, vec![args.at(0).to_owned()], at)
+    }
+
+    fn run_mid(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+        let at = At(0, 0, 0);
+        match call(rt, "leaf", 1, BoundaryReturn::Result, vec![args.at(0).to_owned()], at) {
+            Ok(value) => Ok(value),
+            Err(exit) => Err(rt.propagated(exit, at)),
+        }
+    }
+
+    fn error_key(error: &RuntimeError) -> String {
+        format!("{}: {} {:?}", error.kind, error.message, error.abort)
+    }
+
+    #[test]
+    fn boundary_verifier_refuses_malformed_declarations() {
+        let source = "\
+error Case = Failed(message: Str, code: Int)
+pure callee(n: Int) -> Result[Int] { Ok(n) }
+proc effectful(n: Int) [fs] -> Int { n }
+pure takes_rest(...items: List[Int]) -> Int { 0 }
+pure unit_fn() -> Unit { () }
+";
+        let program = Program::load("verify.xsh", source).expect("program");
+        let functions = program.read().expect("functions");
+        let caller = index_of(&program.program, "callee");
+        let good = Boundary { target: index_of(&program.program, "callee"), arity: 1, returns: BoundaryReturn::Result, effects: 0 };
+        verify_boundaries(&functions, &[(caller, std::slice::from_ref(&good))]).expect("good boundary");
+
+        let missing = Boundary { target: functions.len() + 5, ..good };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&missing))]).unwrap_err();
+        assert!(error.contains("absent"), "{error}");
+
+        let wrong_arity = Boundary { arity: 2, ..good };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&wrong_arity))]).unwrap_err();
+        assert!(error.contains("passes 2 arguments") && error.contains("takes 1"), "{error}");
+
+        let wrong_shape = Boundary { returns: BoundaryReturn::Plain, ..good };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&wrong_shape))]).unwrap_err();
+        assert!(error.contains("expects Plain") && error.contains("returns Result"), "{error}");
+
+        let effectful = index_of(&program.program, "effectful");
+        let denied = Boundary { target: effectful, arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&denied))]).unwrap_err();
+        assert!(error.contains("requires [fs]"), "{error}");
+        let outside = Boundary { target: effectful, arity: 1, returns: BoundaryReturn::Plain, effects: effect_bits(&[Effect::Fs]) };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&outside))]).unwrap_err();
+        assert!(error.contains("outside") && error.contains("declares effects [fs]"), "{error}");
+        let unknown = Boundary { target: effectful, arity: 1, returns: BoundaryReturn::Plain, effects: 0xff };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&unknown))]).unwrap_err();
+        assert!(error.contains("unknown effect bits"), "{error}");
+
+        let rest = index_of(&program.program, "takes_rest");
+        let rest_boundary = Boundary { target: rest, arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&rest_boundary))]).unwrap_err();
+        assert!(error.contains("rest parameter"), "{error}");
+
+        let unit = index_of(&program.program, "unit_fn");
+        let unit_boundary = Boundary { target: unit, arity: 0, returns: BoundaryReturn::Unit, effects: 0 };
+        verify_boundaries(&functions, &[(caller, std::slice::from_ref(&unit_boundary))]).expect("unit boundary");
+        let unit_shape = Boundary { returns: BoundaryReturn::Plain, ..unit_boundary };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&unit_shape))]).unwrap_err();
+        assert!(error.contains("expects Plain") && error.contains("returns Unit"), "{error}");
+    }
+
+    #[test]
+    fn native_install_refuses_forged_boundaries() {
+        let source = "\
+pure callee(n: Int) -> Result[Int] { Ok(n) }
+pure caller(n: Int) -> Result[Int] { callee(n) }
+";
+        let mut program = Program::load("forged.xsh", source).expect("program");
+        let wrong = Boundary { target: index_of(&program.program, "callee"), arity: 2, returns: BoundaryReturn::Result, effects: 0 };
+        let error = install(&mut program, "caller", 2, true, run_mid, wrong).unwrap_err();
+        assert!(error.contains("passes 2 arguments"), "{error}");
+        let mut program = Program::load("installed.xsh", source).expect("program");
+        let good = boundary_for(&program.program, "callee", 1, BoundaryReturn::Result);
+        install(&mut program, "caller", 2, true, run_mid, good).expect("verified boundary installs");
+    }
+
+    #[test]
+    fn boundary_depth_limit_reports_stack_overflow() {
+        let source = "\
+pure deep(n: Int) -> Int { if n < 1 { 0 } else { deep(n - 1) } }
+pure caller(n: Int) -> Int { deep(n) }
+";
+        let mut program = Program::load("depth.xsh", source).expect("program");
+        install_simple(&mut program, "caller", "deep", 1, BoundaryReturn::Plain, 2, false, run_deep).expect("install");
+        let marker = {
+            let _symbols = program.program.symbol_owner().enter();
+            TracebackFrame {
+                kind: crate::trace::TracebackFrameKind::Pure,
+                name: LoweredFunctionKey::Name(Name::intern("older")).traceback_name(),
+                definition_span: None,
+                call_span: None,
+            }
+        };
+        program.evaluator.call_stack.resize(MAX_CALL_DEPTH - 1, marker);
+        let native = Native { index: index_of(&program.program, "caller"), name: "caller", depth: 2, fallible: false, run: run_deep, boundaries: &[] };
+        let error = program.native(&native, &(), &[V::int(2)]).unwrap_err();
+        assert_eq!(error.kind, "stack-overflow", "{error:?}");
+        assert!(error.message.contains("more than") && error.message.contains("deep"), "{}", error.message);
+    }
+
+    #[test]
+    fn boundary_deadline_and_signal_fault_through_interpreted_callee() {
+        let source = "\
+pure spin(text: Str) -> Int {
+  var turn = 0
+  while text == \"spin\" or (turn < 3 and turn < 1000) { turn = if turn < 1000 { turn + 1 } else { 0 } }
+  turn
+}
+pure caller(text: Str) -> Int { spin(text) }
+";
+        for by in [Interruption::Deadline, Interruption::Signal] {
+            let expected = {
+                let mut program = Program::load("interrupt.xsh", source).expect("program");
+                let stop = program.interrupt(by, Duration::from_millis(50));
+                let outcome = program.interpret("spin", vec![V::str("spin")]);
+                drop(stop);
+                outcome.expect_err("the interpreter stopped")
+            };
+            let mut program = Program::load("interrupt.xsh", source).expect("program");
+            install_simple(&mut program, "caller", "spin", 1, BoundaryReturn::Plain, 2, false, run_spin).expect("install");
+            let stop = program.interrupt(by, Duration::from_millis(50));
+            let outcome = program.with_runtime(|rt| {
+                call(rt, "spin", 1, BoundaryReturn::Plain, vec![V::str("spin")], At(0, 0, 0))
+            });
+            drop(stop);
+            let error = match outcome {
+                Err(Exit::Fault(error)) => error,
+                other => panic!("expected Exit::Fault for {by:?}, got {other:?}"),
+            };
+            assert_eq!(error_key(&error), error_key(&expected), "{by:?}");
+        }
+    }
+
+    #[test]
+    fn boundary_traceback_names_interpreted_callee_and_native_caller() {
+        let source = "\
+error Case = Failed(message: Str, code: Int)
+pure leaf(n: Int) -> Result[Int] {
+  return Err(Case.Failed(message: \"bad\", code: n)) when n < 0
+  Ok(n)
+}
+pure inner(n: Int) -> Result[Int] { Ok(leaf(n)? + 1) }
+pure outer(n: Int) -> Result[Int] { inner(n) }
+pure drive(n: Int) -> Result[Int] { Ok(outer(n)? + 3) }
+";
+        let names = |program: &Program| -> Vec<String> {
+            program.evaluator.pending_traceback.as_ref().expect("recorded failure")
+                .frames.iter().map(|frame| frame.name.text()).collect()
+        };
+        let mut interpreted = Program::load("traceback.xsh", source).expect("program");
+        let expected = interpreted.interpret("drive", vec![V::int(-5)]);
+        assert!(matches!(expected, Ok(V(LoweredValue::ResultErr(_)))), "{expected:?}");
+        let expected_names = names(&interpreted);
+        let expected_shown = interpreted.shown(&expected);
+        assert_eq!(expected_names, ["drive", "outer", "inner"]);
+        assert!(expected_shown.1.contains("inner") && expected_shown.1.contains("outer"), "{}", expected_shown.1);
+
+        let mut hybrid = Program::load("traceback.xsh", source).expect("program");
+        install_simple(&mut hybrid, "outer", "inner", 1, BoundaryReturn::Result, 2, true, run_outer).expect("install");
+        let outcome = hybrid.interpret("drive", vec![V::int(-5)]);
+        assert!(matches!(outcome, Ok(V(LoweredValue::ResultErr(_)))), "{outcome:?}");
+        let hybrid_names = names(&hybrid);
+        let hybrid_shown = hybrid.shown(&outcome);
+        assert_eq!(hybrid_names, ["drive", "outer", "inner"]);
+        assert!(hybrid_shown.1.contains("inner") && hybrid_shown.1.contains("outer"), "{}", hybrid_shown.1);
+        assert_eq!(hybrid_shown, expected_shown);
+    }
+
+    #[test]
+    fn boundary_defer_in_caller_runs_on_propagated_error() {
+        let source = "\
+error Case = Failed(message: Str, code: Int)
+pure leaf(n: Int) -> Result[Int] {
+  return Err(Case.Failed(message: \"bad\", code: n)) when n < 0
+  Ok(n)
+}
+pure mid(n: Int) -> Result[Int] { Ok(leaf(n)?) }
+proc drive(n: Int) [error] -> List[Int] {
+  var marks = []
+  let captured = try {
+    defer { marks += [1] }
+    let value = mid(n)?
+    value
+  }
+  match captured {
+    Ok(value) => { marks += [value]; marks }
+    Err(_) => marks
+  }
+}
+";
+        let marks = |program: &mut Program, n: i64| -> Vec<i64> {
+            let value = program.interpret("drive", vec![V::int(n)]).expect("drive result");
+            value.borrow().int_items().expect("list of ints")
+        };
+        let mut interpreted = Program::load("defer.xsh", source).expect("program");
+        assert_eq!(marks(&mut interpreted, -1), [1]);
+        assert_eq!(marks(&mut interpreted, 3), [1, 3]);
+        let mut hybrid = Program::load("defer.xsh", source).expect("program");
+        install_simple(&mut hybrid, "mid", "leaf", 1, BoundaryReturn::Result, 2, true, run_mid).expect("install");
+        assert_eq!(marks(&mut hybrid, -1), [1]);
+        assert_eq!(marks(&mut hybrid, 3), [1, 3]);
     }
 }
