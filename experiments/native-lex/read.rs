@@ -80,6 +80,8 @@ pub enum Expr {
     Variant { family: String, variant: String, fields: Vec<Expr> },
     /// The constant that instruction `id` of a function holds.
     Prepared { ty: Ty, function: usize, id: u32 },
+    /// The default that parameter `slot` holds in the function's header.
+    PreparedDefault { ty: Ty, function: usize, slot: usize },
     /// The argument that a call leaves to the default of a parameter.
     Omitted(usize),
     /// `base[-distance]`
@@ -199,6 +201,8 @@ pub enum Stmt {
     Default { slot: usize, value: Expr },
     Assign { slot: usize, op: AssignOp, value: Expr, check: Option<Check>, at: At },
     Store { slot: usize, path: Vec<Step>, op: AssignOp, value: Expr, check: Option<Check>, at: At },
+    /// `let _ = value`, which evaluates the value and drops it.
+    Discard { value: Expr },
     Expr { value: Expr, at: At },
     Value(Expr),
     If { branches: Vec<(Expr, Vec<Stmt>)>, otherwise: Vec<Stmt> },
@@ -863,7 +867,7 @@ impl Reader<'_, '_> {
             },
             BoolView::StrPredicateSlot { slot, predicate, needle, span } => match std::str::from_utf8(needle) {
                 Ok(needle) => self.method(Expr::Slot(slot), predicate_name(predicate), vec![Expr::Str(needle.into())], span),
-                Err(_) => Expr::Refused("a predicate on bytes that are not UTF-8".into()),
+                Err(_) => self.method(Expr::Slot(slot), predicate_name(predicate), vec![Expr::Bytes(needle.to_vec())], span),
             },
             BoolView::StrContainsSlot { slot, needle, span } => Expr::Binary {
                 op: BinaryOp::In,
@@ -954,6 +958,13 @@ impl Reader<'_, '_> {
                     at: at(span),
                 }
             }
+            StmtView::LetRecord { source, target, .. } => {
+                let source = self.expr(source.raw())?;
+                match target.materialize()? {
+                    LoweredCompTarget::Discard => Stmt::Discard { value: source },
+                    _ => Stmt::Refused("a record target in a let".into()),
+                }
+            }
             StmtView::Value { value } => Stmt::Value(self.expr(value.raw())?),
             StmtView::Expr { value, span } => Stmt::Expr { value: self.expr(value.raw())?, at: at(span) },
             StmtView::If { branches, else_body } => {
@@ -1000,7 +1011,7 @@ impl Reader<'_, '_> {
                             other => return Ok(Stmt::Refused(format!("a for loop field {other} outside index and value"))),
                         }
                     }
-                    if names != 2 || index.is_none() || value.is_none() {
+                    if names == 0 {
                         return Ok(Stmt::Refused("a record target in a for loop that is not index and value".into()));
                     }
                     return Ok(Stmt::ForEnumerate {
@@ -1026,7 +1037,7 @@ impl Reader<'_, '_> {
                         other => return Ok(Stmt::Refused(format!("a for loop field {other} outside key and value"))),
                     }
                 }
-                if names != 2 || key.is_none() || value.is_none() {
+                if names == 0 {
                     return Ok(Stmt::Refused("a record target in a for loop that is not key and value".into()));
                 }
                 Stmt::ForMap { key: key.flatten(), value: value.flatten(), iter, body: self.block(body)?, at: at(span) }
@@ -1121,7 +1132,15 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
         calls: Vec::new(),
         captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
         params: Vec::new(),
-        defaults: header.param_defaults.iter().map(|default| default.as_ref().map(constant)).collect(),
+        defaults: header.param_defaults.iter().enumerate().map(|(slot, default)| {
+            default.as_ref().map(|value| match (constant(value), constant_ty(value)) {
+                (written, _) if !refused(&written) => written,
+                (_, Some(ty)) if !matches!(value, LoweredValue::OmittedArgument) => {
+                    Expr::PreparedDefault { ty, function: index, slot }
+                }
+                (written, _) => written,
+            })
+        }).collect(),
         returns: Returns::Other("a stream".into()),
         rest: None,
         effects: None,

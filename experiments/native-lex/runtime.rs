@@ -624,6 +624,15 @@ impl<'e> Runtime<'e> {
     /// The constant that instruction `id` of the function at an index holds.
     pub fn prepared(&self, function: usize, id: u32) -> Result<V, String> { read::prepared(self.program, function, id).map(V) }
 
+    /// The default of parameter `slot` in the header of the function at `index`.
+    pub fn default_value(&self, function: usize, slot: usize) -> Result<V, String> {
+        let view = self.program.function_view_at(function).ok_or_else(|| format!("no function {function}"))?;
+        let header = view.header().map_err(|error| error.message.to_string())?;
+        let value = header.param_defaults.get(slot).cloned().flatten()
+            .ok_or_else(|| format!("function {function} has no default for parameter {slot}"))?;
+        Ok(V(value))
+    }
+
     /// `json.decode(text)`
     pub fn decode(&self, text: &str, at: At) -> Result<V, Exit> {
         crate::modules::codec::decode_json_into(text, at.span()).map(V).map_err(|error| Exit::raised(Value::Error(Box::new(error))))
@@ -1062,6 +1071,20 @@ impl<'e> Runtime<'e> {
     #[cold]
     fn missing(&self, map: R<'_>, key: i64, at: At) -> Exit {
         match lowered_ops::lowered_index_ref(map.borrowed(), &LoweredValue::Int(key), at.span()) {
+            Err(error) => Exit::Fault(error),
+            Ok(_) => unreachable!("a missing key"),
+        }
+    }
+
+    /// `map[key]` for a `Str` key.
+    #[inline]
+    pub fn text_at<'a>(&self, map: R<'a>, key: &str, at: At) -> Result<R<'a>, Exit> {
+        map.text_entry(key).ok_or_else(|| self.missing_text(map, key, at))
+    }
+
+    #[cold]
+    fn missing_text(&self, map: R<'_>, key: &str, at: At) -> Exit {
+        match lowered_ops::lowered_index_ref(map.borrowed(), &LoweredValue::Str(key.into()), at.span()) {
             Err(error) => Exit::Fault(error),
             Ok(_) => unreachable!("a missing key"),
         }
@@ -1511,6 +1534,40 @@ pub fn text_in(needle: &str, text: &str) -> bool {
 
 /// `left == right`
 pub fn same(left: R<'_>, right: R<'_>) -> bool { super::lowered_values_semantically_equal(&left.value(), &right.value()) }
+
+#[test]
+fn default_value_reads_a_record_parameter_default() {
+    let source = "type P = {x: Int, name: Str}\npure f(p: P = {x: 1, name: \"a\"}) -> Int { p.x }";
+    let mut program = Program::load("default.xsh", source).unwrap();
+    let index = {
+        let _symbols = program.program.symbol_owner().enter();
+        program.program.function_identities().unwrap().iter()
+            .position(|(key, _)| key.display_name() == "f")
+            .unwrap()
+    };
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let value = runtime.default_value(index, 0).unwrap();
+        let shape = runtime.shape(["name", "x"]);
+        assert_eq!(shape.field(value.borrow(), 1, at).unwrap().int(), 1);
+        assert_eq!(shape.field(value.borrow(), 0, at).unwrap().text(), "a");
+    });
+}
+
+#[test]
+fn text_map_index_reads_and_matches_the_integer_key_fault() {
+    let mut program = Program::load("index-text.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let mut map = V::empty_map();
+        runtime.text_map_store(&mut map, "a", V::int(7));
+        assert_eq!(runtime.text_at(map.borrow(), "a", at).unwrap().int(), 7);
+        let expected = lowered_ops::lowered_index_ref(map.borrow().borrowed(), &LoweredValue::Str("away".into()), at.span()).unwrap_err();
+        let Exit::Fault(found) = runtime.text_at(map.borrow(), "away", at).unwrap_err() else { panic!("a missing key is a fault") };
+        assert_eq!(found.kind, expected.kind);
+        assert_eq!(found.message, expected.message);
+    });
+}
 
 #[test]
 fn dense_list_reads_and_writes_preserve_snapshots() {
