@@ -32,10 +32,12 @@ case "$1 $2" in
   *) exit 9 ;;
 esac
 """, mode: 0o755)
-  let binary = fp"{root}/target/portable/assets/xsh-portable-{sha}-x86_64-linux-musl"
-  binary.parent().mkdir()
-  binary.write(f"#!/bin/sh\necho 'xsh 0.0.1 ({sha})'\n", mode: 0o755)
-  fp"{binary}.sha256".write(f"{hash.sha256(binary)?.hex()}  {binary.name()}\n")
+  for product in ["xsh", "xsht"] {
+    let binary = fp"{root}/target/portable/assets/{product}-portable-{sha}-x86_64-linux-musl"
+    binary.parent().mkdir()
+    binary.write(f"#!/bin/sh\necho '{product} 0.0.1 ({sha})'\n", mode: 0o755)
+    fp"{binary}.sha256".write(f"{hash.sha256(binary)?.hex()}  {binary.name()}\n")
+  }
   Checkout(root:, sha:, log:, path: f"{tools}:{env.get("PATH")?}")
 }
 
@@ -55,8 +57,12 @@ test test_publishing_creates_the_portable_prerelease_of_a_release { |ctx|
     portable.publish(fixture.root, f"release-{fixture.sha}")
   }
   let created = fixture.log.read_lines()?.collect()
-  let binary = fp"{fixture.root}/target/portable/assets/xsh-portable-{fixture.sha}-x86_64-linux-musl"
-  assert created[..11] == ["release", "create", f"portable-{fixture.sha}", binary.display(), f"{binary}.sha256",
+  let assets = fp"{fixture.root}/target/portable/assets"
+  assert created[..13] == ["release", "create", f"portable-{fixture.sha}",
+    fp"{assets}/xsh-portable-{fixture.sha}-x86_64-linux-musl".display(),
+    fp"{assets}/xsh-portable-{fixture.sha}-x86_64-linux-musl.sha256".display(),
+    fp"{assets}/xsht-portable-{fixture.sha}-x86_64-linux-musl".display(),
+    fp"{assets}/xsht-portable-{fixture.sha}-x86_64-linux-musl.sha256".display(),
     "--repo", "laputa-systems/xsh", "--target", fixture.sha, "--prerelease", "--title"]
 }
 
