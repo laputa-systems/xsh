@@ -59,9 +59,9 @@ impl PreparedImage {
     /// Decodes and verifies a stored image of the script `entry`. `proof` is the proof section
     /// stored beside it, which `policy` decides whether to trust.
     pub(crate) fn load(
-        image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
+        image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
     ) -> Option<(Self, ImageProof)> {
-        let (program, state, outcome) = program_image::load_entry_image(image, proof, sources, digests, entry, policy)?;
+        let (program, state, outcome) = program_image::load_entry_image(image, image_digest, proof, sources, digests, entry, policy)?;
         Some((Self { program, state }, outcome))
     }
 

@@ -3194,7 +3194,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 (Some(expected), Some(_)) if matches!(expected, Type::Callable(_)) => {
                     Some(LoweredTypeCheck {
                         schema: None,
-                        ty: expected.clone(),
+                        ty: Arc::new(expected.clone()),
                         name: Arc::from(expected.to_string()),
                     })
                 }
@@ -3202,7 +3202,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     driver_annotation_requires_validation(kind, expected).then(
                         || LoweredTypeCheck {
                             schema: None,
-                            ty: expected.clone(),
+                            ty: Arc::new(expected.clone()),
                             name: Arc::from(expected.to_string()),
                         },
                     )
@@ -3492,7 +3492,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .filter(Type::has_unsigned_constraint)
             .map(|ty| LoweredTypeCheck {
                 name: Arc::from(ty.to_string()),
-                ty,
+                ty: Arc::new(ty),
                 schema: None,
             });
         Ok(FunctionBuild {
@@ -4316,7 +4316,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     if !path.is_empty() || facts.store_value_site(expression).is_some() { assignment_type = Some(target_type.clone()); }
                     let check = target_type.closed_ground_type().filter(Type::has_unsigned_constraint)
-                        .map(|ty| LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None });
+                        .map(|ty| LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: Arc::new(ty), schema: None });
                     if op != AssignOp::Set && path.is_empty()
                         && let Some(ordinal) = facts.compound_site(expression)
                     {
@@ -4794,7 +4794,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         for argument in arguments {
             let super::LoweredCallArg::Single(value) = argument else { continue; };
             let checked = match self.scratch.borrow().expressions.get(value.index()) {
-                Some(BuildExprRow::CheckedValue { check: LoweredValueCheck::Ground(check), .. }) if matches!(check.ty, Type::Optional(_) | Type::Any) => Some(check.ty.clone()),
+                Some(BuildExprRow::CheckedValue { check: LoweredValueCheck::Ground(check), .. }) if matches!(check.ty.as_ref(), Type::Optional(_) | Type::Any) => Some(check.ty.as_ref().clone()),
                 _ => None,
             };
             if let Some(checked) = checked { self.record_scheme_storage_elaboration(*value, &SchemeType::Ground(checked), lowered_types); }
@@ -4897,8 +4897,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let value = push_build_row!(self, expr, BuildExprRow::Record(fields));
         lowered_types.insert(value, SchemeType::Record { fields: actual_fields, tail: crate::sema::schemes::SchemeRowTail::Closed });
         let value = if let Some(schema) = ground_schema {
-            let check = LoweredTypeCheck { schema: Some(self.prepared_schema(schema.clone())), ty: schema, name: construction.name };
-            let ty = SchemeType::Ground(check.ty.clone());
+            let check = LoweredTypeCheck { schema: Some(self.prepared_schema(schema.clone())), ty: Arc::new(schema), name: construction.name };
+            let ty = SchemeType::Ground(check.ty.as_ref().clone());
             let value = push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span });
             lowered_types.insert(value, ty);
             value
@@ -4959,7 +4959,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     let source_row = self.scratch.borrow().expressions[source.index()].clone();
                     let BuildExprRow::Param(slot) = source_row else { return self.block_scheme_lowering_expr(expression); };
                     lowered_types.insert(source, bound_types.get(&slot)?.clone());
-                    self.record_scheme_storage_elaboration(*value, &SchemeType::Ground(check.ty), lowered_types);
+                    self.record_scheme_storage_elaboration(*value, &SchemeType::Ground(check.ty.as_ref().clone()), lowered_types);
                 }
                 BuildExprRow::Str(_) => { lowered_types.insert(*value, SchemeType::Ground(Type::Str)); }
                 _ if lowered_types.contains_key(value) => {},
@@ -5237,7 +5237,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 unknown_fields: crate::syntax::arena::UnknownFields::Preserve,
                 value,
                 check: LoweredTypeCheck {
-                    schema: Some(self.prepared_schema(target_type.clone())), ty: target_type.clone(),
+                    schema: Some(self.prepared_schema(target_type.clone())), ty: Arc::new(target_type.clone()),
                     name: match conversion { Conversion::IntToUInt => Arc::from("UInt"), _ => compact_type_expr_name(&self.program.arena, target) },
                 }, span,
             },
@@ -5281,7 +5281,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             _ => super::require::PreparedSchema::compile_boundary(&ty, &self.declarations.wire_enums, unknown_fields),
         };
-        Some(LoweredTypeCheck { schema: Some(prepared), ty, name })
+        Some(LoweredTypeCheck { schema: Some(prepared), ty: Arc::new(ty), name })
     }
 
     fn lower_scheme_pipeline(
@@ -8042,7 +8042,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .filter(Type::has_unsigned_constraint)
                     .map(|ty| LoweredTypeCheck {
                         name: Arc::from(ty.to_string()),
-                        ty,
+                        ty: Arc::new(ty),
                         schema: None,
                     });
                 let value_is_int = match value {
@@ -9021,7 +9021,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             match (contract, scratch.expressions.get(lowered.index())?) {
                 (PhysicalReadContract::Stored(stored), BuildExprRow::Param(_) | BuildExprRow::Field { .. }) => return Some(LoweredContract::Storage(stored)),
                 (_, BuildExprRow::CheckedValue { check, .. }) => return match check {
-                    LoweredValueCheck::Ground(check) => Some(LoweredContract::Checked(std::borrow::Cow::Owned(check.ty.clone()))),
+                    LoweredValueCheck::Ground(check) => Some(LoweredContract::Checked(std::borrow::Cow::Owned(check.ty.as_ref().clone()))),
                     LoweredValueCheck::Materialization(plan) => plan.destination.closed_ground_type().map(|ty| LoweredContract::Checked(std::borrow::Cow::Owned(ty))),
                     LoweredValueCheck::RecordConstructor(_) | LoweredValueCheck::MembershipKey(_) | LoweredValueCheck::MapKey(_) | LoweredValueCheck::FatalUIntKey => None,
                 },
@@ -9049,7 +9049,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         { return None; }
         let PhysicalReadContract::OptionalPayload(payload) = self.storage_read_contract(id, slots, self.bodies.expr_types.get(&id))? else { return None };
         let ty = self.canonicalize_checked_type(payload.clone());
-        Some(LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None })
+        Some(LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: Arc::new(ty), schema: None })
     }
 
     fn checked_invocation(&self, site: &crate::sema::schemes::InstantiationSite<ExprId>) -> Option<&crate::sema::schemes::CallInstantiation> {
@@ -9097,7 +9097,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let Some(&relationship) = self.bodies.scheme_callable_calls.get(&crate::sema::schemes::InstantiationSite::value(id)) {
             let ty = self.canonicalize_checked_type(self.bodies.expr_types.get(&id)?.clone());
             let instantiation = self.checked_invocation(&crate::sema::schemes::InstantiationSite::value(id))?.clone();
-            let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: ty.clone(), schema: None };
+            let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: Arc::new(ty.clone()), schema: None };
             let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check: LoweredValueCheck::Ground(check), span: self.program.arena.expr_span(id) });
             let mut scratch = self.scratch.borrow_mut();
             if !scratch.record_checked_expr_type(lowered, Type::SchemeCallable(relationship))

@@ -328,7 +328,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     // with the same ground check as an explicit typed binding.
                     super::types::compact_type_check(super::LoweredType::Module, &expected, name)?
                 } else {
-                    LoweredTypeCheck { name, ty: expected, schema: None }
+                    LoweredTypeCheck { name, ty: Arc::new(expected), schema: None }
                 };
                 let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span: argument.span });
                 argument.lowered = Some(checked);
@@ -1043,7 +1043,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let value = push_build_row!(self, expr, BuildExprRow::Record(fields));
             let check = LoweredTypeCheck {
                 schema: None,
-                ty: schema,
+                ty: Arc::new(schema),
                 name: construction.name,
             };
             return Some(push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span }));

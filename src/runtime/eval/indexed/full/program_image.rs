@@ -434,6 +434,39 @@ impl<'a> ImageReader<'a> {
         Ok(head)
     }
 
+    /// Takes `len` bytes from the image, refusing a length past its end.
+    fn take_bytes(&mut self, len: usize) -> ImageResult<&'a [u8]> {
+        if len > self.input.len() {
+            return malformed("image ends early");
+        }
+        let (head, rest) = self.input.split_at(len);
+        self.input = rest;
+        Ok(head)
+    }
+
+    /// Decodes a vector of a plain scalar type whose image bytes are its
+    /// in-memory little-endian representation, in one copy.
+    #[cfg(target_endian = "little")]
+    fn take_plain_vec<T: PlainWord>(&mut self, len: usize) -> ImageResult<Vec<T>> {
+        let Some(bytes) = len.checked_mul(size_of::<T>()) else {
+            return malformed("a pool is longer than the rest of the image");
+        };
+        crate::runtime::process::preparation_checkpoint();
+        let head = self.take_bytes(bytes)?;
+        let mut values = Vec::<T>::with_capacity(len);
+        // SAFETY: structure(none): this reads only the image's `head` bytes,
+        // already checked to hold `len * size_of::<T>()` initialized bytes.
+        // `T` is one of the plain scalar word types (`u32`, `u64`, `i64`),
+        // whose little-endian image bytes are their memory and every bit
+        // pattern of which is a valid value, and `values` has room for `len`
+        // values, so the copy initializes all of them.
+        unsafe {
+            std::ptr::copy_nonoverlapping(head.as_ptr(), values.as_mut_ptr().cast::<u8>(), bytes);
+            values.set_len(len);
+        }
+        Ok(values)
+    }
+
     fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> ImageResult<T>) -> ImageResult<T> {
         if self.depth >= 64 {
             return malformed("image values nest too deeply");
@@ -449,9 +482,34 @@ impl<'a> ImageReader<'a> {
     }
 }
 
+/// Little-endian scalar types whose image bytes are their memory and whose
+/// every bit pattern is a valid value. While the trait is private to this
+/// module, only the implementations below reach the bulk vector read.
+#[cfg(target_endian = "little")]
+trait PlainWord: Copy + 'static {}
+#[cfg(target_endian = "little")]
+impl PlainWord for u32 {}
+#[cfg(target_endian = "little")]
+impl PlainWord for u64 {}
+#[cfg(target_endian = "little")]
+impl PlainWord for i64 {}
+
 pub(super) trait ImageCodec: Sized {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()>;
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self>;
+    /// Decodes the `len` elements of a vector after its length word. Plain
+    /// scalar columns override the element-by-element default with one bulk
+    /// read of their fixed-width encoding.
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        let mut values = Vec::with_capacity(len.min(input.input.len() / size_of::<Self>().max(1)));
+        for index in 0..len {
+            if index & 4095 == 4095 {
+                crate::runtime::process::preparation_checkpoint();
+            }
+            values.push(Self::take(input)?);
+        }
+        Ok(values)
+    }
 }
 
 impl ImageCodec for u8 {
@@ -462,6 +520,11 @@ impl ImageCodec for u8 {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         input.u8()
+    }
+
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        crate::runtime::process::preparation_checkpoint();
+        Ok(input.take_bytes(len)?.to_vec())
     }
 }
 
@@ -474,6 +537,11 @@ impl ImageCodec for u32 {
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         input.u32()
     }
+
+    #[cfg(target_endian = "little")]
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        input.take_plain_vec(len)
+    }
 }
 
 impl ImageCodec for u64 {
@@ -485,6 +553,11 @@ impl ImageCodec for u64 {
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         input.u64()
     }
+
+    #[cfg(target_endian = "little")]
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        input.take_plain_vec(len)
+    }
 }
 
 impl ImageCodec for i64 {
@@ -495,6 +568,11 @@ impl ImageCodec for i64 {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         Ok(i64::from_le_bytes(input.array()?))
+    }
+
+    #[cfg(target_endian = "little")]
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        input.take_plain_vec(len)
     }
 }
 
@@ -581,14 +659,7 @@ impl<T: ImageCodec> ImageCodec for Vec<T> {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let len = input.len()?;
-        let mut values = Vec::with_capacity(len.min(input.input.len() / size_of::<T>().max(1)));
-        for index in 0..len {
-            if index & 4095 == 4095 {
-                crate::runtime::process::preparation_checkpoint();
-            }
-            values.push(T::take(input)?);
-        }
-        Ok(values)
+        T::take_vec(input, len)
     }
 }
 
@@ -2332,7 +2403,7 @@ pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG08";
 const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD07";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
-pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
+pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(Vec<usize>, Vec<shapes::SemanticSymbol>)> {
     let extra = shapes::extra_symbol_positions(rows).map_err(ImageError::Malformed)?;
     let semantic = shapes::semantic_symbol_positions(&rows.semantic.tables).map_err(ImageError::Malformed)?;
     Ok((extra, semantic))
@@ -2614,6 +2685,29 @@ fn check_source_digests(input: &mut ImageReader<'_>, digests: &SourceDigests) ->
     Ok(())
 }
 
+/// Decodes a sorted symbol table by interning each borrowed spelling, without
+/// allocating an owned copy of every string.
+fn take_symbol_table<'a>(input: &mut ImageReader<'a>, symbols: &SymbolOwner) -> ImageResult<Vec<Name>> {
+    let count = input.len()?;
+    let mut texts = Vec::<&'a str>::with_capacity(count.min(input.input.len() / 4));
+    for _ in 0..count {
+        let text = std::str::from_utf8(input.raw()?).or_else(|_| malformed("text is not UTF-8"))?;
+        if texts.last().is_some_and(|previous| *previous >= text) {
+            return malformed("image symbol table is not strictly ordered by spelling");
+        }
+        texts.push(text);
+    }
+    let mut names = Vec::with_capacity(texts.len());
+    for text in texts {
+        let name = symbols.intern(text);
+        if name.is_preloaded() {
+            return malformed(format!("image symbol `{text}` is a preloaded spelling"));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
 fn decode_program<T>(
     bytes: &[u8],
     sources: Arc<SourceMap>,
@@ -2629,14 +2723,7 @@ fn decode_program<T>(
         return malformed("image magic differs");
     }
     check_source_digests(&mut input, digests)?;
-    let table = Vec::<String>::take(&mut input)?;
-    if !table.is_sorted_by(|left, right| left < right) {
-        return malformed("image symbol table is not strictly ordered by spelling");
-    }
-    let names = table.iter().map(|text| {
-        let name = symbols.intern(text);
-        if name.is_preloaded() { malformed(format!("image symbol `{text}` is a preloaded spelling")) } else { Ok(name) }
-    }).collect::<ImageResult<Vec<_>>>()?;
+    let names = take_symbol_table(&mut input, &symbols)?;
     input.symbols = Some(names);
     let _current = symbols.enter();
     let function_definition_spans = ImageCodec::take(&mut input)?;

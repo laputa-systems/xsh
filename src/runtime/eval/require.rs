@@ -732,7 +732,7 @@ pub(super) fn check_prepared_requirement(
 fn check_requirement(
     evaluator: &Evaluator, value: LoweredValue, check: &LoweredTypeCheck, span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    if matches!((&value, &check.ty), (LoweredValue::Module(_), Type::Module(_))) {
+    if matches!((&value, check.ty.as_ref()), (LoweredValue::Module(_), Type::Module(_))) {
         let schema = match check.schema.as_deref() { Some(PreparedSchema::Module(schema)) => Some(schema), _ => None };
         require_module_value(evaluator, value, &check.ty, schema, "$", span)
     } else if let Some(schema) = check.schema.as_deref() {
@@ -845,7 +845,7 @@ mod tests {
                 crate::sema::types::ModuleExportType::Value { ty: Type::List(Box::new(Type::Int)), optional: false },
             )]));
             let ty = Type::Module(crate::sema::types::Composite::new(contract));
-            let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile(&ty, &PreparedWireEnums::default())), ty, name: Arc::from("Plugin") };
+            let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile(&ty, &PreparedWireEnums::default())), ty: Arc::new(ty), name: Arc::from("Plugin") };
             let LoweredValue::ResultOk(result) = require_value(&evaluator, LoweredValue::Module(Arc::clone(&module)), &check, span) else { panic!("module satisfies its contract") };
             let LoweredValue::Module(actual) = *result else { panic!("contract retains the module") };
             assert!(Arc::ptr_eq(&module, &actual));
@@ -853,7 +853,7 @@ mod tests {
             assert!(Arc::ptr_eq(&list, actual_list));
             let field = Name::intern("plugin");
             let wrapper = Name::intern("wrapper");
-            let inner = Type::Record(BTreeMap::from([(field, check.ty.clone())]).into());
+            let inner = Type::Record(BTreeMap::from([(field, check.ty.as_ref().clone())]).into());
             let outer = Type::Record(BTreeMap::from([(wrapper, inner)]).into());
             let schema = PreparedSchema::compile(&outer, &PreparedWireEnums::default());
             let inner = Arc::new(vec![(field, LoweredValue::Module(Arc::clone(&module)))]);

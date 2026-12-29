@@ -358,6 +358,96 @@ impl SemanticPools {
             .copied()
             .ok_or_else(|| IrVerifyError::new("type id is out of bounds"))
     }
+    pub(super) fn type_payload(&self, id: TypeId) -> Result<IrData, IrVerifyError> {
+        self.type_data
+            .get(id.index())
+            .copied()
+            .ok_or_else(|| IrVerifyError::new("type id is out of bounds"))
+    }
+
+    /// Whether a type carries the `UInt` constraint anywhere without
+    /// materializing its tree. Wrapped, module and callable tags validate
+    /// their payloads only while materializing, so those materialize; the
+    /// rest walk the type ids under the same depth and work bounds
+    /// `to_type` applies.
+    pub(super) fn type_has_unsigned_constraint(&self, id: TypeId) -> Result<bool, IrVerifyError> {
+        let mut budget = TypeMaterializationBudget::default();
+        match self.unsigned_constraint_by_ids(id, 0, &mut budget)? {
+            Some(found) => Ok(found),
+            None => Ok(self.to_type(id)?.has_unsigned_constraint()),
+        }
+    }
+
+    /// `Some(found)` when the walk covered the whole type, `None` when a tag
+    /// whose payload a materialized type validates was reached.
+    fn unsigned_constraint_by_ids(
+        &self, id: TypeId, depth: usize, budget: &mut TypeMaterializationBudget,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        budget.enter(depth)?;
+        let tag = self.type_tag(id)?;
+        let data = self.type_payload(id)?;
+        let mut found = false;
+        match tag {
+            TypeTag::UInt => found = true,
+            TypeTag::List | TypeTag::Stream | TypeTag::Optional | TypeTag::Set => {
+                let Some(inner) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = inner;
+            }
+            TypeTag::Map | TypeTag::Result => {
+                let Some(left) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                let Some(right) = self.unsigned_constraint_child(data.rhs, depth, budget)? else { return Ok(None) };
+                found = left || right;
+            }
+            TypeTag::Union => {
+                for raw in self.union_members(id)? {
+                    let Some(member) = self.unsigned_constraint_child(*raw, depth, budget)? else { return Ok(None) };
+                    found |= member;
+                }
+            }
+            TypeTag::Record => {
+                let (_, types) = self.record_fields(id)?;
+                for raw in types {
+                    let Some(field) = self.unsigned_constraint_child(*raw, depth, budget)? else { return Ok(None) };
+                    found |= field;
+                }
+            }
+            TypeTag::Validated => {
+                if crate::sema::validated::Validation::from_code(data.rhs).is_none() { return Ok(None); }
+                let Some(base) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = base;
+            }
+            TypeTag::Nominal => {
+                let base = TypeId::from_raw(data.lhs).ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+                if self.type_tag(base)? != TypeTag::Record { return Ok(None); }
+                let Some(inner) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = inner;
+            }
+            TypeTag::Bounded => {
+                let base = TypeId::from_raw(data.lhs).ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+                if !matches!(self.type_tag(base)?, TypeTag::Int | TypeTag::UInt) { return Ok(None); }
+                if crate::sema::validated::IntRange::new(self.bounds(id)?.0, self.bounds(id)?.1).is_none() { return Ok(None); }
+                let Some(inner) = self.unsigned_constraint_child(data.lhs, depth, budget)? else { return Ok(None) };
+                found = inner;
+            }
+            TypeTag::Function => {
+                if data.rhs != 0 || crate::sema::types::CallableKind::from_encoded(data.lhs).is_none() {
+                    return Err(IrVerifyError::new("function marker kind is invalid"));
+                }
+            }
+            TypeTag::Module | TypeTag::ExactModule | TypeTag::Callable | TypeTag::SchemeCallable => {
+                return Ok(None);
+            }
+            _ => {}
+        }
+        Ok(Some(found))
+    }
+
+    fn unsigned_constraint_child(
+        &self, raw: u32, depth: usize, budget: &mut TypeMaterializationBudget,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        let id = TypeId::from_raw(raw).ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
+        self.unsigned_constraint_by_ids(id, depth + 1, budget)
+    }
 
     pub(super) fn unvalidated_type_id(&self, mut id: TypeId) -> Result<TypeId, IrVerifyError> {
         for _ in 0..=MAX_SEMANTIC_TYPE_DEPTH {
@@ -719,7 +809,7 @@ impl SemanticPools {
     }
 
     /// The member type ids of a union, in the order the union lists them.
-    fn union_members(&self, id: TypeId) -> Result<&[u32], IrVerifyError> {
+    pub(super) fn union_members(&self, id: TypeId) -> Result<&[u32], IrVerifyError> {
         if self.type_tag(id)? != TypeTag::Union {
             return Err(IrVerifyError::new("type id does not denote a union"));
         }
@@ -734,7 +824,7 @@ impl SemanticPools {
     }
 
     /// The bounds of a bounded integer type, lower and then upper.
-    fn bounds(&self, id: TypeId) -> Result<(i64, i64), IrVerifyError> {
+    pub(super) fn bounds(&self, id: TypeId) -> Result<(i64, i64), IrVerifyError> {
         if self.type_tag(id)? != TypeTag::Bounded {
             return Err(IrVerifyError::new("type id does not denote a bounded type"));
         }

@@ -427,7 +427,7 @@ pub(super) fn indexed_type_check(
     Ok(LoweredTypeCheck {
         ty: check
             .ty
-            .materialize()
+            .materialize().map(Arc::new)
             .map_err(|error| indexed_error(error, span))?,
         name: Arc::from(check.name),
         schema: check.schema.cloned(),
@@ -445,7 +445,7 @@ pub(super) enum CheckedValueOutcome {
 }
 
 fn fatal_uint_key(evaluator: &Evaluator, value: LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
-    let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
+    let check = LoweredTypeCheck { ty: Arc::new(Type::UInt), name: Arc::from("UInt"), schema: None };
     match crate::runtime::eval::require::require_value(evaluator, value, &check, span) {
         LoweredValue::ResultOk(value) => Ok(*value),
         LoweredValue::ResultErr(error) => match *error {
@@ -472,7 +472,7 @@ pub(super) fn finish_checked_value(
                 ValueCheckView::MapKey(_) => execution.map_key_check(instruction, *ordinal, invocation),
                 _ => unreachable!(),
             }.map_err(|error| indexed_error(error, span))?;
-            let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
+            let check = LoweredTypeCheck { ty: Arc::new(Type::UInt), name: Arc::from("UInt"), schema: None };
             match mode {
                 crate::runtime::eval::indexed::full::PreparedIndexKeyCheck::UInt => Ok(CheckedValueOutcome::Propagate(crate::runtime::eval::require::require_value(evaluator, value, &check, span))),
                 crate::runtime::eval::indexed::full::PreparedIndexKeyCheck::FatalUInt => fatal_uint_key(evaluator, value, span).map(CheckedValueOutcome::Value),
@@ -483,6 +483,15 @@ pub(super) fn finish_checked_value(
         ValueCheckView::RecordConstructor(_) => Ok(CheckedValueOutcome::Value(value)),
         ValueCheckView::Ground(check) => {
             let value = materialize_indexed_scheme_value(execution, invocation, instruction, value, span)?;
+            let fits = check
+                .ty
+                .value_fits(crate::runtime::eval::type_view::ValueView::Lowered(&value))
+                .map_err(|error| indexed_error(error, span))?;
+            if fits == Some(true) {
+                let list = check.ty.unvalidated_is_list().map_err(|error| indexed_error(error, span))?;
+                let value = if list { value.materialize_list() } else { value };
+                return Ok(CheckedValueOutcome::Value(value));
+            }
             let ty = check.ty.retained().map_err(|error| indexed_error(error, span))?;
             super::checked_storage_value(evaluator, &value, ty, check.name, span)?;
             Ok(CheckedValueOutcome::Value(value.materialize_validated_list(ty)))
