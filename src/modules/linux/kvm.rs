@@ -474,7 +474,7 @@ mod tests {
         mapping.register(vm, &slot(1, PAGE, 0), 0, test_span()).unwrap();
         mapping.close(test_span()).unwrap();
         // SAFETY: the descriptor came from KVM_CREATE_VM and nothing else owns it.
-        unsafe { libc::close(vm) };
+        drop(unsafe { OwnedFd::from_raw_fd(vm) });
     }
 
     #[test]
