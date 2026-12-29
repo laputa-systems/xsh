@@ -948,16 +948,8 @@ impl Evaluator {
             };
             if op == RuntimeOp::FsMapClose || op == RuntimeOp::FsMapCloseIfOpen {
                 let closed_ok = op == RuntimeOp::FsMapCloseIfOpen;
-                return match self.take_host_capability(index) {
-                    Some(super::super::HostCapability::Map(mapping)) => Ok(ControlFlow::Continue(
-                        lowered_unit_result(fs_module::close_map(mapping, span)),
-                    )),
-                    None if closed_ok => {
-                        Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)))
-                    }
-                    None => Ok(ControlFlow::Continue(lowered_result_err_value(
-                        RuntimeError::new("fs-map", "shared map is not active").with_span(span),
-                    ))),
+                let closed = match self.host_capabilities.get_mut(&index).map(|entry| &mut entry.value) {
+                    Some(super::super::HostCapability::Map(mapping)) => Some(mapping.close(span)),
                     Some(
                         super::super::HostCapability::Root(_)
                         | super::super::HostCapability::File(_)
@@ -965,7 +957,21 @@ impl Evaluator {
                         | super::super::HostCapability::Sqlite(_)
                         | super::super::HostCapability::Socket(_),
                     ) => unreachable!("SharedMap identity names a mapping"),
+                    None => None,
                 };
+                return Ok(ControlFlow::Continue(match closed {
+                    Some(Ok(())) => {
+                        // The mapping is unmapped; release the capability that owned it.
+                        let _ = self.take_host_capability(index);
+                        lowered_result_ok(LoweredValue::Unit)
+                    }
+                    // A refused close leaves the mapping live so it can be closed later.
+                    Some(Err(error)) => lowered_result_err_value(error),
+                    None if closed_ok => lowered_result_ok(LoweredValue::Unit),
+                    None => lowered_result_err_value(
+                        RuntimeError::new("fs-map", "shared map is not active").with_span(span),
+                    ),
+                }));
             }
             let Some(super::super::HostCapability::Map(mapping)) = self
                 .host_capabilities

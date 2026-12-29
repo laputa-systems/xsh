@@ -70,7 +70,8 @@ pub(crate) struct Slot {
 ///
 /// # Safety
 ///
-/// The slot's length at `host_address` must stay mapped until the process ends.
+/// The slot's length at `host_address` must stay mapped while the kernel uses
+/// the slot; the caller records the registration that keeps it mapped.
 pub(crate) unsafe fn set_memory(vm: RawFd, slot: &Slot, host_address: usize) -> io::Result<()> {
     let log_dirty = if slot.log_dirty { KVM_MEM_LOG_DIRTY_PAGES } else { 0 };
     let read_only = if slot.read_only { KVM_MEM_READONLY } else { 0 };
@@ -410,4 +411,86 @@ fn block_other_signals() {
 
 fn check(result: libc::c_int) -> io::Result<()> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::Slot;
+    use crate::modules::fs::{map_shared, SharedMapping};
+    use crate::modules::guest_memory;
+    use crate::source::{SourceId, Span};
+    use std::fs::{File, OpenOptions};
+    use std::os::fd::AsRawFd;
+
+    const KVM_CREATE_VM: u32 = 0xae01;
+    const PAGE: u64 = 4096;
+    const CLOSE_ERROR: &str = "the mapping holds guest memory registered by a KVM slot";
+
+    fn test_span() -> Span {
+        Span::new(SourceId::new(0), 0, 0)
+    }
+
+    fn mapped(directory: &tempfile::TempDir, name: &str, length: u64) -> (File, SharedMapping) {
+        let path = directory.path().join(name);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .unwrap();
+        file.set_len(length).unwrap();
+        let mapping = map_shared(&file, length, test_span()).unwrap();
+        (file, mapping)
+    }
+
+    fn slot(number: u32, guest_address: u64, length: u64) -> Slot {
+        Slot { number, guest_address, length, log_dirty: false, read_only: false }
+    }
+
+    fn create_vm() -> Option<i32> {
+        let kvm = OpenOptions::new().read(true).write(true).open("/dev/kvm").ok()?;
+        // SAFETY: the request takes a machine type by value, and any other descriptor refuses it.
+        let vm = unsafe { libc::ioctl(kvm.as_raw_fd(), KVM_CREATE_VM as _, 0) };
+        (vm >= 0).then_some(vm)
+    }
+
+    #[test]
+    fn deleting_a_slot_releases_a_mapping_pinned_by_a_real_vm() {
+        let _guard = guest_memory::test_lock();
+        let Some(vm) = create_vm() else {
+            eprintln!("skipping: /dev/kvm is not available");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let (_file, mut mapping) = mapped(&directory, "kvm-slot", 2 * PAGE);
+        mapping.register(vm, &slot(0, 0, PAGE), 0, test_span()).unwrap();
+        mapping.register(vm, &slot(1, PAGE, PAGE), PAGE, test_span()).unwrap();
+        let error = mapping.close(test_span()).unwrap_err();
+        assert_eq!(error.variant, "fs-map");
+        assert_eq!(error.message, CLOSE_ERROR);
+        mapping.register(vm, &slot(0, 0, 0), 0, test_span()).unwrap();
+        assert!(mapping.close(test_span()).is_err());
+        mapping.register(vm, &slot(1, PAGE, 0), 0, test_span()).unwrap();
+        mapping.close(test_span()).unwrap();
+        // SAFETY: the descriptor came from KVM_CREATE_VM and nothing else owns it.
+        unsafe { libc::close(vm) };
+    }
+
+    #[test]
+    fn closing_a_real_vm_descriptor_releases_its_slots() {
+        let _guard = guest_memory::test_lock();
+        let Some(vm) = create_vm() else {
+            eprintln!("skipping: /dev/kvm is not available");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let (_file, mut mapping) = mapped(&directory, "kvm-close", PAGE);
+        mapping.register(vm, &slot(0, 0, PAGE), 0, test_span()).unwrap();
+        let error = mapping.close(test_span()).unwrap_err();
+        assert_eq!(error.message, CLOSE_ERROR);
+        // SAFETY: the descriptor came from KVM_CREATE_VM and nothing else owns it.
+        unsafe { crate::script_descriptors::close(vm) };
+        mapping.close(test_span()).unwrap();
+    }
 }

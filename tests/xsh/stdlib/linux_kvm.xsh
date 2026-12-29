@@ -254,11 +254,77 @@ test test_memory_slots_check_their_range_and_keep_their_pages { |ctx|
   linux.kvm_set_memory(guest.vm, 0, 0, guest.memory, 0, DATA)
   linux.kvm_set_memory(guest.vm, 1, DATA, guest.memory, DATA, 4096, read_only: true)
   guest.memory.write_at(DATA, b"R")
-  guest.memory.close()
+  let pinned = "the mapping holds guest memory registered by a KVM slot"
+  test.error_kind(guest.memory.close(), "fs-map", message: pinned)
   assert next_exit(guest)? == EXIT_MMIO
   # physical address, data, length, is_write
   assert guest.page.read_at(32, 21)? == bytes.concat([bytes.pack_le(DATA, 8)?, b"R", bytes.zero(7)?, b"\x01\x00\x00\x00\x01"])
   assert next_exit(guest)? == EXIT_HLT
+  linux.kvm_set_memory(guest.vm, 0, 0, guest.memory, 0, 0)
+  linux.kvm_set_memory(guest.vm, 1, 0, guest.memory, 0, 0)
+  guest.memory.close()
+}
+
+test test_deleting_a_slot_releases_its_mapping_for_close { |ctx|
+  guard kvm_available() else { return }
+  let guest = start(ctx, "kvm-delete-slot", PROGRAM)?
+  defer finish(guest)
+  test.error_kind(guest.memory.close(), "fs-map", message: "the mapping holds guest memory registered by a KVM slot")
+  linux.kvm_set_memory(guest.vm, 0, 0, guest.memory, 0, 0)
+  guest.memory.close()
+}
+
+test test_closing_the_vm_releases_its_mappings_for_close { |ctx|
+  guard kvm_available() else { return }
+  let guest = start(ctx, "kvm-close-vm", PROGRAM)?
+  test.error_kind(guest.memory.close(), "fs-map", message: "the mapping holds guest memory registered by a KVM slot")
+  guest.page.close()
+  unix.close_fd(guest.exited)
+  unix.close_fd(guest.vcpu)
+  test.error_kind(guest.memory.close(), "fs-map", message: "the mapping holds guest memory registered by a KVM slot")
+  unix.close_fd(guest.vm)
+  guest.memory.close()
+  unix.close_fd(guest.kvm)
+}
+
+test test_a_failed_start_after_the_first_slot_can_start_again { |ctx|
+  guard kvm_available() else { return }
+  let failed = start(ctx, "kvm-failed", PROGRAM)?
+  # A build failure after the first slot registration tears the VM down as
+  # kvm.destroy does, closing the VM descriptor and then releasing the RAM map.
+  failed.page.close()
+  for fd in [failed.exited, failed.vcpu, failed.vm] {
+    unix.close_fd(fd)
+  }
+  failed.memory.close()
+  unix.close_fd(failed.kvm)
+
+  # The same process starts another VM; the earlier mapping does not pin it.
+  let guest = start(ctx, "kvm-restart", PROGRAM)?
+  defer finish(guest)
+  assert next_exit(guest)? == EXIT_IO
+  assert next_exit(guest)? == EXIT_IO
+  assert next_exit(guest)? == EXIT_HLT
+}
+
+test test_replacing_a_slot_moves_the_pin_to_the_new_mapping { |ctx|
+  guard kvm_available() else { return }
+  let c = linux.net_constants()
+  let kvm = unix.open_fd(p"/dev/kvm", write: true)?
+  let vm = integer(kvm, c.KVM_CREATE_VM, bytes.zero(4)?)?
+  let first = shared(ctx, "kvm-replace-first", MEMORY)?
+  let second = shared(ctx, "kvm-replace-second", MEMORY)?
+  let pinned = "the mapping holds guest memory registered by a KVM slot"
+  linux.kvm_set_memory(vm, 0, 0, first, 0, MEMORY)
+  let held_first = first
+  test.error_kind(held_first.close(), "fs-map", message: pinned)
+  linux.kvm_set_memory(vm, 0, 0, second, 0, MEMORY)
+  first.close()
+  let held_second = second
+  test.error_kind(held_second.close(), "fs-map", message: pinned)
+  unix.close_fd(vm)
+  second.close()
+  unix.close_fd(kvm)
 }
 
 test test_only_the_run_page_of_a_vcpu_is_run { |ctx|
