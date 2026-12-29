@@ -238,6 +238,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "Linux real network helpers intentionally operate on host network state",
     ),
     (
+        "src/modules/linux/kvm.rs",
+        "KVM runtime ops inspect the host KVM device, /proc/self/fd to identify vCPU descriptors, and drive guest memory slots",
+    ),
+    (
         "src/modules/linux/tests.rs",
         "Linux module unit tests create host fixtures",
     ),

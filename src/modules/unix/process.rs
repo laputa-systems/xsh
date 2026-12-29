@@ -64,6 +64,8 @@ fn duplicate(source: libc::c_int, target: libc::c_int, kind: &str, span: Span) -
         let mut target_fd = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(target) });
         rio::dup2(source_fd, &mut target_fd)
             .map_err(|error| host_error(kind, io::Error::from(error), span))?;
+        // Replacing the target closed whatever it named, including a VM descriptor.
+        crate::modules::guest_memory::close_vm(target);
     } else {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EBADF) {

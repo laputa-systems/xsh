@@ -1722,7 +1722,11 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   `Acquire`, `Release`, `AcqRel` or `SeqCst`); a load accepts `Relaxed`,
   `Acquire` or `SeqCst`, a store accepts `Relaxed`, `Release` or `SeqCst`,
   and a fence accepts `Acquire`, `Release`, `AcqRel` or `SeqCst`. A
-  failure of the mapping calls is an `fs-map` error. Another process that
+  failure of the mapping calls is an `fs-map` error. A mapping named by a
+  `linux.kvm_set_memory` slot stays mapped while that slot survives: `close`
+  fails with `fs-map`, and deleting the slot, replacing it or closing the VM
+  descriptor ends the pin; `close` then unmaps it, and a handle dropped while
+  a slot names it leaves the unmap to the last slot's end. Another process that
   truncates the file below
   the mapped length can make the process fault with `SIGBUS`; the caller
   must serialize truncation against live mappings. Within this process,
@@ -5250,7 +5254,10 @@ processes; do not combine them with `fs.lock` on the same file, because on
 macOS `flock` and `fcntl` locks conflict with each other. `SharedMap` is
 opaque in the same way with no fields: it owns one shared mapping of an open
 file until `close` or scope release unmaps it; an unmapped or foreign handle
-fails with `fs-map`. Truncating the file below a live mapping through another
+fails with `fs-map`. While a `linux.kvm_set_memory` slot names the mapping,
+`close` fails with `fs-map` and keeps the handle active and the mapping
+mapped; the slot's end releases the pin, and a handle dropped while pinned
+leaves the unmap to the last slot's end. Truncating the file below a live mapping through another
 process can raise `SIGBUS`; the caller must serialize truncation, while this
 process's own truncating operations refuse truncation below a live mapping.
 `SshSession` is opaque in the same way and has no
