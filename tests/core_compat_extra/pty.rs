@@ -1520,3 +1520,63 @@ fn tui_terminal_signal_hook_restores_attributes_without_a_deferred_cleanup() {
         );
     }
 }
+
+#[test]
+fn read_secret_disables_echo_before_prompt_and_restores_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("secret.xsh");
+    let prompt = "p".repeat(256 * 1024);
+    fs::write(&script, format!("let secret = tui.read_secret(\"{prompt}\")?\nprint secret\n")).unwrap();
+    let mut terminal = Terminal::new(24, 80);
+    let original = termios_snapshot(terminal.slave.as_raw_fd());
+    assert_ne!(original.local & libc::ECHO, 0);
+    let mut command = Command::new(test_bin!("xsh"));
+    command.arg(&script).stdin(terminal.stdio()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = Running::spawn(&mut command);
+    drop(command);
+    let stdout = child.0.stdout.as_mut().unwrap();
+    let mut event = libc::pollfd { fd: stdout.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: event points to one initialized pollfd for the duration of the call.
+    assert_eq!(unsafe { libc::poll(&mut event, 1, 30000) }, 1, "prompt did not start");
+    let mut first = [0];
+    stdout.read_exact(&mut first).unwrap();
+    assert_eq!(first, [b'p']);
+    assert_eq!(termios_snapshot(terminal.slave.as_raw_fd()).local & libc::ECHO, 0, "echo must be disabled before prompt output");
+    terminal.master.write_all(b"secret\n").unwrap();
+    let output = child.finish();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout.len(), prompt.len() - 1 + b"\nsecret\n".len());
+    assert_eq!(termios_snapshot(terminal.slave.as_raw_fd()), original);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn read_secret_restores_echo_when_prompt_output_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("secret.xsh");
+    fs::write(&script, "let secret = tui.read_secret(\"prompt\")?\n").unwrap();
+    let terminal = Terminal::new(24, 80);
+    let original = termios_snapshot(terminal.slave.as_raw_fd());
+    let mut command = Command::new(test_bin!("xsh"));
+    command.arg(&script).stdin(terminal.stdio()).stdout(File::options().write(true).open("/dev/full").unwrap()).stderr(Stdio::piped());
+    let child = Running::spawn(&mut command);
+    drop(command);
+    let output = child.finish();
+    assert!(!output.status.success());
+    assert_eq!(termios_snapshot(terminal.slave.as_raw_fd()), original);
+}
+
+#[test]
+fn read_secret_preserves_piped_input() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("secret.xsh");
+    fs::write(&script, "let one = tui.read_secret(\"One: \")?\nlet two = tui.read_secret(\"Two: \")?\nprint f\"{one}:{two}\"\n").unwrap();
+    let mut command = Command::new(test_bin!("xsh"));
+    command.arg(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = Running::spawn(&mut command);
+    drop(command);
+    child.0.stdin.take().unwrap().write_all(b"first\nsecond\n").unwrap();
+    let output = child.finish();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"One: Two: first:second\n");
+}
