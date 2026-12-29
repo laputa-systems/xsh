@@ -1129,6 +1129,140 @@ proc case_hybrid_defer(n: Int, text: Str) [error] -> Result[Int] {
   Ok(hybrid_deferred(n, text)? + 1)
 }
 
+
+# `let _ = value` evaluates and drops a value, whether or not it is a Result.
+pure case_let_discard(n: Int, text: Str) -> Result[Int] {
+  let _ = ()
+  let _ = if n > 0 { 1 } else { 2 }
+  let _ = bytes.zero(if n < 0 { 0 } else { 2 })?
+  let _ = checked(n)
+  var total = text.byte_len()
+  if n > 3 { let _ = Case.Failed(message: text, code: n); total += 5 }
+  let _ = text.split(",")
+  if n == 1 { let _ = checked(n)?; total += 200 }
+  Ok(total + n)
+}
+
+const DEFAULT_LONG: Size = .Long
+type Defaulted = {count: Int = 3, label: Str = "f", items: List[Int] = [], flags: Map[Int] = {}, choice: Size = DEFAULT_LONG, note: Str? = null}
+
+pure default_total(options: Defaulted = Defaulted(), extra: List[Int] = [], flags: Map[Int] = {}, note: Str? = null, choice: Size = .Short, base: Int = 1) -> Int {
+  options.count + options.label.byte_len() + options.items.len() + options.flags.len() + size_name(options.choice).byte_len() + extra.len() + flags.len() + (note ?? "").byte_len() + size_name(choice).byte_len() + base
+}
+
+# Omitted defaults: null, empty list, empty map, a record constructor and enum tags.
+pure case_defaults(n: Int, text: Str) -> List[Int] {
+  let plain = default_total()
+  var flags: Map[Int] = {}
+  flags[text] = n
+  let explicit = default_total(Defaulted(n, text, [n], flags, .Empty), [n, n + 1], flags, null, .Long, n)
+  let mixed = default_total(note: text)
+  let custom = default_total(Defaulted(label: "z"), base: n)
+  [plain, explicit, mixed, custom]
+}
+
+type NamedRow = {name: Str, at: Int}
+
+# Indexing a `Map(Str, T)` yields its value, and a missing key raises the same failure as Int keys.
+pure case_str_map_index(n: Int, text: Str) -> List[Int] {
+  var values: Map[Int] = {}
+  values["a"] = n
+  values[text] = text.byte_len()
+  values["b"] = n + 1
+  var rows: Map[NamedRow] = {}
+  rows[text] = NamedRow(text, n)
+  let row = rows[text]
+  return [values["missing"], row.at] when n == 2 and text == ""
+  [values["a"], values[text], values["b"], row.at, row.name.byte_len(), rows[text].at]
+}
+
+# Loop targets that bind only the key or only the value of a map.
+pure case_partial_targets(n: Int, text: Str) -> List[Int] {
+  var out = [n, text.byte_len()]
+  for {key: name} in for_text_map { out += [name.byte_len()] }
+  for {value: number} in for_second_map { out += [number] }
+  for {key: name} in for_second_map { out += [name.byte_len() * 10] }
+  for {value: number} in for_text_map { out += [number * 100] }
+  out
+}
+
+pure call_name(n: Int, text: Str) -> Str {
+  if n < 0 { "zz" } else if text == "" { "x" } else { text.byte_slice(0, 1) }
+}
+
+pure call_num(n: Int) -> Int { n.word_and(3) }
+
+# Membership whose needle is a call: in a list and in a map, Int and Str.
+pure case_membership_calls(n: Int, text: Str) -> List[Int] {
+  let parts = text.split(",")
+  let numbers = [call_num(n), call_num(n + 1)]
+  [if call_name(n, text) in parts { 1 } else { 0 }, if call_name(n + 1, text) not in parts { 1 } else { 0 }, if call_name(n, text) in for_text_map { 1 } else { 0 }, if call_name(n + 1, text) not in for_text_map { 1 } else { 0 }, if call_num(n + 2) in numbers { 1 } else { 0 }]
+}
+
+type NestedLeaf = {count: Int, items: List[Int], labels: Map[Int]}
+type NestedBranch = {leaf: NestedLeaf, scores: Map[Int], name: Str}
+
+# Stores through nested record fields, and through a list of Int-keyed maps.
+pure case_nested_stores(n: Int, text: Str) -> List[Int] {
+  var branch = NestedBranch(leaf: NestedLeaf(n, [n], {}), scores: {}, name: text)
+  let before = branch
+  branch.leaf.count = n + 10
+  branch.leaf.items += [n + 1]
+  branch.leaf.items[0] += 3
+  branch.leaf.items[1] = n + 5
+  branch.leaf.labels[text] = n
+  branch.scores[text] = n + 2
+  branch.name += "!"
+  var table: List[Map[Int, Int]] = [{}, {}]
+  table[n.word_and(1)][1] = n
+  table[0][2] = n + 1
+  [before.leaf.count, before.leaf.items.len(), before.leaf.labels.len(), before.scores.len(), branch.leaf.count, branch.leaf.items.len(), branch.leaf.items[0], branch.leaf.items[1], branch.leaf.labels[text], branch.scores[text], branch.name.byte_len(), table[0].get(2) ?? -1, table[1].get(1) ?? table[0].get(1) ?? -2]
+}
+
+# `Result[Unit]` functions return `Ok(())`; the unit literal is an empty value block.
+pure unit_check(n: Int, text: Str) -> Result[Unit, Case] {
+  return Ok(()) when n == 2
+  for part in text.split(",") {
+    fail .Failed(message: text, code: n) when part == "a"
+  }
+  Ok(())
+}
+
+pure case_unit_returns(n: Int, text: Str) -> Result[Unit, Case] {
+  unit_check(n, text)
+  let _ = unit_check(n - 2, "a")
+  return Ok(()) when n == 1
+  unit_check(n + 1, text)
+}
+
+# A text match whose arms are Results: the function tail and a `??` fallback propagate its error.
+pure size_result(name: Str) -> Result[Size, Case] {
+  match name {
+    "Empty" => Ok(.Empty)
+    "Short" => Ok(.Short)
+    else => Err(.Failed(message: name, code: -1))
+  }
+}
+
+pure case_str_match_result(n: Int, text: Str) -> Result[List[Str]] {
+  let first = size_result(if n == 7 or text == "ab" { "Short" } else { "Empty" })?
+  let fallback = size_result(text) ?? .Long
+  Ok([size_name(first), size_name(fallback)])
+}
+
+# Bytes predicates whose needle is not UTF-8, so it cannot be a Str literal.
+pure case_bytes_predicates(n: Int, text: Str) -> List[Int] {
+  let data = b"ab\xde\xc0"
+  let typed = bytes.from_text(text)
+  var out = [if data.starts_with(b"\xde") { 1 } else { 0 }, if data.starts_with(b"ab\xde") { 1 } else { 0 }, if data.ends_with(b"\xde\xc0") { 1 } else { 0 }, if data.ends_with(b"ab") { 1 } else { 0 }, if typed.starts_with(b"a") { 1 } else { 0 }, if typed.ends_with(b"b") { 1 } else { 0 }]
+  if data.starts_with(b"ab\xde") { out += [7] }
+  if data.ends_with(b"\xc0") { out += [8] }
+  if typed.starts_with(b"a") { out += [9] }
+  if typed.ends_with(b"b") { out += [10] }
+  out += [data.len() + n]
+  out
+}
+
 test test_hybrid_cases_keep_their_results {
   assert case_hybrid_recursive(3, "ab") == 5
   assert case_hybrid_recursive(-2, "") == 0
@@ -1200,6 +1334,22 @@ test test_cases_keep_their_results {
   assert [token.at.len() for token in case_constant_records(5, "ab")] == [2, 3, 0, 2]
   assert case_method_results(1, "banana")? == [1, 0, 1, 2, -1, -1, -2, 20, 30, 30, 20, 1, -4, 1, -5, 6, 1, 3, 12, 9]
   assert case_method_results(5, "aa")? == [1, 0, 1, 2, -1, -1, -2, -1, 30, 20, 1, -4, 5, -5, 6, -6, -6, 12, 4]
+}
+
+test test_new_translator_leaves {
+  assert case_let_discard(1, "ab") == Err(Case.Failed(message: "low", code: 1))
+  assert case_let_discard(3, "ab")? == 5
+  assert default_total() == 14
+  assert case_defaults(2, "ab")[0] == 14
+  assert case_str_map_index(5, "ab")[4] == 2
+  assert case_partial_targets(1, "a").len() == 12
+  assert case_membership_calls(1, "a,b")[2] == 1
+  assert case_nested_stores(4, "ab")[0] == 4 and case_nested_stores(4, "ab")[4] == 14
+  assert case_unit_returns(2, "b") == Ok(())
+  assert case_unit_returns(1, "b")? == ()
+  assert case_str_match_result(0, "ab")? == ["short", "long"]
+  assert case_str_match_result(0, "Short")? == ["empty", "short"]
+  assert case_bytes_predicates(1, "ab") == [0, 1, 1, 0, 1, 1, 7, 8, 9, 10, 5]
 }
 
 test test_record_semantic_controls {
