@@ -5,7 +5,7 @@ use targets
 
 const historical_revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
 const triple = "x86_64-unknown-linux-musl"
-const features = "native-lex,allocator-bun,net,ssh,tools"
+const historical_features = "native-lex,allocator-bun,net,ssh,tools"
 const historical_crabc_sha = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
 type CrabcEnv = {XSH_CRABC: Str, XSH_CRABC_COMMIT: Str, XSH_CRABC_SYSROOT_SHA256: Str, CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST: Str, CARGO_TARGET_APPLIES_TO_HOST: Str,
   CARGO_UNSTABLE_HOST_CONFIG: Str, CARGO_HOST_LINKER: Str, CFLAGS_x86_64_unknown_linux_musl: Str,
@@ -81,7 +81,7 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
   # A trivial Int expression may use the interpreter's scalar-plan route,
   # even when admitted by the translator. Distribution requires a named real
   # native entry, so reuse the existing qualified loop smoke as the probe.
-  let probe = if distribution_mode { fp"{proof}/smoke.xsh" } else { fp"{proof}/probe.xsh" }
+  let probe = if distribution_mode { fp"{proof}/distribution-smoke.xsh" } else { fp"{proof}/probe.xsh" }
   let oracle = if distribution_mode { b"70\n" } else { b"6\n" }
   let package = fp"{work}/probe-package"
   fresh(package)
@@ -93,9 +93,14 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
     libc.SysrootIdentity(commit: crabc_revision, sha256: crabc_sha)
   } else { null }
   let selected = libc.crabc_environment(policy, distribution, crabc.display(), root.display(), host_linker.display(), sysroot_identity)?
+  # The verification distribution must match dev/native.xsh's source-Cargo
+  # feature set, including default/native-tests. The historical proof remains frozen.
+  let feature_flags = if distribution_mode { ["--features", "native-lex"] } else {
+    ["--no-default-features", "--features", historical_features]
+  }
   let common = ["build", "--locked", "--profile", "verification", "-Z", "build-std=std",
                 "-Z", "build-std-features=optimize_for_size", "--target", triple, "-p", "xsh",
-                "--no-default-features", "--features", features, "--bin", "native-lex", "--bin", "xsh",
+                @feature_flags, "--bin", "native-lex", "--bin", "xsh",
                 "--message-format=json"]
   let overlay = selected.require(CrabcEnv)?
   env (overlay) {

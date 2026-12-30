@@ -86,16 +86,13 @@ jobs:
           tools: forge
           lock: source/.github/tools.lock.json
       - name: Resolve locked source, host envelope and toolchain
-        run: bash "$KIT_PROOF/host-proof.sh" prepare
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- prepare
       - name: Produce one revision-bound runtime kit
         id: produce
-        run: bash "$KIT_PROOF/host-proof.sh" produce
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- produce
       - name: Name revision-bound artifact
         id: artifact-name
-        run: |
-          [[ "$KIT_REVISION" =~ ^[a-f0-9]{40}$ ]]
-          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
-          printf 'name=xsh-native-kit-%s-x86_64-unknown-linux-musl-verification-%s-%s\n' "$KIT_REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- name
       - name: Upload staged distribution candidate
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -106,15 +103,7 @@ jobs:
           retention-days: 7
       - name: Preserve producer receipts
         if: always()
-        run: |
-          mkdir -p "$KIT_HOST/receipts"
-          if test -d "$KIT_HOST/producer/work"; then
-            sudo find "$KIT_HOST/producer/work" -maxdepth 1 -type f -exec cp '{}' "$KIT_HOST/receipts/" \;
-            if sudo test -f "$KIT_HOST/producer/work/kit/manifest.json"; then
-              sudo cp "$KIT_HOST/producer/work/kit/manifest.json" "$KIT_HOST/receipts/kit-manifest.json"
-            fi
-          fi
-          sudo chown -R "$(id -u):$(id -g)" source "$KIT_HOST/receipts"
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- receipts
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

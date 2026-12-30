@@ -6,7 +6,8 @@
 const triple = "x86_64-unknown-linux-musl"
 const profile = "verification"
 const entry = "experiments/native-lex/program.rs"
-const features = ["allocator-bun", "native-lex", "net", "ssh", "tools"]
+# Verification kit feature identity matches the source-Cargo default build plus native-lex.
+const features = ["allocator-bun", "default", "native-lex", "native-tests", "net", "ssh", "tools"]
 
 const crabc_files = [
   "sysroot/share/crabc/manifest.json", "sysroot/usr/lib/rcrt1.o",

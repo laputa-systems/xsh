@@ -47,14 +47,14 @@ proc fixture(root: Path) -> Result[Fixture, Error] {
                      "unwind/libcrabc-unwind.a"]
   let manifest = native_kit.Recipe(
     source_revision: wanted.runtime_revision, target: wanted.target, profile: wanted.profile,
-    features: "allocator-bun,native-lex,net,ssh,tools", source_root: fp"{root}/absent-source".display(),
+    features: "allocator-bun,default,native-lex,native-tests,net,ssh,tools", source_root: fp"{root}/absent-source".display(),
     target_root: fp"{root}/absent-target".display(), crabc_root: fp"{root}/absent-crabc".display(),
     crabc_archive_sha256: wanted.translator_sha256, compiler: row, backend: row, linker: row,
     compiler_version: "fixture", sysroot: fp"{root}/absent-sysroot".display(), envelope: wanted.toolchain_envelope,
     argv: ["--target", wanted.target, "--crate-name", "native_program", "--out-dir", "@OUT@",
            "@KIT@/source/experiments/native-lex/program.rs", f"-Zcodegen-backend={row.path}",
            "linker=@KIT@/source/dev/crabc-linker.sh", "opt-level=2", "codegen-units=64", "embed-bitcode=no", "--emit=link",
-           @[f"feature=\"{name}\"" for name in ["allocator-bun", "native-lex", "net", "ssh", "tools"]]],
+           @[f"feature=\"{name}\"" for name in ["allocator-bun", "default", "native-lex", "native-tests", "net", "ssh", "tools"]]],
     output_name: "native_program", producer_output_sha256: wanted.translator_sha256,
     members: [member(kit, name)? for name in names] |> sort-by .name |> collect,
     crabc: [{name: name, size: 1, sha256: wanted.translator_sha256, mode: 0o644} for name in crabc_names],
@@ -92,6 +92,37 @@ test test_native_kit_verifies_every_installed_member_before_tools_operate { |ctx
   outside.write(original)
   artifact.symlink(to: outside)
   assert native_kit.verify_members(kit, expected) is Err(_)
+}
+
+test test_native_kit_rejects_historical_features_after_rehashing_manifest { |ctx|
+  let root = test.temp_dir(ctx, name: "native-kit-feature-mismatch")?
+  let staged = fixture(root)?
+  let file = fp"{staged.kit}/manifest.json"
+  let historical: native_kit.Recipe = {...staged.manifest, features: "allocator-bun,native-lex,net,ssh,tools"}
+  file.write(json.encode(historical)? + "\n", mode: 0o644)
+  let legacy: native_kit.Pin = {...staged.expected, manifest_sha256: hash.sha256(file)?.hex()}
+  match native_kit.verify_members(staged.kit, legacy) {
+    Err(problem) => { assert "native kit identity mismatch" in problem.message }
+    Ok(_) => { fail "historical feature set was accepted as verification distribution" }
+  }
+
+  # Even a correctly rehashed manifest that promises the right feature string
+  # cannot omit a required compiler cfg.
+  let wrong_argv = [arg for arg in staged.manifest.argv if arg != "feature=\"native-tests\""]
+  let mismatched: native_kit.Recipe = {...staged.manifest, argv: wrong_argv}
+  file.write(json.encode(mismatched)? + "\n", mode: 0o644)
+  let bad_recipe: native_kit.Pin = {...staged.expected, manifest_sha256: hash.sha256(file)?.hex()}
+  let work = fp"{root}/work"
+  work.mkdir()
+  let program = fp"{root}/program.xsh"
+  program.write("print 42\n")
+  let out = fp"{root}/output"
+  match native_kit.compile(staged.kit, bad_recipe, program, work, out) {
+    Err(problem) => { assert "native kit recipe features mismatch" in problem.message }
+    Ok(_) => { fail "missing native-tests compiler cfg was accepted" }
+  }
+  assert !out.exists(follow_symlinks: false)?
+  assert [item.name for item in fs.children(work)?].is_empty()
 }
 
 test test_native_kit_refuses_unavailable_toolchain_before_compile { |ctx|
