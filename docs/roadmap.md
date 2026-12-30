@@ -7,6 +7,56 @@ This is the single plan for this repository: all current and future work, and th
 Finished work is not kept here; Git holds it. The version before the December 23 trim is
 `git show 059e43450:docs/roadmap.md`.
 
+### Handoff (2026-12-30 wind-down)
+
+Main is `04e25ef6a`. The last release carrying the native-lex 3a+3b+3c+3d work
+is `release-82c0f8037fe2991fd9175463bff5958a47241e33` (`82c0f8037`, published
+22:48:45Z): 14 Linux assets (x86_64- and aarch64-unknown-linux-musl) plus
+`crabc-sysroot-receipts.json` (sha256
+`850833c95909fe69536d8df8d167e7511d24431c45e370983d689a2a7fc7689c`), Crabc
+`9e3b3d6c`. Its `Package aarch64-apple-darwin` job was killed mid-build at
+22:06Z when the wind-down stopped the smolrunners worker; a `rerun --failed`
+(attempt 2) was queued at 22:59Z to add the Darwin assets (19 expected).
+
+Shipped on 2026-12-30: #1829 (XSH-741 memory: alloc −54.2%, COW −81.8%),
+#1835 (XSH-746 semantic Ground-check wall fix: tinyspy parse 814 → 428 ms/pass),
+#1831 (XSH-733 M0 closure check and compile report), #1833 and #1836 (XSH-733
+steps 3a/3b: xnet closure hybrid compiled 64.4% → 74.7%, xld `dynamic`
+−53/−54%), #1842 (XSH-733 step 3c `ExprModuleCall`: xnet hybrid 1,358 →
+1,685/1,819, union 566 → 615/817), #1841 (XSH-733 step 3d `SqliteDb`: hybrid
+1,358 → 1,416/1,819, union 566 → 624/817), #1832 and #1834 (macOS `F_NOCACHE`
+EBADF and Linux-gnu `ioctl` request-type release blockers), #1839 (XSH-753 and
+XSH-755 tickets), #1840, #1845, #1854, #1855 and #1862 (XSH-756, XSH-760,
+XSH-753 closed, XSH-759 HVF, XSH-761 unkernel research records). On `82c0f8037`
+the combined xnet closure probe (xnet `2f511d1`, manifest `22e1d882…`, xnet
+receipt merged to its main `d314fc1`) is strict 381/822, hybrid 684/822, 138
+interpreted (the five outside the closure are the embedded sqlite stdlib
+functions), 206 boundary sites in 116 functions; the relay entrypoint is
+113/130 hybrid and relay/server 15/19.
+
+Open, in flight:
+- #1852 XSH-756 `bytes.zero`/`concat` Arc-direct (`40683df8e`, whose probe uses
+  `calloc` to stay out of the counted allocator) — merge when CLEAN.
+- #1849 XSH-752 residual parser wall (`51ad9ef4b`) and #1857 XSH-739 warm-hit
+  decode (`47f6803a6`, trusted hit ~29 → 3.7 ms) — blocked only by the
+  fleet-policy owner-gate on the 1 MiB scan limit until stuff PR #803
+  (`fix/fleet-policy-oversize-scan`, CLEAN) merges and `.github/workflows/ci.yml:39`
+  pins the new stuff ref.
+- #1854 (XSH-753 closed), #1855 (XSH-759 HVF, P1), #1845 (XSH-760 prep peak,
+  P2), #1862 (XSH-761 unkernel a64 JIT research, P3) — docs records, CLEAN;
+  merge master in and merge.
+- Owner native-kit stack, all CLEAN: #1846 (draft, `c063d0f72`), #1850 (draft,
+  `2a70e3982`), #1847 (`2db48905b`), #1848 (`6a2e23aee`), #1856 (`5d93b836f`).
+  Order: undraft #1846 and #1850, merge #1846, merge master into #1850, merge
+  #1850, then #1847, #1848, #1856, R = master SHA, cut `release-<R>`, dispatch
+  "Native runtime kit" at revision=R and send XTS the identity block. Buildlib
+  #202 and #203 are CLEAN.
+
+Resume: rerun or verify the `release-82c0f8037…` Darwin assets and send the
+19-asset digests to xnet, XLD, XTS, xvmm and macos27; merge #1852, then the
+docs PRs; merge the native-kit stack and cut R; after stuff #803 merges, bump
+the stuff pin and rerun #1849 and #1857.
+
 ### Continuous qualified evolution
 
 The owner lifted the general feature freeze on 2026-12-27. Stabilization closed
