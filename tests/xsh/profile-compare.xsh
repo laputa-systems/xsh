@@ -128,10 +128,35 @@ test test_profile_compare_reports_ambiguous_and_unmatched_work { |ctx|
   assert "added" in text and "removed" in text
 }
 
-test test_profile_compare_matches_a_qualified_sampling_site_by_location { |ctx|
+test test_profile_compare_keeps_cross_clock_matching_descriptive { |ctx|
   let base = site("assign", 10, 4000)? |> document(VALID, _)
   let row = sampling_site("version/assign.xsh.assign", 10, 5000, 5)?
   let new = "{\"format\":\"xsht-profile/1\",\"execution_status\":0,\"complete\":true,\"completeness\":{\"mode\":\"sampling\",\"dropped\":0,\"omitted_path_calls\":0,\"overhead_ns_per_hook\":0},\"sites\":[" + row + "]}"
-  let text = compare(ctx, base, new, "cross-mode", 1, "regressed")?
+  let text = compare(ctx, base, new, "cross-mode", 3, "inconclusive")?
+  assert "version/assign.xsh.assign a.xsh matched" in text
+  assert "REGRESSED" not in text
+  assert "new profile has no native sampling receipt" in text
+  assert "profile collection clocks or sample rates differ" in text
+}
+
+test test_profile_compare_matches_qualified_same_clock_sampling_by_location { |ctx|
+  let sample_metadata = "\"complete\":true,\"completeness\":{\"mode\":\"sampling\",\"dropped\":0,\"omitted_path_calls\":0,\"overhead_ns_per_hook\":0},\"execution\":{\"rate_hz\":100,\"samples\":4,\"dropped\":0,\"sample_clock\":\"elapsed-wall-clock\",\"sample_accounting\":{\"direct_leaf_samples\":4,\"frame_fallback_samples\":0,\"unattributed_samples\":0,\"unresolved_frame_samples\":0}}"
+  let synthetic_provenance = "\"provenance\":{\"source_bundle_kind\":\"embedded-source-map\",\"source_bundle_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"runtime_source_revision\":null,\"runtime_binary_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"linux_executable_verified\":true,\"native\":{\"clean_checkout_revision\":null,\"translator_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"package_members\":[{\"name\":\"compiled.rs\",\"bytes\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"name\":\"image\",\"bytes\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"name\":\"sources\",\"bytes\":1,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}}"
+  let metadata = sample_metadata + "," + synthetic_provenance
+  let before = sampling_site("assign", 10, 40000000, 4)? |> document(metadata, _)
+  let after_metadata = metadata.replace("\"samples\":4", with: "\"samples\":5").replace("\"direct_leaf_samples\":4", with: "\"direct_leaf_samples\":5")
+  let after = sampling_site("version/assign.xsh.assign", 10, 50000000, 5)? |> document(after_metadata, _)
+  let text = compare(ctx, before, after, "same-clock", 1, "regressed")?
   assert "version/assign.xsh.assign a.xsh matched REGRESSED" in text
+  let unchanged = compare(ctx, before, before, "same-clock-self", 0, "clean")?
+  assert "REGRESSED" not in unchanged
+  let incompatible = after_metadata.replace("\"rate_hz\":100", with: "\"rate_hz\":200")
+  let mismatched = sampling_site("version/assign.xsh.assign", 10, 25000000, 5)? |> document(incompatible, _)
+  let descriptive = compare(ctx, before, mismatched, "different-rate", 3, "inconclusive")?
+  assert "profile collection clocks or sample rates differ" in descriptive
+
+  let corrupt_metadata = after_metadata.replace("\"direct_leaf_samples\":5", with: "\"direct_leaf_samples\":4")
+  let corrupt = sampling_site("version/assign.xsh.assign", 10, 50000000, 5)? |> document(corrupt_metadata, _)
+  let invalid = compare(ctx, before, corrupt, "inconsistent-accounting", 3, "inconclusive")?
+  assert "new profile has missing or inconsistent sample accounting" in invalid
 }
