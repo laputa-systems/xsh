@@ -16,6 +16,6 @@
   ],
   "scope": [
     "src/runtime/eval/indexed/full/verify_schemes/producers.rs",
-    "tests/"
+    "tests"
   ]
 }
