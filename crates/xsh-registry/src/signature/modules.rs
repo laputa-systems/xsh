@@ -3921,6 +3921,10 @@ fn unix_module() -> ModuleSig {
         ("write_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteFd)),
         ("write_all_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Unit), false, RuntimeOp::UnixWriteAllFd)),
         ("seek_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), default_param("whence", Type::Str)], result(Type::Int), false, RuntimeOp::UnixSeekFd)),
+        ("read_at_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("length", Type::Int)], result(Type::Bytes), false, RuntimeOp::UnixReadAtFd)),
+        ("write_at_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteAtFd)),
+        ("fsync_fd", sig(vec![param("fd", Type::Int)], result(Type::Unit), false, RuntimeOp::UnixFsyncFd)),
+        ("sync_disk_cache_fd", sig(vec![param("fd", Type::Int)], result(Type::Unit), false, RuntimeOp::UnixSyncDiskCacheFd)),
         ("fadvise", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("length", Type::Int), param("advice", Type::Str)], result(Type::Unit), false, RuntimeOp::UnixFadvise)),
 
         (

@@ -8443,6 +8443,26 @@ impl Evaluator {
                 let whence = lowered_str_arg_owned(values.get(2).cloned(), "start", "unix.seek_fd", span)?;
                 lowered_runtime_result(unix_module::seek_fd(fd, offset, &whence, span), span)?
             }
+            callable; RuntimeOp::UnixReadAtFd => {
+                let fd = lowered_int_arg(values.first().cloned(), "unix.read_at_fd", span)?;
+                let offset = lowered_int_arg(values.get(1).cloned(), "unix.read_at_fd", span)?;
+                let length = lowered_int_arg(values.get(2).cloned(), "unix.read_at_fd", span)?;
+                lowered_runtime_result(unix_module::read_at_fd(fd, offset, length, span), span)?
+            }
+            callable; RuntimeOp::UnixWriteAtFd => {
+                let fd = lowered_int_arg(values.first().cloned(), "unix.write_at_fd", span)?;
+                let offset = lowered_int_arg(values.get(1).cloned(), "unix.write_at_fd", span)?;
+                let data = lowered_bytes_arg(values.get(2).ok_or_else(|| RuntimeError::new("type-error", "unix.write_at_fd expected Bytes").with_span(span))?, "unix.write_at_fd", span)?;
+                lowered_runtime_result(unix_module::write_at_fd(fd, offset, data, span), span)?
+            }
+            callable; RuntimeOp::UnixFsyncFd => {
+                let fd = lowered_int_arg(values.first().cloned(), "unix.fsync_fd", span)?;
+                lowered_runtime_result(unix_module::fsync_fd(fd, span), span)?
+            }
+            callable; RuntimeOp::UnixSyncDiskCacheFd => {
+                let fd = lowered_int_arg(values.first().cloned(), "unix.sync_disk_cache_fd", span)?;
+                lowered_runtime_result(unix_module::sync_disk_cache_fd(fd, span), span)?
+            }
             callable; RuntimeOp::UnixFadvise => {
                 let fd = lowered_int_arg(values.first().cloned(), "unix.fadvise", span)?;
                 let offset = lowered_int_arg(values.get(1).cloned(), "unix.fadvise", span)?;
