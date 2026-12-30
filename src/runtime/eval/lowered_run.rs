@@ -18,7 +18,7 @@ use crate::modules::{
 use crate::runtime::process::{timeval_ns, 
     CancellationPolicy, ChildWaitOutcome, FileRedirectionMode, ManagedStdio, ProcessEnd,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
-    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, cancel_managed, path_bytes, poll_managed,
+    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, cancel_managed, path_bytes,
     resolve_executable, run_capture_with_stderr_policy, run_inherit_with_policy,
     run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command_with_policy, spawn_managed_with_policy,
 };
@@ -4099,10 +4099,6 @@ fn lowered_process_wait_any_record(index: usize, pid: u32, status: ProcessStatus
 
 fn lowered_process_run_error(error: RunError) -> LoweredValue {
     LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(error))))
-}
-
-fn lowered_timeout_elapsed(deadline: Option<Instant>) -> bool {
-    deadline.is_some_and(|deadline| Instant::now() >= deadline)
 }
 
 fn lowered_str_list_runtime_arg(

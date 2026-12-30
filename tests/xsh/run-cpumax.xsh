@@ -99,14 +99,23 @@ assert ended is Err(_)
   assert scopes(root)? == []
 }
 
-test test_repeated_cpu_limits_leave_no_scope { |ctx|
-  let root = limited_root("repeated")?
+test test_a_deadline_seen_by_a_wait_over_handles_ends_what_left_the_group { |ctx|
+  let root = limited_root("waits")?
   defer remove_root(root)
-  test.expect(ctx, r"""for _ in range(100) {
-  run --cpumax=80 true
-  assert [entry for entry in fs.children(Path(args[0]))? if entry.kind == "dir"] == []
-}
-""", status: 0, args: [root], env: {XSH_CGROUP_ROOT: root})?
+  for operation in ["wait_any(handles)", "wait_ready(handles)", "wait_timeout(handles, 20s)"] {
+    let seen = test.temp_path(ctx, name: "detached")
+    test.expect(ctx, f"""let seen = Path(args[1])
+let handles = [spawn process.command_argv("sh", ["sh", "-c", args[0], "sh", seen], cpu_max: 80, timeout: 1s)?]
+let ended = process.{operation}
+let detached = seen.read_text()?.trim() as Int
+defer {{ let _ = process.kill(detached, signal: "KILL") }}
+wait until process.kill(detached, signal: "0") is Err(_) within 10s every 5ms
+assert ended is Err(is Timeout)
+assert process.wait_any(handles) is Err(ProcessError.Unknown {{..}}), "the wait consumed the child"
+""", status: 0, args: [DETACH + "exec sleep 600", seen], env: {XSH_CGROUP_ROOT: root})?
+    seen.remove()
+    assert scopes(root)? == [], operation
+  }
 }
 
 test test_run_cpumax_leaves_no_scope_under_the_cgroup_root { |ctx|

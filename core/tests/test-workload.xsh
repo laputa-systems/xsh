@@ -174,6 +174,20 @@ test test_workload_reports_a_kill_it_was_refused { |ctx|
   expect_reclaimed(ctx, work)
 }
 
+test test_workload_timeout_ends_a_detached_descendant { |ctx|
+  requires.linux_kernel("cgroup cancellation requires Linux")
+  let pid_file = test.temp_path(ctx, name: "timed-out")
+  let script = r"""setsid sh -c 'echo $$ >"$1.part"; mv "$1.part" "$1"; exec sleep 60' sh "$1" </dev/null >/dev/null 2>&1 & exec sleep 60"""
+  let ended = workload.measure_private(process.command_argv("sh", ["sh", "-c", script, "sh", pid_file], timeout: 1s))
+  let left = pid_file.read_text()?.trim() as Int
+  defer { let _ = process.kill(left, signal: "KILL") }
+  assert ended is Err(is Timeout)
+  let groups = [line[3..] for line in fp"/proc/{left}/cgroup".read_lines() ?? [] if line.starts_with("0::")]
+  let own = [line[3..] for line in p"/proc/self/cgroup".read_lines()? if line.starts_with("0::")]
+  if groups == own { test.skip("this host does not delegate its cgroup to the caller") }
+  wait until process.kill(left, signal: "0") is Err(_) within 10s every 10ms
+}
+
 test test_workload_removes_empty_nested_cgroups { |ctx|
   requires.linux_kernel("nested cgroups require Linux")
   let group_file = test.temp_path(ctx, name: "nested-group")

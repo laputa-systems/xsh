@@ -3825,8 +3825,7 @@ pub fn wait_managed(
             }
         }
         if timeout_elapsed(child.deadline) {
-            let error = finish_managed_timeout(child);
-            return Err(abort_scope(&mut child.cgroup, error));
+            return Err(expire_managed(child));
         }
         check_cancellation(
             child.process_group(), std::slice::from_ref(&child.identity),
@@ -3842,6 +3841,21 @@ pub fn wait_managed(
         let exit_fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.pid));
         await_child_exit(exit_fd.iter(), WAIT_POLL);
     }
+}
+
+/// Polls like `poll_managed`, and ends a child that ran past its deadline.
+pub(crate) fn poll_managed_with_deadline(child: &mut ManagedChild) -> Result<ChildWaitOutcome, RunError> {
+    match poll_managed(child)? {
+        ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning
+            if !child.consumed && timeout_elapsed(child.deadline) => Err(expire_managed(child)),
+        outcome => Ok(outcome),
+    }
+}
+
+/// Ends a child at its deadline together with every process in its scope.
+fn expire_managed(child: &mut ManagedChild) -> RunError {
+    let error = finish_managed_timeout(child);
+    abort_scope(&mut child.cgroup, error)
 }
 
 fn finish_managed_timeout(child: &mut ManagedChild) -> RunError {
