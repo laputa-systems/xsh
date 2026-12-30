@@ -17,9 +17,9 @@ concurrency:
 jobs:
   kit:
     if: github.repository == 'laputa-systems/xsh' && github.event.pull_request.head.repo.full_name == github.repository
-    uses: laputa-systems/xsh/.github/workflows/native-kit.yml@19ecaaca591ef4a8f051becc32ff5180d9f4289f
+    uses: laputa-systems/xsh/.github/workflows/native-kit.yml@63cca85be2f0e8345dfcf67f83d4386b38d36975
     with:
-      revision: 19ecaaca591ef4a8f051becc32ff5180d9f4289f
+      revision: 63cca85be2f0e8345dfcf67f83d4386b38d36975
 
   installed:
     needs: kit
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 180
     env:
       KIT_DISTRIBUTION: '1'
-      KIT_REVISION: 19ecaaca591ef4a8f051becc32ff5180d9f4289f
+      KIT_REVISION: 63cca85be2f0e8345dfcf67f83d4386b38d36975
       INSTALLER_REVISION: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
       KIT_HOST: ${{ github.workspace }}/native-kit
       KIT_SOURCE: ${{ github.workspace }}/source
@@ -36,6 +36,7 @@ jobs:
       KIT_BUILDLIB: ${{ github.workspace }}/transport-buildlib
       INSTALLER_BUILDLIB: ${{ github.workspace }}/installer-buildlib
       QUAL_DRIVER: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification
+      XSH_MODULE_PATH: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification:${{ github.workspace }}/source/dev:${{ github.workspace }}/installer-buildlib/src/buildlib/xsh
       KIT_ARTIFACT: ${{ needs.kit.outputs.artifact }}
       KIT_PRODUCER_REVISION: ${{ needs.kit.outputs.runtime_revision }}
       KIT_TRANSLATOR_SHA: ${{ needs.kit.outputs.translator_sha256 }}
@@ -53,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 19ecaaca591ef4a8f051becc32ff5180d9f4289f
+          ref: 63cca85be2f0e8345dfcf67f83d4386b38d36975
           path: source
           lfs: true
           persist-credentials: false
@@ -79,20 +80,19 @@ jobs:
           install-musl-loader: 'false'
           tools: forge
           lock: source/.github/tools.lock.json
+      - name: Require rootful Docker on the independent runner
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- preflight
       - name: Independently provision the locked producer envelope
-        run: |
-          docker info --format '{{json .SecurityOptions}}' | jq -e 'type == "array" and all(.[]; contains("name=rootless") | not)' > /dev/null
-          bash "$KIT_PROOF/host-proof.sh" prepare
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- prepare
       - uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ needs.kit.outputs.artifact }}
           path: ${{ env.KIT_HOST }}/handoff
       - name: Verify transport, install offline, and qualify the installed public ratchets route
-        run: bash "$QUAL_DRIVER/ratchets-host.sh"
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/ratchets-host.xsh"
       - name: Preserve qualification receipts
         if: always()
-        run: |
-          if test -d "$KIT_HOST/receipts"; then sudo chown -R "$(id -u):$(id -g)" "$KIT_HOST/receipts"; fi
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- receipts
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -108,7 +108,7 @@ jobs:
     timeout-minutes: 90
     env:
       KIT_DISTRIBUTION: '1'
-      KIT_REVISION: 19ecaaca591ef4a8f051becc32ff5180d9f4289f
+      KIT_REVISION: 63cca85be2f0e8345dfcf67f83d4386b38d36975
       INSTALLER_REVISION: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
       XTS_REVISION: fa2478fc55aa738b2ec7901eb3ff415002ec4037
       XTS_SOURCE: ${{ github.workspace }}/xts
@@ -118,6 +118,7 @@ jobs:
       KIT_BUILDLIB: ${{ github.workspace }}/transport-buildlib
       INSTALLER_BUILDLIB: ${{ github.workspace }}/installer-buildlib
       QUAL_DRIVER: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification
+      XSH_MODULE_PATH: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification:${{ github.workspace }}/source/dev:${{ github.workspace }}/installer-buildlib/src/buildlib/xsh
       KIT_ARTIFACT: ${{ needs.kit.outputs.artifact }}
       KIT_PRODUCER_REVISION: ${{ needs.kit.outputs.runtime_revision }}
       KIT_TRANSLATOR_SHA: ${{ needs.kit.outputs.translator_sha256 }}
@@ -135,7 +136,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 19ecaaca591ef4a8f051becc32ff5180d9f4289f
+          ref: 63cca85be2f0e8345dfcf67f83d4386b38d36975
           path: source
           lfs: true
           persist-credentials: false
@@ -167,20 +168,21 @@ jobs:
           install-musl-loader: 'false'
           tools: forge
           lock: source/.github/tools.lock.json
+      - name: Require rootful Docker on the independent runner
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- preflight
       - name: Independently provision the locked producer envelope
-        run: |
-          docker info --format '{{json .SecurityOptions}}' | jq -e 'type == "array" and all(.[]; contains("name=rootless") | not)' > /dev/null
-          bash "$KIT_PROOF/host-proof.sh" prepare
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- prepare
       - uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ needs.kit.outputs.artifact }}
           path: ${{ env.KIT_HOST }}/handoff
+      - name: Check installed XTS receipt controls
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/xts_receipt_test.xsh"
       - name: Verify transport and qualify the existing installed XTS emit-project row
-        run: bash "$QUAL_DRIVER/xts-host.sh"
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/xts_host.xsh"
       - name: Preserve qualification receipts
         if: always()
-        run: |
-          if test -d "$KIT_HOST/receipts"; then sudo chown -R "$(id -u):$(id -g)" "$KIT_HOST/receipts"; fi
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- receipts
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
