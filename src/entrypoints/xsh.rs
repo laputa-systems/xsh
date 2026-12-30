@@ -12,12 +12,13 @@ struct OptionSpec {
 
 const HELP: OptionSpec = OptionSpec { names: &["-h", "--help"], description: "Print this reference and exit" };
 const VERSION: OptionSpec = OptionSpec { names: &["-V", "--version"], description: "Print the version and source revision and exit" };
+const BUILD_INFO: OptionSpec = OptionSpec { names: &["--build-info"], description: "Print the version, source revision and C library identity and exit" };
 const STARTUP: OptionSpec = OptionSpec { names: &["--startup"], description: "Boot the interpreter and exit without running a program" };
 const EXAMPLES: &[&[&str]] = &[&["hello.xsh"], &["hello.xsh", "--", "word"]];
 
 fn help() -> String {
-    let mut text = format!("{}\n\nUsage:\n  xsh SCRIPT [ARGS...]\n  xsh -- SCRIPT [ARGS...]\n  xsh SCRIPT -- [ARGS...]\n  xsh --startup\n  xsh -V | --version\n\nArguments:\n  SCRIPT    Required script path; no default\n  ARGS...   Optional, repeated script arguments\n\nOptions:\n", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION")));
-    for option in [&HELP, &VERSION, &STARTUP] {
+    let mut text = format!("{}\n\nUsage:\n  xsh SCRIPT [ARGS...]\n  xsh -- SCRIPT [ARGS...]\n  xsh SCRIPT -- [ARGS...]\n  xsh --startup\n  xsh -V | --version\n  xsh --build-info\n\nArguments:\n  SCRIPT    Required script path; no default\n  ARGS...   Optional, repeated script arguments\n\nOptions:\n", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION")));
+    for option in [&HELP, &VERSION, &BUILD_INFO, &STARTUP] {
         text.push_str(&format!("  {:<16} {}\n", option.names.join(", "), option.description));
     }
     text.push_str("\nUse -- before a script path or first script argument that could be ambiguous.\nRun xsht --help for checking, testing, tracing and other tooling.\n\nExamples:\n");
@@ -47,7 +48,9 @@ pub fn main() -> ExitCode { as_process(run) }
 
 fn run(args: Vec<OsString>) -> ExitCode {
     if let Some(option) = args.first().and_then(|word| word.to_str())
-        && (VERSION.names.contains(&option) || option == STARTUP.names[0])
+        && (VERSION.names.contains(&option)
+            || BUILD_INFO.names.contains(&option)
+            || option == STARTUP.names[0])
     {
         if let Err(message) = validate_text_arguments(&args) {
             eprintln!("xsh: {message}");
@@ -59,6 +62,9 @@ fn run(args: Vec<OsString>) -> ExitCode {
         }
         if option == STARTUP.names[0] {
             return finish(run_startup());
+        }
+        if BUILD_INFO.names.contains(&option) {
+            return write_launcher_stdout(&xsh::version::build_info_output("xsh", env!("CARGO_PKG_VERSION")));
         }
         return write_launcher_stdout(&xsh::version::version_output("xsh", env!("CARGO_PKG_VERSION"), &std::io::stdout()));
     }

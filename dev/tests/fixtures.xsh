@@ -2,6 +2,52 @@
 use context
 use targets as target_policy
 
+## One member of a synthetic GNU `ar` archive: an ASCII name and body.
+export type ArMember = {name: Str, body: Str}
+
+pure pad_end(text: Str, width: Int) -> Str {
+  var result = text
+  var index = text.byte_len()
+  while index < width {
+    result += " "
+    index += 1
+  }
+  result
+}
+
+pure pad_start(text: Str, width: Int) -> Str {
+  var result = text
+  var index = text.byte_len()
+  while index < width {
+    result = " " + result
+    index += 1
+  }
+  result
+}
+
+pure ar_entry(name: Str, body: Str) -> Str {
+  let padding = if body.byte_len() % 2 == 1 { "\n" } else { "" }
+  pad_end(name, 16) + pad_end("0", 12) + pad_end("0", 6) + pad_end("0", 6) +
+    pad_end("100644", 8) + pad_start(f"{body.byte_len()}", 10) + "`\n" + body + padding
+}
+
+## Builds a GNU `ar` archive with a symbol table, a long-name table for names
+## longer than 15 bytes, and `members` in the given order.
+export pure ar_archive(members: List[ArMember]) -> Str {
+  var long_table = ""
+  var entries = ""
+  for member in members {
+    if member.name.byte_len() <= 15 {
+      entries += ar_entry(f"{member.name}/", member.body)
+    } else {
+      let offset = long_table.byte_len()
+      long_table += f"{member.name}/\n"
+      entries += ar_entry(f"/{offset}", member.body)
+    }
+  }
+  "!<arch>\n" + ar_entry("/", "symbols") + ar_entry("//", long_table) + entries
+}
+
 ## Constructs the default Linux lifecycle context.
 export pure linux_context(root: Path, profile = "dist") -> Result[context.Context, Error] {
   Ok({

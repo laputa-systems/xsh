@@ -137,6 +137,16 @@ test test_xsh_prints_its_version_and_the_source_revision_when_it_was_built_with_
   assert "-V, --version" in help.stdout, help.stdout
 }
 
+test test_xsh_prints_its_build_info_as_a_machine_readable_line { |ctx|
+  let form = rx"^xsh [0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{40}(-dirty)?\))? (crabc [0-9a-f]{40} sysroot [0-9a-f]{64}|libc (stock-musl|system))\n$"
+  let output = run.capture --text ${ctx.xsh_bin} --build-info
+  assert output.status.exited_with(0), output.stderr
+  assert output.stderr == ""
+  assert form.matches(output.stdout), output.stdout
+  let help = run.capture --text ${ctx.xsh_bin} --help
+  assert "--build-info" in help.stdout, help.stdout
+}
+
 test test_xsh_adds_the_maintainer_footer_to_its_version_on_a_terminal { |ctx|
   let help = run.text ${ctx.xsh_bin} --help
   let plain = run.text ${ctx.xsh_bin} --version
@@ -157,7 +167,7 @@ test test_xsh_adds_the_maintainer_footer_to_its_version_on_a_terminal { |ctx|
 
 test test_xsh_rejects_operands_in_standalone_modes { |ctx|
   let script = test.temp_file(ctx, name: "not-run.xsh", contents: bytes.from_text(print_arguments))?
-  for flag in ["--startup", "--version", "-V"] {
+  for flag in ["--startup", "--version", "-V", "--build-info"] {
     let output = run.capture --text ${ctx.xsh_bin} $flag $script
     assert output.status.exited_with(2), output.stderr
     assert output.stdout == ""

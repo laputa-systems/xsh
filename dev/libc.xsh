@@ -18,6 +18,8 @@ use targets
 export error LibcError =
   UnknownProvider(value: Str) |
   InvalidLock(detail: Str) |
+  InvalidArchive(detail: Str) |
+  InvalidIdentity(detail: Str) |
   MissingProduct(detail: Str)
 
 ## The C library a Linux distribution product links.
@@ -29,11 +31,23 @@ export const variable = "XSH_LIBC"
 ## The variable that names an extracted Crabc product directory.
 export const product_variable = "XSH_CRABC"
 
+## The variable a distribution build reads for the pinned Crabc commit.
+export const commit_variable = "XSH_CRABC_COMMIT"
+
+## The variable a distribution build reads for the pinned sysroot archive digest.
+export const sha256_variable = "XSH_CRABC_SYSROOT_SHA256"
+
 ## Where a dist container sees the selected Crabc product.
 export const container_root = "/opt/crabc"
 
 ## One pinned Crabc release archive.
 export type Pin = {target: Str, url: Str, size: Int, sha256: Str, revision: Str}
+
+## The Crabc commit and sysroot archive digest a distribution build records.
+export type SysrootIdentity = {commit: Str, sha256: Str}
+
+## One member of a `libc.a` archive.
+export type ArchiveMember = {member: Str, size: Int, sha256: Str}
 
 ## Decodes `XSH_LIBC`; unset selects Crabc.
 export pure parse_provider(value: Str) -> Result[Provider, Error] {
@@ -52,7 +66,8 @@ export proc dist_provider(target: targets.Target) [env, error] -> Result[Provide
   provider
 }
 
-pure lowercase_hex(text: Str, length: Int) -> Bool {
+## Whether `text` is exactly `length` lowercase hex digits.
+export pure lowercase_hex(text: Str, length: Int) -> Bool {
   return false when text.byte_len() != length
   for digit in text {
     return false when digit not in "0123456789abcdef"
@@ -99,6 +114,82 @@ export proc pin(root: Path, triple: Str) [fs, error] -> Result[Pin, Error] {
   Err(LibcError.InvalidLock(detail: f"dev/crabc.lock pins no archive for {triple}"))
 }
 
+## The release a pinned archive URL names: the tag after `/releases/download/`.
+export pure crabc_release(url: Str) -> Result[Str, Error] {
+  let marker = "/releases/download/"
+  let at = url.find(marker) ?? -1
+  guard at >= 0 else {
+    return Err(LibcError.InvalidLock(detail: f"archive URL names no release: {url}"))
+  }
+  let rest = url[at + marker.byte_len()..]
+  let slash = rest.find("/") ?? -1
+  guard slash > 0 else {
+    return Err(LibcError.InvalidLock(detail: f"archive URL names no release asset: {url}"))
+  }
+  rest[..slash]
+}
+
+# The decimal integer an `ar` header field holds, rejecting padding, signs and
+# leading zeros.
+pure ar_decimal(field: Str, what: Str) -> Result[Int, Error] {
+  let text = field.trim()
+  let value = text.parse_int() ?? -1
+  guard value >= 0 and f"{value}" == text else {
+    return Err(LibcError.InvalidArchive(detail: f"invalid {what}: {field.trim()}"))
+  }
+  value
+}
+
+## Parses a GNU `ar` archive into its members in lexical name order, skipping
+## the symbol table and long-name table. Each digest covers the member's data
+## bytes without its header.
+export pure archive_members(data: Bytes) -> Result[List[ArchiveMember], Error] {
+  let magic = bytes.from_text("!<arch>\n")
+  guard data.len() >= 8 and data[..8] == magic else {
+    return Err(LibcError.InvalidArchive(detail: "not an ar archive"))
+  }
+
+  var offset = 8
+  var long_names = b""
+  var members: List[ArchiveMember] = []
+  while offset < data.len() {
+    guard offset + 60 <= data.len() else {
+      return Err(LibcError.InvalidArchive(detail: f"truncated member header at offset {offset}"))
+    }
+    let header = data.slice(offset, length: 60).utf8() ?? { |_| return Err(LibcError.InvalidArchive(detail: f"member header at offset {offset} is not UTF-8")) }
+    guard header[58..60] == "`\n" else {
+      return Err(LibcError.InvalidArchive(detail: f"invalid member header at offset {offset}"))
+    }
+    let field = header[0..16].trim()
+    let size = ar_decimal(header[48..58], "member size")?
+    let start = offset + 60
+    guard start + size <= data.len() else {
+      return Err(LibcError.InvalidArchive(detail: f"truncated member {field} at offset {offset}"))
+    }
+    let body = data.slice(start, length: size)
+    if field == "//" {
+      long_names = body
+    } else if field != "/" and field != "/SYM64/" {
+      var name = field
+      if field.starts_with("/") {
+        let index = ar_decimal(field[1..], "long-name offset")?
+        let end = long_names.find(b"/\n", index) ?? -1
+        guard end >= index else {
+          return Err(LibcError.InvalidArchive(detail: f"long-name reference {field} is not in the name table"))
+        }
+        name = long_names.slice(index, length: end - index).utf8() ?? { |_| return Err(LibcError.InvalidArchive(detail: f"long-name table entry at {index} is not UTF-8")) }
+      } else if field.starts_with("#1/") {
+        return Err(LibcError.InvalidArchive(detail: f"BSD ar member names are not supported: {field}"))
+      } else if field.ends_with("/") {
+        name = field[..field.byte_len() - 1]
+      }
+      members += [ArchiveMember(member: name, size:, sha256: hash.sha256(body).hex())]
+    }
+    offset = start + size + size % 2
+  }
+  members |> sort-by .member
+}
+
 ## Reports what keeps `root` from being a usable extracted Crabc product.
 export proc product_problem(root: Path) [fs, error] -> Result[Str?, Error] {
   for relative in ["sysroot/share/crabc/manifest.json", "sysroot/usr/include/stdio.h", "sysroot/usr/lib/rcrt1.o",
@@ -139,22 +230,52 @@ proc install(selected: Pin, destination: Path) [fs, process, error, io] {
   tree.rename(to: destination)
 }
 
+## The extracted product of the archive pinned for `triple`, installed on
+## first use. Unlike `product_root`, `XSH_CRABC` does not override it.
+export proc pinned_product_root(root: Path, triple: Str) [fs, process, env, error, io] -> Result[Path, Error] {
+  let locked = pin(root, triple)?
+  let destination = fp"{cache_directory()?}/{locked.sha256}"
+  install(locked, destination) unless destination.exists()
+  if let problem = product_problem(destination)? {
+    return Err(LibcError.MissingProduct(detail: problem))
+  }
+  destination
+}
+
 ## The host directory of the Crabc product a dist build of `ctx.target` links:
 ## `XSH_CRABC` when set, or else the pinned archive, installed on first use.
 export proc product_root(root: Path, triple: Str) [fs, process, env, error, io] -> Result[Path, Error] {
   let named = env.get_or(product_variable, "")?.trim()
-  let selected = if named != "" {
-    fp"{named}"
-  } else {
-    let locked = pin(root, triple)?
-    let destination = fp"{cache_directory()?}/{locked.sha256}"
-    install(locked, destination) unless destination.exists()
-    destination
+  if named != "" {
+    let selected = fp"{named}"
+    if let problem = product_problem(selected)? {
+      return Err(LibcError.MissingProduct(detail: problem))
+    }
+    return selected
   }
-  if let problem = product_problem(selected)? {
-    return Err(LibcError.MissingProduct(detail: problem))
+  pinned_product_root(root, triple)
+}
+
+## The Crabc sysroot identity a dist build of `triple` records in its binaries:
+## the identity a build container names in `XSH_CRABC_COMMIT` and
+## `XSH_CRABC_SYSROOT_SHA256`, or the lock's pin when the build links the pinned
+## archive. A product named by `XSH_CRABC` records no identity, so a build never
+## claims a pin it did not link.
+export proc sysroot_identity(root: Path, triple: Str) [env, fs, error] -> Result[SysrootIdentity?, Error] {
+  let commit = env.get_or(commit_variable, "")?.trim()
+  let sha256 = env.get_or(sha256_variable, "")?.trim()
+  if commit != "" or sha256 != "" {
+    guard commit != "" and sha256 != "" else {
+      return Err(LibcError.InvalidIdentity(detail: f"{commit_variable} and {sha256_variable} must be set together"))
+    }
+    guard lowercase_hex(commit, 40) and lowercase_hex(sha256, 64) else {
+      return Err(LibcError.InvalidIdentity(detail: "Crabc sysroot identity is not lowercase hexadecimal"))
+    }
+    return SysrootIdentity(commit:, sha256:)
   }
-  selected
+  return null when env.get_or(product_variable, "")?.trim() != ""
+  let locked = pin(root, triple)?
+  SysrootIdentity(commit: locked.revision, sha256: locked.sha256)
 }
 
 type X86Distribution = {CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: Str}
@@ -163,20 +284,27 @@ type Aarch64Distribution = {CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: S
 ## The distribution environment `base` of a Linux target with its link moved to the
 ## Crabc product at `product`. `host_linker` keeps build scripts and proc macros on
 ## the linker that links them today, because the host and target are one musl triple.
+## `identity` is the pinned sysroot the binaries record, or null for a product that
+## is not the pin; the build sees it as the empty value then.
 export pure crabc_environment(
   target: targets.Target,
   base: Record,
   product: Str,
   repository: Str,
   host_linker: Str,
+  identity: SysrootIdentity?,
 ) -> Result[Record, Error] {
   let pie = if target.arch == "aarch64" { ["-C", "link-arg=-static-pie"] } else { [] }
   let added = ["--cfg=rustix_use_libc", "-C", "link-self-contained=no", @pie].join(" ")
   let cflags = target.cpu_cflags.join(" ")
   let linker = f"{repository}/dev/crabc-linker.sh"
   let compiler = f"{repository}/dev/crabc-cc.sh"
+  let commit = if let selected = identity { selected.commit } else { "" }
+  let sha256 = if let selected = identity { selected.sha256 } else { "" }
   let common = {
     XSH_CRABC: product,
+    XSH_CRABC_COMMIT: commit,
+    XSH_CRABC_SYSROOT_SHA256: sha256,
     CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST: "true",
     CARGO_TARGET_APPLIES_TO_HOST: "false",
     CARGO_UNSTABLE_HOST_CONFIG: "true",
