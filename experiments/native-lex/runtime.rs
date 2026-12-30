@@ -99,6 +99,25 @@ fn effect_names(bits: u8) -> String {
 #[derive(Clone, Debug)]
 pub struct V(LoweredValue);
 
+/// A record literal under construction, preserving its actual base fields.
+pub struct RecordSpread {
+    base: LoweredValue,
+    overrides: super::RecordFieldBuffer,
+    span: Option<Span>,
+}
+
+impl RecordSpread {
+    pub fn field(&mut self, name: &str, value: V) {
+        lowered_run::indexed_run::put_record_override(&mut self.overrides, Name::intern(name), value.0);
+    }
+
+    pub fn finish(self) -> Result<V, Exit> {
+        lowered_run::indexed_run::finish_leading_spread(self.base, self.overrides, self.span)
+            .map(V)
+            .map_err(Exit::fault)
+    }
+}
+
 /// A list literal built from runtime values, with the evaluator's held-list rules.
 pub struct ListBuilder(lowered_run::LoweredListBuilder);
 
@@ -904,6 +923,17 @@ impl<'e> Runtime<'e> {
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
+
+    pub fn record_spread(&self, base: V) -> Result<RecordSpread, Exit> {
+        if !lowered_run::indexed_run::spread_record_supported(&base.0) {
+            let error = lowered_run::indexed_run::spread_record_error_unlocated(&base.0);
+            return Err(Exit::fault(match self.call_span {
+                Some(span) => error.with_span(span),
+                None => error,
+            }));
+        }
+        Ok(RecordSpread { base: base.0, overrides: super::RecordFieldBuffer::new(), span: self.call_span })
+    }
 
     pub fn requirement(&self, function: usize, id: u32) -> Result<Requirement, String> {
         read::requirement(self.program, function, id).map(Requirement)

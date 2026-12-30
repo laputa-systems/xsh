@@ -1859,3 +1859,44 @@ test test_sqlite_handles {
   assert case_sqlite_identity(sqlite_fixture()?, 2, "ab")? == [1, 1]
   assert case_hybrid_sqlite_boundary(sqlite_fixture()?, 2, "ab")? == [2, 1, 1, 1, 2, 2]
 }
+
+# Width-compatible record spreads must keep the complete boxed record.
+type SpreadNarrow = {a: Int}
+type SpreadWidened = {a: Int, b: Int}
+type SpreadChanged = {a: Str, b: Int, z: Str}
+
+pure spread_narrow(row: SpreadNarrow) -> SpreadNarrow { row }
+pure spread_widen(row: SpreadNarrow) -> SpreadWidened { {...row, b: 3} }
+pure spread_change(row: SpreadNarrow, text: Str) -> SpreadChanged {
+  {...row, a: text, z: "new", b: 4}
+}
+
+pure case_spread_width_parameter(n: Int, text: Str) -> SpreadWidened {
+  let wide = {a: n, z: text, extra: [1, 2]}
+  spread_widen(wide)
+}
+
+pure case_spread_hidden_override(n: Int, text: Str) -> SpreadChanged {
+  let wide = {a: n, z: 9, extra: [1, 2]}
+  spread_change(wide, text)
+}
+
+pure case_spread_width_join(n: Int, text: Str) -> SpreadWidened {
+  let row = if n > 0 {
+    let wide = {a: n, left: text}
+    spread_narrow(wide)
+  } else {
+    let wide = {a: n, right: [1, 2]}
+    spread_narrow(wide)
+  }
+  {...row, b: 3}
+}
+
+pure spread_fault_base(n: Int) -> SpreadNarrow {
+  let wide = {a: 10 / n, hidden: 11}
+  wide
+}
+
+pure case_spread_fault_order(n: Int, text: Str) -> SpreadNarrow {
+  {...spread_fault_base(n), a: 20 / (n - 1), a: 30 / (n - 2), a: 7}
+}

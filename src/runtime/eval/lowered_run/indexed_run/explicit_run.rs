@@ -49,7 +49,7 @@ use super::{
     lowered_str_predicate_text,
     lowered_tag_key, lowered_trim_is_empty_value, lowered_trim_str_predicate_value,
     lowered_value_from_runtime_any, push_lowered_display,
-    resolve_assign_index, RecordFieldSink,
+    resolve_assign_index,
 };
 use crate::runtime::eval::indexed::full::ProgramOwner;
 use super::{LoweredCompItem, LoweredListItems, LoweredMapCursor, LoweredScalarCursor};
@@ -5024,25 +5024,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                     unreachable!("checked spread overrides are fields")
                                 };
                                 match self.eval_inline_child(index, value.raw(), span)? {
-                                    InlineOperand::Value(value) => overrides.field_put_unsorted(
-                                        name, super::lowered_held_record_field_value(value),
-                                    ),
+                                    InlineOperand::Value(value) => super::put_record_override(&mut overrides, name, value),
                                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                     InlineOperand::Pending => unreachable!("checked inline record field"),
                                 }
                             }
-                            let base = match base {
-                                LoweredValue::RecordVec(fields) => {
-                                    return Ok(InlineOperand::Value(super::finish_spread_record(fields, overrides)));
-                                }
-                                base => base,
-                            };
-                            let mut record = crate::runtime::eval::RecordFieldBuffer::new();
-                            super::append_indexed_record_entry(
-                                RecordEntryView::Spread(base_expr), &mut record, base, overrides.len(), span,
-                            )?;
-                            for (name, value) in overrides { record.field_put_unsorted(name, value); }
-                            return Ok(InlineOperand::Value(finish_record_field_buffer(record)));
+                            return Ok(InlineOperand::Value(super::finish_leading_spread(base, overrides, Some(span))?));
                         }
                         let mut fields = crate::runtime::eval::RecordFieldBuffer::new();
                         if entries.len() > crate::runtime::eval::RECORD_FIELD_BUFFER_INLINE {

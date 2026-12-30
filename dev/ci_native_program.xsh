@@ -2,6 +2,7 @@
 ##! Run with an exact interpreter and, outside self-test, the pinned x86-64 Linux Forge build environment.
 ##! `self-test` never calls the native builder. `correctness` requires the verified inventory input.
 ##! `measure` requires the same qualified build tree and matched verification interpreter.
+##! `measure-kit` qualifies inventory and ratchets with an installed revision-bound kit, then measures build+run.
 ##! Example: xsh dev/ci_native_program.xsh -- correctness --work "$work" --interpreter "$xsh" --inventory "$input"
 
 use performance.measure
@@ -13,6 +14,7 @@ const RATIO_SCALE = 1000000
 const TARGET = "x86_64-unknown-linux-musl"
 const XTS_REVISION = "7f12fb213ae291620fe7fce193a1c1f7b1031a40"
 const DISPATCH = "xsh-native-dispatch\t"
+const KIT_RECEIPT = "native-kit-receipt\t"
 const ISOLATE = [
   "XSH_MODULE_PATH",
   "XSH_PREPARED_CACHE_RECEIPT",
@@ -22,7 +24,14 @@ const ISOLATE = [
   "XSH_NATIVE_TEST_DISPATCH",
 ]
 
-type Context = {repo: Path, work: Path, interpreter: Path, cargo: Str, inventory: Str, xts: Str}
+type Kit = {dir: Path, manifest: Str, envelope: Str, revision: Str, translator: Str, require_proof: Bool}
+type KitMember = {name: Str, size: Int, sha256: Str, mode: Int}
+type KitBuildReceipt = {
+  route: Str, runtime_revision: Str, target: Str, profile: Str,
+  manifest_sha256: Str, toolchain_envelope: Str, translator_sha256: Str, rustc_units: Int,
+  output: Str, output_sha256: Str, program_sha256: Str, package_format: Str, package_members: List[KitMember],
+}
+type Context = {repo: Path, work: Path, interpreter: Path, cargo: Str, inventory: Str, xts: Str, kit: Kit?}
 type Program = {xsh: Path, script: Path, artifact: Path?}
 type Exit = {status: Int, stdout: Bytes, stderr: Bytes, dispatch: List[Str]}
 type Ratchet = {name: Str, value: Int}
@@ -35,7 +44,7 @@ type Work = {cold: Arm, warm: Arm}
 type BuildReceipt = {covered: Int, functions: Int}
 ## One real compiler unit recorded by the pinned Forge timing log.
 export type ForgeUnit = {name: Str, target: Str, kinds: Str, start: Int, end: Int, status: Str, backend: Str, detail: Str, invocation: Str}
-type Package = {image: Str, sources: Str, generated: Str}
+type Package = {image: Str, proof: Str, sources: Str, generated: Str}
 type FrozenInput = {name: Str, sha256: Str, size: Int}
 type InputLock = {inputs: List[FrozenInput]}
 type Receipt = {stderr: Bytes, calls: List[Str]}
@@ -106,7 +115,93 @@ proc invoke(ctx: Context, program: Program, argv: List[Str], cache: Str, observe
   measure.launch(command(program, argv), ctx.work, env, remove, max_wait, ctx.work)
 }
 
+
+pure kit_package_hash(row: KitBuildReceipt) -> Result[Str, Error] {
+  let members = row.package_members |> sort-by .name |> collect
+  bytes.from_text(json.encode({format: row.package_format, members})?).sha256().hex()
+}
+
+pure kit_build_receipt(output: Bytes, kit: Kit, script_sha: Str, artifact: Str, artifact_sha: Str) -> Result[KitBuildReceipt, Error] {
+  let rows = output.utf8()?.lines() |> where .starts_with(KIT_RECEIPT) |> collect
+  guard rows.len() == 1 else { fail "missing or duplicate prebuilt kit receipt" }
+  let row = json.decode(rows[0][KIT_RECEIPT.byte_len()..])?.require(KitBuildReceipt)?
+  guard row.route == "prebuilt-kit" and row.runtime_revision == kit.revision and
+    row.target == TARGET and row.profile == "verification" and row.manifest_sha256 == kit.manifest and
+    row.toolchain_envelope == kit.envelope and row.translator_sha256 == kit.translator and row.rustc_units == 1 and
+    row.output == artifact and row.output_sha256 == artifact_sha and row.program_sha256 == script_sha else {
+    fail "native kit did not report the exact pinned build route and artifact"
+  }
+  var names: Set[Str] = set.empty()
+  for member in row.package_members {
+    guard member.name != "" and !(member.name in names) and member.size >= 0 and
+      (member.name.split("/") |> all . != "" and . != "." and . != "..") and "\n" not in member.name and "\t" not in member.name and
+      rx"^[0-9a-f]{64}$".matches(member.sha256) and member.mode >= 0 and member.mode < 512 else {
+      fail "invalid or duplicate package member in native kit receipt"
+    }
+    if member.name in ["compiled.rs", "image", "sources", "proof"] {
+      guard member.size > 0 else { fail "empty required package member in native kit receipt" }
+    }
+    names = names.add(member.name)
+  }
+  guard "compiled.rs" in names and "image" in names and "sources" in names else { fail "incomplete native kit package receipt" }
+  let has_proof = "proof" in names
+  guard (row.package_format == "embedded-proof" and has_proof) or
+    (row.package_format == "full-verification" and !has_proof and !kit.require_proof) else { fail "native kit proof format contradicts its members or required proof pin" }
+  row
+}
+
+# This is an already installed kit. Its manifest digest comes from a trusted
+# input pin, not from the installed bytes. Verify the interpreter member before
+# running any version, builder, or interpreted control command. The canonical
+# builder independently revalidates the complete kit and toolchain every call.
+proc verify_kit_input(ctx: Context, kit: Kit) [fs, error] {
+  guard rx"^[0-9a-f]{40}$".matches(kit.revision) and rx"^[0-9a-f]{64}$".matches(kit.manifest) and
+    rx"^[0-9a-f]{64}$".matches(kit.envelope) and rx"^[0-9a-f]{64}$".matches(kit.translator) else {
+    fail "kit requires the exact revision and all trusted identity digests"
+  }
+  let path = fp"{kit.dir}/manifest.json"
+  guard path.resolve()? == path and fs.stat(path, follow_symlinks: false)?.kind == "file" and
+    measure.sha256_file(path)? == kit.manifest else { fail "kit manifest identity mismatch" }
+  let manifest = json.read(path)?.require(Map[Any])?
+  guard manifest.get("source_revision")?.require(Str)? == kit.revision and
+    manifest.get("target")?.require(Str)? == TARGET and manifest.get("profile")?.require(Str)? == "verification" and
+    manifest.get("envelope")?.require(Str)? == kit.envelope else { fail "kit manifest does not match the pinned runtime identity" }
+  let members = manifest.get("members")?.require(List[KitMember])?
+  let matched = members |> where .name == "bin/xsh" |> collect
+  let interpreter = fp"{kit.dir}/bin/xsh"
+  guard matched.len() == 1 and interpreter.resolve()? == interpreter and interpreter == ctx.interpreter and
+    fs.stat(interpreter, follow_symlinks: false)?.kind == "file" and interpreter.executable() and
+    fs.stat(interpreter)?.size == matched[0].size and fs.stat(interpreter)?.mode % 512 == matched[0].mode and
+    measure.sha256_file(interpreter)? == matched[0].sha256 else {
+    fail "interpreted control is not the installed kit's pinned interpreter"
+  }
+}
+
+proc kit_build(ctx: Context, kit: Kit, script: Path, artifact: Path, cache: Path, receipt: Path, module_root: Str, extra: Map[Str]) [fs, process, env, time, error] -> Result[measure.Launch, Error] {
+  guard extra.is_empty() else { fail "kit builds cannot inherit the source Cargo timing route" }
+  let before = measure.sha256_file(script)?
+  let builder = fp"{ctx.repo}/dev/main.xsh"
+  var overlay: Map[Str] = {LC_ALL: "C", XDG_CACHE_HOME: cache.display(), XSH_PREPARED_CACHE: "off"}
+  let unset = if module_root == "" { ISOLATE } else { ISOLATE |> where . != "XSH_MODULE_PATH" |> collect }
+  if module_root != "" { overlay["XSH_MODULE_PATH"] = module_root }
+  let argv = [ctx.interpreter.display(), builder.display(), "--", "native", "--target", TARGET,
+    script.display(), "--out", artifact.display(), "--kit-dir", kit.dir.display(),
+    "--kit-manifest", kit.manifest, "--kit-envelope", kit.envelope, "--kit-revision", kit.revision, "--kit-translator", kit.translator]
+  let built = measure.launch(argv, ctx.repo, overlay, unset, 900s, ctx.work)?
+  receipt.write(bytes.concat([built.stdout, built.stderr]))
+  guard built.status == 0 and artifact.exists(follow_symlinks: false) and artifact.resolve()? == artifact and
+    fs.stat(artifact, follow_symlinks: false)?.kind == "file" and artifact.executable() and measure.sha256_file(script)? == before else {
+    fail f"prebuilt kit build failed or changed its source ({built.status}): {built.stderr.utf8() ?? "<bytes>"}"
+  }
+  let coverage = builder_receipt(built.stdout)?
+  let row = kit_build_receipt(built.stdout, kit, before, artifact.display(), measure.sha256_file(artifact)?)?
+  measure.write_json(fp"{receipt}.kit.json", row)
+  measure.write_json(fp"{receipt}.package.json", {coverage, package_sha256: kit_package_hash(row)?, binary_sha256: row.output_sha256})
+  built
+}
+
 proc build(ctx: Context, script: Path, artifact: Path, cache: Path, receipt: Path, module_root = "", extra: Map[Str] = {}) [fs, process, env, time, error] -> Result[measure.Launch, Error] {
+  if let kit = ctx.kit { return kit_build(ctx, kit, script, artifact, cache, receipt, module_root, extra) }
   var env: Map[Str] = {LC_ALL: "C", XDG_CACHE_HOME: cache.display(), XSH_PREPARED_CACHE: "off"}
   let unset = if module_root == "" { ISOLATE } else { ISOLATE |> where . != "XSH_MODULE_PATH" |> collect }
   if module_root != "" { env["XSH_MODULE_PATH"] = module_root }
@@ -129,13 +224,14 @@ proc package_path(ctx: Context, script: Path) [fs, error] -> Result[Path, Error]
 proc package_identity(ctx: Context, script: Path) [fs, error] -> Result[Package, Error] {
   let directory = package_path(ctx, script)?
   let image = measure.sha256_file(fp"{directory}/image")?
+  let proof = measure.sha256_file(fp"{directory}/proof")?
   let sources = measure.sha256_file(fp"{directory}/sources")?
   let generated = measure.sha256_file(fp"{directory}/compiled.rs")?
-  Package(image:, sources:, generated:)
+  Package(image:, proof:, sources:, generated:)
 }
 
 pure package_hash(package: Package) -> Str {
-  bytes.from_text(f"{package.image}\n{package.sources}\n{package.generated}\n").sha256().hex()
+  bytes.from_text(f"{package.image}\n{package.proof}\n{package.sources}\n{package.generated}\n").sha256().hex()
 }
 
 proc build_program(ctx: Context, script: Path, name: Str, self_test: Bool) [fs, process, env, time, error] -> Result[Program, Error] {
@@ -507,7 +603,45 @@ proc fixture_results(ctx: Context, sources: Path, self_test: Bool) [fs, process,
       fp"{ctx.work}/{action}-dispatch.txt".write_lines(observed.dispatch)
       child_gone(right)
     }
+    embedded_proof_parity(ctx, native, sleep, references["short"])
     stale_import(ctx, sources, plain, native, sleep)
+  }
+}
+
+type ImagePhase = {count: Int, ns: Int}
+type ImagePhases = {decode: ImagePhase, structure: ImagePhase, proof: ImagePhase, full: ImagePhase}
+type EmbeddedReceipt = {phases: ImagePhases}
+type EmbeddedProofWitness = {mode: Str, phases: ImagePhases, dispatch: List[Str]}
+
+# Execute the installed native binary with the trusted proof, forced full verification,
+# and the independent full-verifier oracle, while proving actual dispatch and load phases.
+proc embedded_proof_parity(ctx: Context, native: Program, sleeper: Str, expected: Exit) [fs, process, env, time, error, io] {
+  for mode in ["trusted", "full", "oracle"] {
+    let slot = fp"{ctx.work}/embedded-proof-{mode}"
+    slot.mkdir()
+    let receipt = fp"{slot}/prepared.json"
+    let env: Map[Str] = {
+      LC_ALL: "C", XSH_PREPARED_CACHE: "off", XSH_NATIVE_TEST_DISPATCH: "1",
+      XSH_PREPARED_CACHE_RECEIPT: receipt.display(),
+      XSH_PREPARED_CACHE_VERIFY: if mode == "full" { "full" } else { "" },
+      XSH_PREPARED_CACHE_ORACLE: if mode == "oracle" { "1" } else { "" },
+    }
+    let remove = ISOLATE |> where . != "XSH_NATIVE_TEST_DISPATCH" and . != "XSH_PREPARED_CACHE_RECEIPT" |> collect
+    let launched = measure.launch(command(native, [slot.display(), sleeper, "short"]), ctx.work, env, remove, 180s, ctx.work)?
+    let actual = result(native, launched.status, launched.stdout, launched.stderr, true)?
+    parity(f"embedded proof {mode}", expected, actual)
+    guard actual.status == 0 and saw(actual.dispatch, "spin") else { fail f"embedded proof {mode} lacked native dispatch" }
+    child_gone(slot)
+    let phases = (json.read(receipt)?.require(EmbeddedReceipt)?).phases
+    guard phases.decode.count > 0 and phases.structure.count > 0 else { fail f"embedded proof {mode} lacked structural verification" }
+    if mode == "trusted" {
+      guard phases.proof.count > 0 and phases.full.count == 0 else { fail "embedded proof did not take the verified trust path" }
+    } else if mode == "full" {
+      guard phases.full.count > 0 and phases.proof.count == 0 else { fail "forced full verification did not run" }
+    } else {
+      guard phases.proof.count > 0 and phases.full.count > 0 else { fail "embedded proof oracle did not run both paths" }
+    }
+    measure.write_json(fp"{ctx.work}/embedded-proof-{mode}.json", EmbeddedProofWitness(mode: mode, phases: phases, dispatch: actual.dispatch))
   }
 }
 
@@ -543,7 +677,7 @@ proc stale_import(ctx: Context, sources: Path, plain: Program, native: Program, 
   let _ = build(ctx, plain.script, binary, fp"{ctx.work}/cache-interrupt-program", fp"{ctx.work}/stale-import.build.log")?
   let changed_package = package_identity(ctx, plain.script)?
   let new_sha = measure.sha256_file(binary)?
-  guard changed_package.sources != old.sources and changed_package.generated != old.generated and new_sha != old_sha else {
+  guard changed_package.sources != old.sources and changed_package.proof != old.proof and changed_package.generated != old.generated and new_sha != old_sha else {
     fail "modified imported source reused a stale package or executable"
   }
   let left = fp"{ctx.work}/stale-interp"
@@ -559,6 +693,62 @@ proc stale_import(ctx: Context, sources: Path, plain: Program, native: Program, 
   child_gone(left)
   child_gone(right)
   print "changed import rebuild changes packaged sources, code and static executable"
+}
+
+# Match all externally visible fields and first-fault locations against the
+# ordinary interpreter, then execute the installed program without source files.
+proc width_spread_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
+  let sources = fp"{ctx.work}/width-spread-sources"
+  sources.mkdir()
+  let script = fp"{sources}/width-spread.xsh"
+  fp"{ctx.repo}/{FIXTURES}/width-spread.xsh".copy(to: script)
+  let reference = Program(xsh: ctx.interpreter, script:, artifact: null)
+  let candidate = build_program(ctx, script, "width-spread-program", self_test)?
+  let rows = [
+    {name: "parameter", action: "parameter", n: "5", function: "case_spread_width_parameter", status: 0, stdout: "{\"a\":5,\"b\":3,\"extra\":[1,2],\"z\":\"witness\"}\n", site: ""},
+    {name: "override", action: "override", n: "5", function: "case_spread_hidden_override", status: 0, stdout: "{\"a\":\"witness\",\"b\":4,\"extra\":[1,2],\"z\":\"new\"}\n", site: ""},
+    {name: "join-left", action: "join", n: "5", function: "case_spread_width_join", status: 0, stdout: "{\"a\":5,\"b\":3,\"left\":\"witness\"}\n", site: ""},
+    {name: "join-right", action: "join", n: "0", function: "case_spread_width_join", status: 0, stdout: "{\"a\":0,\"b\":3,\"right\":[1,2]}\n", site: ""},
+    {name: "fault-base", action: "fault", n: "0", function: "case_spread_fault_order", status: 3, stdout: "", site: "36:18-36:24"},
+    {name: "fault-first", action: "fault", n: "1", function: "case_spread_fault_order", status: 3, stdout: "", site: "41:32-41:44"},
+    {name: "fault-second", action: "fault", n: "2", function: "case_spread_fault_order", status: 3, stdout: "", site: "41:49-41:61"},
+    {name: "fault-clear", action: "fault", n: "3", function: "case_spread_fault_order", status: 0, stdout: "{\"a\":7,\"hidden\":11}\n", site: ""},
+  ]
+  var references: Map[Exit] = {}
+  for row in rows {
+    let original = checked_invocation(ctx, reference, [row.action, row.n, "witness"], false)?
+    guard original.status == row.status and original.stdout == bytes.from_text(row.stdout) else {
+      fail f"width spread {row.name}: ordinary result does not match the oracle"
+    }
+    if row.status == 0 {
+      guard original.stderr.is_empty() else { fail f"width spread {row.name}: unexpected ordinary stderr" }
+    } else {
+      let diagnostic = original.stderr as Str
+      guard "division-by-zero" in diagnostic and f"at {script}:{row.site}" in diagnostic else {
+        fail f"width spread {row.name}: ordinary first-fault location changed: {diagnostic}"
+      }
+    }
+    fp"{ctx.work}/width-{row.name}-interp.stdout.txt".write(original.stdout)
+    fp"{ctx.work}/width-{row.name}-interp.stderr".write(original.stderr)
+    references[row.name] = original
+  }
+  if !self_test {
+    guard candidate.artifact != null else { fail "width spread qualification requires an installed native artifact" }
+    sources.remove()
+    guard !script.exists() else { fail "width spread source survived removal" }
+    for row in rows {
+      let actual = checked_invocation(ctx, candidate, [row.action, row.n, "witness"], true)?
+      fp"{ctx.work}/width-{row.name}-native.stdout.txt".write(actual.stdout)
+      fp"{ctx.work}/width-{row.name}-native.stderr".write(actual.stderr)
+      fp"{ctx.work}/width-{row.name}-dispatch.txt".write_lines(actual.dispatch)
+      parity(f"width spread {row.name}", references[row.name], actual)
+      guard saw(actual.dispatch, row.function) else {
+        fail f"width spread {row.name}: {row.function} did not dispatch natively"
+      }
+      measure.write_json(fp"{ctx.work}/width-{row.name}.json", {status: actual.status, stdout_sha256: actual.stdout.sha256().hex(), stderr_sha256: actual.stderr.sha256().hex(), dispatch: actual.dispatch})
+    }
+  }
+  if self_test { print "width spread ordinary oracle: 8 cases" } else { print "installed-width spread parity: 8 cases with named dispatch" }
 }
 
 proc traceback_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
@@ -819,9 +1009,9 @@ proc measure_arm(
   var cold_image = ""
   var cold_package = ""
   var generated_before: Map[measure.Entry] = {}
-  let profile = fp"{env.get("CARGO_TARGET_DIR")?}/{TARGET}/verification"
+  let profile = if ctx.kit == null { fp"{env.get("CARGO_TARGET_DIR")?}/{TARGET}/verification" } else { directory }
   let store = fp"{directory}/forge-store"
-  if compiled {
+  if compiled and ctx.kit == null {
     guard !store.exists(follow_symlinks: false) else { fail "the per-round Forge store was not fresh" }
     store.mkdir()
     store.chmod(0o700)
@@ -833,39 +1023,62 @@ proc measure_arm(
       let report = fp"{directory}/{phase}.json"
       let build_time = if compiled {
         let receipt = fp"{directory}/{phase}.build.log"
-        if phase == "cold" {
-          let packaging = package_path(ctx, script)?
-          if packaging.exists(follow_symlinks: false) { packaging.remove() }
-          let reset = reset_generated(profile)?
-          measure.write_json(fp"{directory}/cold-reset.json", {removed_units: reset, store: store.display(), store_empty: true})
-        }
-        let timing_log = fp"{directory}/{phase}.forge-units.txt"
-        guard !timing_log.exists(follow_symlinks: false) else { fail "Forge timing log already exists" }
-        # Keep the actual public cargo dev invocation. The pinned Forge wrapper
-        # writes the real compile/store receipt from within that invocation.
-        let built = build(ctx, script, binary, cache, receipt, extra: {FORGE_STORE: store.display(), FORGE_TIMINGS_LOG: timing_log.display()})?
-        let log = if timing_log.exists() { timing_log.read_text()? } else { "" }
-        let units = forge_units(log)?
-        let route = generated_route(units, phase == "cold")?
-        let state = generated_state(profile)?
-        guard !state.is_empty() else { fail "the actual generated Cargo unit is missing after build" }
-        if phase == "cold" { generated_before = state }
-        if route == "no-wrapper-observed" {
-          guard state == generated_before else { fail "generated unit changed without a Forge compilation receipt" }
-        }
-        measure.write_json(fp"{directory}/{phase}.forge-route.json", {route, units, generated_state: state})
-
-        let identity = measure.sha256_file(binary)?
-        let packaged = package_hash(package_identity(ctx, script)?)
-        if phase == "cold" {
-          cold_image = identity
-          cold_package = packaged
-        } else {
-          guard packaged == cold_package and identity == cold_image else {
-            fail "unchanged native build emitted different package or executable bytes"
+        if ctx.kit != null {
+          # Cold uses a new output and the builder creates a fresh package and
+          # one rustc unit. Warm still executes a real unchanged builder call.
+          if phase == "cold" {
+            guard !binary.exists(follow_symlinks: false) else { fail "kit cold executable already exists" }
+          } else {
+            guard measure.sha256_file(binary)? == cold_image else { fail "kit warm executable changed before rebuild" }
           }
+          let built = build(ctx, script, binary, cache, receipt)?
+          let row = json.read(fp"{receipt}.kit.json")?.require(KitBuildReceipt)?
+          let identity = measure.sha256_file(binary)?
+          let packaged = kit_package_hash(row)?
+          if phase == "cold" {
+            cold_image = identity
+            cold_package = packaged
+          } else {
+            guard identity == cold_image and packaged == cold_package else {
+              fail "unchanged kit rebuild emitted different package or executable bytes"
+            }
+          }
+          {wall: built.wall_ns, cpu: built.user_ns + built.system_ns}
+        } else {
+          if phase == "cold" {
+            let packaging = package_path(ctx, script)?
+            if packaging.exists(follow_symlinks: false) { packaging.remove() }
+            let reset = reset_generated(profile)?
+            measure.write_json(fp"{directory}/cold-reset.json", {removed_units: reset, store: store.display(), store_empty: true})
+          }
+          let timing_log = fp"{directory}/{phase}.forge-units.txt"
+          guard !timing_log.exists(follow_symlinks: false) else { fail "Forge timing log already exists" }
+          # Keep the actual public cargo dev invocation. The pinned Forge wrapper
+          # writes the real compile/store receipt from within that invocation.
+          let built = build(ctx, script, binary, cache, receipt, extra: {FORGE_STORE: store.display(), FORGE_TIMINGS_LOG: timing_log.display()})?
+          let log = if timing_log.exists() { timing_log.read_text()? } else { "" }
+          let units = forge_units(log)?
+          let route = generated_route(units, phase == "cold")?
+          let state = generated_state(profile)?
+          guard !state.is_empty() else { fail "the actual generated Cargo unit is missing after build" }
+          if phase == "cold" { generated_before = state }
+          if route == "no-wrapper-observed" {
+            guard state == generated_before else { fail "generated unit changed without a Forge compilation receipt" }
+          }
+          measure.write_json(fp"{directory}/{phase}.forge-route.json", {route, units, generated_state: state})
+
+          let identity = measure.sha256_file(binary)?
+          let packaged = package_hash(package_identity(ctx, script)?)
+          if phase == "cold" {
+            cold_image = identity
+            cold_package = packaged
+          } else {
+            guard packaged == cold_package and identity == cold_image else {
+              fail "unchanged native build emitted different package or executable bytes"
+            }
+          }
+          {wall: built.wall_ns, cpu: built.user_ns + built.system_ns}
         }
-        {wall: built.wall_ns, cpu: built.user_ns + built.system_ns}
       } else {
         {wall: 0, cpu: 0}
       }
@@ -905,9 +1118,12 @@ proc measure_arm(
     let launched = invoke(ctx, program, ["check", "--root", ctx.repo.display(), "--report", witness.display()], "off", true)?
     fp"{directory}/native-dispatch.stderr".write(launched.stderr)
     let observed = result(program, launched.status, launched.stdout, launched.stderr, true)?
+    let package_after = if ctx.kit != null {
+      kit_package_hash(json.read(fp"{directory}/warm.build.log.kit.json")?.require()?)?
+    } else { package_hash(package_identity(ctx, script)?) }
     guard observed.status == 0 and observed.stderr.is_empty() and saw(observed.dispatch, "join_tokens") and
       observed.stdout as Str == phases[0].stdout and measure.sha256_file(witness)? == phases[0].report_sha256 and
-      measure.sha256_file(binary)? == before and package_hash(package_identity(ctx, script)?) == cold_package else {
+      measure.sha256_file(binary)? == before and package_after == cold_package else {
       fail "measured native artifact did not dispatch the ratchets lexer with exact output"
     }
   }
@@ -938,42 +1154,136 @@ pure report_equal(a: Arm, b: Arm) -> Bool {
   a.stdout == b.stdout and a.report_sha256 == b.report_sha256
 }
 
+
+pure different_pin(value: Str) -> Str {
+  (if value.starts_with("a") { "b" } else { "a" }) + value[1..]
+}
+
+# Negative identities and an incomplete installation must be refused before
+# the public builder produces an executable, never rerouted through Cargo.
+proc kit_refusals(ctx: Context, kit: Kit, script: Path) [fs, process, env, time, error] {
+  let root = fp"{ctx.work}/kit-refusals"
+  root.mkdir()
+  let missing = fp"{root}/missing"
+  missing.mkdir()
+  fs.install(fp"{kit.dir}/manifest.json", fp"{missing}/manifest.json", 0o644)
+  let cases = [
+    {name: "manifest", candidate: {...kit, manifest: different_pin(kit.manifest)}},
+    {name: "revision", candidate: {...kit, revision: different_pin(kit.revision)}},
+    {name: "envelope", candidate: {...kit, envelope: different_pin(kit.envelope)}},
+    {name: "translator", candidate: {...kit, translator: different_pin(kit.translator)}},
+    {name: "missing-member", candidate: {...kit, dir: missing}},
+  ]
+  for case in cases {
+    let artifact = fp"{root}/{case.name}-binary"
+    let receipt = fp"{root}/{case.name}.log"
+    guard kit_build(ctx, case.candidate, script, artifact, fp"{root}/cache", receipt, "", {}) is Err(_) and
+      !artifact.exists(follow_symlinks: false) and receipt.exists() else {
+      fail f"invalid installed kit was not refused before publication: {case.name}"
+    }
+    let log = receipt.read_text()?
+    guard KIT_RECEIPT not in log and "compiled: " not in log else { fail f"invalid kit reached packaging: {case.name}" }
+  }
+}
+
+# The installed route builds a fresh package. Independently alter the entry
+# and then a reachable import, while reusing the output location, to prove
+# the checked source closure and generated executable are not stale.
+proc kit_invalidation(ctx: Context) [fs, process, env, time, error, io] {
+  let root = fp"{ctx.work}/kit-invalidation"
+  root.mkdir()
+  let entry = fp"{root}/entry.xsh"
+  let imported = fp"{root}/part.xsh"
+  let artifact = fp"{root}/binary"
+  let plain = Program(xsh: ctx.interpreter, script: entry, artifact: null)
+  let native = Program(xsh: ctx.interpreter, script: entry, artifact:)
+  var previous_package = ""
+  var previous_binary = ""
+  for phase in ["original", "entry", "import"] {
+    let increment = if phase == "original" { 1 } else { 2 }
+    let multiplier = if phase == "import" { 3 } else { 2 }
+    if phase != "import" {
+      entry.write("use part\n" + f"pure fixture_value(n: Int) -> Int {{ n + {increment} }}\n" +
+        "proc main() [io] { print fixture_value(part.answer(3)) }\n")
+    }
+    if phase != "entry" {
+      imported.write("## Value from the independently changed import.\n" + f"export pure answer(n: Int) -> Int {{ n * {multiplier} }}\n")
+    }
+    let receipt = fp"{root}/{phase}.build.log"
+    let _ = build(ctx, entry, artifact, fp"{root}/cache", receipt)?
+    let row = json.read(fp"{receipt}.kit.json")?.require(KitBuildReceipt)?
+    let package = kit_package_hash(row)?
+    guard previous_package != package and previous_binary != row.output_sha256 else {
+      fail f"kit retained a stale package or output after changing {phase}"
+    }
+    let original = checked_invocation(ctx, plain, [], false)?
+    let observed = checked_invocation(ctx, native, [], true)?
+    parity("kit source invalidation " + phase, original, observed)
+    guard original.status == 0 and original.stderr.is_empty() and
+      original.stdout == bytes.from_text(f"{3 * multiplier + increment}\n") and saw(observed.dispatch, "fixture_value") else {
+      fail f"kit source invalidation did not execute the changed source: {phase}"
+    }
+    previous_package = package
+    previous_binary = row.output_sha256
+  }
+  print "kit independently changed entry and import, with exact output and native dispatch"
+}
+
 proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
   guard rounds >= 3 and rounds <= 5 else { fail "timed ratchets require 3 to 5 interleaved rounds" }
-  let runtime = env.get("CARGO_TARGET_DIR")?
-  guard runtime.starts_with("/") and fs.stat(fp"{runtime}")?.kind == "dir" else {
-    fail "timing requires the pinned prewarmed Cargo target directory"
-  }
-  # Only the dedicated pinned hosted target is eligible for destructive
-  # generated-unit reset. Alternative build-dir layouts must qualify first.
-  let expected_target = fp"{ctx.repo}/.work/native-program/target"
-  guard fp"{runtime}" == expected_target and expected_target.resolve()? == expected_target and
-    env.get_or("CARGO_BUILD_BUILD_DIR", "")? == "" and env.get_or("CARGO_INCREMENTAL", "")? == "0" else {
-    fail "cold timing requires the dedicated pinned non-incremental Cargo target layout"
-  }
-  for name in ["FORGE_TURBO", "FORGE_CGU_CACHE", "FORGE_FAST_NOOP", "FORGE_STORE_INCREMENTAL"] {
-    guard env.get_or(name, "")? in ["", "0", "false", "no", "off"] else {
-      fail f"cold timing requires disabled shared secondary cache: {name}"
-    }
-  }
-  guard env.get_or("FORGE_TIMINGS_LOG", "")? == "" else { fail "unexpected inherited Forge timing log" }
   let script = fp"{ctx.repo}/{RATCHETS}"
   let revision = env.get("XSH_SOURCE_REVISION")?
-  guard revision.byte_len() == 40 and env.get("CARGO_BUILD_TARGET")? == TARGET and
-    env.get("XSH_CODEGEN")? == "forge" and env.get("FORGE_NO_LLVM_FALLBACK")? == "1" else { fail "timing requires the pinned strict Forge/musl build" }
+  guard rx"^[0-9a-f]{40}$".matches(revision) else { fail "timing requires an exact source revision" }
   verify_checkout(ctx, revision)
-  let matched_xsh = fp"{runtime}/{TARGET}/verification/xsh"
-  guard matched_xsh.resolve()? == ctx.interpreter else { fail "benchmark requires the same-revision verification xsh" }
+  let runtime = if let kit = ctx.kit {
+    verify_kit_input(ctx, kit)
+    let inputs = measure.launch(["git", "status", "--porcelain", "--untracked-files=all", "--ignored", "--", "dev"], ctx.repo, {LC_ALL: "C"}, [], 10s, ctx.work)?
+    guard inputs.status == 0 and inputs.stdout.is_empty() else { fail "kit builder requires a clean dev source tree" }
+    guard process.affinity()?.len() == 1 else { fail "kit timing requires one explicitly selected CPU" }
+    kit.dir.display()
+  } else {
+    let directory = env.get("CARGO_TARGET_DIR")?
+    guard directory.starts_with("/") and fs.stat(fp"{directory}")?.kind == "dir" else {
+      fail "timing requires the pinned prewarmed Cargo target directory"
+    }
+    # Only the dedicated pinned hosted target is eligible for destructive
+    # generated-unit reset. Alternative build-dir layouts must qualify first.
+    let expected_target = fp"{ctx.repo}/.work/native-program/target"
+    guard fp"{directory}" == expected_target and expected_target.resolve()? == expected_target and
+      env.get_or("CARGO_BUILD_BUILD_DIR", "")? == "" and env.get_or("CARGO_INCREMENTAL", "")? == "0" else {
+      fail "cold timing requires the dedicated pinned non-incremental Cargo target layout"
+    }
+    for name in ["FORGE_TURBO", "FORGE_CGU_CACHE", "FORGE_FAST_NOOP", "FORGE_STORE_INCREMENTAL"] {
+      guard env.get_or(name, "")? in ["", "0", "false", "no", "off"] else {
+        fail f"cold timing requires disabled shared secondary cache: {name}"
+      }
+    }
+    guard env.get_or("FORGE_TIMINGS_LOG", "")? == "" else { fail "unexpected inherited Forge timing log" }
+    guard env.get("CARGO_BUILD_TARGET")? == TARGET and env.get("XSH_CODEGEN")? == "forge" and
+      env.get("FORGE_NO_LLVM_FALLBACK")? == "1" else { fail "timing requires the pinned strict Forge/musl build" }
+    let matched_xsh = fp"{directory}/{TARGET}/verification/xsh"
+    guard matched_xsh.resolve()? == ctx.interpreter else { fail "benchmark requires the same-revision verification xsh" }
+    directory
+  }
+  let runtime_revision = if let kit = ctx.kit { kit.revision } else { revision }
   verify_static(ctx, ctx.interpreter, fp"{ctx.work}/interpreter.elf.txt")
   let version = measure.launch([ctx.interpreter.display(), "--version"], ctx.work, {LC_ALL: "C"}, ISOLATE, 10s, ctx.work)?
   let version_text = version.stdout as Str
-  guard version.status == 0 and version.stderr.is_empty() and version_text.starts_with("xsh ") and version_text.trim().ends_with(f"({revision})") else {
+  guard version.status == 0 and version.stderr.is_empty() and version_text.starts_with("xsh ") and version_text.trim().ends_with(f"({runtime_revision})") else {
     fail "matched interpreter does not report the exact clean runtime revision"
   }
   let interpreter_sha = measure.sha256_file(ctx.interpreter)?
   let original_script = measure.sha256_file(script)?
   let original_metrics = measure.sha256_file(fp"{ctx.repo}/dev/source_metrics.xsh")?
   let cpu_affinity = process.affinity()?
+  if let kit = ctx.kit {
+    # The actual installed route, not source-Cargo parity, must qualify the
+    # real inventory, live subject/baseline changes, and planted failures.
+    inventory(ctx)
+    ratchets(ctx, false)
+    kit_refusals(ctx, kit, script)
+    kit_invalidation(ctx)
+  }
   let samples: List[Pair] = collect {
     for round in range(rounds) {
       let order = [
@@ -995,6 +1305,12 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
     }
   }
   verify_checkout(ctx, revision)
+  if let kit = ctx.kit {
+    verify_kit_input(ctx, kit)
+    let inputs = measure.launch(["git", "status", "--porcelain", "--untracked-files=all", "--ignored", "--", "dev"], ctx.repo, {LC_ALL: "C"}, [], 10s, ctx.work)?
+    guard inputs.status == 0 and inputs.stdout.is_empty() else { fail "kit builder dev source tree changed during measurement" }
+    guard process.affinity()? == cpu_affinity else { fail "kit timing CPU affinity changed" }
+  }
   guard interpreter_sha == measure.sha256_file(ctx.interpreter)? and original_script == measure.sha256_file(script)? and
     original_metrics == measure.sha256_file(fp"{ctx.repo}/dev/source_metrics.xsh")? else {
     fail "ratchet source or matched interpreter changed during measurement"
@@ -1002,6 +1318,12 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
   let row0 = samples[0].interp
   for pair in samples {
     guard report_equal(row0, pair.interp) else { fail "input report changed across rounds" }
+  }
+  if ctx.kit != null {
+    let first = samples[0].native
+    guard samples |> all .native.artifact_sha256 == first.artifact_sha256 and .native.package_sha256 == first.package_sha256 else {
+      fail "kit generated package or executable changed across matched rounds"
+    }
   }
   let cold = budget(samples |> where .mode == "cold" |> collect)?
   let warm = budget(samples |> where .mode == "warm" |> collect)?
@@ -1012,6 +1334,10 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
     runtime,
     revision,
     target: TARGET,
+    runtime_revision,
+    route: if ctx.kit == null { "source-cargo" } else { "prebuilt-kit" },
+    acquisition: if ctx.kit == null { "not-applicable" } else { "not-measured-installed-runtime-only" },
+    kit: if let kit = ctx.kit { {manifest_sha256: kit.manifest, toolchain_envelope: kit.envelope, translator_sha256: kit.translator, require_proof: kit.require_proof} } else { null },
     cpu_affinity,
     cold,
     warm,
@@ -1020,6 +1346,7 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
   print f"ratchets cold build+run: {cold.median_speed}x median, {cold.lower_speed}x after A/A control"
   print f"ratchets unchanged rebuild+run: {warm.median_speed}x median, {warm.lower_speed}x after A/A control"
   guard cold.lower_speed >= 2.0 and warm.lower_speed >= 2.0 else { fail "ratchets below the 2x end-to-end promotion gate" }
+  if ctx.kit != null { print "installed-runtime timing gate passed; first acquisition and production promotion are not qualified by this run" }
 }
 
 
@@ -1038,20 +1365,74 @@ pure check_budget_control() -> Result[Unit, Error] {
   Ok()
 }
 
+
+## Exercises fail-closed package and route receipt controls without running a builder.
+export pure check_kit_receipt_control() -> Result[Unit, Error] {
+  let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let kit = Kit(dir: p"/kit", manifest: digest, envelope: digest, revision:, translator: digest, require_proof: true)
+  let members = [KitMember(name:, size: 1, sha256: digest, mode: 0o644) for name in ["compiled.rs", "image", "sources", "proof"]]
+  let expected = KitBuildReceipt(route: "prebuilt-kit", runtime_revision: revision, target: TARGET, profile: "verification",
+    manifest_sha256: digest, toolchain_envelope: digest, translator_sha256: digest, rustc_units: 1,
+    output: "/out", output_sha256: digest, program_sha256: digest, package_format: "embedded-proof", package_members: members)
+  let line = KIT_RECEIPT + json.encode(expected)? + "\n"
+  let actual = kit_build_receipt(bytes.from_text(line), kit, digest, "/out", digest)?
+  guard actual == expected and kit_package_hash(actual)? == kit_package_hash({...expected, package_members: [members[3], members[1], members[0], members[2]]})? else {
+    fail "kit receipt oracle did not bind the actual member set"
+  }
+  let legacy = {...expected, package_format: "full-verification", package_members: members[..3]}
+  let legacy_bytes = bytes.from_text(KIT_RECEIPT + json.encode(legacy)? + "\n")
+  guard kit_build_receipt(legacy_bytes, {...kit, require_proof: false}, digest, "/out", digest)? == legacy else { fail "kit receipt oracle rejected a proof-less full-verification package" }
+  if let Ok(_) = kit_build_receipt(legacy_bytes, kit, digest, "/out", digest) { fail "kit receipt oracle accepted a legacy package when proof was required" }
+  let different_proof = {...members[3], sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+  guard kit_package_hash(actual)? != kit_package_hash({...expected, package_members: [members[0], members[1], members[2], different_proof]})? else {
+    fail "kit package identity ignored the proof member"
+  }
+  for mutant in [
+    {...expected, route: "source-cargo"}, {...expected, rustc_units: 0}, {...expected, runtime_revision: "wrong"},
+    {...expected, target: "wrong"}, {...expected, profile: "release"}, {...expected, manifest_sha256: "wrong"},
+    {...expected, toolchain_envelope: "wrong"}, {...expected, translator_sha256: "wrong"},
+    {...expected, output: "/other"}, {...expected, output_sha256: "wrong"}, {...expected, program_sha256: "wrong"},
+    {...expected, package_members: members[..3]}, {...expected, package_members: [@members, members[0]]},
+    {...expected, package_format: "full-verification"}, {...expected, package_format: "unknown"},
+    {...expected, package_members: [{...members[0], size: 0}, members[1], members[2], members[3]]},
+  ] {
+    let encoded = bytes.from_text(KIT_RECEIPT + json.encode(mutant)? + "\n")
+    if let Ok(_) = kit_build_receipt(encoded, kit, digest, "/out", digest) { fail "kit receipt oracle accepted a wrong identity or route" }
+  }
+  if let Ok(_) = kit_build_receipt(bytes.from_text(line + line), kit, digest, "/out", digest) { fail "kit receipt oracle accepted duplicate receipts" }
+  Ok()
+}
+
 proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   let options = cli.parse(args, {
-    action: {positional: true, form: "self-test|correctness|measure"},
+    action: {positional: true, form: "self-test|correctness|measure|measure-kit"},
     repo: {form: "--repo PATH", default: "."},
     work: {form: "--work PATH"},
     interpreter: {form: "--interpreter PATH"},
     cargo: {form: "--cargo PATH", default: "cargo"},
     inventory: {form: "--inventory PATH", default: ""},
     xts: {form: "--xts PATH", default: ""},
-    scope: {form: "--scope all|inventory|interruptions|scanner|ratchets", default: "all"},
+    scope: {form: "--scope all|inventory|interruptions|scanner|width|ratchets", default: "all"},
     rounds: {form: "--rounds N", default: 3},
+    kit_dir: {form: "--kit-dir PATH", default: ""},
+    kit_manifest: {form: "--kit-manifest SHA256", default: ""},
+    kit_envelope: {form: "--kit-envelope SHA256", default: ""},
+    kit_revision: {form: "--kit-revision REV", default: ""},
+    kit_translator: {form: "--kit-translator SHA256", default: ""},
+    kit_require_proof: {form: "--kit-require-proof", default: false},
   })?
   guard let work = options.work else { fail "--work is required" }
   guard let interpreter = options.interpreter else { fail "--interpreter is required" }
+  let pins = [options.kit_dir, options.kit_manifest, options.kit_envelope, options.kit_revision, options.kit_translator]
+  let kit = if options.action == "measure-kit" {
+    guard pins |> all !.is_empty() else { fail "measure-kit requires every kit identity pin and installed directory" }
+    Kit(dir: fp"{options.kit_dir}".resolve()?, manifest: options.kit_manifest, envelope: options.kit_envelope,
+      revision: options.kit_revision, translator: options.kit_translator, require_proof: options.kit_require_proof)
+  } else {
+    guard (pins |> all .is_empty()) and !options.kit_require_proof else { fail "kit options require measure-kit; no source-build fallback" }
+    null
+  }
   let ctx = Context(
     repo: fp"{options.repo}".resolve()?,
     work: fp"{work}".resolve()?,
@@ -1059,17 +1440,18 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     cargo: options.cargo,
     inventory: options.inventory,
     xts: options.xts,
+    kit:,
   )
   guard (fs.children(ctx.work)? |> count()) == 0 and fs.stat(ctx.work)?.mode % 64 == 0 else {
     fail "qualification requires an empty, private work directory"
   }
-  if options.action == "measure" { benchmark(ctx, options.rounds); return }
+  if options.action in ["measure", "measure-kit"] { benchmark(ctx, options.rounds); return }
   guard options.action in ["self-test", "correctness"] else { fail "unknown qualification mode" }
   let self_test = options.action == "self-test"
   let scope = options.scope
-  guard scope in ["all", "inventory", "interruptions", "scanner", "ratchets"] else { fail "unknown correctness scope" }
+  guard scope in ["all", "inventory", "interruptions", "scanner", "width", "ratchets"] else { fail "unknown correctness scope" }
   guard !self_test or scope == "all" else { fail "self-test exercises all interpreter controls" }
-  if self_test { check_budget_control() }
+  if self_test { check_budget_control(); check_kit_receipt_control() }
   if !self_test and scope in ["all", "inventory"] { inventory(ctx) }
   if scope in ["all", "interruptions"] {
     let sources = fp"{ctx.work}/fixture-sources"
@@ -1083,5 +1465,6 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     caught_routes(ctx, self_test)
   }
   if !self_test and scope in ["all", "scanner"] { scanner(ctx) }
+  if scope in ["all", "width"] { width_spread_routes(ctx, self_test) }
   if scope in ["all", "ratchets"] { ratchets(ctx, self_test) }
 }
