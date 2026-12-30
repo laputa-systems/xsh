@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-727"
+  },
+  "title": "The signalled stage deadline test fails when the stage ends before the signal",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The signal is sent by `sleep 0.05; kill -USR1 $1; : > $2` while a stage runs (`[0] |> repeat(40000000)`). On a loaded host the stage ends before the signal lands: the `sent` marker exists, so the later operand raises division by zero and the hook prints `hook` when USR1 arrives. stdout is `hook\\n` rather than the `after 0\\n` late marker, so `signalled_outcomes` does not retry, and the assertion expects exit 7 with empty stderr fails (`repeat, default route: hook` plus `runtime.error: division by zero`). Observed once on the Darwin release packaging of `29e03d431` (run 52319190910, job 161820368056, 16:17Z); 17626 other tests passed. Where: `tests/xsh/stage-deadlines.xsh`: `signalled`, `signalled_outcomes`, `test_a_signal_from_another_process_ends_a_stage_before_later_operands`.",
+  "recommendation": "Treat a run whose `sent` marker exists after the stage ended as a late signal and retry it, regardless of stdout, instead of keying only on the `after 0` line; or make the stage reliably outlast the signal delay.",
+  "done_when": [
+    "A run where the stage finished before the signal (sent marker present) is retried rather than counted as a failure, while a signal delivered during the stage that misses a checkpoint still fails the test."
+  ],
+  "scope": [
+    "tests/xsh/stage-deadlines.xsh"
+  ]
+}

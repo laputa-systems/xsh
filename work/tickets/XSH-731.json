@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-731"
+  },
+  "title": "Registered guest memory cannot be released before process exit",
+  "priority": "P1",
+  "state": "open",
+  "problem": "Mandatory upstream XSH correctness deliverable (owner steering 2026-12-29T03:10Z, xvmm review c6081f19; top of the correctness queue after the current lanes). xvmm's shared lifecycle epoch records (xsh at the pinned runtime; xvmm `docs/roadmap.md` Known limits) that `SharedMap.close` releases the mapping only while no nonempty range has been registered as guest memory — the first nonempty KVM memory-slot registration pins the mapping until the process ends. So when a VM start fails after the first RAM slot is registered (`BuildFailure.Pinned`), the monitor must exit so process exit releases the mapping, and a second board or a restore in the same process keeps the earlier mapping until exit. Where: `SharedMap` in `crates/xsh-registry/src/signature/methods.rs` and `src/modules/fs.rs` (`close_map` / `SharedMapping::release`); KVM memory registration path used by xvmm (`linux.kvm_set_memory` / `KVM_SET_USER_MEMORY_REGION`); where guest-memory registration is tracked in the runtime.",
+  "recommendation": "Structural ownership, not an unrestricted manual `unpin()`: tie each guest-memory pin to the owning VM and slot so it ends when the registration does. Track live `(vm, slot) -> (mapping, offset, length)` registrations in the runtime; drop a registration's pin when the slot is overwritten on the same `(vm, slot)`, when it is deleted with length 0 (`KVM_SET_USER_MEMORY_REGION` with length 0), and when the VM descriptor is closed (`kvm.destroy(vm)` closes `vm.fd` through `unix.close_fd`, so hook that close in the runtime to drop every slot the VM owns); a pin protects only ranges a live slot still names. `SharedMap.close` unmaps when no live slot references the mapping; while a slot still names it, `close` fails with the documented `fs-map` facet and the mapping stays live; after the last slot is gone, `close` or `Drop` munmaps.",
+  "done_when": [
+    "In one process: create a SharedMap, register a nonempty KVM slot, overwrite or delete the slot with a length-0 registration (or close the VM fd as `kvm.destroy` does), and `close` the mapping — the pages are released without exiting the process; `close` while a slot still names the mapping fails with the documented facet and the mapping stays pinned; a failed VM start after the first slot registration cleans up RAM and starts a second VM in the same process. Qualified through the real xvmm consumer witness: xvmm's VM-lifecycle reclaim test (failed start then clean restart in one monitor) runs against the fixed XSH (coordinate with the xvmm captain), and the xvmm Known limits paragraph is updated."
+  ],
+  "scope": [
+    "crates/xsh-registry/src/signature/methods.rs",
+    "src/modules/fs.rs"
+  ]
+}

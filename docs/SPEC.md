@@ -5563,9 +5563,9 @@ evaluation.
   terminated and the form fails with `Timeout`.
 - `--cpumax=N` requests a CPU quota of `N` percent of one core (values above
   100 are allowed). Linux enforces it with cgroups v2 and fails with a
-  `ProcessError` if that is unavailable. macOS ignores it, and other platforms
-  reject it. In a pipeline it is allowed only on the first segment and covers
-  the whole pipeline.
+  `ProcessError` if that is unavailable. Timeout or cancellation ends every
+  process in the cgroup. macOS ignores the option; other platforms reject it.
+  In a pipeline only the first segment takes it, and it covers every segment.
 - `--accept=CODES` takes a non-empty `List[Int]` of unique codes in `0..=255`,
   evaluated once before spawning. An ordinary exit counts as success exactly
   when its code is in the list, including rejecting `0` if `0` is absent. The
@@ -5955,10 +5955,10 @@ session and group whose IDs are its PID, and the result's `new_session` is
 supervisor find every process a dead child left behind by session ID.
 `unix.spawn_with_tty` always starts a new session.
 
-`unix.spawn_process_group`, `unix.spawn_process_group_log`, and
-`unix.spawn_with_tty` reject ignored `SIGCHLD` or `SA_NOCLDWAIT` before launch
-when the command has a CPU limit. `unix.spawn_logged_process_group` requires
-retained child status for every command. Setup retains exact child identities
+`unix.spawn_process_group`, `unix.spawn_process_group_log`, `unix.spawn_with_tty`
+and `unix.spawn_logged_process_group` reject `cpu_max`. Only a managed process
+owns a transient CPU scope. The logged pipeline requires retained child
+status for every command. Setup retains exact child identities
 until success transfers PID ownership to the caller. A setup failure attempts
 to terminate and reap owned children. Any cleanup failure accompanies the
 primary error.

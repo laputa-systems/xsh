@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-738"
+  },
+  "title": "`xsht profile` for compiled native and hybrid execution: native stack sampling, allocation/COW/boundary attribution, and a unified report without GDB/Python",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Interpreter profiling (`xsht profile --json`), allocation profiling (`mem_track`), xld phase timing (`XLD_TIMING`) and boundary stats are XSH-native, but **compiled-native stack sampling is still GDB + a Python sampling script** (the lab image has no perf; xld's hybrid self-profile uses `XLD_TIMING` + gdb stop-samples every ~0.05-0.12 s). Routine fleet performance hillclimbs on native/hybrid programs cannot depend on GDB/Python. Owner steering (2026-12-29): `xsht profile` must transparently support **interpreted, native and hybrid** execution with one unified report: (1) function-level CPU time and call stacks, (2) allocation volume and peak live memory, (3) collection cloning and copy-on-write events, (4) native/interpreter boundary costs, (5) attribution to original XSH source locations. \"The low-level collection machinery can live in XSH's Rust runtime, with aggregation and reporting implemented in XSH itself. External profilers should remain useful as independent validation oracles, but shouldn't be required for the fleet's routine performance hillclimbs.\". Where: `crates/xsht/src/cli/profile.rs` (report, `--json`/`--folded`/`--compare`, `xsht-profile/1`); `src/runtime_stats.rs` (`run_script_with_profile`, `ScriptProfile`, `RuntimeAllocationStats`); `src/mem_track.rs` (`CountingAllocator`, `AllocTraffic`, worker stages); `experiments/native-lex/runtime.rs` (`Runtime`, `Entry::run`, `enter_call`, `fits_hook`, `call_span`, `NATIVE_BOUNDARY_CALLS`/`NATIVE_BOUNDARY_NS`, `INTERPRETED_BOUNDARY_CALLS`/`INTERPRETED_BOUNDARY_NS`); `experiments/native-lex/translate.rs` (generated function names `xsh_{index}_{name}`, line 3123); `src/runtime/eval.rs` (`make_mut_shared_list`, `replace_shared_list_item`), `src/runtime/eval/lowered_run.rs` (`store_list_item`), `src/modules/bytes.rs` (`with_bytes_arc`), `Cargo.toml` `[profile.profiling]`; `dev/native.xsh`, `dev/ci_native_program.xsh`; xld `evaluation/native/profile-hybrid.sh` + its GDB sampler as the independent oracle.",
+  "done_when": [
+    "On xld's hybrid linker fixture (1,352/1,459 functions, 33 boundary sites) `xsht profile --hybrid` produces a unified `xsht-profile/1` report with **no GDB/Python dependency**: sites attributed to XSH source functions (e.g. `version/assign.xsh.assign`, `reloc/apply.xsh.relocated`); per-function CPU sample shares within ±20% of the GDB sampler's stop shares on the same binary/run (oracle); phases matching `XLD_TIMING`; boundary calls/ns from the runtime counters; allocation volume, peak live bytes and COW/clone events per function; interpreted vs native vs hybrid reports in one schema with `--compare` working; sampling overhead ≤ ~5% wall at 100 Hz on the fixture. Each phase is a separate commit set with its own gates (lib tests, prepared_cache, native_lex boundary tests, whole-program gate)."
+  ],
+  "scope": [
+    "crates/xsht/src/cli/profile.rs",
+    "src/runtime_stats.rs",
+    "src/mem_track.rs",
+    "experiments/native-lex/runtime.rs",
+    "experiments/native-lex/translate.rs",
+    "src/runtime/eval.rs",
+    "src/runtime/eval/lowered_run.rs",
+    "src/modules/bytes.rs",
+    "Cargo.toml",
+    "dev/native.xsh",
+    "dev/ci_native_program.xsh"
+  ]
+}

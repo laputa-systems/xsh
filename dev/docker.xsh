@@ -232,7 +232,8 @@ export proc resolve_image(ctx: context.Context) [fs, process, env, error, io] ->
 ## with dev/gate-namespaces.seccomp.json, which allows the namespace and mount syscalls without CAP_SYS_ADMIN so that
 ## a process can create user namespaces. It adds no capability, leaves /proc masking and read-only paths in place and
 ## grants no device access. Isolated keeps the default profile and removes the network.
-export enum Confinement { Default, Namespaces, Isolated }
+## Cgroups keeps the default profile and mounts the container's own cgroup tree writable.
+export enum Confinement { Default, Namespaces, Isolated, Cgroups }
 
 pure gate_operation(operation: Str) -> Bool {
   operation in ["gate-lane", "gate-full"]
@@ -411,6 +412,7 @@ export pure internal_argv(
     Default => {}
     Namespaces => { argv += ["--security-opt", f"seccomp={ctx.root}/dev/gate-namespaces.seccomp.json"] }
     Isolated => { argv += ["--network", "none"] }
+    Cgroups => { argv += ["--cgroupns", "private", "--security-opt", "writable-cgroups=true"] }
   }
 
   if stress_repeat.trim() != "" {

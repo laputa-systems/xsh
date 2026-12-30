@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-730"
+  },
+  "title": "SharedMap has no 16-bit atomic load/store",
+  "priority": "P1",
+  "state": "open",
+  "problem": "Mandatory upstream XSH correctness deliverable (owner steering 2026-12-29T03:10Z, xvmm review c6081f19; top of the correctness queue after the current lanes). xvmm (pinned XSH runtime 3143553a3) keeps a two-byte virtqueue used index in a `SharedMap`, and updating it after a `fence(Release)` goes through the checked two-byte `write_at` copy — there is no atomic 16-bit store, and no 16-bit load either. Only 32-bit `AtomicU32` accesses exist, so a 16-bit field either cannot be updated atomically or must pad to 4 bytes and share a word with other fields. Where: `SharedMap` methods `load_u32`/`store_u32` in `crates/xsh-registry/src/signature/methods.rs`, lowering in `src/runtime/eval/lowered_run/module_fs.rs` (`FsMapLoadU32`/`FsMapStoreU32`), implementation in `src/modules/fs.rs` (`load_u32`/`store_u32`); `read_at`/`write_at` are checked copies, not atomic.",
+  "recommendation": "Add `SharedMap.load_u16(offset, order) -> Result[UInt]` (Relaxed/Acquire/SeqCst; offset aligned to 2 bytes; bounds-checked within the mapping) and `SharedMap.store_u16(offset, value, order) -> Result[Unit]` (Relaxed/Release/SeqCst; value fits in 16 bits; 2-byte aligned) with the same fs-map failure semantics and `RuntimeOp` pattern as the 32-bit pair; also consider `u8` if other ring fields need it. Update the registry, eval lowering, the native translator's `SharedMap` method table, formal coverage entries for the new runtime ops, and the SPEC section for `SharedMap` atomics.",
+  "done_when": [
+    "Two XSH processes mapping the same file: one stores a u16 with `Release` after a fence, the other loads it with `Acquire` and observes the value; a misaligned offset or out-of-range offset returns the documented fs-map error; a value above 65535 is refused; the existing `load_u32`/`store_u32` and `read_at` semantics are unchanged. Qualified through the real xvmm consumer witness: xvmm's virtqueue used-index publication compiles and runs its conformance against the fixed XSH (coordinate with the xvmm captain), and the xvmm Known limits paragraph is updated. Delivery is coordinated with the existing XSH/crabc runtime qualification campaign (qualified in that runtime, not only the scripting build)."
+  ],
+  "scope": [
+    "crates/xsh-registry/src/signature/methods.rs",
+    "src/runtime/eval/lowered_run/module_fs.rs",
+    "src/modules/fs.rs"
+  ]
+}

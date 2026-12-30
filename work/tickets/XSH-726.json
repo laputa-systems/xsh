@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-726"
+  },
+  "title": "The xshi directory-listing cache test depends on the wall clock",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The test writes `one`, lists the directory, writes `two` and restores the directory mtime to the first listing's stamp, then expects both names. It passes only when the first listing runs in the same wall-clock second as the directory's mtime: if the second ticks before that first listing, `complete_in_dir` caches the listing (`read_started > st_mtime`), the restored stamp matches the cache entry, and the second listing returns one name (`left: 1, right: 2`). Observed once on a PR run (xshi interactive::complete::tests). Where: `directory_modified_this_second_is_never_reused` in `crates/xshi/src/interactive/complete.rs`; the cache rule in `complete_in_dir`.",
+  "recommendation": "Make the test independent of the clock: set the directory's mtime to a second in the future (now + 5) so a listing is never cached, or inject the clock the cache compares against.",
+  "done_when": [
+    "The test cannot observe a second boundary: it passes with the directory mtime stamped in the future (or a fixed clock) and still fails if the same-second guard is removed."
+  ],
+  "scope": [
+    "crates/xshi/src/interactive/complete.rs"
+  ]
+}
