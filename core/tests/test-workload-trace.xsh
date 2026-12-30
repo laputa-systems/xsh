@@ -1,14 +1,27 @@
 use lib.workload_trace
 use support.requires
 
-test test_workload_trace_private_counts {
+test test_workload_trace_private_counts { |ctx|
   requires.linux_kernel("syscall census requires Linux")
   let secret = "trace-private-value"
-  let report = workload_trace.owned(["/bin/sh", "-c", "/bin/true; printf %s \"$1\"; printf %s \"$1\" >&2; exit 7", "sh", secret], 5s)?
+  let noisy = "/bin/true; printf %s \"$1\"; printf %s \"$1\" >&2; exit 7"
+  let counted = traced(ctx, ["/bin/sh", "-c", noisy, "sh", secret], 0)?
+  let report = json.decode(counted.stdout)?.require(workload_trace.Summary)?
   assert report.exit_code == 7
   assert report.calls.execve == 2
   assert report.calls.write + report.calls.writev >= 2
-  assert secret not in json.encode(report)?
+  let expired = traced(ctx, ["/bin/sh", "-c", noisy.replace("exit 7", with: "exec /bin/sleep 30"), "sh", secret], 3)?
+  let unstarted = traced(ctx, ["/no/such/program", secret], 3)?
+  for output in [counted, expired, unstarted] {
+    assert secret not in output.stdout and secret not in output.stderr
+  }
+}
+
+# Everything a script shows of tracing `argv`, its rendered failure included.
+proc traced(ctx: TestContext, argv: List[Str], status: Int) [fs, process, error] {
+  test.expect(ctx, r"""use lib.workload_trace
+print (json.encode(workload_trace.owned(args, 1s)?)?)
+""", status:, args: argv)?
 }
 
 test test_workload_trace_refuses_invalid_plans {
@@ -17,14 +30,15 @@ test test_workload_trace_refuses_invalid_plans {
   assert workload_trace.owned(["-p", "1"], 5s) is Err(_)
   assert workload_trace.owned(["/bin/true"], 0s) is Err(_)
   assert workload_trace.owned(["/bin/true"], 11s) is Err(_)
-  assert workload_trace.owned(["/no/such/program"], 5s) is Err(_)
+  assert workload_trace.owned(["/no/such/program"], 5s) is Err(workload_trace.TraceError.LaunchFailed {..})
+  assert workload_trace.owned(["/etc/passwd"], 5s) is Err(workload_trace.TraceError.LaunchFailed {..})
 }
 
 test test_workload_trace_deadline_cleans_up { |ctx|
   requires.linux_kernel("syscall census requires Linux")
   let marker = test.temp_path(ctx, name: "started")
   let script = "printf '%s\\n' $$ \"$PWD\" > \"$1\"; exec /bin/sleep 30"
-  assert workload_trace.owned(["/bin/sh", "-c", script, "sh", marker.display()], 1s) is Err(_)
+  assert workload_trace.owned(["/bin/sh", "-c", script, "sh", marker.display()], 1s) is Err(is Timeout)
   let started = marker.read_lines()?
   let pid = started[0] as Int
   wait until process.kill(pid, signal: "0") is Err(_) within 5s every 10ms

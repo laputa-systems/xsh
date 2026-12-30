@@ -11,6 +11,9 @@ enum Call: Str {
   Writev = "writev",
 }
 
+## Why a trace of a valid plan gave no counts.
+export error TraceError = LaunchFailed(message: Str)
+
 const CALLS: List[Call] = [.Execve, .Openat, .Close, .Read, .Write, .Writev]
 
 ## Successful calls, including zeroes omitted by the tracer.
@@ -62,7 +65,9 @@ pure counted(calls: Counts, call: Call, count: Int) -> Counts {
 
 ## Start an owned test command by absolute path with empty input, discarded
 ## output and a temporary working directory. No sandbox is provided. Requires
-## strace with --kill-on-exit. The deadline may be at most ten seconds.
+## strace with --kill-on-exit. The deadline may be at most ten seconds; a
+## program that reaches it fails with an error that implements `Timeout`, and
+## one that cannot start with `TraceError.LaunchFailed`.
 export proc owned(argv: List[Str], limit: Duration) [fs, process, env, time, error] -> Result[Summary, Error] {
   guard system.uname()?.sysname == "Linux" else { fail "syscall census requires Linux" }
   guard limit > 0s and limit <= 10s else { fail "invalid syscall census deadline" }
@@ -80,6 +85,8 @@ export proc owned(argv: List[Str], limit: Duration) [fs, process, env, time, err
        stdin: p"/dev/null", stdout: p"/dev/null", stderr: p"/dev/null")
     let run_result = workload.measure_private(command)?
     let file = fs.open_file(report, writable: false)?
-    Summary(counts(file.read_at(0, 1025)?)?, run_result.exit_code)
+    let table = file.read_at(0, 1025)?
+    if table.is_empty() { return Err(TraceError.LaunchFailed("the tracer could not start the program")) }
+    Summary(counts(table)?, run_result.exit_code)
   }?
 }
