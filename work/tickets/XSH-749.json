@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-749"
+  },
+  "title": "No external vector covers the SAE confirm tag",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The Annex J.10 test covers the group 19 exchange and another covers the H2E password element. The confirm tag is only checked against our own peer, so a shared mistake would pass.",
+  "done_when": [
+    "A confirm tag computed by an independent implementation or a published vector is checked in tests, and its source is named."
+  ],
+  "scope": [
+    "src/modules/crypto/sae.rs",
+    "tests/xsh/stdlib/crypto.xsh"
+  ]
+}

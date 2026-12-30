@@ -645,7 +645,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Api] when changed_path.starts_with("crates/xsh-registry/") or changed_path.starts_with("src/api/") or changed_path == "tests/libxsh_api.rs"
   return [Stdlib, Api] when changed_path == "src/stdlib.rs" or changed_path == "tests/stdlib_port.rs" or changed_path.starts_with("stdlib/") or changed_path.starts_with("src/modules/") or changed_path == "src/modules.rs"
   return [Docs, Api] when changed_path.starts_with("docs/snippets/api/")
-  return [Docs] when changed_path == "README.md" or changed_path.starts_with("docs/")
+  return [Docs] when changed_path == "README.md" or changed_path.starts_with("docs/") or changed_path.starts_with("work/")
   return [Examples] when changed_path.starts_with("examples/")
   return [Formal] when changed_path.starts_with("formal/")
   return [Core] when changed_path.starts_with("core/")
@@ -656,7 +656,7 @@ export pure areas_for(changed_path: Str) -> Result[List[Area], Error] {
   return [Compile, Stdlib] when changed_path.starts_with("crates/xsh-fs/")
   return [Runtime] when changed_path.starts_with("crates/xsh-net/") or changed_path.starts_with("crates/graviola-cpu/") or changed_path == "tests/linux_priv.rs"
   return [Compile, Api] when changed_path == "Cargo.toml" or changed_path == "Cargo.lock" or changed_path == "build.rs" or changed_path == "rust-toolchain.toml" or changed_path.starts_with(".cargo/")
-  return [Compile] when changed_path.starts_with("src/") or changed_path.starts_with("crates/") or changed_path.starts_with("tests/") or changed_path == "AGENTS.md" or changed_path == "TODO.md" or changed_path == "xsht-config.ini" or changed_path == "Dockerfile.test"
+  return [Compile] when changed_path.starts_with("src/") or changed_path.starts_with("crates/") or changed_path.starts_with("tests/") or changed_path == "AGENTS.md" or changed_path == "xsht-config.ini" or changed_path == "Dockerfile.test"
   Err(GateError.UnmappedPath(path: changed_path))
 }
 

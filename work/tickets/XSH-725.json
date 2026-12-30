@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-725"
+  },
+  "title": "A dense Bool scalar list still stores a full value per element",
+  "priority": "P2",
+  "state": "open",
+  "problem": "`List[Bool]` elements are full lowered values (32 bytes each), so xld's per-symbol redirect, live and per-section flag lists in `resolve/gc.xsh`, `resolve/comdat.xsh`, `resolve/icf.xsh`, `layout/thunks.xsh`, `layout/merge.xsh`, `version/pattern.xsh`, `report/trace.xsh` and others spend ~100 KB where a bitmap is ~1 bit per element. `List[Float]` and `List[UInt]` are rare (1 and 0 source lines). Where: `DenseList` in `src/runtime/eval.rs` (`Ints`, `OptInts`); its constructors and readers in `src/runtime/eval/lowered_ops.rs`, `src/runtime/eval/indexed/full/program_image.rs`; evidence in `joshuarli/lab` master 3e8f7ed9 `docs/research/LAB-11-xld-dense-arrays.md` (\"Proposed follow-up (2026-12-28): dense Bool scalar lists\").",
+  "recommendation": "Add `DenseList::Bools` holding a bitmap (or byte) buffer behind the same 16-element threshold, copy-on-write sharing and borrow-only reads as `Ints`/`OptInts`, with a tagged image row that validates the width and bitmap length on load.",
+  "done_when": [
+    "A `List[Bool]` program with at least 16 elements narrows to the bitmap representation, round-trips through the package image, shares without copying on read, and matches the interpreter on mutation and iteration; the reduced-kernel harness shows the per-element footprint drop."
+  ],
+  "scope": [
+    "src/runtime/eval.rs",
+    "src/runtime/eval/lowered_ops.rs",
+    "src/runtime/eval/indexed/full/program_image.rs"
+  ]
+}

@@ -30,7 +30,6 @@ export const policy = Policy(
     "AGENTS.md",
     "README.md",
     "SUPPORT.md",
-    "TODO.md",
     "xsh-lean.md",
     "formal/IMPL.md",
     "formal/README.md",

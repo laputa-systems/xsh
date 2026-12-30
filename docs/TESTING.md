@@ -1936,7 +1936,7 @@ test, and decide:
    named cheaper test covering the same contract. Missing evidence means not
    ready to delete; a slow test is not deletable for being slow.
 5. Cost that comes from slow product code is a product finding: file it in
-   `TODO.md` instead of shrinking the test around it.
+   `work/tickets/` instead of shrinking the test around it.
 
 Reducing a recorded upstream conformance log to a sample, or moving a check out
 of the ordinary contract, changes what the suite proves and needs the owner's
