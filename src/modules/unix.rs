@@ -1924,7 +1924,7 @@ fn sync_disk_cache_fd_native(fd: i64, span: Span) -> Result<(), RuntimeError> {
     loop {
         // SAFETY: DKIOCSYNCHRONIZECACHE (macOS) and BLKFLSBUF (Linux) take
         // no argument; the descriptor stays open for the call.
-        let result = unsafe { libc::ioctl(fd, request) };
+        let result = unsafe { libc::ioctl(fd, request as _) };
         if result == 0 {
             return Ok(());
         }

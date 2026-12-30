@@ -224,11 +224,15 @@ fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
     let stat = rustix::fs::fstat(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
     let mode = flags & rustix::fs::OFlags::ACCMODE;
-    let mut flag_names = status_names(flags, args.span());
+    let flag_names = status_names(flags, args.span());
     #[cfg(target_os = "macos")]
-    if super::is_direct(raw) && !flag_names.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "direct")) {
-        flag_names.push(Value::Str("direct".into()));
-    }
+    let flag_names = {
+        let mut names = flag_names;
+        if super::is_direct(raw) && !names.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "direct")) {
+            names.push(Value::Str("direct".into()));
+        }
+        names
+    };
     ok(Value::Record(RecordMap::from([
         (key("access"), Value::Str(if mode == rustix::fs::OFlags::WRONLY { "write" } else if mode == rustix::fs::OFlags::RDWR { "read_write" } else { "read" }.into())),
         (key("flags"), Value::List(flag_names)),
