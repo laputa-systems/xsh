@@ -916,7 +916,7 @@ fn executable_slide_from_maps(maps: &str, executable: &ExecutableFile<'_>, first
             let (Some(major), Some(minor)) = (halves.next(), halves.next()) else { continue };
             let (Ok(major), Ok(minor)) = (u32::from_str_radix(major, 16), u32::from_str_radix(minor, 16)) else { continue };
             let Ok(inode) = map_ino.trim().parse::<u64>() else { continue };
-            inode == executable.ino && libc::makedev(major, minor) == executable.dev
+            inode == executable.ino && rustix::fs::makedev(major, minor) == executable.dev
         } else {
             executable.path.is_some_and(|path| map_path == path || map_path == format!("{path} (deleted)"))
         };

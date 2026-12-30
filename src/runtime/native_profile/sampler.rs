@@ -511,7 +511,7 @@ mod tests {
     #[test]
     fn the_load_bias_comes_from_the_mapping_of_the_first_load() {
         use super::super::{ExecutableFile, FirstLoad};
-        let dev = libc::makedev(8, 1);
+        let dev = rustix::fs::makedev(8, 1);
         let load = |offset, vaddr| FirstLoad { offset, vaddr };
         let file = |path, dev, ino| ExecutableFile { path, dev, ino };
         let named = file(Some("/opt/xsh"), dev, 2634);
