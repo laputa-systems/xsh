@@ -629,6 +629,9 @@ fn compare(paths: &[String]) -> Result<(), String> {
         ("pure f(n: Int) -> List[Int] { [] }", "V::empty_list()"),
         ("pure f(n: Int) -> List[Int] { [n, n, n, n] }", "V::list(vec!["),
         ("pure f(n: Int) -> List[Int] { [n, n + 1, n + 2, n + 3, n + 4] }", "let mut items = Vec::with_capacity(5);"),
+        ("pure f(n: Int) -> List[Int] { [n + i for i in range(n)] }", "let mut items: Vec<i64> = Vec::new();"),
+        ("pure f(n: Int) -> List[Int] { [n + i for i in range(n)] }", "rt.int_list(items)"),
+        ("pure f(n: Int) -> List[Str] { [\"a\" for _ in range(n)] }", "V::list(items)"),
     ] {
         let (code, refusals) = translate_roots("list-emission.xsh", source, |name| name == "f")?;
         if !refusals.is_empty() || !code.contains(expected) {
