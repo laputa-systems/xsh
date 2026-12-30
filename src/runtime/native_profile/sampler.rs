@@ -510,7 +510,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_load_bias_comes_from_the_mapping_of_the_first_load() {
+        use super::super::{ExecutableFile, FirstLoad};
         let dev = libc::makedev(8, 1);
+        let load = |offset, vaddr| FirstLoad { offset, vaddr };
+        let file = |path, dev, ino| ExecutableFile { path, dev, ino };
+        let named = file(Some("/opt/xsh"), dev, 2634);
         let maps = [
             "550000000000-550000004000 r--p 00000000 08:01 100 /opt/lib/libc.so",
             "550000010000-550000014000 r--p 00000000 08:01 2634 /opt/xsh",
@@ -519,26 +523,26 @@ mod tests {
             "7ffd0000-7ffd1000 rw-p 00000000 00:00 0 [stack]",
         ].join("\n");
         // A static-PIE executable is mapped away from the zero address of its first load.
-        assert_eq!(super::super::executable_slide_from_maps(&maps, Some("/opt/xsh"), dev, 2634, (0, 0), 4096), Some(0x550000010000));
+        assert_eq!(super::super::executable_slide_from_maps(&maps, &named, load(0, 0), 4096), Some(0x550000010000));
         // A non-PIE executable is mapped at its link-time address.
         let exec = "00400000-00401000 r--p 00000000 08:01 2634 /opt/xsh";
-        assert_eq!(super::super::executable_slide_from_maps(exec, Some("/opt/xsh"), dev, 2634, (0x400000, 0), 4096), Some(0));
+        assert_eq!(super::super::executable_slide_from_maps(exec, &named, load(0, 0x400000), 4096), Some(0));
         // Another file at the same offset, and the executable at another offset, do not match.
         let other = "550000010000-550000014000 r--p 00000000 08:01 9999 /opt/xsh";
-        assert_eq!(super::super::executable_slide_from_maps(other, Some("/opt/xsh"), dev, 2634, (0, 0), 4096), None);
+        assert_eq!(super::super::executable_slide_from_maps(other, &named, load(0, 0), 4096), None);
         let shifted = "550000010000-550000014000 r--p 00004000 08:01 2634 /opt/xsh";
-        assert_eq!(super::super::executable_slide_from_maps(shifted, Some("/opt/xsh"), dev, 2634, (0, 0), 4096), None);
+        assert_eq!(super::super::executable_slide_from_maps(shifted, &named, load(0, 0), 4096), None);
         // Without file metadata the mapping's pathname names the executable, even when deleted.
         let deleted = "550000010000-550000014000 r--p 00000000 08:01 0 /opt/xsh (deleted)";
-        assert_eq!(super::super::executable_slide_from_maps(deleted, Some("/opt/xsh"), 0, 0, (0, 0), 4096), Some(0x550000010000));
+        assert_eq!(super::super::executable_slide_from_maps(deleted, &file(Some("/opt/xsh"), 0, 0), load(0, 0), 4096), Some(0x550000010000));
         // Without a metadata match or a UTF-8 path, no bias is taken from the mapping.
-        assert_eq!(super::super::executable_slide_from_maps(deleted, None, 0, 0, (0, 0), 4096), None);
+        assert_eq!(super::super::executable_slide_from_maps(deleted, &file(None, 0, 0), load(0, 0), 4096), None);
         // On a 16 KiB page, a segment at file offset and virtual address 0x1000 maps from the
         // start of a page-aligned run; a 4 KiB mask would look for offset 0x1000 instead.
         let arm = "550000004000-550000008000 r--p 00000000 08:01 2634 /opt/xsh";
-        assert_eq!(super::super::executable_slide_from_maps(arm, Some("/opt/xsh"), dev, 2634, (0x1000, 0x1000), 16384), Some(0x550000004000));
-        assert_eq!(super::super::executable_slide_from_maps(arm, Some("/opt/xsh"), dev, 2634, (0x1000, 0x1000), 4096), None);
+        assert_eq!(super::super::executable_slide_from_maps(arm, &named, load(0x1000, 0x1000), 16384), Some(0x550000004000));
+        assert_eq!(super::super::executable_slide_from_maps(arm, &named, load(0x1000, 0x1000), 4096), None);
         // A page size that is not a power of two is refused.
-        assert_eq!(super::super::executable_slide_from_maps(&maps, Some("/opt/xsh"), dev, 2634, (0, 0), 0), None);
+        assert_eq!(super::super::executable_slide_from_maps(&maps, &named, load(0, 0), 0), None);
     }
 }

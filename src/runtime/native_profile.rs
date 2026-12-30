@@ -841,9 +841,25 @@ fn read_exact_at(file: &std::fs::File, offset: u64, size: usize) -> Option<Vec<u
     Some(buffer)
 }
 
-/// The first `PT_LOAD` segment of a little-endian 64-bit ELF file, as `(p_vaddr, p_offset)`.
+/// The first `PT_LOAD` segment's file offset and virtual address in a little-endian 64-bit ELF file.
 #[cfg(target_os = "linux")]
-fn elf_first_load(file: &std::fs::File) -> Option<(u64, u64)> {
+#[derive(Clone, Copy)]
+struct FirstLoad {
+    offset: u64,
+    vaddr: u64,
+}
+
+/// Which executable a `/proc/self/maps` line names: its device and inode, or its path
+/// when the metadata was not available.
+#[cfg(target_os = "linux")]
+struct ExecutableFile<'a> {
+    path: Option<&'a str>,
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn elf_first_load(file: &std::fs::File) -> Option<FirstLoad> {
     let header = read_exact_at(file, 0, 64)?;
     if header.len() < 64 || &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
         return None;
@@ -855,15 +871,15 @@ fn elf_first_load(file: &std::fs::File) -> Option<(u64, u64)> {
         return None;
     }
     let table = read_exact_at(file, program_offset, entry_size.checked_mul(program_count)?)?;
-    let mut first: Option<(u64, u64)> = None;
+    let mut first: Option<FirstLoad> = None;
     for index in 0..program_count {
         let entry = table.get(index * entry_size..(index + 1) * entry_size)?;
         if read_u32(entry, 0)? != 1 {
             continue;
         }
-        let (vaddr, offset) = (read_u64(entry, 16)?, read_u64(entry, 8)?);
-        if first.is_none_or(|(_, lowest)| offset < lowest) {
-            first = Some((vaddr, offset));
+        let load = FirstLoad { offset: read_u64(entry, 8)?, vaddr: read_u64(entry, 16)? };
+        if first.is_none_or(|found| load.offset < found.offset) {
+            first = Some(load);
         }
     }
     first
@@ -877,8 +893,8 @@ fn elf_first_load(file: &std::fs::File) -> Option<(u64, u64)> {
 /// loader mapped on. The executable is recognized by the mapping's device and inode, or by
 /// its pathname when the metadata was not available.
 #[cfg(target_os = "linux")]
-fn executable_slide_from_maps(maps: &str, path: Option<&str>, dev: u64, ino: u64, first_load: (u64, u64), page_size: u64) -> Option<u64> {
-    let (vaddr, offset) = first_load;
+fn executable_slide_from_maps(maps: &str, executable: &ExecutableFile<'_>, first_load: FirstLoad, page_size: u64) -> Option<u64> {
+    let FirstLoad { offset, vaddr } = first_load;
     let page_mask = page_size.checked_sub(1).filter(|mask| page_size.is_power_of_two())?;
     let mapped_offset = offset & !page_mask;
     let aligned_vaddr = vaddr.checked_sub(offset & page_mask)?;
@@ -895,14 +911,14 @@ fn executable_slide_from_maps(maps: &str, path: Option<&str>, dev: u64, ino: u64
         if map_offset != mapped_offset {
             continue;
         }
-        let named = if dev != 0 || ino != 0 {
+        let named = if executable.dev != 0 || executable.ino != 0 {
             let mut halves = map_dev.split(':');
             let (Some(major), Some(minor)) = (halves.next(), halves.next()) else { continue };
             let (Ok(major), Ok(minor)) = (u32::from_str_radix(major, 16), u32::from_str_radix(minor, 16)) else { continue };
             let Ok(inode) = map_ino.trim().parse::<u64>() else { continue };
-            inode == ino && libc::makedev(major, minor) == dev
+            inode == executable.ino && libc::makedev(major, minor) == executable.dev
         } else {
-            path.is_some_and(|path| map_path == path || map_path == format!("{path} (deleted)"))
+            executable.path.is_some_and(|path| map_path == path || map_path == format!("{path} (deleted)"))
         };
         if named {
             return start.checked_sub(aligned_vaddr);
@@ -922,7 +938,8 @@ fn executable_load_bias(file: &std::fs::File) -> u64 {
         let exe = executable_path()?;
         let metadata = std::fs::metadata(&exe).ok();
         let (dev, ino) = metadata.as_ref().map_or((0, 0), |metadata| (metadata.dev(), metadata.ino()));
-        executable_slide_from_maps(&maps, exe.to_str(), dev, ino, first_load, rustix::param::page_size() as u64)
+        let executable = ExecutableFile { path: exe.to_str(), dev, ino };
+        executable_slide_from_maps(&maps, &executable, first_load, rustix::param::page_size() as u64)
     });
     if let Some(slide) = mapped {
         return slide;

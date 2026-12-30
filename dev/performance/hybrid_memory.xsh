@@ -23,14 +23,15 @@ const SCHEMA = 1
 const DEFAULT_TOLERANCE_BPS = 300
 const DEFAULT_RSS_BPS = 800
 
-## The profile document's format tag, parsed once where the JSON is read.
-export enum Format { Native1 }
+## The profile document's format tag, decoded from its wire text at the JSON edge.
+export enum Format: Str { Native1 = "xsht-native-profile/1" }
 ## The execution mode the profiler recorded.
-export enum Mode { Native, Hybrid }
+export enum Mode: Str { Native = "native", Hybrid = "hybrid" }
 type ProfileAllocations = {alloc_count: Int, alloc_bytes: Int, live_bytes: Int, peak_live_bytes: Int}
 type ProfileCow = {events: Int, items: Int, bytes: Int}
-# The profile document as JSON decodes it; `format` and `mode` are parsed into enums at this edge.
-type StoredProfile = {format: Str, mode: Str, samples: Int, dropped: Int, allocations: ProfileAllocations, cow: ProfileCow}
+# The profile document as JSON decodes it: `require(StoredProfile)` decodes `format` and `mode`
+# from their wire strings into the enum variants and rejects unknown values there.
+type StoredProfile = {format: Format, mode: Mode, samples: Int, dropped: Int, allocations: ProfileAllocations, cow: ProfileCow}
 
 ## One measured workload result, and the recorded baseline it may be compared to.
 export type Memory = {
@@ -79,15 +80,14 @@ export pure check_name(check: Check) -> Str {
 ## the digest checks) and the limit or expected value it is compared with.
 export type Failure = {check: Check, value: Int, expected: Int, detail: Str}
 
-pure parse_format(text: Str) -> Result[Format, Error] {
-  guard text == "xsht-native-profile/1" else { fail f"unexpected native profile format: {text}" }
-  Ok(Native1)
+# Whether the given profile document decodes into the typed profile record.
+pure decodes_profile(format: Str, mode: Str) -> Bool {
+  try { let _ = json.decode(profile_text(format, mode))?.require(StoredProfile)?; true } is Ok(_)
 }
 
-pure parse_mode(text: Str) -> Result[Mode, Error] {
-  if text == "native" { return Ok(Native) }
-  if text == "hybrid" { return Ok(Hybrid) }
-  fail f"unexpected native profile mode: {text}"
+# A minimal native profile JSON document with the given format tag and mode.
+pure profile_text(format: Str, mode: Str) -> Str {
+  "{\"format\":\"" + format + "\",\"mode\":\"" + mode + "\",\"samples\":0,\"dropped\":0,\"allocations\":{\"alloc_count\":0,\"alloc_bytes\":0,\"live_bytes\":0,\"peak_live_bytes\":0},\"cow\":{\"events\":0,\"items\":0,\"bytes\":0}}"
 }
 
 pure limit_of(base: Int, tolerance_bps: Int) -> Int {
@@ -100,20 +100,21 @@ export pure compare(baseline: Memory, result: Memory, tolerance_bps: Int, rss_bp
   guard baseline.schema == SCHEMA and result.schema == SCHEMA else {
     fail f"unsupported result schema: baseline {baseline.schema}, result {result.schema}"
   }
-  var failures: List[Failure] = []
-  if result.status != 0 {
-    failures += [Failure(check: ExitStatus, value: result.status, expected: 0, detail: f"exit status {result.status}")]
-  }
-  if result.output_bytes != baseline.output_bytes {
-    failures += [Failure(check: OutputBytes, value: result.output_bytes, expected: baseline.output_bytes, detail: f"output bytes {result.output_bytes}, baseline {baseline.output_bytes}")]
-  }
-  if result.output_sha256 != baseline.output_sha256 {
-    failures += [Failure(check: OutputSha256, value: 0, expected: 0, detail: f"output sha256 {result.output_sha256}, baseline {baseline.output_sha256}")]
-  }
-  for reading in readings(result, baseline, tolerance_bps, rss_bps) {
-    let limit = limit_of(reading.base, reading.tolerance)
-    if reading.value > limit {
-      failures += [Failure(check: reading.check, value: reading.value, expected: limit, detail: f"{check_name(reading.check)} {reading.value} exceeds baseline {limit}")]
+  let failures: List[Failure] = collect {
+    if result.status != 0 {
+      yield Failure(check: ExitStatus, value: result.status, expected: 0, detail: f"exit status {result.status}")
+    }
+    if result.output_bytes != baseline.output_bytes {
+      yield Failure(check: OutputBytes, value: result.output_bytes, expected: baseline.output_bytes, detail: f"output bytes {result.output_bytes}, baseline {baseline.output_bytes}")
+    }
+    if result.output_sha256 != baseline.output_sha256 {
+      yield Failure(check: OutputSha256, value: 0, expected: 0, detail: f"output sha256 {result.output_sha256}, baseline {baseline.output_sha256}")
+    }
+    for reading in readings(result, baseline, tolerance_bps, rss_bps) {
+      let limit = limit_of(reading.base, reading.tolerance)
+      if reading.value > limit {
+        yield Failure(check: reading.check, value: reading.value, expected: limit, detail: f"{check_name(reading.check)} {reading.value} exceeds baseline {limit}")
+      }
     }
   }
   Ok(failures)
@@ -134,16 +135,16 @@ pure readings(result: Memory, baseline: Memory, tolerance_bps: Int, rss_bps: Int
 proc measure_workload(binary: Path, argv: Path, output: Path, result_path: Path, name: Str, scratch: Path) [fs, process, env, time, error, io] {
   guard binary.exists() else { fail f"missing binary: {binary}" }
   guard argv.exists() else { fail f"missing argv file: {argv}" }
-  let arguments = argv.read_text()?.lines()? |> where !.is_empty() |> collect
+  let arguments = argv.read_lines()? |> where !.is_empty() |> collect
   guard !arguments.is_empty() else { fail f"{argv}: no argument lines" }
   let profile = scratch / "native-profile.json"
   let stdout = scratch / "run.stdout"
   let stderr = scratch / "run.stderr"
-  if profile.exists() { profile.remove()? }
+  if profile.exists() { profile.remove() }
   let variables = {XSH_NATIVE_PROFILE: profile.display(), XSH_NATIVE_PROFILE_HZ: "100", XSH_NATIVE_PROFILE_MODE: "hybrid"}
   let command = process.command_argv(
-    binary.display(),
-    [binary.display(), @arguments],
+    binary,
+    [binary, @arguments],
     cwd: scratch,
     env: variables,
     stdin: p"/dev/null",
@@ -157,9 +158,6 @@ proc measure_workload(binary: Path, argv: Path, output: Path, result_path: Path,
   guard status == 0 else { fail f"{binary} exited {status}: {diagnostics}" }
   guard profile.exists() else { fail f"{binary} wrote no native profile: {diagnostics}" }
   let stored = json.read(profile)?.require(StoredProfile)?
-  let format = parse_format(stored.format)?
-  assert format == Native1
-  let mode = parse_mode(stored.mode)?
   guard output.exists() else { fail f"workload wrote no output file: {output}" }
   let usage = measured.status.usage()?
   let result = Memory(
@@ -177,13 +175,13 @@ proc measure_workload(binary: Path, argv: Path, output: Path, result_path: Path,
     samples: stored.samples,
     dropped: stored.dropped,
   )
-  measure.write_json(result_path, result)?
+  measure.write_json(result_path, result)
   print f"{name}: peak_rss={result.peak_rss_bytes} peak_live={result.peak_live_bytes} alloc_bytes={result.alloc_bytes} alloc_count={result.alloc_count} cow_bytes={result.cow_bytes} output={result.output_bytes} B sha256={result.output_sha256}"
 }
 
 proc read_result(path: Path) [fs, error] -> Result[Memory, Error] {
   guard path.exists() else { fail f"missing result file: {path}" }
-  json.read(path)?.require(Memory)
+  json.read(path)?.require()
 }
 
 proc check(baseline_path: Path, result_path: Path, tolerance_bps: Int, rss_bps: Int) [fs, error, io] {
@@ -219,20 +217,16 @@ proc self_test(scratch: Path) [fs, error, io] {
   guard first.len() == 1 and first[0].check == PeakRss else { fail f"self-test: expected one PeakRss failure, got {first.len()}" }
   let second = compare(baseline, changed, DEFAULT_TOLERANCE_BPS, DEFAULT_RSS_BPS)?
   guard second.len() == 1 and second[0].check == OutputSha256 else { fail f"self-test: expected one OutputSha256 failure, got {second.len()}" }
-  measure.write_json(scratch / "baseline.json", baseline)?
-  measure.write_json(scratch / "result.json", over)?
-  let rejected = match try { check(scratch / "baseline.json", scratch / "result.json", DEFAULT_TOLERANCE_BPS, DEFAULT_RSS_BPS)?; false } {
-    Ok(_) => false,
-    Err(_) => true,
-  }
+  measure.write_json(scratch / "baseline.json", baseline)
+  measure.write_json(scratch / "result.json", over)
+  let rejected = !(try { check(scratch / "baseline.json", scratch / "result.json", DEFAULT_TOLERANCE_BPS, DEFAULT_RSS_BPS); false } is Ok(_))
   guard rejected else { fail "self-test: check accepted a regression" }
-  let bad_format = match try { let _ = parse_format("xsht-native-profile/0")?; false } { Ok(_) => false, Err(_) => true }
-  guard bad_format else { fail "self-test: an unknown profile format was accepted" }
-  let bad_mode = match try { let _ = parse_mode("interpreted")?; false } { Ok(_) => false, Err(_) => true }
-  guard bad_mode else { fail "self-test: an unknown profile mode was accepted" }
+  guard decodes_profile("xsht-native-profile/1", "hybrid") else { fail "self-test: a valid profile document was rejected" }
+  guard !decodes_profile("xsht-native-profile/0", "hybrid") else { fail "self-test: an unknown profile format was accepted" }
+  guard !decodes_profile("xsht-native-profile/1", "interpreted") else { fail "self-test: an unknown profile mode was accepted" }
   let bad_schema = Memory(schema: 2, name: "self-test", status: 0, output_bytes: 4096, output_sha256: "abc",
     peak_rss_bytes: 900000000, peak_live_bytes: 1000000, alloc_count: 500, alloc_bytes: 2000000, cow_events: 10, cow_bytes: 5000, samples: 7, dropped: 0)
-  let wrong_schema = match try { let _ = compare(baseline, bad_schema, DEFAULT_TOLERANCE_BPS, DEFAULT_RSS_BPS)?; false } { Ok(_) => false, Err(_) => true }
+  let wrong_schema = !(try { let _ = compare(baseline, bad_schema, DEFAULT_TOLERANCE_BPS, DEFAULT_RSS_BPS)?; false } is Ok(_))
   guard wrong_schema else { fail "self-test: an unsupported schema was accepted" }
   print "self-test: ok"
 }
@@ -248,21 +242,12 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
       }
       ["check", baseline, result] => check(fp"{baseline}", fp"{result}", DEFAULT_TOLERANCE_BPS, DEFAULT_RSS_BPS)?
       ["check", baseline, result, tolerance] => {
-        let tolerance_bps = match tolerance.parse_int() {
-          Ok(value) => value,
-          Err(_) => { fail f"tolerance is not an integer: {tolerance}" }
-        }
+        let tolerance_bps = tolerance.parse_int() ?? { |_| fail f"tolerance is not an integer: {tolerance}" }
         check(fp"{baseline}", fp"{result}", tolerance_bps, DEFAULT_RSS_BPS)?
       }
       ["check", baseline, result, tolerance, rss] => {
-        let tolerance_bps = match tolerance.parse_int() {
-          Ok(value) => value,
-          Err(_) => { fail f"tolerance is not an integer: {tolerance}" }
-        }
-        let rss_bps = match rss.parse_int() {
-          Ok(value) => value,
-          Err(_) => { fail f"RSS tolerance is not an integer: {rss}" }
-        }
+        let tolerance_bps = tolerance.parse_int() ?? { |_| fail f"tolerance is not an integer: {tolerance}" }
+        let rss_bps = rss.parse_int() ?? { |_| fail f"RSS tolerance is not an integer: {rss}" }
         check(fp"{baseline}", fp"{result}", tolerance_bps, rss_bps)?
       }
       ["self-test"] => self_test(created)?

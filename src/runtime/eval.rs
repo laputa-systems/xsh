@@ -3719,10 +3719,10 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     let mut copy = Vec::with_capacity(prefix + suffix.len());
     copy.extend_from_slice(items);
     copy.append(suffix);
-    let len = copy.len();
     *items = Arc::new(copy);
     #[cfg(feature = "native-lex")]
     if shared {
+        let len = items.len();
         crate::runtime::eval::native_profile::record_cow(
             crate::runtime::eval::native_profile::CowKind::ListAppendCopyOnWrite,
             len,

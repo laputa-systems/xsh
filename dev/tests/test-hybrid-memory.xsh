@@ -1,6 +1,6 @@
 use performance.hybrid_memory
 
-pure sample(peak_live: Int, alloc_bytes: Int = 2000000, alloc_count: Int = 500, cow_bytes: Int = 5000, peak_rss: Int = 900000000, sha: Str = "abc", status: Int = 0, bytes: Int = 4096) -> hybrid_memory.Memory {
+pure sample(peak_live: Int, alloc_bytes = 2000000, alloc_count = 500, cow_bytes = 5000, peak_rss = 900000000, sha = "abc", status = 0, bytes = 4096) -> hybrid_memory.Memory {
   hybrid_memory.Memory(
     schema: 1, name: "sample", status:, output_bytes: bytes, output_sha256: sha,
     peak_rss_bytes: peak_rss, peak_live_bytes: peak_live, alloc_count:, alloc_bytes:, cow_events: 10, cow_bytes:, samples: 7, dropped: 0,

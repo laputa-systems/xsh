@@ -593,16 +593,23 @@ fn push(list: &mut LoweredValue, item: V) {
     }
 }
 
-/// The row `list[outer]` for a nested store, copied once only when a holder shares it.
-fn row_mut<'a>(list: &'a mut LoweredValue, outer: i64, at: At) -> Result<&'a mut LoweredValue, Exit> {
-    let len = R::borrow(list).len();
+/// Runs `change` on the row `list[outer]` of a nested store. A row another value
+/// shares is copied once, and the outer list's caches are restored from what the
+/// changed row still supports afterwards.
+fn with_row_mut<T>(list: &mut V, outer: i64, at: At, change: impl FnOnce(&mut LoweredValue) -> T) -> Result<T, Exit> {
+    let len = R::borrow(&list.0).len();
     if outer < 0 || outer as usize >= len {
         return Err(Exit::fault(RuntimeError::new("index-out-of-range", "list index").with_span(at.span())));
     }
     let outer = outer as usize;
-    match list {
-        LoweredValue::List(items) => Ok(&mut items[outer]),
-        LoweredValue::SharedList(items) => Ok(lowered_run::shared_list_item_mut(items, outer)),
+    match &mut list.0 {
+        LoweredValue::List(items) => Ok(change(&mut items[outer])),
+        LoweredValue::SharedList(items) => {
+            let (row, evidence) = lowered_run::shared_list_item_mut(items, outer);
+            let result = change(row);
+            lowered_run::restore_shared_list_item_evidence(items, evidence, outer);
+            Ok(result)
+        }
         other => unreachable!("a checked list, not {}", other.type_name()),
     }
 }
@@ -1454,35 +1461,28 @@ impl<'e> Runtime<'e> {
     /// that copied the row on every write.
     #[inline]
     pub fn list_row_store(&self, list: &mut V, outer: i64, inner: i64, value: V, at: At) -> Result<(), Exit> {
-        let row = row_mut(&mut list.0, outer, at)?;
-        store_list_slot(row, inner, value.0, at)
+        with_row_mut(list, outer, at, |row| store_list_slot(row, inner, value.0, at))?
     }
 
     /// `list[outer][inner] = value` for a list of maps with integer keys.
     #[inline]
     pub fn list_row_map_store(&self, list: &mut V, outer: i64, inner: i64, value: V, at: At) -> Result<(), Exit> {
-        let row = row_mut(&mut list.0, outer, at)?;
-        match row {
+        with_row_mut(list, outer, at, |row| match row {
             LoweredValue::Map(entries) => lowered_run::store_map_entry(entries, MapKeyRef::Int(inner), value.0),
             other => unreachable!("a checked map, not {}", other.type_name()),
-        }
-        Ok(())
+        })
     }
 
     /// `list[outer] += [item]`: the row is extended in place unless another value shares it.
     #[inline]
     pub fn list_row_push(&self, list: &mut V, outer: i64, item: V, at: At) -> Result<(), Exit> {
-        let row = row_mut(&mut list.0, outer, at)?;
-        push(row, item);
-        Ok(())
+        with_row_mut(list, outer, at, |row| push(row, item))
     }
 
     /// `list[outer] += other`: the row is extended in place unless another value shares it.
     #[inline]
     pub fn list_row_extend(&self, list: &mut V, outer: i64, other: &V, at: At) -> Result<(), Exit> {
-        let row = row_mut(&mut list.0, outer, at)?;
-        extend(row, other);
-        Ok(())
+        with_row_mut(list, outer, at, |row| extend(row, other))
     }
 
     /// `map[key] = value` for a map whose keys are `Int`.
