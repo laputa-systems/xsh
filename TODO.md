@@ -61,6 +61,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** On a loaded host both tests pass repeatedly, and the timeout path (`cleanup(rt, owned, scratch, late: true)`) still runs its four-verb sequence: `rm --force`, two `container inspect`, `rm --force`.
 - **Fix with:** none
 - **Effort:** S
+- **Status (2026-12-30):** recurred in `Package aarch64-apple-darwin` of release run 52674665067 (`a20130d91`): `test_timeout_removes_a_container_the_daemon_creates_after_the_first_removal`, `later_verbs` `left: []`; the Darwin job was rerun.
 
 ### XSH-623 · P1 · The speed of Lean 4.37.1 against 4.35.0 is not measured
 
