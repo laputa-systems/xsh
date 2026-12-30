@@ -35,6 +35,16 @@ fn parameters(value: Option<&LoweredValue>, span: Span) -> Result<Vec<Value>, Ru
 }
 
 impl Evaluator {
+    /// Runs a sqlite connection operation for compiled code.
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn native_sqlite_call(
+        &mut self, op: RuntimeOp, values: Vec<Option<LoweredValue>>, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        match self.eval_lowered_sqlite_call(op, NativeArgumentValues::new(values), span)? {
+            ControlFlow::Continue(value) | ControlFlow::Break(value) => Ok(value),
+        }
+    }
+
     pub(super) fn eval_lowered_sqlite_open(
         &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
