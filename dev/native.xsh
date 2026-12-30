@@ -69,7 +69,7 @@ export proc build_prebuilt(ctx: context.Context, program: Path, out: Path, kit: 
   guard !root.starts_with(installed) else { fail "native work aliases the kit" }
   # The owned temporary work is independent of the installed kit. Compile
   # verifies the full installed tree before any generated compiler invocation.
-  root.mkdir(parents: true)
+  root.mkdir()
   guard root.resolve()? == root else { fail "native work root must be canonical" }
   let handle = fs.tempdir_in(root)?
   let work = handle.host_path()?

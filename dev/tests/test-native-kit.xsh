@@ -9,7 +9,7 @@ pure pin() -> native_kit.Pin {
 
 test test_native_kit_pin_is_explicit_and_revision_bound {
   let wanted = pin()
-  native_kit.validate_pin(wanted)?
+  native_kit.validate_pin(wanted)
   assert native_kit.validate_pin({...wanted, target: "aarch64-unknown-linux-musl"}) is Err(_)
   assert native_kit.validate_pin({...wanted, profile: "release"}) is Err(_)
   assert native_kit.validate_pin({...wanted, runtime_revision: "master"}) is Err(_)
@@ -36,16 +36,16 @@ proc fixture(root: Path) -> Result[Fixture, Error] {
                "bin/xsh", "bin/native-lex", "artifacts/libxsh.rlib"]
   for name in names {
     let file = fp"{kit}/{name}"
-    file.parent().mkdir(parents: true)
+    file.parent().mkdir()
     let mode = if name.starts_with("bin/") or name.ends_with(".sh") { 0o755 } else { 0o644 }
     file.write(f"fixture {name}", mode:)
   }
   let wanted = pin()
-  let row: native_kit.Tool = {path: fp"{root}/absent-tool".display(), sha256: wanted.translator_sha256}
+  let row = native_kit.Tool(path: fp"{root}/absent-tool".display(), sha256: wanted.translator_sha256)
   let crabc_names = ["sysroot/share/crabc/manifest.json", "sysroot/usr/lib/rcrt1.o", "sysroot/usr/lib/crti.o",
                      "sysroot/usr/lib/crtn.o", "sysroot/usr/lib/libc.a", "sysroot/usr/lib/libcrabc-builtins.a",
                      "unwind/libcrabc-unwind.a"]
-  let manifest: native_kit.Recipe = {
+  let manifest = native_kit.Recipe(
     source_revision: wanted.runtime_revision, target: wanted.target, profile: wanted.profile,
     features: "allocator-bun,native-lex,net,ssh,tools", source_root: fp"{root}/absent-source".display(),
     target_root: fp"{root}/absent-target".display(), crabc_root: fp"{root}/absent-crabc".display(),
@@ -58,7 +58,7 @@ proc fixture(root: Path) -> Result[Fixture, Error] {
     output_name: "native_program", producer_output_sha256: wanted.translator_sha256,
     members: [member(kit, name)? for name in names] |> sort-by .name |> collect,
     crabc: [{name: name, size: 1, sha256: wanted.translator_sha256, mode: 0o644} for name in crabc_names],
-  }
+  )
   let file = fp"{kit}/manifest.json"
   file.write(json.encode(manifest)? + "\n", mode: 0o644)
   let expected = {...wanted, manifest_sha256: hash.sha256(file)?.hex(), translator_sha256: hash.sha256(fp"{kit}/bin/native-lex")?.hex()}
@@ -68,8 +68,7 @@ proc fixture(root: Path) -> Result[Fixture, Error] {
 test test_native_kit_verifies_every_installed_member_before_tools_operate { |ctx|
   let root = test.temp_dir(ctx, name: "native-kit-members")?
   let staged = fixture(root)?
-  let kit = staged.kit
-  let expected = staged.expected
+  let {kit, expected, ..} = staged
   assert native_kit.verify_members(kit, expected)? == staged.manifest
   assert native_kit.verify_members(kit, {...expected, runtime_revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}) is Err(_)
   assert native_kit.verify_members(kit, {...expected, translator_sha256: expected.toolchain_envelope}) is Err(_)
