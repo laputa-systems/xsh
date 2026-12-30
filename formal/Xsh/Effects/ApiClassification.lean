@@ -108,6 +108,7 @@ def moduleCallRows : List ModuleCallRow := [
   { modules := ["net"], functions := .named ["validate_root_bundle", "parse_request_head", "parse_url"], linuxOnly := false, effects := [] },
   { modules := ["net", "dns"], functions := .any, linuxOnly := false, effects := [.net] },
   { modules := ["env", "random"], functions := .any, linuxOnly := false, effects := [.env] },
+  { modules := ["crypto"], functions := .named ["sae_p256_start"], linuxOnly := false, effects := [.env] },
   { modules := ["cpu"], functions := .named ["count"], linuxOnly := false, effects := [.env] },
   { modules := ["error"], functions := .any, linuxOnly := false, effects := [.error] },
   { modules := ["time"], functions := .named ["millis", "seconds"], linuxOnly := false, effects := [] },
