@@ -3,7 +3,7 @@
   "version": 2,
   "ref": {
     "repo": "laputa-systems/xsh",
-    "id": "XSH-753"
+    "id": "XSH-754"
   },
   "title": "DHCP client keeps the old hardware address after an adapter is replaced",
   "priority": "P2",
