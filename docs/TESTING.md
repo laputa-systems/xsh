@@ -1828,6 +1828,23 @@ comparison with the earlier unqualified measurements.
 Only this Linux x86_64 release profile is qualified. Linux ARM64 is not
 qualified, and live battery readings are tested only with fixtures.
 
+### Read process CPU and memory figures
+
+`btop_process_report.subtree` agrees with
+[ptop](https://github.com/trentas/ptop) v1.19.0 when both sample one frozen process tree: resident
+bytes are equal, and CPU time differs by at most one 10 ms clock tick for each process, plus the
+jitter in ptop's half-second samples. The figures differ in these ways:
+
+- A CPU percentage divides by the change in `/proc/stat` over all CPUs, as btop does; ptop divides by
+  elapsed time. In a virtual machine whose host takes CPU time, `/proc/stat` advances faster than the
+  clock and the XSH percentage is lower. `cpu_percent` is a share of all CPUs, `cpu_percent_per_core`
+  is on ptop's scale, and both are rounded to a tenth.
+- A subtree total covers the processes alive at the second sample. A process that ended in the interval
+  adds nothing, and one that started in it makes the CPU total `unavailable`. To charge every
+  descendant, measure the command with `core/workload.xsh`, which reads its cgroup.
+- `ptop --cgroup` counts scheduler time for a whole tree but misses the first time slice of each new
+  thread, so it reports too little for a tree of short commands. It has no memory reading for a tree.
+
 ## Generated docs
 
 `make docs` regenerates `docs/SPEC.md`, `docs/user-tour.md`,
