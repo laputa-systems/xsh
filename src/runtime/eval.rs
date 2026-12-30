@@ -7190,6 +7190,7 @@ impl Evaluator {
             CliLowering::SelectedEntry => self.prepare_signature_cli(program, &declarations)?,
             CliLowering::EveryEntry => None,
         };
+        let scope = scope.clone().with_unbound_modules(program, &declarations.bodies, &declarations);
         let selected_scope = match (signature_cli.as_mut(), cli_lowering) {
             (Some(cli), _) => {
                 let selected = self.select_signature_cli_command(cli);
@@ -7199,7 +7200,7 @@ impl Evaluator {
             (None, CliLowering::SelectedEntry) => Some(scope.clone().reachable_from_root(program, &declarations.bodies, &self.sources)),
             (None, CliLowering::EveryEntry) => None,
         };
-        let scope = selected_scope.as_ref().unwrap_or(scope);
+        let scope = selected_scope.as_ref().unwrap_or(&scope);
         let build = |scope: &lower::CompactRootScope<'_>| FullBuilder::build_compact_with_scope(
             program,
             &declarations,

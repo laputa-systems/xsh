@@ -4,7 +4,7 @@
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Effect, Expr, Function, PackEndian, Part, Pattern, Returns, Stage, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, DeferKind, Effect, Expr, Function, PackEndian, Part, Pattern, Returns, Stage, Step, Stmt, Ty};
 use xsh::native_lex::{effect_bits, At, Boundary, BoundaryReturn};
 
 type Emit<T = String> = Result<T, String>;
@@ -27,11 +27,44 @@ fn scalar(ty: &Ty) -> bool { matches!(ty, Ty::Int | Ty::Bool) }
 fn described(ty: &Ty) -> String {
     match ty {
         Ty::Other(name) => name.clone(),
+        Ty::Error(name) if name.is_empty() => "Error".into(),
         other => format!("{other:?}"),
     }
 }
 
+/// Whether a parameter is an opaque `Path` or generic `Error` value.
+fn opaque(ty: &Ty) -> bool {
+    match ty {
+        Ty::Error(_) => true,
+        Ty::Other(name) => name == "Path",
+        _ => false,
+    }
+}
+
+/// Whether a parameter is refused for its type.
+fn refused_param(ty: &Ty) -> bool {
+    unsigned(ty) || matches!(ty, Ty::Unit) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+}
+
+/// Whether a result is refused for its type.
+fn refused_result(ty: &Ty) -> bool {
+    unsigned(ty) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+}
+
 fn list(item: Ty) -> Ty { Ty::List(Box::new(item)) }
+
+/// The type of a pure `Path` method.
+fn path_method_ty(name: &str, count: usize) -> Option<Ty> {
+    Some(match (name, count) {
+        ("starts_with" | "ends_with", 1) => Ty::Bool,
+        ("bytes" | "name_bytes" | "basename_bytes" | "ext_bytes", 0) | ("ext_bytes_or", 1) => Ty::Bytes,
+        ("display" | "name" | "basename" | "ext", 0) | ("ext_or", 1) => Ty::Str,
+        ("components", 0) => list(Ty::Other("Path".into())),
+        ("dirname" | "normalize" | "parent", 0) | ("with_ext" | "with_ext_bytes", 1) => Ty::Other("Path".into()),
+        ("strip_prefix" | "relative_to", 1) => Ty::Result(Box::new(Ty::Other("Path".into()))),
+        _ => return None,
+    })
+}
 
 fn optional(value: Ty) -> Ty {
     if matches!(value, Ty::Any | Ty::Null | Ty::Optional(_)) { value } else { Ty::Optional(Box::new(value)) }
@@ -53,6 +86,7 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
         (Ty::Unknown, other) | (other, Ty::Unknown) => other.clone(),
         (Ty::Any, _) | (_, Ty::Any) => Ty::Any,
         (left, right) if left == right => left.clone(),
+        (Ty::Error(left), Ty::Error(right)) if left.is_empty() || right.is_empty() => Ty::Error(String::new()),
         (Ty::Error(left), Ty::Error(right)) if error_family(left) == error_family(right) => Ty::Error(left.clone()),
         (Ty::Null, other) | (other, Ty::Null) => optional(other.clone()),
         (Ty::Optional(value), Ty::Optional(other)) => optional(join(value, other)?),
@@ -82,7 +116,7 @@ fn error_family(name: &str) -> &str {
 fn fits(from: &Ty, want: &Ty) -> bool {
     match (from, want) {
         (Ty::Unknown, _) | (_, Ty::Any | Ty::Unknown) => true,
-        (Ty::Error(a), Ty::Error(b)) => error_family(a) == error_family(b),
+        (Ty::Error(a), Ty::Error(b)) => b.is_empty() || (!a.is_empty() && error_family(a) == error_family(b)),
         (Ty::Null, Ty::Optional(_)) => true,
         (Ty::Optional(from), Ty::Optional(want)) => fits(from, want),
         (Ty::Optional(from), want) => fits(from, want),
@@ -101,6 +135,12 @@ fn at(at: At) -> String { format!("At({}, {}, {})", at.0, at.1, at.2) }
 fn children(expr: &Expr) -> Vec<&Expr> {
     match expr {
         Expr::List(items) => items.iter().collect(),
+        Expr::ListBuild { items } => items.iter().map(|(_, value, _)| value).collect(),
+        Expr::PathFormat { parts, .. } => parts.iter().filter_map(|part| match part {
+            Part::Value(value, _) => Some(value),
+            Part::Text(_) => None,
+        }).collect(),
+        Expr::Abort { status, .. } => vec![status],
         Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
         | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
         Expr::Field { base, .. } | Expr::FromEnd { base, .. } | Expr::Decode { text: base, .. } => vec![base],
@@ -167,8 +207,8 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } => iter,
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
-        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::EmptyMap | Expr::Slot(_)
-        | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
+        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::EmptyMap | Expr::Slot(_)
+        | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Capture { .. } | Expr::Refused(_) => Vec::new(),
         Expr::Variant { fields, .. } => fields.iter().collect(),
     }
 }
@@ -177,7 +217,7 @@ enum Node<'f> { Expr(&'f Expr), Stmt(&'f Stmt) }
 
 fn walk_expr<'f>(expr: &'f Expr, visit: &mut dyn FnMut(Node<'f>)) {
     visit(Node::Expr(expr));
-    if let Expr::Block(body) = expr { walk(body, visit); }
+    if let Expr::Block(body) | Expr::Capture { body } = expr { walk(body, visit); }
     for child in children(expr) { walk_expr(child, visit); }
 }
 
@@ -227,6 +267,8 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
                 walk_expr(iter, visit);
                 walk(body, visit);
             }
+            Stmt::Print { args, .. } => { for arg in args { walk_expr(arg, visit); } }
+            Stmt::Defer { value, .. } => walk_expr(value, visit),
             Stmt::Break | Stmt::Continue | Stmt::Refused(_) => {}
         }
     }
@@ -252,7 +294,7 @@ fn refused(body: &[Stmt]) -> Vec<&str> {
 /// Whether evaluating the expression needs the runtime for itself: a call, a loop or a statement.
 fn calls(expr: &Expr) -> bool {
     match expr {
-        Expr::Call { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } => true,
+        Expr::Call { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } | Expr::Capture { .. } => true,
         Expr::Block(body) => !matches!(&body[..], [Stmt::Value(value)] if !calls(value)),
         _ => children(expr).into_iter().any(calls),
     }
@@ -378,12 +420,22 @@ fn literal_type(expr: &Expr) -> Option<Ty> {
         Expr::Bool(_) => Ty::Bool,
         Expr::Str(_) => Ty::Str,
         Expr::Bytes(_) => Ty::Bytes,
+        Expr::Path(_) | Expr::PathFormat { .. } => Ty::Other("Path".into()),
         Expr::EmptyMap => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
         Expr::Tag { family, .. } => Ty::Tag(family.clone()),
         Expr::Prepared { ty, .. } | Expr::PreparedDefault { ty, .. } => ty.clone(),
         Expr::List(items) => {
             let mut item = Ty::Unknown;
             for value in items { item = join(&item, &literal_type(value)?).ok()?; }
+            Ty::List(Box::new(item))
+        }
+        Expr::ListBuild { items } => {
+            let mut item = Ty::Unknown;
+            for (splice, value, _) in items {
+                let ty = literal_type(value)?;
+                let ty = if *splice { match ty { Ty::List(item) => *item, _ => return None } } else { ty };
+                item = join(&item, &ty).ok()?;
+            }
             Ty::List(Box::new(item))
         }
         Expr::Record(fields) => {
@@ -406,6 +458,7 @@ fn literal(tables: &mut Tables, expr: &Expr) -> Option<String> {
         Expr::Bool(value) => Some(format!("V::bool({value})")),
         Expr::Str(value) => Some(format!("V::str({value:?})")),
         Expr::Bytes(value) => Some(format!("V::bytes(&{value:?})")),
+        Expr::Path(value) => Some(format!("V::path(&{value:?})")),
         Expr::EmptyMap => Some("V::empty_map()".into()),
         Expr::Tag { function, id, .. } | Expr::Prepared { function, id, .. } => Some(format!("rt.prepared({function}, {id})?")),
         Expr::PreparedDefault { function, slot, .. } => Some(format!("rt.default_value({function}, {slot})?")),
@@ -514,6 +567,16 @@ fn taken(function: &Function) -> Vec<Taken<'_>> {
     }).collect()
 }
 
+/// The taken parameters of a function: a function whose body is wrapped for its
+/// top-level defers keeps its record parameters borrowed, since the closure cannot
+/// move a parameter out of the enclosing call.
+fn handed(function: &Function) -> Vec<Taken<'_>> {
+    if function.body.iter().any(|statement| matches!(statement, Stmt::Defer { .. })) {
+        return Vec::new();
+    }
+    taken(function)
+}
+
 struct Translator<'f> {
     functions: &'f [Function],
     function: &'f Function,
@@ -539,10 +602,16 @@ struct Translator<'f> {
     boundaries: Vec<Boundary>,
     /// The next name for an intermediate value of a nested store.
     temps: usize,
+    /// How many generated block closures (defer blocks, try blocks) enclose the current code.
+    closures: usize,
+    /// The Rust loops enclosing the current position inside the innermost closure.
+    loops: usize,
+    /// The block slots whose declarations are hoisted out of a defer closure.
+    hoisted: Vec<usize>,
 }
 
 impl Translator<'_> {
-    fn ty(&self, expr: &Expr) -> Emit<Ty> {
+    fn ty(&mut self, expr: &Expr) -> Emit<Ty> {
         Ok(match expr {
             Expr::Null => Ty::Null,
             Expr::Unit => Ty::Unit,
@@ -550,6 +619,24 @@ impl Translator<'_> {
             Expr::Bool(_) => Ty::Bool,
             Expr::Str(_) | Expr::Format(_) => Ty::Str,
             Expr::Bytes(_) => Ty::Bytes,
+            Expr::Path(_) | Expr::PathFormat { .. } => Ty::Other("Path".into()),
+            Expr::ListBuild { items } => {
+                let mut item = Ty::Unknown;
+                for (splice, value, _) in items {
+                    let ty = self.ty(value)?;
+                    let ty = if *splice {
+                        match ty {
+                            Ty::List(item) => (*item).clone(),
+                            Ty::Unknown => Ty::Unknown,
+                            other => return refuse(format!("a splice of {other:?}")),
+                        }
+                    } else { ty };
+                    item = join(&item, &ty)?;
+                }
+                list(item)
+            }
+            Expr::Abort { .. } => Ty::Any,
+            Expr::Capture { body } => Ty::Result(Box::new(self.block_ty(body)?)),
             Expr::ReadBytes { .. } => optional(Ty::Int),
             Expr::PackBytes { .. } => Ty::Result(Box::new(Ty::Bytes)),
             Expr::ZeroBytes { .. } | Expr::BytesFromInts { .. } => Ty::Result(Box::new(Ty::Bytes)),
@@ -631,7 +718,15 @@ impl Translator<'_> {
                 Ty::Unknown => Ty::Unknown,
                 other => return refuse(format!("a field of {other:?}")),
             },
-            Expr::Method { receiver, name, args, .. } => match (self.ty(receiver)?, name.as_str(), args.len()) {
+            Expr::Method { receiver, name, args, .. } => {
+                let receiver_ty = self.ty(receiver)?;
+                if matches!(&receiver_ty, Ty::Other(known) if known == "Path") {
+                    match path_method_ty(name, args.len()) {
+                        Some(ty) => return Ok(ty),
+                        None => return refuse(format!("method {name} with {} arguments on {receiver_ty:?}", args.len())),
+                    }
+                }
+                match (receiver_ty, name.as_str(), args.len()) {
                 (Ty::Unknown, ..) => Ty::Unknown,
                 (Ty::Str, "split", 1) => list(Ty::Str),
                 (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_) | Ty::Map(..), "len", 0) => Ty::Int,
@@ -658,7 +753,8 @@ impl Translator<'_> {
                 (Ty::Bytes, "decode_lossy", 0) => Ty::Str,
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
-            },
+                }
+            }
             Expr::Call { function, .. } => match &self.functions[*function].returns {
                 Returns::Plain(ty) => ty.clone(),
                 Returns::Result(ty) => Ty::Result(Box::new(ty.clone())),
@@ -694,14 +790,19 @@ impl Translator<'_> {
                 ty @ Ty::List(_) => ty,
                 other => return refuse(format!("a pipeline over {other:?}")),
             },
-            Expr::Block(body) => match body.last() {
-                Some(Stmt::Value(value)) => self.ty(value)?,
-                Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => Ty::Unknown,
-                _ => Ty::Unit,
-            },
+            Expr::Block(body) => self.block_ty(body)?,
             Expr::Enumerate { .. } => return refuse("enumerate outside a loop"),
             Expr::Failure(_) => return refuse("an error outside Err"),
             Expr::Refused(construct) => return refuse(construct),
+        })
+    }
+
+    /// The type of the value a block yields.
+    fn block_ty(&mut self, body: &[Stmt]) -> Emit<Ty> {
+        Ok(match body.last() {
+            Some(Stmt::Value(value)) => self.ty(value)?,
+            Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => Ty::Unknown,
+            _ => Ty::Unit,
         })
     }
 
@@ -725,7 +826,7 @@ impl Translator<'_> {
     fn infer_expr(&mut self, expr: &Expr) -> Emit<bool> {
         let mut changed = false;
         match expr {
-            Expr::Block(body) => return self.infer(body),
+            Expr::Block(body) | Expr::Capture { body } => return self.infer(body),
             Expr::If { .. } | Expr::Match { .. } | Expr::Fallback { .. } | Expr::Checked { .. }
             | Expr::IfLet { .. } | Expr::IfLetResult { .. }
             | Expr::Ok(_) | Expr::Err(_) | Expr::Try { .. } => {}
@@ -975,6 +1076,12 @@ impl Translator<'_> {
                     }
                     changed |= self.infer(body)?;
                 }
+                Stmt::Print { args, .. } => {
+                    for arg in args { changed |= self.infer_expr(arg)?; }
+                }
+                Stmt::Defer { value, .. } => {
+                    changed |= self.infer_expr(value)?;
+                }
                 Stmt::Break | Stmt::Continue | Stmt::Default { .. } => {}
                 Stmt::Refused(construct) => return refuse(construct),
             }
@@ -1026,7 +1133,7 @@ impl Translator<'_> {
     /// Whether borrowing the expression borrows something that outlives the statement.
     fn place(&mut self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
-            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
+            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
             Expr::Variant { .. } => false,
             Expr::List(_) => literal(self.tables, expr).is_some(),
             Expr::Field { base, .. } if matches!(self.ty(base)?, Ty::Error(_)) => false,
@@ -1065,7 +1172,7 @@ impl Translator<'_> {
         }
         Ok(match expr {
             Expr::Str(value) if part == ".text()" => format!("{value:?}"),
-            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => {
                 format!("{}.borrow(){part}", self.constant(expr).ok_or("a list that changes")?)
             }
             Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str => match part {
@@ -1096,7 +1203,8 @@ impl Translator<'_> {
                 return refuse("a borrowed error field")
             }
             Expr::Field { base, name, at: span, .. } => {
-                let (shape, field) = self.field(&self.ty(base)?, name)?;
+                let base_ty = self.ty(base)?;
+                let (shape, field) = self.field(&base_ty, name)?;
                 format!("image.shape{shape}.field({}, {field}, {})?{part}", self.operand(base)?, at(*span))
             }
             Expr::Checked { value, .. } => self.borrow_place(value, part)?,
@@ -1121,6 +1229,7 @@ impl Translator<'_> {
 
     /// An expression of type i64, bool, &str or R, whichever the value's type calls for.
     fn read(&mut self, expr: &Expr) -> Emit {
+        if let Expr::Abort { .. } = expr { return self.value(expr, &Ty::Any); }
         let ty = self.ty(expr)?;
         if scalar(&ty) { return self.value(expr, &ty); }
         if self.place(expr)? { return self.borrow_place(expr, part(&ty)); }
@@ -1338,6 +1447,22 @@ impl Translator<'_> {
         }
     }
 
+    /// A pure `Path` method call: the value it returns, or a `Result` raising its `Err`.
+    fn path_method_call(&mut self, expr: &Expr, result: bool) -> Emit<String> {
+        let Expr::Method { receiver, name, args, at: span } = expr else { return refuse("a path method of nothing") };
+        let receiver = self.bind_r("a0", receiver)?;
+        let mut code = format!("{{ {receiver}");
+        let mut names = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            let value = self.value(arg, &Ty::Any)?;
+            let _ = write!(code, "let a{} = {value}; ", index + 1);
+            names.push(format!("a{}", index + 1));
+        }
+        let (method, unwrap) = if result { ("path_method_result", "") } else { ("path_method", "?") };
+        let _ = write!(code, "rt.{method}(a0, {name:?}, vec![{}], {}){unwrap} }}", names.join(", "), at(*span));
+        Ok(code)
+    }
+
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, span: At) -> Emit {
         let (left_ty, right_ty) = (self.ty(left)?, self.ty(right)?);
         if matches!(op, BinaryOp::In | BinaryOp::NotIn) {
@@ -1432,26 +1557,206 @@ impl Translator<'_> {
     }
 
     /// The statements of a block and then what `last` makes of its value.
-    fn value_block(&mut self, body: &[Stmt], last: impl FnOnce(&mut Self, &Expr) -> Emit) -> Emit {
+    fn value_block(&mut self, body: &[Stmt], payload: &str, last: impl FnOnce(&mut Self, &Expr) -> Emit) -> Emit {
+        if body.iter().any(|statement| matches!(statement, Stmt::Defer { .. })) {
+            return match body.split_last() {
+                Some((Stmt::Value(value), rest)) => {
+                    self.flow_region(rest, payload, |own| last(own, value))
+                }
+                _ if payload == "()" => {
+                    let region = self.flow_region(body, "()", |_| Ok("()".into()))?;
+                    Ok(format!("{{ {region} }}"))
+                }
+                Some((Stmt::Return(_) | Stmt::Break | Stmt::Continue, _)) => {
+                    let region = self.flow_region(body, "()", |_| Ok("()".into()))?;
+                    Ok(format!("{{ {region} }}"))
+                }
+                _ => refuse("a block without a value"),
+            };
+        }
         Ok(match body.split_last() {
             Some((Stmt::Value(value), rest)) => {
                 let code = self.block(rest)?;
                 let mut own = used_once(value);
                 own.retain(|own| rest.iter().any(|statement| matches!(statement, Stmt::Let { slot, .. } if slot == own)));
                 let outer = self.last.len();
-                self.last.extend(own);
+                if self.closures == 0 { self.last.extend(own); }
                 let value = last(self, value);
                 self.last.truncate(outer);
                 format!("{{ {code}{} }}", value?)
             }
             Some((Stmt::Return(_) | Stmt::Break | Stmt::Continue, _)) => format!("{{ {} }}", self.block(body)?),
+            _ if payload == "()" => format!("{{ {} }}", self.block(body)?),
             _ => return refuse("a block without a value"),
         })
+    }
+
+    /// The Rust type of the function's return value.
+    fn ret_rust(&self) -> &'static str {
+        match &self.function.returns {
+            Returns::Plain(ty) | Returns::Result(ty) => rust_type(ty, false),
+            Returns::Other(_) => "V",
+        }
+    }
+
+    /// A `return` of the enclosing function with the shaped result in `result`.
+    fn flow_return(&self, result: &str) -> String {
+        if self.closures > 0 { format!("return Ok(Flow::Return({result}))") } else { format!("return {result}") }
+    }
+
+    fn flow_break(&self) -> String {
+        if self.loops > 0 { "break".into() } else if self.closures > 0 { "return Ok(Flow::Break)".into() } else { "unreachable!(\"break outside a loop\")".into() }
+    }
+
+    fn flow_continue(&self) -> String {
+        if self.loops > 0 { "continue".into() } else if self.closures > 0 { "return Ok(Flow::Continue)".into() } else { "unreachable!(\"continue outside a loop\")".into() }
+    }
+
+    /// `exit status`: a diverging expression that aborts the script.
+    fn abort_code(&mut self, status: &Expr, span: At) -> Emit {
+        if self.ty(status)? != Ty::Int { return refuse("an exit status that is not Int"); }
+        let status = self.value(status, &Ty::Int)?;
+        Ok(format!("{{ let status = {status}; return Err(rt.abort(status, {})) }}", at(span)))
+    }
+
+    /// Declarations for block slots hoisted out of a defer closure.
+    fn hoist_declarations(&self, slots: &[usize]) -> String {
+        let mut code = String::new();
+        for slot in slots {
+            let (rust, init) = match &self.slots[*slot] {
+                Ty::Int => ("i64", "0"),
+                Ty::Bool => ("bool", "false"),
+                _ => ("V", "V::unit()"),
+            };
+            let _ = writeln!(code, "let mut s{slot}: {rust} = {init};");
+        }
+        code
+    }
+
+    /// A block that may have defers, as a `Result<Flow<payload, ret>, Exit>`.
+    fn flow_outcome(&mut self, body: &[Stmt], payload: &str, tail: impl FnOnce(&mut Self) -> Emit<String>) -> Emit {
+        let mut names: Vec<Option<String>> = Vec::with_capacity(body.len());
+        let mut defers: Vec<(String, DeferKind, &Expr, At)> = Vec::new();
+        for statement in body {
+            match statement {
+                Stmt::Defer { value, kind, at } => {
+                    let name = format!("d{}", defers.len());
+                    defers.push((name.clone(), *kind, value, *at));
+                    names.push(Some(name));
+                }
+                _ => names.push(None),
+            }
+        }
+        let ret = self.ret_rust();
+        let mut hoisted: Vec<usize> = Vec::new();
+        for statement in body {
+            match statement {
+                Stmt::Let { slot, .. } | Stmt::Guard { slot, .. } if !hoisted.contains(slot) => hoisted.push(*slot),
+                _ => {}
+            }
+        }
+        self.closures += 1;
+        let saved_loops = std::mem::replace(&mut self.loops, 0);
+        let outer_hoisted = self.hoisted.len();
+        self.hoisted.extend(hoisted.iter().copied());
+        let inner = (|| -> Emit<String> {
+            let mut code = String::new();
+            for (statement, name) in body.iter().zip(&names) {
+                match (statement, name) {
+                    (Stmt::Defer { .. }, Some(name)) => { let _ = writeln!(code, "__{name} = true;"); }
+                    _ => {
+                        let statement = self.statement(statement)?;
+                        code.push_str(&statement);
+                        code.push('\n');
+                    }
+                }
+            }
+            let tail = tail(self)?;
+            let _ = writeln!(code, "let value = {{ {tail} }}; Ok(Flow::Normal(value))");
+            Ok(code)
+        })();
+        self.loops = saved_loops;
+        self.closures -= 1;
+        self.hoisted.truncate(outer_hoisted);
+        let inner = inner?;
+        let mut code = String::from("{\n");
+        code.push_str(&self.hoist_declarations(&hoisted));
+        for (name, ..) in &defers { let _ = writeln!(code, "let mut __{name} = false;"); }
+        let _ = writeln!(code, "let __outcome: Result<Flow<{payload}, {ret}>, Exit> = (|| -> Result<Flow<{payload}, {ret}>, Exit> {{\n{inner}}})();");
+        let _ = writeln!(code, "let mut __failed: bool = match &__outcome {{ Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false }};");
+        let _ = writeln!(code, "let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));");
+        let _ = writeln!(code, "let mut __cleanup: Option<Exit> = None;");
+        let cleanup = if matches!(self.function.returns, Returns::Result(_)) { "cleanup_exit_result" } else { "cleanup_exit" };
+        for (name, kind, value, span) in defers.iter().rev() {
+            let condition = match kind {
+                DeferKind::Always => format!("__{name}"),
+                DeferKind::OnError => format!("__{name} && __failed"),
+                DeferKind::ManagedRelease => return refuse("a managed-release defer"),
+            };
+            let action = self.defer_action(value, *span)?;
+            let at_text = at(*span);
+            let _ = writeln!(code,
+                "if {condition} {{\n    match (|| -> Result<(), Exit> {{ {action} Ok(()) }})() {{\n        Ok(()) => {{}}\n        Err(exit) => {{\n            let error = rt.defer_failure(exit, {at_text});\n            __failed = true;\n            if __cleanup.is_none() && __primary_failed {{ rt.report_cleanup_error(&error, {at_text}); }} else if __cleanup.is_none() {{ __cleanup = Some(rt.{cleanup}(error)); }} else {{ rt.report_cleanup_error(&error, {at_text}); }}\n        }}\n    }}\n}}");
+        }
+        let _ = writeln!(code, "match __cleanup {{ Some(exit) => Err(exit), None => __outcome }}");
+        code.push('}');
+        Ok(code)
+    }
+
+    /// A block that may have defers, as the value it completes with.
+    fn flow_region(&mut self, body: &[Stmt], payload: &str, tail: impl FnOnce(&mut Self) -> Emit<String>) -> Emit {
+        let outcome = self.flow_outcome(body, payload, tail)?;
+        let returned = self.flow_return("result");
+        let broken = self.flow_break();
+        let continued = self.flow_continue();
+        Ok(format!(
+            "{{ match {outcome} {{ Ok(Flow::Normal(value)) => value, Ok(Flow::Return(result)) => {{ {returned} }}, Ok(Flow::Break) => {{ {broken} }}, Ok(Flow::Continue) => {{ {continued} }}, Err(exit) => return Err(exit) }} }}"
+        ))
+    }
+
+    /// The statements of a deferred action, failing the action through `Exit`.
+    fn defer_action(&mut self, value: &Expr, span: At) -> Emit<String> {
+        Ok(match self.ty(value)? {
+            Ty::Unit => format!("let _ = {}; ", self.value(value, &Ty::Unit)?),
+            Ty::Result(_) | Ty::Unknown | Ty::Any => {
+                let evaluated = self.value(value, &Ty::Any)?;
+                format!("let value = {evaluated}; rt.defer_value(value, {})?; ", at(span))
+            }
+            other => return refuse(format!("a deferred {other:?}")),
+        })
+    }
+
+    /// `try { ... }`: its body completes with `want`, or its failure is the Result's `Err`.
+    fn capture_attempt(&mut self, body: &[Stmt], want: &Ty) -> Emit {
+        let payload = rust_type(want, false);
+        let outcome = match body.split_last() {
+            Some((Stmt::Value(value), rest)) => {
+                let region = self.flow_outcome(rest, payload, |own| own.value(value, want));
+                self.capture_outcome(region?, want)?
+            }
+            _ => {
+                let region = self.flow_outcome(body, "()", |_| Ok("()".into()))?;
+                self.capture_outcome(region, want)?
+            }
+        };
+        Ok(outcome)
+    }
+
+    fn capture_outcome(&mut self, outcome: String, want: &Ty) -> Emit<String> {
+        let returned = self.flow_return("result");
+        let broken = self.flow_break();
+        let continued = self.flow_continue();
+        let payload = rust_type(want, false);
+        let normal = if *want == Ty::Unit { "Ok(value)".to_string() } else { format!("Ok::<{payload}, Exit>(value)") };
+        Ok(format!(
+            "{{ match {outcome} {{ Ok(Flow::Normal(value)) => {normal}, Ok(Flow::Return(result)) => {{ {returned} }}, Ok(Flow::Break) => {{ {broken} }}, Ok(Flow::Continue) => {{ {continued} }}, Err(exit) => Err(exit) }} }}"
+        ))
     }
 
     /// An expression that a slot of type `want` can own: i64, bool, () or V.
     fn value(&mut self, expr: &Expr, want: &Ty) -> Emit {
         Ok(match expr {
+            Expr::Abort { status, at } => self.abort_code(status, *at)?,
             Expr::If { branches, otherwise } => {
                 if let Some(value) = negated(expr) && *want == Ty::Bool { return Ok(format!("!({})", self.read(value)?)); }
                 let mut code = String::new();
@@ -1498,7 +1803,10 @@ impl Translator<'_> {
                 format!("{code} }} }}")
             }
             Expr::Block(body) if body.is_empty() => self.converted("()".into(), &Ty::Unit, want)?,
-            Expr::Block(body) => self.value_block(body, |own, value| own.value(value, want))?,
+            Expr::Block(body) => {
+                let payload = rust_type(want, false);
+                self.value_block(body, payload, |own, value| own.value(value, want))?
+            }
             Expr::Match { value, arms } => match &arms[..] {
                 [(Pattern::Bind(slot), arm)] => self.bound(*slot, value, arm, want)?,
                 [(Pattern::Is(Expr::Null), missing), (Pattern::Bind(slot), arm)] => {
@@ -1794,11 +2102,20 @@ impl Translator<'_> {
     fn scalar(&mut self, expr: &Expr) -> Emit {
         let ty = self.ty(expr)?;
         Ok(match expr {
+            Expr::Abort { status, at } => self.abort_code(status, *at)?,
             Expr::Int(value) => format!("({value}_i64)"),
             Expr::Bool(value) => value.to_string(),
             Expr::Slot(slot) => format!("s{slot}"),
             Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, part(&ty))?,
             Expr::Binary { op, left, right, at: span } => self.binary(*op, left, right, *span)?,
+            Expr::Method { receiver, name, args, .. } if matches!(self.ty(receiver)?, Ty::Other(known) if known == "Path") => {
+                let call = self.path_method_call(expr, false)?;
+                match path_method_ty(name, args.len()) {
+                    Some(Ty::Bool) => format!("({call})?.borrow().bool()"),
+                    Some(Ty::Int) => format!("({call})?.borrow().int()"),
+                    other => return refuse(format!("a scalar path method {name} returning {other:?}")),
+                }
+            }
             Expr::Method { receiver, name, args, .. } => match (name.as_str(), &args[..]) {
                 ("len", []) => {
                     if let Expr::Slot(slot) = &**receiver && self.lengths.contains(slot) {
@@ -1889,7 +2206,7 @@ impl Translator<'_> {
         let base = self.value(base, &ty)?;
         let element = match expr {
             Expr::Field { name, at: span, .. } if matches!(ty, Ty::Error(_)) => {
-                format!("rt.error_field(base.borrow(), {name:?}, {})", at(*span))
+                format!("rt.error_value_field(base.borrow(), {name:?}, {})", at(*span))
             }
             Expr::Field { name, at: span, .. } => {
                 let (shape, field) = self.field(&ty, name)?;
@@ -1918,6 +2235,7 @@ impl Translator<'_> {
 
     /// An expression of type V, or of type () for Unit.
     fn owned(&mut self, expr: &Expr) -> Emit {
+        if let Expr::Abort { status, at } = expr { return self.abort_code(status, *at); }
         let ty = self.ty(expr)?;
         Ok(match expr {
             Expr::Null => "V::null()".into(),
@@ -1927,7 +2245,7 @@ impl Translator<'_> {
             Expr::Slot(slot) if self.last.contains(slot) => format!("s{slot}"),
             Expr::Slot(slot) => format!("s{slot}.clone()"),
             Expr::List(items) if items.is_empty() => "V::empty_list()".into(),
-            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => match (self.constant(expr), expr) {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => match (self.constant(expr), expr) {
                 (Some(constant), _) => format!("{constant}.clone()"),
                 (None, Expr::List(items)) if items.len() > 4 => {
                     let mut code = format!("{{ let mut items = Vec::with_capacity({}); ", items.len());
@@ -1939,6 +2257,28 @@ impl Translator<'_> {
                 (None, Expr::List(items)) => format!("V::list(vec![{}])", self.items(items)?.join(", ")),
                 _ => return refuse("a text that changes"),
             },
+            Expr::ListBuild { items } => {
+                let mut code = format!("{{ let mut __items = rt.list_builder({}); ", items.len());
+                for (splice, value, span) in items {
+                    let value = self.value(value, &Ty::Any)?;
+                    let method = if *splice { "splice" } else { "push" };
+                    let _ = write!(code, "let item = {value}; __items.{method}(item, {})?; ", at(*span));
+                }
+                format!("{code}__items.finish() }}")
+            }
+            Expr::PathFormat { parts, at: span } => {
+                let mut code = String::from("{ let mut __path: Vec<u8> = Vec::new(); ");
+                for part in parts {
+                    match part {
+                        Part::Text(text) => { let _ = write!(code, "rt.path_text(&mut __path, {text:?}); "); }
+                        Part::Value(value, span) => {
+                            let value = self.value(value, &Ty::Any)?;
+                            let _ = write!(code, "let part = {value}; rt.path_value(&mut __path, part.borrow(), {})?; ", at(*span));
+                        }
+                    }
+                }
+                format!("{code}rt.path_finish(__path, {})? }}", at(*span))
+            }
             Expr::Variant { family, variant, fields } => {
                 // Bind each field first: a field that calls or loops borrows rt mutably,
                 // which conflicts with the receiver borrow of the `rt.tag` call.
@@ -2078,6 +2418,11 @@ impl Translator<'_> {
                 for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. } | Clause::ForDiscard { .. }) { "} } " } else { "} " }); }
                 format!("{code}{} }}", if ints { "rt.int_list(items)" } else { "V::list(items)" })
             }
+            Expr::Method { receiver, .. } if matches!(self.ty(receiver)?, Ty::Other(known) if known == "Path") => {
+                let Expr::Method { name, args, .. } = expr else { unreachable!("a method") };
+                if matches!(path_method_ty(name, args.len()), Some(Ty::Result(_))) { return refuse(format!("a path method {name} that may fail")); }
+                self.path_method_call(expr, false)?
+            }
             Expr::Method { receiver, name, args, at: span } => match (name.as_str(), &args[..]) {
                 ("split", [separator]) => format!("rt.split({}, {})", self.operand(receiver)?, self.operand(separator)?),
                 ("byte_slice", [offset, length]) => {
@@ -2166,7 +2511,7 @@ impl Translator<'_> {
                 }
                 _ => return refuse(format!("method {name}")),
             },
-            Expr::Call { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
+            Expr::Call { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } | Expr::Capture { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
             _ => return refuse(format!("an owned {ty:?}")),
         })
@@ -2186,6 +2531,8 @@ impl Translator<'_> {
     fn attempt(&mut self, expr: &Expr, want: &Ty) -> Emit {
         let rust = rust_type(want, false);
         Ok(match expr {
+            Expr::Abort { status, at } => self.abort_code(status, *at)?,
+            Expr::Capture { body } => self.capture_attempt(body, want)?,
             Expr::Ok(value) => format!("Ok::<{rust}, Exit>({})", self.value(value, want)?),
             Expr::Err(error) => format!("Err::<{rust}, Exit>({})", self.raised(error)?),
             Expr::If { branches, otherwise } => {
@@ -2223,7 +2570,10 @@ impl Translator<'_> {
                 }
             }
             Expr::Block(body) if body.is_empty() => return refuse("an error of a value that has none"),
-            Expr::Block(body) => self.value_block(body, |own, value| own.attempt(value, want))?,
+            Expr::Block(body) => {
+                let payload = rust_type(want, false);
+                self.value_block(body, payload, |own, value| own.attempt(value, want))?
+            }
             Expr::StrMatch { value, arms, fallback, at: _ } => {
                 if self.ty(value)? != Ty::Str { return refuse("a text match of a value that is not Str"); }
                 let Some(fallback) = fallback else { return refuse("a text match without an else arm") };
@@ -2342,6 +2692,9 @@ impl Translator<'_> {
                             other => return refuse(format!("a get on {other:?}")),
                         }
                     }
+                    Expr::Method { receiver, .. } if matches!(self.ty(receiver)?, Ty::Other(known) if known == "Path") => {
+                        self.path_method_call(expr, true)?
+                    }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
                 };
@@ -2370,7 +2723,7 @@ impl Translator<'_> {
         let params = callee.params.clone();
         let defaults = callee.defaults.clone();
         let callee_name = callee.name.clone();
-        let handed: Vec<usize> = taken(callee).into_iter().map(|taken| taken.param).collect();
+        let handed: Vec<usize> = handed(callee).into_iter().map(|taken| taken.param).collect();
         let args: Vec<&Expr> = (0..params.len()).map(|slot| match args.get(slot) {
             Some(Expr::Omitted(_)) | None => match &defaults[slot] {
                 Some(default) if literal(self.tables, default).is_some() => Ok(default),
@@ -2416,7 +2769,7 @@ impl Translator<'_> {
         let defaults = callee.defaults.clone();
         let returns = callee.returns.clone();
         let callee_effects = callee.effects.clone();
-        if let Some(ty) = params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_))) {
+        if let Some(ty) = params.iter().find(|ty| refused_param(ty)) {
             return refuse(format!("a call to {name}, which is not covered: a parameter of {}", described(ty)));
         }
         let (shape, returned) = match &returns {
@@ -2425,7 +2778,7 @@ impl Translator<'_> {
             Returns::Result(ty) => (BoundaryReturn::Result, ty.clone()),
             Returns::Other(kind) => return refuse(format!("a call to {name}, which is not covered: it returns {kind}")),
         };
-        if unsigned(&returned) || matches!(returned, Ty::Other(_)) {
+        if refused_result(&returned) {
             return refuse(format!("a call to {name}, which is not covered: a result of {}", described(&returned)));
         }
         let Some(allowed) = self.allowed_effects else {
@@ -2510,6 +2863,9 @@ impl Translator<'_> {
     }
 
     fn block(&mut self, body: &[Stmt]) -> Emit {
+        if body.iter().any(|statement| matches!(statement, Stmt::Defer { .. })) {
+            return self.flow_region(body, "()", |_| Ok("()".into()));
+        }
         let mut code = String::new();
         for statement in body {
             code.push_str(&self.statement(statement)?);
@@ -2860,20 +3216,26 @@ impl Translator<'_> {
             Stmt::Let { slot, value, .. } => {
                 let ty = self.slots[*slot].clone();
                 if ty == Ty::Unit { return refuse("a slot of Unit"); }
-                format!("let mut s{slot} = {};", self.value(value, &ty)?)
+                let value = self.value(value, &ty)?;
+                if self.hoisted.contains(slot) {
+                    format!("s{slot} = {value};")
+                } else {
+                    format!("let mut s{slot} = {value};")
+                }
             }
             Stmt::Guard { slot, value, otherwise } => {
                 let ty = self.slots[*slot].clone();
                 let otherwise = self.block(otherwise)?;
                 let otherwise = format!("{{ {otherwise} unreachable!(\"a guard body that ends\") }}");
+                let binding = if self.hoisted.contains(slot) { format!("s{slot} = ") } else { format!("let mut s{slot} = ") };
                 match self.ty(value)? {
                     Ty::Result(_) if !matches!(value, Expr::Method { .. }) => format!(
-                        "let mut s{slot} = match {} {{ Ok(value) => value, Err(exit) => {{ rt.caught(exit)?; {otherwise} }} }};",
+                        "{binding}match {} {{ Ok(value) => value, Err(exit) => {{ rt.caught(exit)?; {otherwise} }} }};",
                         self.attempt(value, &ty)?,
                     ),
                     Ty::Result(found) | Ty::Optional(found) => {
                         let (lookup, kind) = self.option(value)?;
-                        format!("let mut s{slot} = match {lookup} {{ Some(value) => {}, None => {otherwise} }};", Self::found(kind, &found, &ty)?)
+                        format!("{binding}match {lookup} {{ Some(value) => {}, None => {otherwise} }};", Self::found(kind, &found, &ty)?)
                     }
                     other => return refuse(format!("a guard on {other:?}")),
                 }
@@ -2919,7 +3281,7 @@ impl Translator<'_> {
                 let code = match (op, &ty, value) {
                     (AssignOp::Set, ..) => {
                         let outer = self.last.len();
-                        self.last.extend(used_once(value).into_iter().filter(|used| used == slot));
+                        if self.closures == 0 { self.last.extend(used_once(value).into_iter().filter(|used| used == slot)); }
                         let code = self.value(value, &ty);
                         self.last.truncate(outer);
                         code?
@@ -3080,47 +3442,87 @@ impl Translator<'_> {
                 format!("{code} }} }}")
             }
             Stmt::While { condition, body, at: span } => {
-                format!("while {} {{ rt.poll_while(call_site, {})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
+                let condition = self.read(condition)?;
+                self.loops += 1;
+                let body = self.block(body);
+                self.loops -= 1;
+                format!("while {condition} {{ rt.poll_while(call_site, {})?; {} }}", at(*span), body?)
             }
             Stmt::Loop { body, at: span } => {
-                format!("loop {{ rt.poll({})?; {} }}", at(*span), self.block(body)?)
+                self.loops += 1;
+                let body = self.block(body);
+                self.loops -= 1;
+                format!("loop {{ rt.poll({})?; {} }}", at(*span), body?)
             }
             Stmt::For { slot, iter: Expr::List(items), body, at: span } if self.slots[*slot] == Ty::Int && !items.is_empty() => {
                 let items = items.iter().map(|item| self.value(item, &Ty::Int)).collect::<Emit<Vec<_>>>()?;
-                format!("for mut s{slot} in [{}] {{ rt.poll({})?; {} }}", items.join(", "), at(*span), self.block(body)?)
+                self.loops += 1;
+                let body = self.block(body);
+                self.loops -= 1;
+                format!("for mut s{slot} in [{}] {{ rt.poll({})?; {} }}", items.join(", "), at(*span), body?)
             }
             Stmt::For { slot, iter, body, at: span } => {
-                format!("{}{} }} }}", self.loop_head(*slot, iter, body, *span)?, self.block(body)?)
+                let head = self.loop_head(*slot, iter, body, *span)?;
+                self.loops += 1;
+                let body = self.block(body);
+                self.loops -= 1;
+                format!("{head}{} }} }}", body?)
             }
             Stmt::ForEnumerate { index, value, iter, body, at: span } => {
-                format!("{}{} }} }}", self.enumerate_head(*index, *value, iter, body, *span)?, self.block(body)?)
+                let head = self.enumerate_head(*index, *value, iter, body, *span)?;
+                self.loops += 1;
+                let body = self.block(body);
+                self.loops -= 1;
+                format!("{head}{} }} }}", body?)
             }
             Stmt::ForMap { key, value, iter, body, at: span } => {
-                format!("{}{} }} }}", self.map_head(*key, *value, iter, *span)?, self.block(body)?)
+                let head = self.map_head(*key, *value, iter, *span)?;
+                self.loops += 1;
+                let body = self.block(body);
+                self.loops -= 1;
+                format!("{head}{} }} }}", body?)
             }
             Stmt::Return(value) => {
-                let outer = std::mem::replace(&mut self.last, used_once(value));
-                let code = self.returned(value);
+                let outer = if self.closures == 0 { std::mem::replace(&mut self.last, used_once(value)) } else { Vec::new() };
+                let result = self.returned_result(value);
                 self.last = outer;
-                code?
+                format!("{};", self.flow_return(&result?))
             }
-            Stmt::Break => "break;".into(),
-            Stmt::Continue => "continue;".into(),
+            Stmt::Break => format!("{};", self.flow_break()),
+            Stmt::Continue => format!("{};", self.flow_continue()),
+            Stmt::Print { args, stderr, flush, propagate_result, at: span } => {
+                if *propagate_result { return refuse("a print that propagates a result"); }
+                let mut code = String::from("{ let mut line = String::new(); ");
+                for (index, arg) in args.iter().enumerate() {
+                    let value = self.value(arg, &Ty::Any)?;
+                    let _ = write!(code, "let value = {value}; rt.show(&mut line, &value, {})?; ", at(*span));
+                    if index + 1 < args.len() { code.push_str("line.push(' '); "); }
+                }
+                let method = match (stderr, flush) {
+                    (false, false) => "print_stdout",
+                    (false, true) => "print_stdout_flush",
+                    (true, false) => "print_stderr",
+                    (true, true) => "print_stderr_flush",
+                };
+                let _ = write!(code, "rt.{method}(&line); }}");
+                code
+            }
+            Stmt::Defer { .. } => return refuse("a defer outside a block"),
             Stmt::Value(_) => return refuse("a value that is not the last statement of a block"),
             Stmt::Refused(construct) => return refuse(construct),
         })
     }
 
-    fn returned(&mut self, value: &Expr) -> Emit {
+    fn returned_result(&mut self, value: &Expr) -> Emit {
         Ok(match (self.ty(value)?, &self.function.returns) {
             (Ty::Result(_), Returns::Result(want)) => {
                 let want = want.clone();
-                format!("return {};", self.attempt(value, &want)?)
+                self.attempt(value, &want)?
             }
             (Ty::Any, Returns::Result(want)) if *want != Ty::Any => return refuse("a returned value that may be a Result"),
             (_, Returns::Plain(want) | Returns::Result(want)) => {
                 let want = want.clone();
-                format!("return Ok({});", self.value(value, &want)?)
+                format!("Ok({})", self.value(value, &want)?)
             }
             (_, Returns::Other(kind)) => return refuse(format!("a function that returns {kind}")),
         })
@@ -3162,7 +3564,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         Returns::Plain(ty) | Returns::Result(ty) => ty,
         Returns::Other(kind) => return refuse(format!("a function that returns {kind}")),
     };
-    if let Some(ty) = function.params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_))) {
+    if let Some(ty) = function.params.iter().find(|ty| refused_param(ty)) {
         return refuse(format!("a parameter of {}", described(ty)));
     }
     let mut slots = vec![Ty::Unknown; function.slots];
@@ -3179,12 +3581,14 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let mut translator = Translator {
         functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
         int_lists: int_lists.clone(), call_sites, tables, covered, allowed_effects, boundaries: Vec::new(), temps: 0,
+        closures: 0, loops: 0, hoisted: Vec::new(),
     };
     while translator.infer(&function.body)? {}
-    let taken = taken(function);
-    let mut body: String = taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect();
+    let taken = handed(function);
+    let deferred = function.body.iter().any(|statement| matches!(statement, Stmt::Defer { .. }));
+    let mut prefix: String = taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect();
     for slot in &int_lists {
-        let _ = writeln!(body, "let l{slot} = s{slot}.int_list();");
+        let _ = writeln!(prefix, "let l{slot} = s{slot}.int_list();");
     }
     for slot in &lengths {
         let count = match &function.params[*slot] {
@@ -3193,15 +3597,98 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
             Ty::Str => format!("(s{slot}.len() as i64)"),
             _ => format!("s{slot}.list_count()"),
         };
-        let _ = writeln!(body, "let len{slot} = {count};");
+        let _ = writeln!(prefix, "let len{slot} = {count};");
     }
-    for (at, statement) in function.body.iter().enumerate() {
-        match (taken.iter().find(|taken| taken.at == at), statement) {
-            (Some(taken), Stmt::Let { slot, .. }) => {
-                body.push_str(&translator.keep(&taken.fields)?);
-                let _ = writeln!(body, "let mut s{slot} = p{};", taken.param);
+    let mut body = prefix.clone();
+    if deferred {
+        // The function body is one block whose defers run on every way out.
+        let mut names: Vec<Option<String>> = Vec::with_capacity(function.body.len());
+        let mut defers = 0usize;
+        for statement in &function.body {
+            if matches!(statement, Stmt::Defer { .. }) {
+                names.push(Some(format!("d{defers}")));
+                defers += 1;
+            } else {
+                names.push(None);
             }
-            _ => body.push_str(&translator.block(std::slice::from_ref(statement))?),
+        }
+        let ret = translator.ret_rust();
+        let mut hoisted: Vec<usize> = Vec::new();
+        for statement in &function.body {
+            match statement {
+                Stmt::Let { slot, .. } | Stmt::Guard { slot, .. } if !hoisted.contains(slot) => hoisted.push(*slot),
+                _ => {}
+            }
+        }
+        translator.closures += 1;
+        let saved_loops = std::mem::replace(&mut translator.loops, 0);
+        let outer_hoisted = translator.hoisted.len();
+        translator.hoisted.extend(hoisted.iter().copied());
+        let inner = (|| -> Emit<String> {
+            let mut code = String::new();
+            for ((at, statement), name) in function.body.iter().enumerate().zip(&names) {
+                match (taken.iter().find(|taken| taken.at == at), statement, name) {
+                    (Some(taken), Stmt::Let { slot, .. }, _) => {
+                        code.push_str(&translator.keep(&taken.fields)?);
+                        if translator.hoisted.contains(slot) {
+                            let _ = writeln!(code, "s{slot} = p{};", taken.param);
+                        } else {
+                            let _ = writeln!(code, "let mut s{slot} = p{};", taken.param);
+                        }
+                    }
+                    (_, Stmt::Defer { .. }, Some(name)) => {
+                        let _ = writeln!(code, "__{name} = true;");
+                    }
+                    _ => {
+                        code.push_str(&translator.statement(statement)?);
+                        code.push('\n');
+                    }
+                }
+            }
+            let _ = writeln!(code, "Ok(Flow::Normal(()))");
+            Ok(code)
+        })();
+        translator.loops = saved_loops;
+        translator.closures -= 1;
+        translator.hoisted.truncate(outer_hoisted);
+        let inner = inner?;
+        let mut code = String::from("{\n");
+        code.push_str(&translator.hoist_declarations(&hoisted));
+        for name in names.iter().flatten() { let _ = writeln!(code, "let mut __{name} = false;"); }
+        let _ = writeln!(code, "let __outcome: Result<Flow<(), {ret}>, Exit> = (|| -> Result<Flow<(), {ret}>, Exit> {{\n{inner}}})();");
+        let _ = writeln!(code, "let mut __failed: bool = match &__outcome {{ Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false }};");
+        let _ = writeln!(code, "let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));");
+        let _ = writeln!(code, "let mut __cleanup: Option<Exit> = None;");
+        let cleanup = if matches!(function.returns, Returns::Result(_)) { "cleanup_exit_result" } else { "cleanup_exit" };
+        for (statement, name) in function.body.iter().zip(&names).rev() {
+            let (Some(name), Stmt::Defer { value, kind, at: span }) = (name, statement) else { continue };
+            let condition = match kind {
+                DeferKind::Always => format!("__{name}"),
+                DeferKind::OnError => format!("__{name} && __failed"),
+                DeferKind::ManagedRelease => return refuse("a managed-release defer"),
+            };
+            let action = translator.defer_action(value, *span)?;
+            let at_text = at(*span);
+            let _ = writeln!(code,
+                "if {condition} {{\n    match (|| -> Result<(), Exit> {{ {action} Ok(()) }})() {{\n        Ok(()) => {{}}\n        Err(exit) => {{\n            let error = rt.defer_failure(exit, {at_text});\n            __failed = true;\n            if __cleanup.is_none() && __primary_failed {{ rt.report_cleanup_error(&error, {at_text}); }} else if __cleanup.is_none() {{ __cleanup = Some(rt.{cleanup}(error)); }} else {{ rt.report_cleanup_error(&error, {at_text}); }}\n        }}\n    }}\n}}");
+        }
+        let returned = translator.flow_return("result");
+        let broken = translator.flow_break();
+        let continued = translator.flow_continue();
+        let _ = writeln!(code, "match __outcome {{ Ok(Flow::Normal(())) => {{}}, Ok(Flow::Return(result)) => {{ {returned} }}, Ok(Flow::Break) => {{ {broken} }}, Ok(Flow::Continue) => {{ {continued} }}, Err(exit) => return Err(exit) }}");
+        code.push('}');
+        // A cleanup failure becomes primary; its error leaves the function.
+        code = code.replace("match __outcome {", "if let Some(exit) = __cleanup { return Err(exit); } match __outcome {");
+        body = format!("{prefix}{code}\n");
+    } else {
+        for (at, statement) in function.body.iter().enumerate() {
+            match (taken.iter().find(|taken| taken.at == at), statement) {
+                (Some(taken), Stmt::Let { slot, .. }) => {
+                    body.push_str(&translator.keep(&taken.fields)?);
+                    let _ = writeln!(body, "let mut s{slot} = p{};", taken.param);
+                }
+                _ => body.push_str(&translator.block(std::slice::from_ref(statement))?),
+            }
         }
     }
     let params: String = function.params.iter().enumerate()
@@ -3211,7 +3698,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         })
         .collect();
     let end = match (function.body.last(), returned) {
-        (Some(Stmt::Return(_)), _) => "",
+        (Some(Stmt::Return(_)), _) if !deferred => "",
         (_, Ty::Unit) => "Ok(())\n",
         _ => "unreachable!(\"a body without a value\")\n",
     };
@@ -3452,7 +3939,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
             boundaries.push((*index, function_boundaries));
             format!("BOUNDARIES_{index}")
         };
-        let handed = taken(own);
+        let handed = handed(own);
         let args: String = own.params.iter().zip(&own.defaults).enumerate().map(|(slot, (ty, default))| {
             let own = if handed.iter().any(|taken| taken.param == slot) { ".to_owned()" } else { part(ty) };
             match default.as_ref().and_then(|default| literal(&mut tables, default)) {
@@ -3503,7 +3990,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Boundary, BoundaryReturn, CallSite, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\n{boundary_consts}pub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Boundary, BoundaryReturn, CallSite, Exit, Flow, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\n{boundary_consts}pub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,
