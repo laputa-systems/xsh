@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 745
+Next: 747
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -379,3 +379,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** the `(opt ?? [])[index]` pattern compiles (compare-cases default and `--hybrid` show no new differences), outputs match the interpreter, and the refusal message for genuinely uncomputable bases names the reason.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-745 · P3 · native-lex lib-suite test records a process-global SIGTERM and flakes parallel runs
+
+- **Area:** Test isolation (native-lex)
+- **Where:** `experiments/native-lex/runtime.rs` `boundary_deadline_and_signal_fault_through_interpreted_callee` (present at base `7c7137dd1`), `crate::runtime::process::record_signal`
+- **Problem:** the test calls `record_signal(libc::SIGTERM)` (process-global cancellation state) for ~50 ms. With `--features native-lex` it shares a process with the lib suite, so concurrently running tests see a pending SIGTERM and abort (`script aborted with status 3`, `capture child` failures): observed as `nested_machine_depth_is_restored_after_an_execution_error` getting `abort` instead of `stack-overflow` (passes alone 3/3 and in the default-feature suite, which is clean: 3783 passed) and once as `production_matches_lean_result_context_provenance` status 3, under `cargo test --features native-lex --lib` parallel runs (XSH-741 lane, 2026-12-30). Sequential `--test-threads=1` passes: 3808 passed, 0 failed, 17 ignored.
+- **Recommendation:** make the fault process-local to the test (e.g. a scoped/test-only cancellation hook instead of `record_signal`, or run the test in its own test binary), so the feature-gated lib suite is deterministic in parallel.
+- **Acceptance:** `cargo test --locked --features native-lex --lib` passes in parallel repeatedly on a loaded host without the SIGTERM interference; no behavior change for real signal handling.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-746 · P1 · #1819 record construction halved allocations but doubled interpreter wall on parser-heavy workloads
+
+- **Area:** Interpreter performance (records, strings) — regression
+- **Where:** `src/runtime/eval.rs` (`RecordFields`, `RecordFieldBuffer`, `record_fields_from_iter`, empty singletons, `unit_tag_value`/`shared_tag_name`, `SharedStringCache`), `src/runtime/eval/lowered_ops.rs` (`StrView` `byte_slice`/`trim`/`replace`, `ValueRef::equals_slot`), `src/runtime/eval/lowered_run/indexed_run.rs` (named constructors, record literals, spread, scalar record returns), `src/runtime/eval/indexed/full.rs` (scalar fast paths), `experiments/native-lex/runtime.rs`
+- **Problem:** XTS's pinned parser benchmark on XSH `7c7137dd1` vs `aeff83c03` (same container/host, quiet loadavg ≤3, alternating passes): tinyspy-test parse steady allocs/pass 363,166 → 180,144 (XSH-737 target met, must stay ≤181,942 per pass) **but** steady exec 209 → 620 ms/pass; `xsht profile` on the parse tree: parse inclusive 1,242 → 2,440 ms, `expression_statement` 1,647 → 3,332, `arrow_body` 1,380 → 2,753, scanner `punct_at` 44 → 561 ms/pass and `word_at` 28 → 351 ms/pass. XTS `xsh-bun-equivalent` warm walls: stuff-dashboard 1,247/1,393 → 2,161/3,090 ms, stuff-worker 1,307/1,791 → 1,951/2,442 ms (allocations 1.70M→864k / 1.90M→948k, outputs identical; emit-mitt 116, transpile-mitt 210, emit-tinyspy 237, voxl 1,455 ms unchanged or better). `punct_at`/`word_at` are single-expression leaves that build a ~10-field `Cursor` record with `text: state.source.text.byte_slice(start, end - start)`, so the per-call cost sits in the #1819 record-construction / `StrView` paths.
+- **Recommendation:** reproduce old (`aeff83c03`) vs new with the pinned XTS parser bench and `xsht profile` (leaf attribution), confirm #1819 (`a1931c642`) is responsible, then attribute the per-access cost (per-construction field sort vs precomputed order, field lookup on `Arc<[(Name, LoweredValue)]>` vs Vec, `StrView` creation/deref in `byte_slice`, `equals_slot`, `SharedStringCache`/tag caches) and fix generically without giving back the allocation gates.
+- **Acceptance:** tinyspy-test parse steady exec back to ≤ ~209 ms/pass with allocations still ≤181,942/pass; `punct_at`/`word_at` leaf times back to pre-#1819 levels; stuff-dashboard/worker warm walls back; outputs byte-identical; per-record rows unchanged (span 1.0, payload 1.0, statement ≤2.0, spread ≤2.0, map_rebuild ≤30, fieldwrite 0).
+- **Fix with:** none
+- **Effort:** M
+- **Status (2026-12-30):** lane `fix/record-wall-746` active (worktree `.work/wt/record-wall-746`); raised as XSH ask #1 by XTS and the CoS.
