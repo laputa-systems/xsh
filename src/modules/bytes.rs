@@ -1,7 +1,6 @@
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use data_encoding::{BASE32, BASE32_NOPAD, BASE64, BASE64_NOPAD};
-use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -113,27 +112,55 @@ pub(crate) fn strings(bytes: &[u8], min_len: i64, span: Span) -> Result<Vec<Valu
     Ok(output)
 }
 
-pub(crate) fn zero(length: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+/// Allocates `length` zero-filled bytes as one shared allocation.
+pub(crate) fn zero_arc(length: i64, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
+    let out_of_memory = || {
+        RuntimeError::host("bytes-zero", &std::io::Error::from_raw_os_error(libc::ENOMEM))
+            .with_span(span)
+    };
     if length < 0 {
         return Err(RuntimeError::new("bytes-zero", "length cannot be negative").with_span(span));
     }
-    let length = usize::try_from(length).map_err(|_| {
-        RuntimeError::host("bytes-zero", &std::io::Error::from_raw_os_error(libc::ENOMEM)).with_span(span)
-    })?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(length).map_err(|_| {
-        RuntimeError::host("bytes-zero", &std::io::Error::from_raw_os_error(libc::ENOMEM)).with_span(span)
-    })?;
-    bytes.resize(length, 0);
-    Ok(bytes)
+    let length = usize::try_from(length).map_err(|_| out_of_memory())?;
+    shared_zeroed_arc(length).ok_or_else(out_of_memory)
+}
+
+/// One zero-filled shared slice, or `None` when the length cannot fit an Arc allocation.
+fn shared_zeroed_arc(length: usize) -> Option<Arc<[u8]>> {
+    // An Arc adds its header to the payload. Half the address space is well
+    // above any allocatable payload and well below the header overflow bound.
+    if length > isize::MAX as usize / 2 {
+        return None;
+    }
+    // SAFETY: structure(none): reads no prepared IR; zero is a valid u8,
+    // and new_zeroed_slice initializes the entire allocation to zero.
+    Some(unsafe { Arc::<[u8]>::new_zeroed_slice(length).assume_init() })
+}
+
+fn zeroed_arc(length: usize) -> Arc<[u8]> {
+    shared_zeroed_arc(length).expect("shared byte lengths fit an Arc allocation")
+}
+
+pub(crate) fn concat(chunks: &[&[u8]]) -> Arc<[u8]> {
+    let length: usize = chunks.iter().map(|chunk| chunk.len()).sum();
+    let mut bytes = zeroed_arc(length);
+    let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
+    let mut offset = 0;
+    for chunk in chunks {
+        target[offset..offset + chunk.len()].copy_from_slice(chunk);
+        offset += chunk.len();
+    }
+    debug_assert_eq!(offset, length);
+    bytes
 }
 
 pub(crate) fn from_ints(
     values: impl ExactSizeIterator<Item = i64>,
     span: Span,
 ) -> Result<Arc<[u8]>, RuntimeError> {
-    let mut bytes = SmallVec::<[u8; 16]>::with_capacity(values.len());
-    for value in values {
+    let mut bytes = zeroed_arc(values.len());
+    let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
+    for (index, value) in values.enumerate() {
         if !(0..=255).contains(&value) {
             return Err(RuntimeError::new(
                 "bytes-from-ints",
@@ -141,12 +168,12 @@ pub(crate) fn from_ints(
             )
             .with_span(span));
         }
-        bytes.push(value as u8);
+        target[index] = value as u8;
     }
-    Ok(Arc::from(bytes.as_slice()))
+    Ok(bytes)
 }
 
-pub(crate) fn squeeze(bytes: &[u8], byte: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+pub(crate) fn squeeze(bytes: &[u8], byte: i64, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
     if !(0..=255).contains(&byte) {
         return Err(RuntimeError::new(
             "bytes-squeeze",
@@ -156,19 +183,37 @@ pub(crate) fn squeeze(bytes: &[u8], byte: i64, span: Span) -> Result<Vec<u8>, Ru
     }
 
     let byte = byte as u8;
-    let mut output = Vec::with_capacity(bytes.len());
+    let mut length = 0usize;
     let mut previous_was_target = false;
     for &value in bytes {
         if value == byte {
             if !previous_was_target {
-                output.push(value);
+                length += 1;
             }
             previous_was_target = true;
         } else {
-            output.push(value);
+            length += 1;
             previous_was_target = false;
         }
     }
+    let mut output = zeroed_arc(length);
+    let target = Arc::get_mut(&mut output).expect("new Arc has no aliases");
+    let mut index = 0;
+    previous_was_target = false;
+    for &value in bytes {
+        if value == byte {
+            if !previous_was_target {
+                target[index] = value;
+                index += 1;
+            }
+            previous_was_target = true;
+        } else {
+            target[index] = value;
+            index += 1;
+            previous_was_target = false;
+        }
+    }
+    debug_assert_eq!(index, length);
     Ok(output)
 }
 
@@ -224,11 +269,11 @@ pub(crate) fn human(size: i64) -> String {
     format!("{amount:.0}{unit}")
 }
 
-pub(crate) fn pack_int_le(value: i64, width: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+pub(crate) fn pack_int_le(value: i64, width: i64, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
     pack_int(value, width, true, span)
 }
 
-pub(crate) fn pack_int_be(value: i64, width: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+pub(crate) fn pack_int_be(value: i64, width: i64, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
     pack_int(value, width, false, span)
 }
 
@@ -486,7 +531,7 @@ pub(crate) fn pack_signed(
     width: i64,
     endian: &str,
     span: Span,
-) -> Result<Vec<u8>, RuntimeError> {
+) -> Result<Arc<[u8]>, RuntimeError> {
     let width = checked_int_width(width, "bytes-pack", span)?;
     let little = is_little_endian(endian, "bytes-pack", span)?;
     let shift = (8 - width) * 8;
@@ -540,7 +585,7 @@ pub(crate) fn pack_float(
     format: &str,
     endian: &str,
     span: Span,
-) -> Result<Vec<u8>, RuntimeError> {
+) -> Result<Arc<[u8]>, RuntimeError> {
     let (format, little_endian) = float_layout(format, endian, "bytes-pack-float", span)?;
     let width = format.width();
     let bits = match format {
@@ -554,11 +599,11 @@ pub(crate) fn pack_float(
     Ok(encode_bits(bits, width, little_endian))
 }
 
-fn encode_bits(bits: u64, width: usize, little_endian: bool) -> Vec<u8> {
+fn encode_bits(bits: u64, width: usize, little_endian: bool) -> Arc<[u8]> {
     if little_endian {
-        bits.to_le_bytes()[..width].to_vec()
+        Arc::from(&bits.to_le_bytes()[..width])
     } else {
-        bits.to_be_bytes()[8 - width..].to_vec()
+        Arc::from(&bits.to_be_bytes()[8 - width..])
     }
 }
 
@@ -656,7 +701,7 @@ pub(crate) fn read_at(
     length: i64,
     regular: bool,
     span: Span,
-) -> Result<Vec<u8>, RuntimeError> {
+) -> Result<Arc<[u8]>, RuntimeError> {
     let kind = "bytes-read-at";
     if offset < 0 {
         return Err(RuntimeError::new(kind, "offset cannot be negative").with_span(span));
@@ -671,11 +716,14 @@ pub(crate) fn read_at(
     guard_regular_file(&file, regular, kind, span)?;
     file.seek(SeekFrom::Start(offset as u64))
         .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(length)
-        .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))?;
-    data.resize(length, 0);
-    file.read_exact(&mut data)
+    let Some(mut data) = shared_zeroed_arc(length) else {
+        let error = Vec::<u8>::new()
+            .try_reserve_exact(length)
+            .expect_err("a length beyond shared allocation capacity cannot be reserved");
+        return Err(RuntimeError::new(kind, error.to_string()).with_span(span));
+    };
+    let buffer = Arc::get_mut(&mut data).expect("new Arc has no aliases");
+    file.read_exact(buffer)
         .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
     Ok(data)
 }
@@ -778,9 +826,9 @@ fn pack_int(
     width: i64,
     little_endian: bool,
     span: Span,
-) -> Result<Vec<u8>, RuntimeError> {
+) -> Result<Arc<[u8]>, RuntimeError> {
     match encode_int(value, width, little_endian) {
-        Ok((bytes, width)) => Ok(bytes[..width].to_vec()),
+        Ok((bytes, width)) => Ok(Arc::from(&bytes[..width])),
         Err(IntEncodeFailure::Width) => {
             Err(RuntimeError::new("bytes-pack", INVALID_INT_WIDTH).with_span(span))
         }
@@ -1189,7 +1237,7 @@ mod tests {
             };
             let check = |value: f64, expected: u16| {
                 let bytes = pack_float(value, format, "little", test_span()).unwrap();
-                assert_eq!(bytes, expected.to_le_bytes(), "{format} {value:?}");
+                assert_eq!(&*bytes, &expected.to_le_bytes(), "{format} {value:?}");
             };
             for bits in 0..=u16::MAX {
                 let value = decode(bits);

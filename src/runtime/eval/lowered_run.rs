@@ -2945,7 +2945,7 @@ fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<Lo
     Ok(bytes_module::from_ints(ints, span).map(LoweredValue::Bytes))
 }
 
-fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
+fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
@@ -2972,7 +2972,7 @@ fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, Run
             .with_span(span));
         }
     }
-    Ok(chunks.concat())
+    Ok(bytes_module::concat(&chunks))
 }
 
 /// What a call that only turns numbers, text and bytes into each other gives:
@@ -3109,7 +3109,6 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
         let value = values.first().and_then(Option::as_ref).expect("checked value length");
         lowered_bytes_arg(value, operation, span)
     };
-    let bytes = |value: Vec<u8>| LoweredValue::Bytes(value.into());
     let float = |value: f64| LoweredValue::Float(crate::runtime::value::FloatValue::new(value));
     Ok(match (op, values.len()) {
         (RuntimeOp::ErrorFailure, 1) => Converted::Value(lowered_runtime_value(
@@ -3117,17 +3116,19 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
             span,
         )?),
         (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?))),
-        (RuntimeOp::BytesConcat, 1) => {
-            Converted::Value(bytes(lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?))
-        }
+        (RuntimeOp::BytesConcat, 1) => Converted::Value(LoweredValue::Bytes(
+            lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?,
+        )),
         (RuntimeOp::BytesFromInts, 1) => {
             Converted::Result(lowered_bytes_from_ints(values[0].as_ref().expect("checked value length"), span)?)
         }
         (RuntimeOp::BytesPackLe, 2) => Converted::Result(
-            bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span).map(bytes),
+            bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span)
+                .map(LoweredValue::Bytes),
         ),
         (RuntimeOp::BytesPackBe, 2) => Converted::Result(
-            bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span).map(bytes),
+            bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span)
+                .map(LoweredValue::Bytes),
         ),
         (RuntimeOp::BytesUnpackLe, 2 | 3) => {
             let offset = if values.len() == 3 { int(2, "bytes.unpack_le")? } else { 0 };
@@ -3185,7 +3186,7 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
         (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
             bytes_module::pack_signed(
                 int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
-            ).map(bytes),
+            ).map(LoweredValue::Bytes),
         ),
         (RuntimeOp::BytesUnpackSigned, 4) => Converted::Result(
             bytes_module::unpack_signed(
@@ -3207,7 +3208,8 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
                 return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
             };
             Converted::Result(
-                bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span).map(bytes),
+                bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span)
+                    .map(LoweredValue::Bytes),
             )
         }
         (RuntimeOp::BytesUnpackFloat, 4) => Converted::Result(
@@ -7860,8 +7862,8 @@ impl Evaluator {
             callable; RuntimeOp::BytesCopyFile if (2..=7).contains(&values.len()) => return self.eval_lowered_bytes_copy_file_values(values, span),
             callable; RuntimeOp::BytesZero if values.len() == 1 => {
                 let length = lowered_int_arg(values.pop(), "bytes.zero", span)?;
-                match bytes_module::zero(length, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                match bytes_module::zero_arc(length, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -7879,7 +7881,7 @@ impl Evaluator {
                     span,
                 )?;
                 match bytes_module::squeeze(data, byte, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -7919,7 +7921,7 @@ impl Evaluator {
                     span,
                 )?;
                 match bytes_module::read_at(self.host_path(&path), offset, length, regular, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
