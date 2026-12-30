@@ -921,6 +921,22 @@ impl<'e> Runtime<'e> {
         Ok(V(value))
     }
 
+    /// A sqlite operation on a handle: its `Ok` value, or its `Err` raised to the caller.
+    pub fn sqlite_call(&mut self, op: read::SqliteOp, arguments: Vec<Option<V>>, at: At) -> Result<V, Exit> {
+        self.effectful.set(true);
+        let values = arguments.into_iter().map(|argument| argument.map(|value| value.0)).collect();
+        let result = self.evaluator.native_sqlite_call(op.runtime_op(), values, at.span()).map_err(Exit::fault)?;
+        self.checkpoint = 0;
+        match result {
+            LoweredValue::ResultOk(value) => Ok(V(*value)),
+            LoweredValue::ResultErr(error) => Err(Exit::raised(*error)),
+            other => Err(Exit::fault(RuntimeError::new(
+                "native-sqlite",
+                format!("a sqlite operation returned {}", other.type_name()),
+            ).with_span(at.span()))),
+        }
+    }
+
     /// `json.decode(text)`
     pub fn decode(&self, text: &str, at: At) -> Result<V, Exit> {
         crate::modules::codec::decode_json_into(text, at.span()).map(V).map_err(|error| Exit::raised(Value::Error(Box::new(error))))
