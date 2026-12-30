@@ -4,7 +4,7 @@
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, DeferKind, Effect, Expr, Function, PackEndian, Part, Pattern, Returns, Stage, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, DeferKind, Effect, Expr, Function, PackEndian, Part, Pattern, Returns, SqliteOp, Stage, Step, Stmt, Ty};
 use xsh::native_lex::{effect_bits, At, Boundary, BoundaryReturn};
 
 type Emit<T = String> = Result<T, String>;
@@ -32,26 +32,71 @@ fn described(ty: &Ty) -> String {
     }
 }
 
-/// Whether a parameter is an opaque `Path` or generic `Error` value.
+/// Whether a parameter or result is an opaque runtime value: `Path`, a `SqliteDb` handle or generic `Error`.
 fn opaque(ty: &Ty) -> bool {
     match ty {
         Ty::Error(_) => true,
-        Ty::Other(name) => name == "Path",
+        Ty::Other(name) => name == "Path" || name == "SqliteDb",
         _ => false,
     }
 }
 
+fn sqlite_db() -> Ty { Ty::Other("SqliteDb".into()) }
+
 /// Whether a parameter is refused for its type.
 fn refused_param(ty: &Ty) -> bool {
-    unsigned(ty) || matches!(ty, Ty::Unit) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+    unsigned(ty) || matches!(ty, Ty::Unit | Ty::Union(_)) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
 }
 
 /// Whether a result is refused for its type.
 fn refused_result(ty: &Ty) -> bool {
-    unsigned(ty) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+    unsigned(ty) || matches!(ty, Ty::Union(_)) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+}
+
+/// Whether a type is a plain cell value that can join a union of cells.
+fn cell_value(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int | Ty::Bool | Ty::Str | Ty::Bytes | Ty::Null => true,
+        Ty::Other(name) => name == "Float",
+        _ => false,
+    }
+}
+
+fn union_of(left: &Ty, right: &Ty) -> Ty {
+    let mut members: Vec<Ty> = Vec::new();
+    let mut push = |member: &Ty| {
+        if !members.contains(member) { members.push(member.clone()); }
+    };
+    match left {
+        Ty::Union(left) => left.iter().for_each(&mut push),
+        other => push(other),
+    }
+    match right {
+        Ty::Union(right) => right.iter().for_each(&mut push),
+        other => push(other),
+    }
+    Ty::Union(members)
 }
 
 fn list(item: Ty) -> Ty { Ty::List(Box::new(item)) }
+
+/// The Ok payload type of a sqlite operation.
+fn sqlite_payload(op: SqliteOp) -> Ty {
+    match op {
+        SqliteOp::Execute => Ty::Int,
+        SqliteOp::Query => {
+            let cell = Ty::Optional(Box::new(Ty::Union(vec![
+                Ty::Int, Ty::Other("Float".into()), Ty::Str, Ty::Bytes,
+            ])));
+            Ty::Record(vec![
+                ("columns".into(), list(Ty::Str)),
+                ("rows".into(), list(list(cell))),
+            ])
+        }
+        SqliteOp::Begin | SqliteOp::Commit | SqliteOp::Rollback | SqliteOp::Close => Ty::Unit,
+        SqliteOp::InTransaction => Ty::Bool,
+    }
+}
 
 /// The type of a pure `Path` method.
 fn path_method_ty(name: &str, count: usize) -> Option<Ty> {
@@ -77,6 +122,7 @@ fn unsigned(ty: &Ty) -> bool {
         Ty::List(value) | Ty::Optional(value) | Ty::Result(value) => unsigned(value),
         Ty::Map(key, value) => unsigned(key) || unsigned(value),
         Ty::Record(fields) => fields.iter().any(|(_, field)| unsigned(field)),
+        Ty::Union(members) => members.iter().any(unsigned),
         _ => false,
     }
 }
@@ -102,6 +148,10 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
                 Ok((name.clone(), join(left, right)?))
             }).collect::<Emit<_>>()?)
         }
+        (Ty::Union(_), Ty::Union(_)) => union_of(left, right),
+        (Ty::Union(_), right) if cell_value(right) => union_of(left, right),
+        (left, Ty::Union(_)) if cell_value(left) => union_of(left, right),
+        (left, right) if cell_value(left) && cell_value(right) => union_of(left, right),
         (left, right) => return refuse(format!("a value that is {left:?} here and {right:?} there")),
     })
 }
@@ -126,6 +176,11 @@ fn fits(from: &Ty, want: &Ty) -> bool {
         (Ty::Record(from), Ty::Record(want)) => {
             want.iter().all(|(name, want)| from.iter().any(|(own, from)| own == name && fits(from, want)))
         }
+        (Ty::Union(from), Ty::Union(want)) => {
+            from.iter().all(|member| want.iter().any(|wanted| fits(member, wanted)))
+        }
+        (from, Ty::Union(want)) => want.iter().any(|wanted| fits(from, wanted)),
+        (Ty::Union(from), want) => from.iter().all(|member| fits(member, want)),
         (from, want) => from == want,
     }
 }
@@ -194,6 +249,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         }
         Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
         Expr::Call { args, .. } => args.iter().collect(),
+        Expr::SqliteCall { args, .. } => args.iter().filter_map(|arg| arg.as_ref()).collect(),
         Expr::Match { value, arms } => std::iter::once(&**value).chain(arms.iter().map(|(_, value)| value)).collect(),
         Expr::StrMatch { value, arms, fallback, .. } => std::iter::once(&**value)
             .chain(arms.iter().map(|(_, value)| value))
@@ -294,7 +350,7 @@ fn refused(body: &[Stmt]) -> Vec<&str> {
 /// Whether evaluating the expression needs the runtime for itself: a call, a loop or a statement.
 fn calls(expr: &Expr) -> bool {
     match expr {
-        Expr::Call { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } | Expr::Capture { .. } => true,
+        Expr::Call { .. } | Expr::SqliteCall { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } | Expr::Capture { .. } => true,
         Expr::Block(body) => !matches!(&body[..], [Stmt::Value(value)] if !calls(value)),
         _ => children(expr).into_iter().any(calls),
     }
@@ -620,6 +676,7 @@ impl Translator<'_> {
             Expr::Str(_) | Expr::Format(_) => Ty::Str,
             Expr::Bytes(_) => Ty::Bytes,
             Expr::Path(_) | Expr::PathFormat { .. } => Ty::Other("Path".into()),
+            Expr::SqliteCall { op, .. } => Ty::Result(Box::new(sqlite_payload(*op))),
             Expr::ListBuild { items } => {
                 let mut item = Ty::Unknown;
                 for (splice, value, _) in items {
@@ -2511,7 +2568,7 @@ impl Translator<'_> {
                 }
                 _ => return refuse(format!("method {name}")),
             },
-            Expr::Call { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } | Expr::Capture { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
+            Expr::Call { .. } | Expr::SqliteCall { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } | Expr::Capture { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
             _ => return refuse(format!("an owned {ty:?}")),
         })
@@ -2585,12 +2642,18 @@ impl Translator<'_> {
                 format!("{code} }} }}")
             }
             Expr::Checked { value, check, .. } if !unsigned(&check.ty) => self.attempt(value, want)?,
-            Expr::Match { value, arms } => {
-                let Ty::Result(ok) = self.ty(expr)? else { return refuse("an error of a value that has none") };
-                if !fits(&ok, want) || *ok == Ty::Unit || *want == Ty::Unit { return refuse(format!("{ok:?} as {want:?}")); }
-                let ty = self.ty(value)?;
-                self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.attempt(&arms[index].1, want))?
-            }
+            Expr::Match { value, arms } => match &arms[..] {
+                [(Pattern::Bind(slot), arm)] => {
+                    let ty = self.slots[*slot].clone();
+                    format!("{{ let s{slot} = {}; {} }}", self.value(value, &ty)?, self.attempt(arm, want)?)
+                }
+                _ => {
+                    let Ty::Result(ok) = self.ty(expr)? else { return refuse("an error of a value that has none") };
+                    if !fits(&ok, want) || *ok == Ty::Unit || *want == Ty::Unit { return refuse(format!("{ok:?} as {want:?}")); }
+                    let ty = self.ty(value)?;
+                    self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.attempt(&arms[index].1, want))?
+                }
+            },
             _ => {
                 let Ty::Result(ty) = self.ty(expr)? else { return refuse("an error of a value that has none") };
                 let code = match expr {
@@ -2603,6 +2666,12 @@ impl Translator<'_> {
                     Expr::Require { value, id, at: span, .. } => {
                         let check = entry(&mut self.tables.checks, (self.function.index, *id));
                         format!("{{ let value = {}; rt.require(value, &image.checks[{check}], {}) }}", self.value(value, &Ty::Any)?, at(*span))
+                    }
+                    Expr::SqliteCall { op, args, at: span } => {
+                        let code = self.sqlite_call(*op, args, *span)?;
+                        if scalar(&ty) == scalar(want) { return self.converted(code, &ty, want); }
+                        if !scalar(&ty) || !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
+                        return Ok(format!("{code}.map({})", boxed(&ty)));
                     }
                     Expr::Decode { text, at: span } => {
                         if self.ty(text)? != Ty::Str { return refuse("json.decode of a value that is not Str"); }
@@ -2753,6 +2822,85 @@ impl Translator<'_> {
             String::new()
         };
         Ok(format!("{code}rt.enter_call({function}); let result = {}(rt, image{call_site}{names}); result{left} }}", symbol(callee)))
+    }
+
+    /// A sqlite operation on a handle: the evaluator's own helper, with its `Result` payload
+    /// converted to the Rust value its signature calls for.
+    fn sqlite_call(&mut self, op: SqliteOp, args: &[Option<Expr>], span: At) -> Emit<String> {
+        let Some(allowed) = self.allowed_effects else {
+            return refuse("a sqlite call in a function without a finite effect contract");
+        };
+        if effect_bits(&[Effect::Fs]) & !allowed != 0 {
+            let caller_effects = self.function.effects.as_deref().unwrap_or(&[]);
+            return refuse(format!(
+                "a sqlite call whose effects [fs] are not within the caller's [{}]",
+                effect_names(caller_effects),
+            ));
+        }
+        let arity = match op {
+            SqliteOp::Execute | SqliteOp::Query => 3,
+            SqliteOp::Begin => 2,
+            SqliteOp::Commit | SqliteOp::Rollback | SqliteOp::InTransaction | SqliteOp::Close => 1,
+        };
+        if args.len() > arity {
+            return refuse(format!("a {op:?} sqlite call with {} arguments", args.len()));
+        }
+        let Some(db) = args.first().and_then(Option::as_ref) else {
+            return refuse(format!("a {op:?} sqlite call without its database"));
+        };
+        let db_ty = self.ty(db)?;
+        if !fits(&db_ty, &sqlite_db()) {
+            return refuse(format!("a {op:?} sqlite call on {db_ty:?}"));
+        }
+        let mut code = String::from("{ ");
+        let _ = write!(code, "let a0 = {}; ", self.value(db, &sqlite_db())?);
+        let mut arguments = vec![String::from("Some(a0)")];
+        match op {
+            SqliteOp::Execute | SqliteOp::Query => {
+                let Some(sql) = args.get(1).and_then(Option::as_ref) else {
+                    return refuse(format!("a {op:?} sqlite call without its SQL"));
+                };
+                let _ = write!(code, "let a1 = {}; ", self.value(sql, &Ty::Str)?);
+                arguments.push(String::from("Some(a1)"));
+                let params = match args.get(2).and_then(Option::as_ref) {
+                    Some(params) => {
+                        let _ = write!(code, "let a2 = {}; ", self.value(params, &list(Ty::Any))?);
+                        String::from("Some(a2)")
+                    }
+                    None => String::from("None"),
+                };
+                arguments.push(params);
+            }
+            SqliteOp::Begin => match args.get(1).and_then(Option::as_ref) {
+                Some(mode) => {
+                    let _ = write!(code, "let a1 = {}; ", self.value(mode, &Ty::Any)?);
+                    arguments.push(String::from("Some(a1)"));
+                }
+                None => arguments.push(String::from("None")),
+            },
+            _ => {}
+        }
+        let name = match op {
+            SqliteOp::Execute => "Execute",
+            SqliteOp::Query => "Query",
+            SqliteOp::Begin => "Begin",
+            SqliteOp::Commit => "Commit",
+            SqliteOp::Rollback => "Rollback",
+            SqliteOp::InTransaction => "InTransaction",
+            SqliteOp::Close => "Close",
+        };
+        let call = format!(
+            "rt.sqlite_call(xsh::native_lex::read::SqliteOp::{name}, vec![{}], {})",
+            arguments.join(", "),
+            at(span),
+        );
+        let call = match sqlite_payload(op) {
+            Ty::Int => format!("{call}.map(|value| value.borrow().int())"),
+            Ty::Bool => format!("{call}.map(|value| value.borrow().bool())"),
+            Ty::Unit => format!("{call}.map(|_| ())"),
+            _ => call,
+        };
+        Ok(format!("{code}{call} }}"))
     }
 
     /// A direct call to an interpreted function through a verified boundary.
