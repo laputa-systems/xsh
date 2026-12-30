@@ -1618,6 +1618,130 @@ proc case_defer_taken(n: Int, text: Str) [] -> Result[Int] {
   defer_box_copy(box, text.byte_len())
 }
 
+# Pure module calls: bytes.unpack_be/le, crypto helpers, json.encode, hash, Path.parse_bytes and linux.net_constants.
+pure case_module_unpack(n: Int, text: Str) -> Result[List[Int], Error] {
+  let data = bytes.from_text(text)
+  let width = if n < 1 { 2 } else if n > 8 { 8 } else { n }
+  let offset = if n < 0 { 0 } else if n > 3 { 3 } else { n }
+  let big = bytes.unpack_be(data, width, offset)?
+  let little = bytes.unpack_le(data, 2, offset)?
+  let defaulted = bytes.unpack_be(data, 2)?
+  Ok([big, little, defaulted, width, offset, data.len()])
+}
+
+pure case_module_crypto(n: Int, text: Str) -> List[Bool] {
+  let seed = b"0123456789abcdef0123456789abcdef"
+  let message = bytes.from_text(text)
+  let public = crypto.ed25519_public(seed) ?? b""
+  let signature = crypto.ed25519_sign(seed, message) ?? b""
+  let verified = crypto.ed25519_verify(message, public, signature) ?? false
+  let tampered = crypto.ed25519_verify(bytes.concat([message, b"!"]), public, signature) ?? false
+  let invalid = crypto.ed25519_verify(message, b"short", signature) ?? false
+  let xpublic = crypto.x25519_public(seed) ?? b""
+  let key = bytes.from_ints([11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11]) ?? b""
+  let tag = bytes.from_ints([176, 52, 76, 97, 216, 219, 56, 83, 92, 168, 175, 206, 175, 11, 241, 43, 136, 29, 194, 0, 201, 131, 61, 167, 38, 233, 55, 108, 46, 50, 207, 247]) ?? b""
+  let hmac_ok = crypto.hmac_sha256_verify(key, b"Hi There", tag) ?? false
+  let hmac_bad = crypto.hmac_sha256_verify(key, b"Hi There!", tag) ?? false
+  [verified, tampered, invalid, xpublic.len() == 32, hmac_ok, hmac_bad, n < 0]
+}
+
+pure case_module_hmac(n: Int, text: Str) -> Result[List[Bool], Error] {
+  let key = bytes.from_ints([11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11])?
+  let digest = crypto.hmac_sha256(key, bytes.from_text(text))?
+  let _ = digest
+  let tag = bytes.from_ints([176, 52, 76, 97, 216, 219, 56, 83, 92, 168, 175, 206, 175, 11, 241, 43, 136, 29, 194, 0, 201, 131, 61, 167, 38, 233, 55, 108, 46, 50, 207, 247])?
+  let hmac_ok = crypto.hmac_sha256_verify(key, b"Hi There", tag)?
+  let hmac_bad = crypto.hmac_sha256_verify(key, bytes.from_text(text), tag)?
+  Ok([hmac_ok, hmac_bad, text == "Hi There", n < 0])
+}
+
+pure case_module_json(n: Int, text: Str) -> Result[List[Str], Error] {
+  let value = {count: n, text: text, empty: text == "", flags: [n > 0, n < 3]}
+  let plain = json.encode(value)?
+  let pretty = json.encode(value, pretty: true)?
+  let ascii = json.encode(value, pretty: true, ensure_ascii: true)?
+  let spaced = json.encode(value, spaced: true)?
+  let ordered = json.encode(value, field_order: ["text", "count"])?
+  Ok([plain, pretty, ascii, spaced, ordered])
+}
+
+pure case_module_hash(n: Int, text: Str) -> List[Int] {
+  let data = bytes.from_text(text)
+  let _ = hash.sha256(data)
+  let crc = hash.crc32(data)
+  [crc, data.len(), n]
+}
+
+pure case_module_net_constants(n: Int, text: Str) -> List[Int] {
+  let constants = linux.net_constants()
+  [constants.AF_INET, constants.AF_INET6, constants.SOCK_STREAM, constants.SOCK_DGRAM,
+   constants.SOL_SOCKET, constants.SO_RCVTIMEO, constants.NETLINK_ROUTE, constants.NETLINK_NETFILTER,
+   if n < 0 { 0 } else { n }, text.byte_len()]
+}
+
+pure case_module_path(n: Int, text: Str) -> Result[List[Int], Error] {
+  let raw = bytes.from_text(text)
+  var out = []
+  match Path.parse_bytes(raw) {
+    Ok(path) => { out += [1, path.display().byte_len()] }
+    Err(error) => { out += [0, error.message.byte_len()] }
+  }
+  let nul = bytes.from_ints([97, 0, 98])?
+  if let Ok(path) = Path.parse_bytes(nul) {
+    out += [2, path.display().byte_len()]
+  } else {
+    out += [3]
+  }
+  let empty = b"" as Path
+  out += [empty.display().byte_len(), if n < 0 { 0 } else { n }]
+  Ok(out)
+}
+
+# Effectful module calls are admitted in hybrid translation when the caller's effect contract allows them.
+proc case_hybrid_module_time(n: Int, text: Str) [time, error] -> Result[List[Int], Error] {
+  let zero = n - n
+  time.sleep(time.millis(zero))
+  Ok([n, text.byte_len()])
+}
+
+proc case_hybrid_module_path_kind(n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let cwd = fs.cwd()?
+  let kind = cwd.kind() ?? "none"
+  Ok([if kind == "dir" { 1 } else { 0 }, n, text.byte_len()])
+}
+
+proc case_hybrid_module_io(n: Int, text: Str) [io, error] -> Result[List[Int], Error] {
+  io.flush_stdout()
+  Ok([n, text.byte_len()])
+}
+
+proc case_hybrid_module_process(n: Int, text: Str) [process, error] -> Result[List[Int], Error] {
+  let pid = process.current_pid()?
+  Ok([if pid > 0 { 1 } else { 0 }, n, text.byte_len()])
+}
+
+test test_module_calls {
+  let unpacked = case_module_unpack(0, "ab") ?? [-1]
+  assert unpacked == [24930, 25185, 24930, 2, 0, 2]
+  let crypto_bits = case_module_crypto(0, "")
+  assert crypto_bits[0] and !crypto_bits[1] and !crypto_bits[2] and crypto_bits[3] and crypto_bits[4] and !crypto_bits[5]
+  let hmac = case_module_hmac(0, "Hi There") ?? [false]
+  assert hmac[0] and !hmac[1] and hmac[2]
+  let encoded = case_module_json(0, "ab") ?? []
+  assert encoded.len() == 5 and !encoded[0].is_empty()
+  assert case_module_hash(0, "ab").len() == 3
+  let constants = case_module_net_constants(0, "ab")
+  assert constants[0] == 2 and constants[1] == 10 and constants[4] == 1 and constants[7] == 12
+  let paths = case_module_path(0, "ab") ?? [-1]
+  assert paths == [1, 2, 3, 0, 0]
+  assert case_hybrid_module_time(0, "ab")? == [0, 2]
+  let kind = case_hybrid_module_path_kind(1, "ab")?
+  assert kind.len() == 3 and kind[1] == 1 and kind[2] == 2
+  assert case_hybrid_module_io(2, "ab")? == [2, 2]
+  let process_values = case_hybrid_module_process(3, "ab")?
+  assert process_values.len() == 3 and process_values[0] == 1 and process_values[1] == 3 and process_values[2] == 2
+}
+
 test test_generic_constructs {
   assert case_list_build(2, "ab") == [2, 2, 9, 3, 4, 2, 2]
   assert case_list_build_shared(2, "ab") == ["ab", "2", "b", "ab", "2", "c"]

@@ -17,9 +17,9 @@ concurrency:
 jobs:
   kit:
     if: github.repository == 'laputa-systems/xsh' && github.event.pull_request.head.repo.full_name == github.repository
-    uses: laputa-systems/xsh/.github/workflows/native-kit.yml@a33a531857184e5e3ac04e9ef1650baba72bf920
+    uses: laputa-systems/xsh/.github/workflows/native-kit.yml@9bdfdf08ff0913a558038cb8867adde14ec63403
     with:
-      revision: a33a531857184e5e3ac04e9ef1650baba72bf920
+      revision: 9bdfdf08ff0913a558038cb8867adde14ec63403
 
   installed:
     needs: kit
@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 180
     env:
       KIT_DISTRIBUTION: '1'
-      KIT_REVISION: a33a531857184e5e3ac04e9ef1650baba72bf920
+      KIT_REVISION: 9bdfdf08ff0913a558038cb8867adde14ec63403
       INSTALLER_REVISION: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
       KIT_HOST: ${{ github.workspace }}/native-kit
       KIT_SOURCE: ${{ github.workspace }}/source
@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: a33a531857184e5e3ac04e9ef1650baba72bf920
+          ref: 9bdfdf08ff0913a558038cb8867adde14ec63403
           path: source
           lfs: true
           persist-credentials: false
@@ -108,7 +108,7 @@ jobs:
     timeout-minutes: 90
     env:
       KIT_DISTRIBUTION: '1'
-      KIT_REVISION: a33a531857184e5e3ac04e9ef1650baba72bf920
+      KIT_REVISION: 9bdfdf08ff0913a558038cb8867adde14ec63403
       INSTALLER_REVISION: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
       XTS_REVISION: fa2478fc55aa738b2ec7901eb3ff415002ec4037
       XTS_SOURCE: ${{ github.workspace }}/xts
@@ -136,7 +136,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: a33a531857184e5e3ac04e9ef1650baba72bf920
+          ref: 9bdfdf08ff0913a558038cb8867adde14ec63403
           path: source
           lfs: true
           persist-credentials: false
