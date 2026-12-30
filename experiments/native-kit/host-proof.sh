@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-# Hosted proof plumbing only. All package/compile/extraction logic stays XSH.
+# Host procurement and isolated container plumbing for the runtime kit producer.
+# Historical qualification uses the same adapter with its original frozen defaults.
 set -euo pipefail
+distribution=${KIT_DISTRIBUTION:-0}
 pin=1686b0f62c31e0207204fd186e3462ca664cea28
+case "$distribution" in
+  0) ;;
+  1) pin=${KIT_REVISION:?missing exact producer revision}; [[ "$pin" =~ ^[a-f0-9]{40}$ ]] ;;
+  *) exit 2 ;;
+esac
 triple=x86_64-unknown-linux-musl
 buildlib_pin=c15befa75a744f5b6f6e3b48de2b0691a8894096
 crabc_sha=2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888
@@ -103,16 +110,22 @@ prepare() {
     guard_eq source-revision "$(git -C "$KIT_SOURCE" rev-parse HEAD)" "$pin"
     guard_eq buildlib-revision "$(git -C "$KIT_BUILDLIB" rev-parse HEAD)" "$buildlib_pin"
     guard_eq host-platform "$(uname -s):$(uname -m)" Linux:x86_64
+    # Lock bytes must belong to the pristine checked-out producer revision.
+    git -C "$KIT_SOURCE" diff --exit-code HEAD -- dev/images.lock dev/crabc.lock dev/bootstrap/xsh-runtime.lock Dockerfile.test .github/tools.lock.json
     mkdir "$inputs" "$proof"
     cp "$KIT_PROOF"/*.xsh "$KIT_PROOF"/*.sh "$proof"
     cp "$KIT_SOURCE"/dev/{images.lock,crabc.lock} "$KIT_SOURCE"/dev/bootstrap/xsh-runtime.lock "$KIT_SOURCE"/Dockerfile.test "$inputs"
     guard_eq Dockerfile-sha256 "$(hash "$inputs/Dockerfile.test")" "$(sed -n '2p' "$inputs/images.lock")"
     image_index=$(sed -n '1p' "$inputs/images.lock")
-    [[ "$image_index" == oci.17166969.xyz/xsh/test@sha256:b95d844cc19c1534c80a0ee1908537fca29b9f972cf1dce8d36491669491d80f ]] || {
+    if test "$distribution" = 1; then
+      [[ "$image_index" =~ ^oci\.17166969\.xyz/xsh/test@sha256:[a-f0-9]{64}$ ]]
+    else
+      [[ "$image_index" == oci.17166969.xyz/xsh/test@sha256:b95d844cc19c1534c80a0ee1908537fca29b9f972cf1dce8d36491669491d80f ]] || {
       local rc=$?
       printf 'native-kit prepare: image-index identity mismatch (expected exact locked OCI reference)\n' >&2
       return "$rc"
-    }
+      }
+    fi
     docker buildx imagetools inspect --raw "$image_index" > "$receipts/image-index.json"
     verify_oci_json "$receipts/image-index.json" "${image_index##*sha256:}"
     manifest=$(jq -er '[.manifests[]|select(.platform.os=="linux" and .platform.architecture=="amd64")]|if length==1 then .[0].digest else error("ambiguous image") end' "$receipts/image-index.json")
@@ -148,7 +161,14 @@ prepare() {
       printf 'native-kit prepare: bootstrap lock row read failed status=%s\n' "$rc" >&2
       return "$rc"
     }
-    guard_eq bootstrap-lock-target "$target" "$triple" && guard_eq bootstrap-lock-sha256 "$sha" "$bootstrap_sha" && test -z "$extra" || return $?
+    guard_eq bootstrap-lock-target "$target" "$triple" && test -z "$extra" || return $?
+    if test "$distribution" = 1; then
+      test "$(grep -c "^$triple " "$inputs/xsh-runtime.lock")" -eq 1
+      [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+      test "$url" = "https://github.com/laputa-systems/xsh/releases/download/release-$revision/xsh-release-$revision-x86_64-linux-musl"
+    else
+      guard_eq bootstrap-lock-sha256 "$sha" "$bootstrap_sha" || return $?
+    fi
     fetch "$url" "$size" "$sha" "$inputs/xsh"
     chmod 755 "$inputs/xsh"
     "$inputs/xsh" --startup
@@ -158,9 +178,19 @@ prepare() {
       printf 'native-kit prepare: Crabc lock row read failed status=%s\n' "$rc" >&2
       return "$rc"
     }
-    guard_eq crabc-lock-target "$target" "$triple" && guard_eq crabc-lock-sha256 "$sha" "$crabc_sha" && guard_eq crabc-lock-size "$size" 2000916 && test -z "$extra" || return $?
+    guard_eq crabc-lock-target "$target" "$triple" && test -z "$extra" || return $?
+    if test "$distribution" = 1; then
+      test "$(grep -c "^$triple " "$inputs/crabc.lock")" -eq 1
+      [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+      test "$url" = "https://github.com/joshuarli/crabc/releases/download/release-$revision/crabc-static-$triple.tar.xz"
+    else
+      guard_eq crabc-lock-sha256 "$sha" "$crabc_sha" && guard_eq crabc-lock-size "$size" 2000916 || return $?
+    fi
     fetch "$url" "$size" "$sha" "$inputs/crabc.tar.xz"
-    XSH_PREPARED_CACHE=off XSH_MODULE_PATH="$modules" "$inputs/xsh" "$proof/prep-crabc.xsh" -- "$inputs/crabc.tar.xz" "$inputs/crabc-extract"
+    printf "%s\n" "$sha" "$size" "$revision" > "$inputs/crabc.identity"
+    prep_pin=()
+    if test "$distribution" = 1; then prep_pin=("$sha" "$size" "$revision"); fi
+    XSH_PREPARED_CACHE=off XSH_MODULE_PATH="$modules" "$inputs/xsh" "$proof/prep-crabc.xsh" -- "$inputs/crabc.tar.xz" "$inputs/crabc-extract" "${prep_pin[@]}"
     mv "$inputs/crabc-extract/crabc-static-$triple" "$inputs/crabc"
     forge=$(realpath "$(command -v forge)")
     # Buildlib already verified the selected artifact; use a root-owned copy
@@ -181,6 +211,12 @@ prepare() {
       printf 'revision=%s\nimage-index=%s\nimage=%s\nimage-id=%s\nbuildlib=%s\n' "$pin" "$image_index" "$image" "$image_id" "$buildlib_pin"
       printf 'buildlib-tree=%s\nbootstrap=%s\ncrabc=%s\nforge-tree=%s\ncrabc-tree=%s\n' \
         "$(tree_hash "$modules")" "$(hash "$inputs/xsh")" "$(hash "$inputs/crabc.tar.xz")" "$(tree_hash "$inputs/forge")" "$(tree_hash "$inputs/crabc")"
+      if test "$distribution" = 1; then
+        printf "tools-lock=%s\nforge-archive=%s\ncrabc-lock=%s\nbootstrap-lock=%s\n" \
+          "$(hash "$KIT_SOURCE/.github/tools.lock.json")" \
+          "$(jq -er '.tools.forge.assets["x86_64-unknown-linux-musl"].sha256' "$KIT_SOURCE/.github/tools.lock.json")" \
+          "$(hash "$inputs/crabc.lock")" "$(hash "$inputs/xsh-runtime.lock")"
+      fi
     } > "$inputs/envelope.txt"
     cat "$inputs/envelope.txt"
     hash "$inputs/envelope.txt" > "$inputs/envelope.sha256"
@@ -218,7 +254,12 @@ produce() {
     container_common
     mkdir "$KIT_HOST/producer"
     sudo chown -R root:root "$KIT_HOST/producer" "$KIT_SOURCE" "$handoff"
+    mapfile -t crabc_identity < "$inputs/crabc.identity"
+    test "${#crabc_identity[@]}" -eq 3
+    test "$(hash "$inputs/crabc.tar.xz")" = "${crabc_identity[0]}"
     docker run "${docker_args[@]}" \
+      -e "KIT_DISTRIBUTION=$distribution" -e "KIT_REVISION=$pin" \
+      -e "KIT_CRABC_SHA=${crabc_identity[0]}" -e "KIT_CRABC_SIZE=${crabc_identity[1]}" -e "KIT_CRABC_REVISION=${crabc_identity[2]}" \
       --mount "type=bind,src=$KIT_SOURCE,dst=/kit-producer-source" \
       --mount "type=bind,src=$KIT_HOST/producer,dst=/kit-producer" \
       --mount "type=bind,src=$handoff,dst=/handoff" \
@@ -226,11 +267,16 @@ produce() {
       -e "ENVELOPE=$(cat "$inputs/envelope.sha256")" \
       -w /kit-producer-source "$image" /bin/bash -euc '
         export XSH_MODULE_PATH=/kit-producer-source/dev
+        build_pin=(); pack_pin=()
+        if test "$KIT_DISTRIBUTION" = 1; then
+          build_pin=("$KIT_REVISION" "$KIT_CRABC_SHA" "$KIT_CRABC_SIZE" "$KIT_CRABC_REVISION")
+          pack_pin=("$KIT_REVISION")
+        fi
         /opt/xsh/xsh /proof/producer.xsh -- /kit-producer-source /kit-producer/work /opt/crabc \
           /input/crabc.tar.xz /proof /opt/forge/bin/forge /opt/forge/lib/librustc_codegen_forge.so \
-          /opt/xsh/xsh "$ENVELOPE" "$(command -v rust-lld)"
+          /opt/xsh/xsh "$ENVELOPE" "$(command -v rust-lld)" "${build_pin[@]}"
         export XSH_MODULE_PATH=/buildlib
-        /opt/xsh/xsh /proof/transit.xsh -- pack /kit-producer/work/kit /handoff/runtime-kit.tar.xz \
+        /opt/xsh/xsh /proof/transit.xsh -- pack /kit-producer/work/kit /handoff/runtime-kit.tar.xz "${pack_pin[@]}" \
           > /handoff/pack.txt
         cp /kit-producer/work/kit/manifest.json /handoff/manifest.json
       ' 2>&1 | tee "$receipts/producer.log"
@@ -241,12 +287,26 @@ produce() {
     size=$(wc -c < "$handoff/runtime-kit.tar.xz" | tr -d ' ')
     manifest=$(hash "$handoff/manifest.json")
     grep -Fx "archive_sha256=$sha archive_size=$size manifest_sha256=$manifest" "$handoff/pack.txt"
+    if test "$distribution" = 1; then
+      translator=$(jq -er '[.members[]|select(.name=="bin/native-lex")]|if length==1 then .[0].sha256 else error("missing translator identity") end' "$handoff/manifest.json")
+      [[ "$translator" =~ ^[a-f0-9]{64}$ ]]
+      test "$(jq -er .source_revision "$handoff/manifest.json")" = "$pin"
+      test "$(jq -er .target "$handoff/manifest.json")" = "$triple"
+      test "$(jq -er .profile "$handoff/manifest.json")" = verification
+      test "$(jq -er .envelope "$handoff/manifest.json")" = "$(cat "$inputs/envelope.sha256")"
+      test "$(jq -er .crabc_archive_sha256 "$handoff/manifest.json")" = "${crabc_identity[0]}"
+      jq -n --arg revision "$pin" --arg target "$triple" --arg envelope "$(cat "$inputs/envelope.sha256")" \
+        --arg translator "$translator" --arg archive "$sha" --argjson size "$size" --arg manifest "$manifest" \
+        '{schema:1,identity:{runtime_revision:$revision,target:$target,profile:"verification",toolchain_envelope:$envelope,translator_sha256:$translator},archive:{sha256:$archive,size:$size},manifest_sha256:$manifest}' > "$handoff/descriptor.json"
+    fi
     {
       printf 'archive_sha256=%s\narchive_size=%s\nmanifest_sha256=%s\nenvelope_sha256=%s\n' \
         "$sha" "$size" "$manifest" "$(cat "$inputs/envelope.sha256")"
     } >> "$GITHUB_OUTPUT"
 }
 consume() {
+    # The historical replay remains a frozen oracle. Production consumers use the canonical builder.
+    test "$distribution" = 0
     : "${KIT_SHA:?}" "${KIT_SIZE:?}" "${KIT_MANIFEST_SHA:?}" "${KIT_ENVELOPE:?}" "${KIT_URL:?}"
     [[ "$KIT_SHA" =~ ^[0-9a-f]{64}$ && "$KIT_MANIFEST_SHA" =~ ^[0-9a-f]{64}$ && "$KIT_ENVELOPE" =~ ^[0-9a-f]{64}$ && "$KIT_SIZE" =~ ^[1-9][0-9]*$ && "$KIT_URL" == https://* ]]
     test "$(cat "$inputs/envelope.sha256")" = "$KIT_ENVELOPE"

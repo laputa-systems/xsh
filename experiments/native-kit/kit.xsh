@@ -1,7 +1,8 @@
-##! Detached proof machinery. See README; not wired into the native builder.
-const revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
+##! Runtime kit staging and historical smoke replay. The canonical builder consumes
+##! the same revision-bound Recipe manifest and regular-file inventory.
+const historical_revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
 const triple = "x86_64-unknown-linux-musl"
-const crabc_digest = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
+const historical_crabc_digest = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
 const entry = "experiments/native-lex/program.rs"
 const crabc_files = [
   "sysroot/share/crabc/manifest.json", "sysroot/usr/lib/rcrt1.o",
@@ -341,13 +342,17 @@ proc captured_tool(path: Str) [fs, error] -> Result[Tool, Error] {
 }
 
 proc stage(args: List[Str]) [fs, process, env, error, io] {
-  guard args.len() == 8 else { fail "stage SOURCE TARGET CAPTURE JSONL KIT CRABC BACKEND ENVELOPE_SHA256" }
+  guard args.len() in [8, 11] else { fail "stage SOURCE TARGET CAPTURE JSONL KIT CRABC BACKEND ENVELOPE_SHA256 [REVISION CRABC_SHA256 CRABC_REVISION]" }
   let root = fp"{args[0]}".resolve()?
   let target = fp"{args[1]}".resolve()?
   let kit = fp"{args[4]}"
   let crabc = fp"{args[5]}".resolve()?
   let backend = captured_tool(args[6])?
   let envelope = args[7]
+  let revision = if args.len() == 11 { args[8] } else { historical_revision }
+  let crabc_digest = if args.len() == 11 { args[9] } else { historical_crabc_digest }
+  let crabc_revision = if args.len() == 11 { args[10] } else { "" }
+  guard rx"^[0-9a-f]{40}$".matches(revision) and rx"^[0-9a-f]{64}$".matches(crabc_digest) else { fail "invalid revision or Crabc identity" }
   guard rx"^[0-9a-f]{64}$".matches(envelope) else { fail "missing pinned toolchain envelope digest" }
   cd (root) {
     guard (run.text git rev-parse HEAD).trim() == revision and
@@ -382,6 +387,12 @@ proc stage(args: List[Str]) [fs, process, env, error, io] {
     fp"{kit}/evidence/{name}.link-trace.txt".write(trace)
     if name == "xsh" {
       guard (run.text $built_tool --version).trim().ends_with(f"({revision})") else { fail "interpreter revision mismatch" }
+      if args.len() == 11 {
+        guard rx"^[0-9a-f]{40}$".matches(crabc_revision) else { fail "invalid Crabc revision" }
+        let info = (run.text $built_tool --build-info).trim()
+        guard info.ends_with(f"({revision}) crabc {crabc_revision} sysroot {crabc_digest}") else { fail "interpreter Crabc build identity mismatch" }
+        fp"{kit}/evidence/xsh-build-info.txt".write(info + "\n")
+      }
     }
     copy_file(built_tool, fp"{kit}/bin/{name}", 0o755)
   }
@@ -415,9 +426,9 @@ proc verified(kit: Path, expected: Str, envelope: Str) [fs, process, env, error]
   regular(manifest_path)?
   guard hash.sha256(manifest_path)?.hex() == expected else { fail "kit manifest digest mismatch" }
   let manifest = json.read(manifest_path)?.require(Recipe)?
-  guard manifest.source_revision == revision and manifest.target == triple and
+  guard manifest.source_revision == historical_revision and manifest.target == triple and
     manifest.profile == "verification" and manifest.envelope == envelope and
-    manifest.crabc_archive_sha256 == crabc_digest and manifest.features == features.join(",") else { fail "kit identity mismatch" }
+    manifest.crabc_archive_sha256 == historical_crabc_digest and manifest.features == features.join(",") else { fail "kit identity mismatch" }
   guard members(kit, omit_manifest: true)? == manifest.members else { fail "kit member identity mismatch" }
   guard !fp"{manifest.source_root}".exists(follow_symlinks: false) and
     !fp"{manifest.target_root}".exists(follow_symlinks: false) else { fail "producer checkout/build path reachable" }
