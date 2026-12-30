@@ -431,7 +431,12 @@ mod tests {
         assert!(foreign.iter().all(|path| path.exists()));
         assert!(held.exists());
         drop(lock);
-        reclaim_abandoned(root.path());
+        // A child that another test starts shares the lock from its fork to its exec.
+        let deadline = Instant::now() + KILL_LIMIT;
+        while held.exists() && Instant::now() < deadline {
+            reclaim_abandoned(root.path());
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(!held.exists());
     }
 }
