@@ -4,7 +4,7 @@ use super::{
     BLOCK_FUNCTION_BODY, ImmediateRows, InstructionMarks, Arc, PreparedFieldSpellings,
     FullValueTag, DENSE_LIST_WIDTH_BYTES,
 };
-use super::program_image::ImageKind;
+use super::program_image::{timed, ImageKind};
 use super::wire_shape::{PayloadShape, WordRole};
 use crate::prepared_cache::receipt::{ImagePhase, image_phase};
 
@@ -259,64 +259,78 @@ impl FullVerifier {
     /// the evaluator leave its tables, whatever its semantics.
     pub(super) fn verify_structure(program: &FullProgram) -> Result<(), IrVerifyError> {
         let store = &program.store;
-        Self::structural_columns(program)?;
-        for index in 0..store.strings.len() {
-            let raw = u32::try_from(index + 1).map_err(|_| S::Strings.refuse("the string column overflows its ids"))?;
-            store.string(raw).map_err(|error| S::Strings.refuse(&error.message))?;
-        }
-        for (location, &source) in store.locations.iter().zip(&store.location_sources) {
-            let text = program.sources.get(source).map(|file| file.text()).ok_or_else(|| S::Locations.refuse("a location names no loaded source"))?;
-            let end = (location.start as usize).checked_add(location.len as usize);
-            if end.is_none_or(|end| end > text.len()) {
-                return Err(S::Locations.refuse("a location leaves its source text"));
+        timed("structure.columns", || Self::structural_columns(program))?;
+        timed("structure.strings", || {
+            for index in 0..store.strings.len() {
+                let raw = u32::try_from(index + 1).map_err(|_| S::Strings.refuse("the string column overflows its ids"))?;
+                store.string(raw).map_err(|error| S::Strings.refuse(&error.message))?;
             }
-        }
-        for (index, block) in store.blocks.iter().enumerate() {
-            block.instructions.bounds(store.extra.len())
-                .ok_or_else(|| S::PayloadRanges.refuse(format_args!("block {} leaves the word table", index + 1)))?;
-            let owner_in_bounds = block.owner == IR_NONE
-                || IrFunctionId::from_raw(block.owner).is_some_and(|id| id.index() < store.functions.len())
-                || driver_owner_index(block.owner).is_some_and(|step| step < store.driver_steps.len());
-            if !owner_in_bounds || block.flags & !(BLOCK_STATEMENTS | BLOCK_FUNCTION_BODY) != 0 || block.result != IR_NONE {
-                return Err(S::BlockIds.refuse(format_args!("block {} has an invalid owner, kind or result", index + 1)));
+            Ok::<(), IrVerifyError>(())
+        })?;
+        timed("structure.locations", || {
+            for (location, &source) in store.locations.iter().zip(&store.location_sources) {
+                let text = program.sources.get(source).map(|file| file.text()).ok_or_else(|| S::Locations.refuse("a location names no loaded source"))?;
+                let end = (location.start as usize).checked_add(location.len as usize);
+                if end.is_none_or(|end| end > text.len()) {
+                    return Err(S::Locations.refuse("a location leaves its source text"));
+                }
             }
-        }
-        for index in 0..store.functions.len() {
-            store.function_instruction_range(index).map_err(|error| S::OwnerRanges.refuse(&error.message))?;
-        }
-        for index in 0..store.driver_steps.len() {
-            store.driver_instruction_range(index).map_err(|error| S::OwnerRanges.refuse(&error.message))?;
-        }
-        let mut walk = PayloadWalk::new(store);
-        let statements = PayloadShape::Repeat(Box::new(PayloadShape::Word(WordRole::Stmt)));
-        for (index, function) in store.functions.iter().enumerate() {
-            let (start, end) = walk.block(function.body, BLOCK_STATEMENTS)
-                .map_err(|error| IrVerifyError::new(format!("function {index} body: {}", error.message)))?;
-            walk.exact(&statements, start, end)
-                .map_err(|error| IrVerifyError::new(format!("function {index} body: {}", error.message)))?;
-        }
-        for (index, step) in store.driver_steps.iter().enumerate() {
-            walk.word(WordRole::Location, step.location)
-                .map_err(|error| IrVerifyError::new(format!("driver step {index}: {}", error.message)))?;
-        }
-        for (index, (tag, data)) in store.tags.iter().zip(&store.data).enumerate() {
-            walk.row(tag.payload_shape(), *data, || format!("instruction {index} {tag:?}"))?;
-        }
-        for (index, (tag, data)) in store.patterns.iter().zip(&store.pattern_data).enumerate() {
-            walk.row(tag.payload_shape(), *data, || format!("pattern {index} {tag:?}"))?;
-        }
-        for (index, (tag, data)) in store.stages.iter().zip(&store.stage_data).enumerate() {
-            walk.row(tag.payload_shape(), *data, || format!("stage {index} {tag:?}"))?;
-        }
-        for (index, (tag, data)) in store.values.iter().zip(&store.value_data).enumerate() {
-            walk.row(tag.payload_shape(), *data, || format!("value {index} {tag:?}"))?;
-            verify_dense_value(store, *data, *tag)
-                .map_err(|error| IrVerifyError::new(format!("value {index} {tag:?}: {}", error.message)))?;
-        }
-        for (index, step) in store.driver_steps.iter().enumerate() {
-            walk.row(step.tag.payload_shape(), step.data, || format!("driver step {index} {:?}", step.tag))?;
-        }
-        Ok(())
+            Ok::<(), IrVerifyError>(())
+        })?;
+        timed("structure.blocks", || {
+            for (index, block) in store.blocks.iter().enumerate() {
+                block.instructions.bounds(store.extra.len())
+                    .ok_or_else(|| S::PayloadRanges.refuse(format_args!("block {} leaves the word table", index + 1)))?;
+                let owner_in_bounds = block.owner == IR_NONE
+                    || IrFunctionId::from_raw(block.owner).is_some_and(|id| id.index() < store.functions.len())
+                    || driver_owner_index(block.owner).is_some_and(|step| step < store.driver_steps.len());
+                if !owner_in_bounds || block.flags & !(BLOCK_STATEMENTS | BLOCK_FUNCTION_BODY) != 0 || block.result != IR_NONE {
+                    return Err(S::BlockIds.refuse(format_args!("block {} has an invalid owner, kind or result", index + 1)));
+                }
+            }
+            Ok::<(), IrVerifyError>(())
+        })?;
+        timed("structure.ranges", || {
+            for index in 0..store.functions.len() {
+                store.function_instruction_range(index).map_err(|error| S::OwnerRanges.refuse(&error.message))?;
+            }
+            for index in 0..store.driver_steps.len() {
+                store.driver_instruction_range(index).map_err(|error| S::OwnerRanges.refuse(&error.message))?;
+            }
+            Ok::<(), IrVerifyError>(())
+        })?;
+        timed("structure.payloads", || {
+            let mut walk = PayloadWalk::new(store);
+            let statements = PayloadShape::Repeat(Box::new(PayloadShape::Word(WordRole::Stmt)));
+            for (index, function) in store.functions.iter().enumerate() {
+                let (start, end) = walk.block(function.body, BLOCK_STATEMENTS)
+                    .map_err(|error| IrVerifyError::new(format!("function {index} body: {}", error.message)))?;
+                walk.exact(&statements, start, end)
+                    .map_err(|error| IrVerifyError::new(format!("function {index} body: {}", error.message)))?;
+            }
+            for (index, step) in store.driver_steps.iter().enumerate() {
+                walk.word(WordRole::Location, step.location)
+                    .map_err(|error| IrVerifyError::new(format!("driver step {index}: {}", error.message)))?;
+            }
+            for (index, (tag, data)) in store.tags.iter().zip(&store.data).enumerate() {
+                walk.row(tag.payload_shape(), *data, || format!("instruction {index} {tag:?}"))?;
+            }
+            for (index, (tag, data)) in store.patterns.iter().zip(&store.pattern_data).enumerate() {
+                walk.row(tag.payload_shape(), *data, || format!("pattern {index} {tag:?}"))?;
+            }
+            for (index, (tag, data)) in store.stages.iter().zip(&store.stage_data).enumerate() {
+                walk.row(tag.payload_shape(), *data, || format!("stage {index} {tag:?}"))?;
+            }
+            for (index, (tag, data)) in store.values.iter().zip(&store.value_data).enumerate() {
+                walk.row(tag.payload_shape(), *data, || format!("value {index} {tag:?}"))?;
+                verify_dense_value(store, *data, *tag)
+                    .map_err(|error| IrVerifyError::new(format!("value {index} {tag:?}: {}", error.message)))?;
+            }
+            for (index, step) in store.driver_steps.iter().enumerate() {
+                walk.row(step.tag.payload_shape(), step.data, || format!("driver step {index} {:?}", step.tag))?;
+            }
+            Ok(())
+        })
     }
 
     /// The structural pass of an entry program, which carries no link rows.
@@ -752,18 +766,18 @@ impl FullVerifier {
             return Err((program, error));
         }
         let installed = image_phase(ImagePhase::Proof, || {
-            let (in_place, immediate) = proof(&program)?;
+            let (in_place, immediate) = timed("proof.decode", || proof(&program))?;
             let store = &program.store;
             let slots = store.functions.iter().map(|function| function.slot_count)
                 .chain(store.driver_steps.iter().map(|step| step.slot_count)).max().unwrap_or(0);
-            ProofBounds { store, rows: immediate.rows.len(), slots, table: &immediate }.check(&in_place)?;
-            let marks = InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::collect(store)));
+            timed("proof.bounds", || ProofBounds { store, rows: immediate.rows.len(), slots, table: &immediate }.check(&in_place))?;
+            let marks = timed("proof.marks", || InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::collect(store))));
             store.in_place.set(marks).map_err(|_| refuse_proof("found a proof already installed"))
         });
         match installed {
             Ok(()) => {
                 let mut program = program;
-                program.preinitialize_tables();
+                timed("post.preinitialize", || program.preinitialize_tables());
                 Ok(VerifiedProgram(program))
             }
             Err(error) => Err((program, error)),

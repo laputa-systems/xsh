@@ -5,7 +5,7 @@ use crate::symbol::SymbolOwner;
 
 pub(super) fn canonical_document(program: &FullProgram) -> ImageResult<super::document::Document> {
     let _symbols = program.symbols.enter();
-    let rows = RawFullRows::capture(program);
+    let rows = RawFullRows::capture(program)?;
     let (table, _) = canonical_symbol_table(&rows, |collector| rows.put_image(collector).map(drop))?;
     let (_, packed) = canonical_packed_rows(rows, &table)?;
     let symbols = table.iter().map(|name| name.as_str().as_str().to_owned()).collect();
@@ -117,7 +117,7 @@ fn reencode_installed(evaluator: &Evaluator, plan: &CompactIndexedRunPlan) -> Ve
 
 fn packed_symbol_spellings(program: &FullProgram) -> Vec<(u32, String)> {
     let _symbols = program.symbols.enter();
-    let rows = RawFullRows::capture(program);
+    let rows = RawFullRows::capture(program).unwrap();
     let (extra, semantic) = packed_symbol_positions(&rows).unwrap();
     let mut tables = rows.semantic.tables.clone();
     extra.into_iter().map(|position| rows.extra[position])
@@ -445,13 +445,13 @@ fn module_requirement_schema_program_image_round_trip() {
         let entry = prepare_checked(SCRIPT, &[]);
         let original = entry.evaluator.indexed_program.as_ref().unwrap();
         assert!(!original.store.requirement_schema_roots.is_empty());
-        assert!(!original.store.schema_identities.is_empty());
+        assert!(!original.store.schema_identities().unwrap().is_empty());
         assert!(original.store.function_parameter_schemas.iter().any(|schemas| schemas.iter().any(Option::is_some)));
         let image = encode_checked(&entry);
         let (evaluator, plan) = prepare_from_image(SCRIPT, &[], &image.bytes, ImageStage::Install).unwrap().unwrap();
         let decoded = evaluator.indexed_program.as_ref().unwrap();
         assert_eq!(decoded.store.requirement_schema_roots, original.store.requirement_schema_roots);
-        assert_eq!(decoded.store.schema_identities, original.store.schema_identities);
+        assert_eq!(decoded.store.schema_identities().unwrap(), original.store.schema_identities().unwrap());
         assert_eq!(decoded.store.function_parameter_schemas, original.store.function_parameter_schemas);
         assert_eq!(reencode_installed(&evaluator, &plan), image.bytes);
     });

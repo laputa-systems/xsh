@@ -3,8 +3,8 @@ use super::UnitVariants;
 use super::{
     ImageCodec, ImageWriter, ImageResult, ImageReader, malformed, ImmediateRows, ImageKind,
     FullProgram, unsupported, Arc, SymbolCanon, spelling_ordered, first_dynamic_symbol, FxHashMap,
-    SourceMap, SourceDigests, SourceId, ImageRunState, decode_image, SymbolOwner, ModuleImageLayout,
-    decode_module_image, IrVerifyError,
+    SourceMap, SourceDigests, SourceId, ImageRunState, SymbolOwner, ModuleImageLayout,
+    decode_module_image_lazy, IrVerifyError,
 };
 use super::super::{FullVerifier, VerifiedProgram};
 use crate::prepared_cache::receipt::{ImagePhase, image_phase};
@@ -168,15 +168,18 @@ fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) 
 pub(in crate::runtime::eval) fn load_entry_image(
     image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
 ) -> Option<(VerifiedProgram, ImageRunState, ImageProof)> {
-    let decode = || image_phase(ImagePhase::Decode, || decode_image(image, Arc::clone(sources), digests));
+    let decode = || image_phase(ImagePhase::Decode, || super::timed("load.decode", || super::decode_entry_image_lazy(image, Arc::clone(sources), digests)));
     let (program, state) = decode().ok()?;
-    let (program, outcome) = verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program))?;
+    let (program, outcome) = super::timed("load.verify", || verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program)))?;
     let driver = || program.program().verify_script_driver(state.signature_cli.as_ref(), entry);
-    match (&outcome, policy) {
-        (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
-        (ImageProof::Trusted, _) => {}
-        _ => driver().ok()?,
-    }
+    super::timed("load.driver", || {
+        match (&outcome, policy) {
+            (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
+            (ImageProof::Trusted, _) => {}
+            _ => driver().ok()?,
+        }
+        Some(())
+    })?;
     Some((program, state, outcome))
 }
 
@@ -187,7 +190,7 @@ pub(in crate::runtime::eval) fn load_module_image(
     image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, symbols: &SymbolOwner,
     layout: &Arc<ModuleImageLayout>, policy: ProofPolicy<'_>,
 ) -> Option<(FullProgram, ImageProof)> {
-    let decode = || decode_module_image(image, Arc::clone(sources), digests, symbols.clone(), layout);
+    let decode = || decode_module_image_lazy(image, Arc::clone(sources), digests, symbols.clone(), layout);
     let (program, outcome) = verify_decoded(decode().ok()?, ImageKind::Module(layout), image_digest, proof, policy, decode)?;
     Some((program.into_program(), outcome))
 }
