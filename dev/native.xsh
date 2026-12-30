@@ -2,6 +2,7 @@
 use build as builds
 use cargo_steps
 use context
+use native_kit
 use stage as stages
 
 const profile = "verification"
@@ -51,4 +52,36 @@ export proc build(ctx: context.Context, program: Path, out: Path) [fs, process, 
   let built = cargo_build(ctx, "native-program", {XSH_NATIVE_PROGRAM: work.display()})?
   publish_executable(built, program, out)
   print $out
+}
+
+## Explicit prebuilt route, with no fallback to the source Cargo builder.
+## The install/archive acquisition receipt is supplied by the caller's Buildlib step.
+export proc build_prebuilt(ctx: context.Context, program: Path, out: Path, kit: Path, pin: native_kit.Pin) [fs, process, env, error, io] -> Result[Unit, Error] {
+  native_kit.validate_pin(pin)
+  guard ctx.target.triple == pin.target else { fail "native kit target differs from requested build target" }
+  let installed = kit.resolve()?
+  guard installed == kit or installed == context.repo_path(ctx.root, kit.display()) else {
+    fail "native kit path must resolve canonically"
+  }
+  let output = context.repo_path(ctx.root, out.display())
+  guard !output.starts_with(installed) else { fail "native output aliases the kit" }
+  let root = fp"{ctx.root}/.work/native"
+  guard !root.starts_with(installed) else { fail "native work aliases the kit" }
+  # The owned temporary work is independent of the installed kit. Compile
+  # verifies the full installed tree before any generated compiler invocation.
+  root.mkdir(parents: true)
+  guard root.resolve()? == root else { fail "native work root must be canonical" }
+  let handle = fs.tempdir_in(root)?
+  let work = handle.host_path()?
+  let result = native_kit.compile(installed, pin, program, work, output)?
+  publish_executable(result.built, program, result.output)
+  guard hash.sha256(result.output)?.hex() == result.output_sha256 else { fail "native published bytes differ from built output" }
+  print $result.package_report
+  let receipt = {route: "prebuilt-kit", runtime_revision: pin.runtime_revision, target: pin.target,
+      profile: pin.profile, manifest_sha256: pin.manifest_sha256, toolchain_envelope: pin.toolchain_envelope,
+      translator_sha256: pin.translator_sha256, rustc_units: 1, output: result.output.display(),
+      program_sha256: result.program_sha256, output_sha256: result.output_sha256, package_format: result.package_format,
+      package_members: result.package_members}
+  print f"native-kit-receipt\t{json.encode(receipt)?}"
+  print $result.output
 }
