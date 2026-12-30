@@ -1,7 +1,8 @@
 use super::{CliOutput, push_text, text_bytes};
 use std::borrow::Cow;
 use std::fs;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
+use std::path::Path;
 use xsh::execution::evaluator::Evaluator;
 use xsh::execution::script::RunOptions;
 use xsh::frontend::source::{SourceMap, Span};
@@ -80,7 +81,57 @@ struct Opaque { kind: String, span: Option<Location>, wall_ns: u64, count: u64, 
 #[derive(deser::Serialize)]
 struct Completeness { mode: &'static str, overhead_ns_per_hook: u64, dropped: u64, omitted_path_calls: u64, blocked_time_rule: &'static str, opaque_regions: Vec<Opaque> }
 #[derive(deser::Serialize)]
-struct Report<'a> { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: &'a [Site], edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite<'a>>, critical_path_kind: &'static str, unobserved: Vec<&'static str>, #[deser(skip_serializing_if = Option::is_none)] execution: Option<ExecutionReport>, #[deser(skip_serializing_if = Option::is_none)] allocations: Option<AllocationReport>, #[deser(skip_serializing_if = Option::is_none)] cow: Option<CowReport> }
+struct Report<'a> { complete: bool, execution_status: u8, format: &'static str, completeness: Completeness, sites: &'a [Site], edges: Vec<Edge>, stages: Vec<Stage>, critical_path: Vec<CriticalSite<'a>>, critical_path_kind: &'static str, unobserved: Vec<&'static str>, #[deser(skip_serializing_if = Option::is_none)] provenance: Option<ProfileProvenance>, #[deser(skip_serializing_if = Option::is_none)] execution: Option<ExecutionReport>, #[deser(skip_serializing_if = Option::is_none)] allocations: Option<AllocationReport>, #[deser(skip_serializing_if = Option::is_none)] cow: Option<CowReport> }
+
+/// Content identities observed around the run, never a caller-provided revision label.
+#[derive(deser::Serialize)]
+struct ProfileProvenance {
+    source_bundle_kind: &'static str,
+    source_bundle_sha256: String,
+    runtime_source_revision: Option<String>,
+    runtime_binary_sha256: Option<String>,
+    linux_executable_verified: bool,
+    #[deser(skip_serializing_if = Option::is_none)]
+    native: Option<NativeProvenance>,
+}
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeProvenance {
+    clean_checkout_revision: Option<String>,
+    translator_sha256: String,
+    package_members: Vec<PackageMember>,
+}
+
+#[derive(Debug, Eq, PartialEq, deser::Deserialize, deser::Serialize)]
+struct PackageMember { name: String, bytes: u64, sha256: String }
+
+fn sha256_reader(mut reader: impl Read) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 32 * 1024];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 { break; }
+        digest.update(&buffer[..count]);
+    }
+    Ok(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> { sha256_reader(fs::File::open(path)?) }
+
+fn interpreted_provenance(sources: &SourceMap) -> ProfileProvenance {
+    // Linux's process link is the loaded executable even if its original path moved.
+    let executable = if cfg!(target_os = "linux") { Some(std::path::PathBuf::from("/proc/self/exe")) } else { std::env::current_exe().ok() };
+    let binary = executable.and_then(|path| sha256_file(&path).ok());
+    ProfileProvenance {
+        source_bundle_kind: "observed-source-map",
+        source_bundle_sha256: xsh::runtime_stats::profile_source_bundle_sha256(sources),
+        runtime_source_revision: xsh::version::source_revision().map(str::to_owned),
+        linux_executable_verified: cfg!(target_os = "linux") && binary.is_some(),
+        runtime_binary_sha256: binary,
+        native: None,
+    }
+}
 
 /// What a native or hybrid profile ran, and what the sampler observed.
 #[derive(deser::Serialize)]
@@ -308,7 +359,8 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
         }
         next = dominant_child[index];
     }
-    let report = Report { complete: profile.dropped == 0, execution_status: status, format: PROFILE_FORMAT, completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites: &sites, edges, stages, critical_path, critical_path_kind: CRITICAL_PATH_KIND, unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"], execution: None, allocations: None, cow: None };
+    let provenance = options.json.is_some().then(|| interpreted_provenance(sources));
+    let report = Report { complete: profile.dropped == 0, execution_status: status, format: PROFILE_FORMAT, completeness: Completeness { mode: "attribution", overhead_ns_per_hook: overhead, dropped: profile.dropped, omitted_path_calls: profile.omitted_path_calls, blocked_time_rule: "Evaluator host-call and parallel wait wall time; overlapping lifetimes are opaque.", opaque_regions }, sites: &sites, edges, stages, critical_path, critical_path_kind: CRITICAL_PATH_KIND, unobserved: vec!["entry-script preparation (see xsht runtime-stats)", "fused par-map/reduce workers", "external command internals", "cross-thread frees debit the freeing thread, not the allocating site", "per-worker critical path frames"], provenance, execution: None, allocations: None, cow: None };
     if let Some(path) = options.json {
         if let Err(error) = write_json_report(&path, &report) { push_text(&mut stderr, &format!("xsht profile: failed to write '{path}': {error}\n")); return CliOutput { status: 4, stdout: output.stdout, stderr, trace_text: String::new(), syscall_summary: None }; }
     }
@@ -351,7 +403,16 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
 }
 
 #[derive(deser::Deserialize)]
-struct CompareInput { format: String, execution_status: Option<u8>, complete: Option<bool>, completeness: Option<CompareCompleteness>, sites: Option<Vec<CompareSite>>, execution: Option<CompareExecution> }
+struct CompareInput { format: String, execution_status: Option<u8>, complete: Option<bool>, completeness: Option<CompareCompleteness>, sites: Option<Vec<CompareSite>>, execution: Option<CompareExecution>, provenance: Option<CompareProvenance> }
+#[derive(deser::Deserialize)]
+struct CompareProvenance {
+    source_bundle_kind: String,
+    source_bundle_sha256: String,
+    runtime_source_revision: Option<String>,
+    runtime_binary_sha256: Option<String>,
+    linux_executable_verified: bool,
+    native: Option<NativeProvenance>,
+}
 #[derive(deser::Deserialize)]
 struct CompareExecution { rate_hz: u32, samples: u64, dropped: u64, sample_clock: Option<String>, sample_accounting: Option<SampleAccounting> }
 #[derive(deser::Deserialize)]
@@ -370,6 +431,22 @@ struct Comparison { format: &'static str, threshold_pct: f64, outcome: &'static 
 type ProfileIdentity = (String, String, String);
 type ProfileLocation = (u8, Option<usize>);
 type ProfileGroups = std::collections::BTreeMap<ProfileIdentity, [std::collections::BTreeMap<ProfileLocation, Totals>; 2]>;
+
+fn native_provenance_receipt_valid(provenance: Option<&CompareProvenance>) -> bool {
+    let Some(provenance) = provenance else { return false };
+    let Some(native) = provenance.native.as_ref() else { return false };
+    let hex = |value: &str, n: usize| value.len() == n && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    provenance.source_bundle_kind == "embedded-source-map" && provenance.linux_executable_verified
+        && hex(&provenance.source_bundle_sha256, 64)
+        && provenance.runtime_binary_sha256.as_deref().is_some_and(|hash| hex(hash, 64))
+        && hex(&native.translator_sha256, 64)
+        && provenance.runtime_source_revision == native.clean_checkout_revision
+        && native.clean_checkout_revision.as_deref().is_none_or(|revision| hex(revision, 40))
+        && native.package_members.windows(2).all(|pair| pair[0].name < pair[1].name)
+        && native.package_members.iter().all(|member| !member.name.is_empty() && !member.name.contains('/') && hex(&member.sha256, 64))
+        && ["compiled.rs", "image", "sources"].into_iter().all(|name| native.package_members.iter().any(|member| member.name == name && member.bytes > 0))
+        && native.package_members.iter().any(|member| member.name == "sources" && member.sha256 == provenance.source_bundle_sha256)
+}
 
 fn sampling_receipt_valid(execution: &CompareExecution, dropped: Option<u64>, sites: Option<&[CompareSite]>) -> bool {
     let Some(accounting) = execution.sample_accounting else { return false };
@@ -420,6 +497,9 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
                     if modes[side].is_none() { reasons.push(format!("{label} profile has missing or unsupported collection mode")); }
                     if meta.dropped != Some(0) || meta.omitted_path_calls.unwrap_or(0) != 0 { reasons.push(format!("{label} profile has dropped or unknown attribution")); }
                     if mode == Some("sampling") {
+                        if !native_provenance_receipt_valid(report.provenance.as_ref()) {
+                            reasons.push(format!("{label} profile lacks a consistent observed native provenance receipt"));
+                        }
                         match report.execution.as_ref() {
                             Some(execution) => {
                                 rates[side] = Some(execution.rate_hz);
@@ -578,12 +658,23 @@ struct NativeProfile {
     rate_hz: u32,
     samples: u64,
     dropped: u64,
+    identity: Option<NativeProfileIdentity>,
     functions: Vec<NativeFunction>,
     stacks: Vec<NativeStack>,
     allocations: NativeAllocations,
     cow: NativeCow,
     boundaries: Vec<NativeBoundary>,
 }
+
+#[derive(deser::Deserialize, deser::Serialize)]
+struct NativeProfileIdentity {
+    source_bundle_sha256: String,
+    runtime_source_revision: Option<String>,
+    linux_executable: Option<LinuxExecutableIdentity>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, deser::Deserialize, deser::Serialize)]
+struct LinuxExecutableIdentity { device: u64, inode: u64, size: u64 }
 
 #[derive(deser::Deserialize, deser::Serialize)]
 struct NativeFunction {
@@ -707,7 +798,8 @@ mod tests {
     fn sampling_comparison_report(samples: u64, direct: u64, fallback: u64, unattributed: u64, rate: u32) -> String {
         let period = 1_000_000_000u64 / u64::from(rate);
         let attributed = direct + fallback;
-        format!(r#"{{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{{"mode":"sampling","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0}},"execution":{{"rate_hz":{rate},"samples":{samples},"dropped":0,"sample_clock":"elapsed-wall-clock","sample_accounting":{{"direct_leaf_samples":{direct},"frame_fallback_samples":{fallback},"unattributed_samples":{unattributed},"unresolved_frame_samples":0}}}},"sites":[{{"kind":"proc","name":"assign","file":"src/assign.xsh","definition_span":{{"start":10}},"call_site_span":null,"calls":1,"inclusive_ns":{time},"exclusive_ns":{time},"samples":{attributed}}}]}}"#, time = attributed * period)
+        let hash = "a".repeat(64);
+        format!(r#"{{"provenance":{{"source_bundle_kind":"embedded-source-map","source_bundle_sha256":"{hash}","runtime_source_revision":null,"runtime_binary_sha256":"{hash}","linux_executable_verified":true,"native":{{"clean_checkout_revision":null,"translator_sha256":"{hash}","package_members":[{{"name":"compiled.rs","bytes":1,"sha256":"{hash}"}},{{"name":"image","bytes":1,"sha256":"{hash}"}},{{"name":"sources","bytes":1,"sha256":"{hash}"}}]}}}},"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{{"mode":"sampling","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0}},"execution":{{"rate_hz":{rate},"samples":{samples},"dropped":0,"sample_clock":"elapsed-wall-clock","sample_accounting":{{"direct_leaf_samples":{direct},"frame_fallback_samples":{fallback},"unattributed_samples":{unattributed},"unresolved_frame_samples":0}}}},"sites":[{{"kind":"proc","name":"assign","file":"src/assign.xsh","definition_span":{{"start":10}},"call_site_span":null,"calls":1,"inclusive_ns":{time},"exclusive_ns":{time},"samples":{attributed}}}]}}"#, time = attributed * period)
     }
 
     #[test]
@@ -731,5 +823,7 @@ mod tests {
         assert_eq!(compare(sampling_comparison_report(20, 20, 0, 0, 100).replace("elapsed-wall-clock", "cpu")), 3);
         // A stale or edited site count must agree with the raw accounting and time estimate.
         assert_eq!(compare(sampling_comparison_report(20, 20, 0, 0, 100).replace("\"samples\":20}]", "\"samples\":19}]")), 3);
+        assert_eq!(compare(sampling_comparison_report(20, 20, 0, 0, 100).replace("\"linux_executable_verified\":true", "\"linux_executable_verified\":false")), 3);
+        assert_eq!(compare(sampling_comparison_report(20, 20, 0, 0, 100).replace("\"name\":\"sources\"", "\"name\":\"wrong\"")), 3);
     }
 }
