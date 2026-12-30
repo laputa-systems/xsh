@@ -32,7 +32,11 @@ export type Workload = {
   left_running: Figure,
 }
 
-type Scope = {work: Path, note: Str?}
+# `lock` is held while the measurement uses `work`. A later one removes the
+# scopes that nobody holds.
+type Scope = {work: Path, lock: FsLock, note: Str?}
+
+const SCOPE_NAME = rx"^workload-[0-9]+-[0-9]+$"
 
 type Waits = {last: Map[Int, Int], total: Int}
 
@@ -61,21 +65,41 @@ proc open_scope() [fs, process, env, error] -> Result[Scope] {
   guard mine.len() == 1 else { fail "cgroup v2 is not mounted" }
   let home = fp"{CGROUPS}{mine[0]}"
   let pid = process.current_pid()?
-  if fs.access(fp"{home}/cgroup.procs", write: true) is Err(_) {
-    fail "this process may not divide its cgroup"
-  }
+  guard fs.access(fp"{home}/cgroup.procs", write: true) else { fail "this process may not divide its cgroup: it cannot write cgroup.procs" }
+  let _ = reclaim_scopes(home)
+  var refused = ""
   for attempt in range(1000) {
     let work = fp"{home}/workload-{pid}-{attempt}"
-    if work.mkdir(parents: false) is Ok(_) {
-      let note: Str? = if fp"{work}/memory.peak".read_text() is Ok(_) { null } else { "memory.peak is unavailable in the workload cgroup" }
-      return Scope(work:, note:)
+    if let Err(problem) = work.mkdir(parents: false) {
+      refused = problem.message
+      continue
     }
-    if ! work.exists()? { fail "this process may not divide its cgroup" }
+    # Another measurement may reclaim the directory before it is locked.
+    let held = fs.lock(work, nonblocking: true)
+    if let Ok(lock) = held {
+      if work.exists() {
+        let note: Str? = if fp"{work}/memory.peak".read_text() is Ok(_) { null } else { "memory.peak is unavailable in the workload cgroup" }
+        return Scope(work:, lock:, note:)
+      }
+      fs.unlock(lock)
+    }
   }
-  fail "no free workload cgroup name"
+  fail f"this process may not divide its cgroup: {refused}"
 }
 
+proc reclaim_scopes(home: Path) [fs, error] {
+  for entry in fs.children(home)? {
+    continue when entry.kind != "dir" or ! SCOPE_NAME.matches(entry.name)
+    if let Ok(lock) = fs.lock(entry.path, nonblocking: true) {
+      if "populated 0" in (fp"{entry.path}/cgroup.events".read_lines() ?? []) { let _ = remove_scope_tree(entry.path) }
+      fs.unlock(lock)
+    }
+  }
+}
+
+# A scope whose processes run on stays for a later measurement to remove.
 proc close_scope(scope: Scope) [fs, error] {
+  defer fs.unlock(scope.lock)
   return when "populated 1" in fp"{scope.work}/cgroup.events".read_lines()?
   remove_scope_tree(scope.work)
 }
@@ -88,11 +112,19 @@ proc remove_scope_tree(work: Path) [fs, error] {
 }
 
 proc abort_scope(scope: Scope) [fs, time, error] {
-  if "populated 1" in fp"{scope.work}/cgroup.events".read_lines()? {
-    fp"{scope.work}/cgroup.kill".write("1")
-    wait until "populated 0" in (fp"{scope.work}/cgroup.events".read_lines()?) within 10s every 10ms
+  defer fs.unlock(scope.lock)
+  let killed = kill_scope(scope.work)
+  if let Err(refused) = remove_scope_tree(scope.work) {
+    if let Err(problem) = killed { fail f"cannot end the processes in {scope.work}: {problem.message}; cannot remove it: {refused.message}" }
+    return Err(refused)
   }
-  remove_scope_tree(scope.work)
+}
+
+proc kill_scope(work: Path) [fs, time, error] {
+  if "populated 1" in fp"{work}/cgroup.events".read_lines()? {
+    fp"{work}/cgroup.kill".write("1")
+    wait until "populated 0" in fp"{work}/cgroup.events".read_lines()? within 10s every 10ms
+  }
 }
 
 proc read_waits(work: Path, waits: Waits) [fs, error] -> Waits {
