@@ -703,6 +703,11 @@ fixture that only a Rust test provides, supplementary groups, a host resource, a
 that skips in the gate lane needs an entry in one of those groups, and
 `dev/tests/test-gates.xsh` checks that every entry names a test that exists.
 
+`test_workload_trace_agrees_with_kernel_events` compares the syscall census with the kernel's own
+trace events, so it needs root and a writable `/sys/kernel/tracing`, which no gate container has.
+Run it as root with `strace` on `PATH`, on a disposable machine or guest:
+`xsht test core/tests/test-workload-trace.xsh`. It records in a private trace instance and removes it.
+
 The gate containers give reproducible environments and keep a test's effects away from the
 host session. They are not a security boundary against hostile test code. Test code already runs
 as a docker-capable user and can write the checkout and `.git/hooks`. In `lane/root-native` the
