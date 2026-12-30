@@ -39,6 +39,8 @@ pub enum Ty {
     Result(Box<Ty>),
     /// The enum of that name.
     Tag(String),
+    /// A union of value types: a value is one of the members.
+    Union(Vec<Ty>),
     /// A value of the error family of that name.
     Error(String),
     Regex,
@@ -130,6 +132,8 @@ pub enum Expr {
     PathFormat { parts: Vec<Part>, at: At },
     /// A `Path` literal, as its raw bytes.
     Path(Vec<u8>),
+    /// A sqlite operation on an open database handle.
+    SqliteCall { op: SqliteOp, args: Vec<Option<Expr>>, at: At },
     /// `exit status`
     Abort { status: Box<Expr>, at: At },
     /// `try { ... }`
@@ -210,6 +214,40 @@ pub enum Stage {
     SortBy { slot: usize, key: Expr, descending: Option<Expr> },
     /// `|> sort()`
     Sort { descending: Option<Expr> },
+}
+
+/// A sqlite operation on an open database handle that compiled code may call.
+///
+/// The operations that create a connection (`sqlite.open`, `sqlite.memory`) or release a
+/// `with` resource are not admitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqliteOp { Execute, Query, Begin, Commit, Rollback, InTransaction, Close }
+
+impl SqliteOp {
+    pub(crate) fn runtime_op(self) -> RuntimeOp {
+        match self {
+            Self::Execute => RuntimeOp::SqliteExecute,
+            Self::Query => RuntimeOp::SqliteQuery,
+            Self::Begin => RuntimeOp::SqliteBegin,
+            Self::Commit => RuntimeOp::SqliteCommit,
+            Self::Rollback => RuntimeOp::SqliteRollback,
+            Self::InTransaction => RuntimeOp::SqliteInTransaction,
+            Self::Close => RuntimeOp::SqliteClose,
+        }
+    }
+}
+
+fn sqlite_op(op: RuntimeOp) -> Option<SqliteOp> {
+    Some(match op {
+        RuntimeOp::SqliteExecute => SqliteOp::Execute,
+        RuntimeOp::SqliteQuery => SqliteOp::Query,
+        RuntimeOp::SqliteBegin => SqliteOp::Begin,
+        RuntimeOp::SqliteCommit => SqliteOp::Commit,
+        RuntimeOp::SqliteRollback => SqliteOp::Rollback,
+        RuntimeOp::SqliteInTransaction => SqliteOp::InTransaction,
+        RuntimeOp::SqliteClose => SqliteOp::Close,
+        _ => return None,
+    })
 }
 
 /// What a call hands back.
@@ -366,6 +404,7 @@ fn ty(ty: &Type) -> Ty {
         Type::List(item) => Ty::List(Box::new(self::ty(item))),
         Type::Map(key, value) => Ty::Map(Box::new(self::ty(key)), Box::new(self::ty(value))),
         Type::Optional(value) => Ty::Optional(Box::new(self::ty(value))),
+        Type::Union(members) => Ty::Union(members.iter().map(self::ty).collect()),
         Type::Result(ok, _) => Ty::Result(Box::new(self::ty(ok))),
         Type::Record(fields) => {
             Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), self::ty(field))).collect())
@@ -707,6 +746,22 @@ impl Reader<'_, '_> {
                 };
                 self.calls.push(callee.index());
                 Expr::Call { function: callee.index(), args: self.arguments(args)?, at: at(span) }
+            }
+            ExprView::ModuleCall { op, call_plan: None, args, span, .. } if let Some(kind) = sqlite_op(op) => {
+                let mut read = Vec::new();
+                for arg in args {
+                    read.push(match arg? {
+                        Some(value) => Some(self.expr(value.raw())?),
+                        None => None,
+                    });
+                }
+                Expr::SqliteCall { op: kind, args: read, at: at(span) }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::SqliteOpen | RuntimeOp::SqliteMemory, call_plan: None, .. } => {
+                Expr::Refused("a sqlite connection opened in compiled code".into())
+            }
+            ExprView::ModuleCall { op: RuntimeOp::SqliteCloseIfOpen, call_plan: None, .. } => {
+                Expr::Refused("a sqlite with-cleanup release".into())
             }
             ExprView::Ok(value) => Expr::Ok(Box::new(self.expr(value.raw())?)),
             ExprView::Err { value, cause: None } => Expr::Err(Box::new(self.expr(value.raw())?)),

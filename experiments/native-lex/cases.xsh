@@ -1,3 +1,5 @@
+use sqlite
+
 type Token = {text: Str, at: List[Int], next: Int?}
 
 const names: Map[Str] = {a: "first", ab: "second"}
@@ -1130,6 +1132,121 @@ proc case_hybrid_defer(n: Int, text: Str) [error] -> Result[Int] {
   Ok(hybrid_deferred(n, text)? + 1)
 }
 
+# An in-memory database fixture for the sqlite cases; the driver opens one per engine run.
+proc sqlite_fixture() [fs] -> Result[SqliteDb, Error] {
+  sqlite.memory()
+}
+
+# A SqliteDb parameter passes through compiled code to the evaluator's sqlite operations.
+proc case_sqlite_execute(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let created = db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")?
+  let first = db.execute("INSERT INTO t (name) VALUES (?)", [text])?
+  let second = if n < 0 {
+    db.execute("INSERT INTO t (id, name) VALUES (1, ?)", [text])?
+  } else {
+    db.execute("INSERT INTO t (name) VALUES (?)", [text + "!"])?
+  }
+  let updated = db.execute("UPDATE t SET name = ? WHERE id = 1", [f"{n}:{text}"])?
+  let removed = db.execute("DELETE FROM t WHERE id = 1")?
+  Ok([created, first, second, updated, removed])
+}
+
+# Query returns its columns and cells; a missing cell is null and an empty result keeps its columns.
+proc case_sqlite_query(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (name TEXT, n INTEGER)")?
+  let _ = db.execute("INSERT INTO t (name, n) VALUES (?, ?)", [text, n])?
+  let _ = db.execute("INSERT INTO t (name, n) VALUES (NULL, ?)", [n + 1])?
+  let table = db.query("SELECT name, n FROM t ORDER BY rowid")?
+  let row = table.rows[0]
+  let name = row[0].require(Str)?
+  let number = row[1].require(Int)?
+  let missing = if table.rows[1][0] == null { 1 } else { 0 }
+  let empty = db.query("SELECT name, n FROM t WHERE 0")?
+  Ok([table.columns.len(), table.rows.len(), name.byte_len(), number, missing, empty.columns.len(), empty.rows.len()])
+}
+
+# Default transaction modes, rollback, an explicit immediate mode and a nested begin that fails.
+proc case_sqlite_transaction(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, label TEXT, count INTEGER)")?
+  let before = if db.in_transaction() { 1 } else { 0 }
+  db.begin(.Immediate)
+  let inside = if db.in_transaction() { 1 } else { 0 }
+  let _ = db.execute("INSERT INTO t (label, count) VALUES (?, ?)", [text, n])?
+  db.rollback()
+  let rolled = if db.in_transaction() { 1 } else { 0 }
+  db.begin()
+  let _ = db.execute("INSERT INTO t (label, count) VALUES (?, ?)", [text, n + text.byte_len()])?
+  if n == 7 {
+    db.begin()
+  }
+  db.commit()
+  let after = if db.in_transaction() { 1 } else { 0 }
+  Ok([before, inside, rolled, after])
+}
+
+# A close outcome as an integer: 0 for success, 1 for an error.
+pure sqlite_closed_code(result: Result[Unit, Error]) -> Int {
+  if let Ok(_) = result { 0 } else { 1 }
+}
+
+# Closing a handle closes every alias: later operations and a second close report a closed database.
+proc case_sqlite_close(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (label TEXT, x INTEGER)")?
+  let _ = db.execute("INSERT INTO t (label, x) VALUES (?, ?)", [text, n])?
+  db.close()
+  let executed = db.execute("INSERT INTO t (label, x) VALUES (?, ?)", [text, n]) ?? -1
+  let again = sqlite_closed_code(db.close())
+  let closed = if db.in_transaction() ?? true { 1 } else { 0 }
+  Ok([executed, again, closed])
+}
+
+# A deferred rollback runs on an early error return and is skipped after a commit.
+proc case_sqlite_defer(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (x INTEGER)")?
+  db.begin(.Immediate)
+  defer { if db.in_transaction() ?? false { let _ = db.rollback() } }
+  let _ = db.execute("INSERT INTO t (x) VALUES (?)", [n])?
+  return Err(Case.Failed(message: text, code: n)) when n < 0
+  db.commit()
+  Ok([if db.in_transaction() { 1 } else { 0 }, n])
+}
+
+# A handle passes through a compiled function and back to its caller without copying a capability.
+proc sqlite_alias(db: SqliteDb) -> SqliteDb {
+  db
+}
+
+proc case_sqlite_identity(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (x INTEGER)")?
+  let alias = sqlite_alias(db)
+  let first = alias.execute("INSERT INTO t (x) VALUES (?)", [n])?
+  let second = db.execute("INSERT INTO t (x) VALUES (?)", [n + text.byte_len()])?
+  Ok([first, second])
+}
+
+# A callee refused by the default translator; hybrid callers pass handles through a boundary.
+proc hybrid_sqlite_count(db: SqliteDb, text: Str) [fs, error] -> Result[Int, Error] {
+  let table = db.query("SELECT name FROM t WHERE name = ? AND length(name) = ?", [text, text.byte_len()])?
+  table.rows.len() + text.lines().len()
+}
+
+proc hybrid_sqlite_pick(db: SqliteDb, other: SqliteDb, text: Str) [fs, error] -> Result[SqliteDb, Error] {
+  let _ = db.query("SELECT 1")?
+  let _ = db.execute("INSERT INTO t (name) VALUES (?)", [text])?
+  let _ = text.lines().len()
+  Ok(other)
+}
+
+proc case_hybrid_sqlite_boundary(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (name TEXT)")?
+  let _ = db.execute("INSERT INTO t (name) VALUES (?)", [text])?
+  let matched = hybrid_sqlite_count(db, text)?
+  let missing = hybrid_sqlite_count(db, "missing")?
+  let alias = hybrid_sqlite_pick(db, db, text)?
+  let inserted = alias.execute("INSERT INTO t (name) VALUES (?)", ["alias"])?
+  let direct = db.execute("INSERT INTO t (name) VALUES (?)", ["direct"])?
+  Ok([matched, missing, inserted, direct, n, text.byte_len()])
+}
 
 # `let _ = value` evaluates and drops a value, whether or not it is a Result.
 pure case_let_discard(n: Int, text: Str) -> Result[Int] {
@@ -1855,4 +1972,14 @@ test test_long_list_emission_semantic_controls {
   assert case_error_patterns(7, "xy") == [10, 71, -1, 14, 214, -7, 7, 27, 5, 2]
   assert case_error_patterns(11, "z") == [13, 111, -1, 22, 222, -7, 11, 39, 3, 2]
   assert case_error_patterns(13, "wxyz") == [18, 131, -1, 26, 226, -7, 13, 45, 9, 2]
+}
+
+test test_sqlite_handles {
+  assert case_sqlite_execute(sqlite_fixture()?, 2, "ab")? == [0, 1, 1, 1, 1]
+  assert case_sqlite_query(sqlite_fixture()?, 2, "ab")? == [2, 2, 2, 2, 1, 2, 0]
+  assert case_sqlite_transaction(sqlite_fixture()?, 2, "ab")? == [0, 1, 0, 0]
+  assert case_sqlite_close(sqlite_fixture()?, 2, "ab")? == [-1, 1, 1]
+  assert case_sqlite_defer(sqlite_fixture()?, 2, "ab")? == [0, 2]
+  assert case_sqlite_identity(sqlite_fixture()?, 2, "ab")? == [1, 1]
+  assert case_hybrid_sqlite_boundary(sqlite_fixture()?, 2, "ab")? == [2, 1, 1, 1, 2, 2]
 }
