@@ -1670,6 +1670,19 @@ impl Evaluator {
         Ok(flow)
     }
 
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn eval_native_module_call(
+        &mut self,
+        op: RuntimeOp,
+        values: Vec<Option<LoweredValue>>,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        match self.eval_indexed_module_call_values(op, super::NativeArgumentValues::new(values), span, None)? {
+            ControlFlow::Continue(value) => Ok(value),
+            ControlFlow::Break(_) => Err(RuntimeError::new("native-module-call", "a module call broke control flow").with_span(span)),
+        }
+    }
+
     fn eval_indexed_module_call_values(
         &mut self,
         op: RuntimeOp,
