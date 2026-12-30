@@ -29,14 +29,16 @@ proc extract(host: Path) {
   let zip = zip_file(fp"{host}/raw-kit", ARCHIVE_ZIP, 111214120)?
   let receipt_zip = zip_file(fp"{host}/raw-xts", RECEIPT_ZIP, 55036)?
   let handoff = fp"{host}/handoff"
-  guard !handoff.exists(follow_symlinks: false) else { fail "handoff already exists" }
+  guard fs.stat(handoff, follow_symlinks: false)?.kind == "dir" and handoff.resolve()? == handoff and
+    (fs.children(handoff)? |> collect).is_empty() else { fail "prepared handoff must be a canonical empty directory" }
+  let original = fp"{host}/original-xts-result.json"
+  guard !original.exists(follow_symlinks: false) else { fail "archived XTS receipt destination already exists" }
   let names = transport_host.checked(["unzip", "-Z1", zip.display()])?.stdout.utf8()?.lines() |> sort
   guard names == ["descriptor.json", "envelope.sha256", "envelope.txt", "manifest.json", "pack.txt", "runtime-kit.tar.xz"] else { fail "unexpected archived kit ZIP inventory" }
-  handoff.mkdir()
-  let _ = transport_host.checked(["unzip", "-q", zip.display(), "-d", handoff.display()])?
+  let _ = transport_host.checked(["unzip", "-qn", zip.display(), "-d", handoff.display()])?
   let raw = transport_host.checked(["unzip", "-p", receipt_zip.display(), "xts-result.json"])?
   guard raw.stderr.is_empty() else { fail "cannot read original XTS receipt" }
-  fp"{host}/original-xts-result.json".write(raw.stdout, mode: 0o400)
+  original.write(raw.stdout, mode: 0o400)
 }
 proc overlay(source: Path, driver: Path) {
   exact_checkout(source, C3)
