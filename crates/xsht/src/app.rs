@@ -220,6 +220,7 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
     match command {
         "--help" | "-h" => Ok(Command::Help(root_help())),
         "--version" | "-V" => Ok(Command::Text(xsh::version::version_output("xsht", env!("CARGO_PKG_VERSION"), &std::io::stdout()))),
+        "--build-info" => Ok(Command::Text(xsh::version::build_info_output("xsht", env!("CARGO_PKG_VERSION")))),
         "--startup" => Ok(Command::Text(String::new())),
         "help" => parse_help(&args[1..]),
         "guide" => parse_guide(&args[1..]),
@@ -1028,6 +1029,12 @@ mod tests {
         assert!(version.starts_with("xsht "), "{version}");
         assert!(matches!(parse_tool(vec!["-V".to_string()]), Ok(Command::Text(text)) if text == version));
         assert!(matches!(parse_tool(vec!["--startup".to_string()]), Ok(Command::Text(text)) if text.is_empty()));
+        let Ok(Command::Text(build_info)) = parse_tool(vec!["--build-info".to_string()]) else {
+            panic!("xsht --build-info did not print text");
+        };
+        assert!(build_info.starts_with("xsht "), "{build_info}");
+        assert!(build_info.ends_with('\n'));
+        assert!(build_info.contains(" libc ") || build_info.contains(" crabc "));
     }
 
     #[test]

@@ -179,7 +179,7 @@ test test_xsh_reports_launcher_output_failures_without_panicking { |ctx|
   }
   let root = test.temp_dir(ctx, name: "launcher-output-failure")?
   let stderr = fp"{root}/stderr"
-  for flag in ["--help", "-h", "--version", "-V"] {
+  for flag in ["--help", "-h", "--version", "-V", "--build-info"] {
     let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, fp"{flag}"], cwd: root, stdout: fp"/dev/full", stderr:)
     let status = process.run(command)?
     let diagnostic = stderr.read_text()?

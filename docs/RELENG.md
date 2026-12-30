@@ -61,7 +61,7 @@ Darwin products link through the system C compiler driver without ICF: Apple's
 TAPI files. Darwin `dist` products are therefore larger than an ICF-capable link
 would produce. Revisit ICF when the pinned LLVM reads the installed SDK.
 
-### Source revision in the version text
+### Source revision and build info
 
 `xsh --version` prints `xsh 0.0.1 (REVISION)` when the build was given
 `XSH_SOURCE_REVISION`, the 40 lowercase hex digits of the commit, and
@@ -72,12 +72,41 @@ no build script reads git and an ordinary `cargo dev build` does not rebuild
 when a commit is made. Cargo rebuilds the `xsh` library, and so every product,
 when either variable changes.
 
+`xsh --build-info` and `xsht --build-info` print the same version line followed
+by the C library the build links. A distribution build linked against the
+pinned Crabc sysroot prints `PROGRAM VERSION (REVISION) crabc COMMIT sysroot
+SHA256`, where `COMMIT` is the pinned Crabc commit and `SHA256` is the digest of
+its sysroot archive; a build that links the target's stock musl prints `libc
+stock-musl`, and one that links the host's C library prints `libc system`. The
+Crabc pair reaches the binary as `XSH_CRABC_COMMIT` (40 lowercase hex digits)
+and `XSH_CRABC_SYSROOT_SHA256` (64 lowercase hex digits), both or neither,
+with the same compile-time validation as `XSH_SOURCE_REVISION`. `cargo dev dist`
+takes the identity from `dev/crabc.lock` when it links the pinned product;
+inside a build container the outer build passes the same variables in. A
+product named by `XSH_CRABC` that is not the pin records no identity.
+
 The release workflow sets `XSH_SOURCE_REVISION` to the tested commit for the
 package job, the same hex as the `release-SHA` tag, so a release asset's
-`--version` names the revision in its tag. `cargo dev dist` passes both
-variables to the container it builds in and reads nothing else. For one
+`--version` names the revision in its tag. `cargo dev dist` passes both source
+identity variables to the container it builds in and reads no other source
+identity. For one
 revision, target and toolchain the added bytes are the same, so builds stay
 byte-identical; two revisions differ in those bytes, and so in the build ID.
+
+### Crabc sysroot receipts
+
+`cargo dev release receipts` writes `crabc-sysroot-receipts.json` beside the
+release artifacts, which the Release workflow publishes with the archives. The
+document is schema 1 with one entry per Linux release target, in target order:
+the pinned Crabc release, commit, archive URL, size and SHA-256 from
+`dev/crabc.lock`; the `libc.a` member count and every member's name, size and
+SHA-256 from the extracted pinned sysroot; the XSH source revision the release
+tag names; and the SHA-256 of each delivered `xsh` and `xsht`, which is the
+digest of the per-product asset and of the archive member of the same name.
+Each delivered binary must carry the revision, Crabc commit and sysroot digest
+as embedded marker text, so the receipt fails when a product was built without
+them. The receipt has no timestamps and its member and target order is fixed,
+so the same inputs produce the same bytes.
 
 ## Historical P0 product sizes
 
@@ -481,6 +510,7 @@ every target's `dist/` into one checkout of the commit, then run:
 cargo dev release validate
 cargo dev release core
 cargo dev release archive
+cargo dev release receipts
 (cd dist && sha256sum -c SHA256SUMS)
 gh api repos/laputa-systems/xsh/git/refs -f ref=refs/tags/release-<sha> -f sha=<sha>
 gh release create release-<sha> dist/* --prerelease --verify-tag --title release-<sha> --notes '<provenance>'
