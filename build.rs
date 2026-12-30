@@ -207,7 +207,11 @@ fn build_native_boundaries(root: &Path) {
     let mut args = vec!["crs".into(), out.join("libxsh_musl_regex.a").display().to_string()];
     args.extend(objects);
     run(archiver.clone(), args);
-    println!("cargo:rerun-if-changed=third_party/musl-regex");
+    // Each file and not the directory: a fresh checkout's directories are newer than a build that
+    // another CI job made, so Cargo would run this again and compile the crate a second time.
+    for entry in std::fs::read_dir(&dir).expect("read third_party/musl-regex") {
+        println!("cargo:rerun-if-changed={}", entry.expect("list third_party/musl-regex").path().display());
+    }
     println!("cargo:rustc-link-lib=static=xsh_musl_regex");
     run(archiver, vec!["crs".into(), out.join("libxsh_numeric.a").display().to_string(), out.join("long_double.o").display().to_string(), out.join("startup_stdio.o").display().to_string()]);
     println!("cargo:rerun-if-changed=src/modules/numeric/long_double.c");
