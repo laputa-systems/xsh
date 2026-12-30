@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-755"
+  },
+  "title": "The paused HTTP/2 stream test can see Writable for the reset stream before its Reset",
+  "priority": "P3",
+  "state": "open",
+  "problem": "tests/xsh/stdlib/net_http2.xsh::test_http2_paused_streams_hold_the_connection_window fills the connection window with four paused streams, checks that the fifth stream's send times out, calls pair.server.reset(streams[0]) and then asserts the client's next event is .Reset({id: streams[0], code: 8}). In the Darwin packaging job of release run 52748379903 (cf94a1530, cargo dev test macos --ci on a loaded aarch64 runner) the client's first event was Writable({id: 1}) instead: assertion failed: event_of(pair.client, pair.server)? == .Reset({id: streams[0], code: 8}) left: Writable({id: 1}) right: Reset({code: 8, id: 1}). The same suite passed in other release runs. The server's reset sends RST_STREAM and frees the connection flow-control window; in crates/xsh-net/src/http2.rs poll_stream reports Writable for a stream whose send window is open (poll_send) before it has read the RST_STREAM, so when the window credit is processed before the reset frame the client reports Writable{id: 1} ahead of Reset{id: 1}.",
+  "recommendation": "Either let the test accept either order (drain events until Reset, allowing a Writable for the reset stream before it), or, if the Reset-before-Writable order is part of the contract, read the connection's pending frames before poll_send so a stream already reset is not reported writable.",
+  "done_when": [
+    "tests/xsh/stdlib/net_http2.xsh::test_http2_paused_streams_hold_the_connection_window passes repeatedly under load on macOS and Linux.",
+    "If the client's event order is changed, the new order is documented and the other http2 tests still pass."
+  ],
+  "scope": [
+    "tests/xsh/stdlib/net_http2.xsh",
+    "crates/xsh-net/src/http2.rs"
+  ]
+}

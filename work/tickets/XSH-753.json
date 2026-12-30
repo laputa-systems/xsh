@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-753"
+  },
+  "title": "Under Darling, spawn can leak a transient low fd to the exec'd child on a loaded host",
+  "priority": "P4",
+  "state": "open",
+  "problem": "tests/xsh/stdlib/net.xsh::test_net_runtime_descriptors_do_not_survive_exec (host test integration::runtime::modules::native_xsh_net_runtime_descriptors_do_not_survive_exec) runs `helper show-fds` before and after `net.start` and compares the two snapshots (tests/helpers/show_fds.rs lists every fd 3..1024 that answers F_GETFD). Under Darling on Ubuntu 26.04 the comparison fails about 1-2% of the time under 6-way parallel load (sequential runs pass 15/15): one helper sees an extra low-numbered descriptor without FD_CLOEXEC, either an AF_UNIX SOCK_DGRAM `socket:[...]` (fd 8, cloexec=0 mode=0140777 socktype=2 family=1: the fork child's per-thread darlingserver RPC socket, created at a low number before mldr relocates it) or the `pipe:[...]` of the compat library's DARLING_COMPAT_SYNC_FD posix_spawn sync pipe (fd 4, cloexec=0 mode=010600). xsh spawns every child with POSIX_SPAWN_CLOEXEC_DEFAULT (src/runtime/spawn.rs) and names only stdio, so nothing here is an XSH defect. Root cause (macos27 campaign, F4-19): a bug in the Darling darling-xnu fork's libsystem_kernel POSIX_SPAWN_CLOEXEC_DEFAULT sweep (posix_spawn.c) - the action-match loop initialises `maybe_fd = act->psfaa_filedes` for every action type and treats `maybe_fd == -1` as \"matched, skip FD_CLOEXEC\"; PSFA_CHDIR has no descriptor field (Darwin libc's posix_spawn_file_actions_addchdir sets only type and path), so the stale union slot (occasionally -1 after heap churn) makes the sweep skip FD_CLOEXEC for all fds, and a transient non-CLOEXEC fd inherited from the parent survives exec. Not reproducible on Linux or real macOS. Mechanism recorded in the macos27 campaign's campaign/preflight/F4-16-descriptor-isolation.md section 9.",
+  "recommendation": "Fix the sweep in the Darling fork (type-safe descriptor compare in the action-match loop) and rebuild; the macos27 F4-19 lane owns this. Do not filter fd kinds in the test; the invariant (only named stdio is inherited) is correct.",
+  "done_when": [
+    "With the fixed Darling runtime, tests/xsh/stdlib/net.xsh::test_net_runtime_descriptors_do_not_survive_exec passes repeatedly under 6-way parallel load.",
+    "No XSH code or test change is needed."
+  ],
+  "scope": [
+    "tests/xsh/stdlib/net.xsh",
+    "tests/helpers/show_fds.rs"
+  ]
+}
