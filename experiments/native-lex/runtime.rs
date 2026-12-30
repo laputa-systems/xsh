@@ -547,12 +547,14 @@ fn extend(list: &mut LoweredValue, other: &V) {
     }
 }
 
-/// Makes a shared list unique and returns it for mutation. A list another holder
-/// shares is copied into one allocation that already holds the item being appended.
+/// Makes a shared list unique and returns it for mutation. A sole strong owner keeps
+/// its buffer: `Arc::make_mut` moves the vector into a new `Arc` when a cache weak entry
+/// still names the list, which invalidates that entry without copying the elements. A
+/// list another holder shares is copied into one allocation with room for `extra` more.
 #[inline]
 fn unique_shared(items: &mut Arc<Vec<LoweredValue>>, extra: usize) -> &mut Vec<LoweredValue> {
-    if Arc::strong_count(items) == 1 && Arc::weak_count(items) == 0 {
-        return Arc::get_mut(items).expect("the only owner of the list");
+    if Arc::strong_count(items) == 1 {
+        return Arc::make_mut(items);
     }
     let mut copy = Vec::with_capacity(items.len() + extra);
     copy.extend_from_slice(items);
@@ -1983,6 +1985,42 @@ fn int_list_storage_matches_the_shared_list_threshold() {
         assert!(matches!(dense.0, LoweredValue::DenseList(super::DenseList::Ints(ref values)) if values.len() == 16));
         let empty = runtime.int_list(Vec::new());
         assert!(matches!(empty.0, LoweredValue::List(ref items) if items.is_empty()));
+    });
+}
+
+#[test]
+fn list_push_on_a_sole_owner_keeps_the_buffer_when_a_cache_weak_pins_the_list() {
+    let mut program = Program::load("append.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    program.with_runtime(|runtime| {
+        let mut data = Vec::with_capacity(20);
+        data.extend((0..16_i64).map(LoweredValue::Int));
+        let mut values = V(LoweredValue::SharedList(Arc::new(data)));
+        let (pinned, buffer) = match &values.0 {
+            LoweredValue::SharedList(items) => (Arc::downgrade(items), items.as_ptr()),
+            other => panic!("a checked list, not {}", other.type_name()),
+        };
+        runtime.list_push(&mut values, V::int(2));
+        match &values.0 {
+            LoweredValue::SharedList(items) => {
+                assert_ne!(Arc::as_ptr(items), pinned.as_ptr(), "the append moves the list off the pinned address");
+                assert!(pinned.upgrade().is_none(), "the stale weak entry can no longer reach the list");
+                assert_eq!(items.as_ptr(), buffer, "a sole strong owner keeps the buffer");
+                assert_eq!(items.len(), 17);
+                assert_eq!(items[16], LoweredValue::Int(2));
+            }
+            other => panic!("a checked list, not {}", other.type_name()),
+        }
+
+        let snapshot = values.clone();
+        runtime.list_push(&mut values, V::int(3));
+        match (&values.0, &snapshot.0) {
+            (LoweredValue::SharedList(items), LoweredValue::SharedList(kept)) => {
+                assert_ne!(items.as_ptr(), buffer, "another strong holder makes the append copy the buffer");
+                assert_eq!(items.len(), 18);
+                assert_eq!(kept.len(), 17);
+            }
+            _ => panic!("checked lists"),
+        }
     });
 }
 
