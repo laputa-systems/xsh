@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 741
+Next: 745
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -337,3 +337,45 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** The macOS unit test passes; `cargo test --locked -p xsh --lib` passes; `tests/xsh/stdlib/unix_daemon.xsh`, `signal-hook-publication.xsh`, `process-regrouped-cancel.xsh`, `tests/xsh/stdlib/process.xsh`, `binding-publication-matrix.xsh` and `tests/xsh/scalar-routes-live-contexts.xsh` pass on macOS and under 4-way `xsht` load; `cargo build --locked -p xsh` and `cargo check --locked -p xsh --features native-lex --bin native-lex` are warning-free; the Linux-arm64 Darling probe (`f4-flake-probe.yml` `xsh_src_ref=fix/stdin-pump-starvation`, `top_scalar_load` and `top_rotating_load`, repeat 3) passes.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### XSH-741 · P2 · Large hybrid native-program runs: attribute and cut the XSH-side share of the ~1.2 GB RSS on the complete link
+
+- **Area:** Runtime memory retention, allocation and copy-on-write growth, native profiling
+- **Where:** `src/runtime/` (prepared image decode and per-function preparation, `eval.rs` container/COW paths, `modules/bytes.rs`), `src/runtime/native_profile.rs` + `native_profile/sampler.rs` (XSH-738); xld workload-1 bundles in `.work/tmp/xld-link-hooks/`; xld main 895fadb+ (hybrid binaries `/home/josh/icf-opt/bin/xld-icf-opt2` x86_64, `.work/tmp/fleet-link/w1-aarch64/bin/xld-hybrid-aarch64` aarch64)
+- **Problem:** Owner steering (2026-12-29): memory efficiency and scaling come first; the ~1.2 GB peak RSS of the complete XSH hybrid link (vs mold's 8–11 MB) is the headline weakness and is to be targeted before linker parallelism. XLD's per-phase VmRSS/VmHWM breakdown (x86_64 musl, xld main 10ad892; before XLD's own `394cd78` −13% round): enter 74 MB (XSH runtime + argv + module load — the XSH baseline), load +109, select +320, prepass +10, gc +98, icf +143, merge +15, resolve +104, dynamic +50, layout +23, relocate +58, pack +17, emit +158 (HWM 1,177,664 KB). ~1.1 GB is xld's own data; the XSH side has no attribution of allocations, COW events or peak live memory on that run, so XSH-side retention (runtime keeps, list/map growth, record/string construction, prepared-image memory, COW clone paths) and scaling across input sizes are unknown.
+- **Recommendation:** Run the full XSH hybrid link (the xld hybrid product, direct-exec via `python3 os.execv` with `~/fleet-link/w1/musl/argv-flat-resolved.txt`, never a shell argv loop) under `XSH_NATIVE_PROFILE` / `xsht profile --hybrid` (#1820/#1821) and rank allocations, COW events and peak live bytes by function/site and by phase, including the XSH-side phases before xld's first timing point; measure scaling at 1×/2×/4× objects to find superlinear growth; fix what the profile names generically (no xld-specific paths). Also the two profiler caveats XLD reported: (1) on static-PIE binaries `stacks[].frames` are `unknown:<pc>` because the load-bias lookup does not apply the PIE slide from `/proc/self/maps` (leaf is fine via the published index); (2) depth-1 stacks where the verification profile lacks frame pointers. Keep a memory regression gate.
+- **Acceptance:** a recorded attribution report (top functions/sites by bytes allocated, live at peak, COW events; phase peaks; scaling curve 1×/2×/4×) checked into the PR body or `docs/`; the XSH-side fixes land with outputs byte-identical and peak RSS on the large hybrid workload not regressing (gate: peak RSS, plus the existing perf ratchets and the XTS parser bench); the PIE-slide frame fix with a test; no xld repository edits.
+- **Fix with:** make-it-fast
+- **Effort:** L
+- **Baseline numbers (XLD GDB-oracle receipt `evaluation/native/hybrid-profile-cfa5479.txt`, workload 1 at `cfa54799f`):** 2,184 samples at 100 Hz, 0 dropped; 61.5M allocation events / 18.47 GB / 896.8 MB peak live; COW 123,190 events; 142 boundary sites / 754,303 calls; overhead +8.7% wall (user +9.8%), RSS −0.1%.
+
+### XSH-742 · P2 · Releases lack a machine-readable Crabc sysroot receipt and in-binary sysroot identity
+
+- **Area:** Release tooling, libc provenance
+- **Where:** `dev/release.xsh` (`validate_artifacts`, `package_archives`), `.github/workflows/release.yml` (Linux dist build and `gh release create "$RELEASE_TAG" dist/*`), build-info emission in `build.rs`/`src`
+- **Problem:** xvmm's `PROVENANCE/sysroot` design (and Crabc's promotion evidence) needs, for each Linux target: the Crabc commit, the Crabc release URL, the sysroot archive size and SHA-256, a machine-readable `libc.a` member list (`{member, size, sha256}` and count) as a release asset, and the binary's own identification of the XSH commit + Crabc commit + sysroot digest. Today a release has the tag, archives, `SHA256SUMS` and `dev/crabc.lock` (URL/size/sha256/Crabc commit), and the binary reports `XSH_SOURCE_REVISION` via `--version`; the member receipts exist only in the dry-run evidence and the binary carries no Crabc/sysroot identity.
+- **Recommendation:** (CoS-approved B-expanded, 2026-12-29) add `crabc-sysroot-receipts.json` to `dist/` so the existing `gh release create dist/*` uploads it as a release asset: per target, `{ target, crabc_release, crabc_commit, archive_url, archive_size, archive_sha256, libc_members: [{member, size, sha256}], libc_member_count, xsh_source_revision, xsh_binary_sha256 }`; emit a minimal build-info marker in the Crabc-linked binary naming the XSH commit, Crabc commit and sysroot digest (e.g. a `.note`/embedded string read by a small `xsh` subcommand or `--version --sysroot`); no correctness gates changed. Then hand xvmm the bundle: tag, commit, asset URLs/SHA-256/sizes, `dev/crabc.lock` lines, receipts, and the static-PIE/RELRO/non-exec-stack checks run on the delivered binaries for its own replay.
+- **Acceptance:** a release published after the change carries `crabc-sysroot-receipts.json` with member counts matching the linker receipts (1,729 members x86_64 / 1,731 aarch64 at Crabc 68c0a7d5) and `SHA256SUMS` still valid; `xsh --version` and the build-info marker report the XSH commit, Crabc commit and sysroot digest from the delivered binary; xvmm confirms the bundle is sufficient to design its `PROVENANCE/sysroot` witness set.
+- **Fix with:** none
+- **Effort:** M
+- **Status (2026-12-29):** `release-8683578ae…` and later releases do not include the receipts file (the change is pending); direct exec only in measurement harnesses (no shell argv loops).
+
+### XSH-743 · P3 · `native-lex package` does not summarize interpreted functions and their reasons prominently
+
+- **Area:** Native compilation diagnostics
+- **Where:** `experiments/native-lex/main.rs` (`package`)
+- **Problem:** `native-lex package [--hybrid]` prints one `interpreted: <name>: <construct>` line per refused function before `compiled: N of M functions` and `boundaries: K sites in F functions`; a source change that moves one function back to interpreted (observed with xld `src/resolve/unresolved.xsh.references` after 05cec99bc: 108 vs 107 interpreted, +2.5 s layout) is easy to miss because there is no count line, no per-reason breakdown, no summary file and no non-zero status.
+- **Recommendation:** print a final summary `interpreted: N of M functions (construct-a: k, construct-b: k, ...)` with per-construct counts, and write `package-summary.json` beside `compiled.rs` (`{ compiled, total, boundaries, refused: [{name, construct}], reasons: [{construct, count}] }`); keep the per-function lines for detail. Consider a `--fail-on-interpreted` flag for qualification use.
+- **Acceptance:** `native-lex package --hybrid` output ends with the summary line and writes `package-summary.json` whose counts match the per-function lines; existing `tests/xsh` and native-lex self-tests unchanged.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-744 · P3 · native-lex refuses an index into a computed temporary (`(opt ?? [])[index]`)
+
+- **Area:** Native compilation coverage (index provenance)
+- **Where:** `experiments/native-lex/translate.rs` (`element()`)
+- **Problem:** `element()` reads an element only from a place (borrowed in place) or a field of a runtime value; `Expr::Index`/`Expr::FromEnd` on a non-place base such as the coalesce temporary `(sorted ?? [])` is refused as "an index into a value that nothing holds" (observed on xld `src/resolve/unresolved.xsh.references`, XLD 5997daa; sound to refuse, fail-closed, but a coverage gap).
+- **Recommendation:** materialize a computed index base into a local (`let base = {value}; base[index]`) and read the element from that place as indexed places are read today (or add an owned-element accessor in the runtime); improve the refusal text to name a computed index base.
+- **Acceptance:** the `(opt ?? [])[index]` pattern compiles (compare-cases default and `--hybrid` show no new differences), outputs match the interpreter, and the refusal message for genuinely uncomputable bases names the reason.
+- **Fix with:** none
+- **Effort:** S
