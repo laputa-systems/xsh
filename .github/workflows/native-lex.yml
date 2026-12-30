@@ -190,7 +190,7 @@ jobs:
           .github/tools.lock.json .github/forge.env Dockerfile.test dev/images.lock
           dev/bootstrap/xsh-run dev/bootstrap/xsh-runtime.lock
 
-      - name: Verify the tested source and Cargo pins
+      - name: Verify the tested source and record its inputs
         id: changed
         env:
           BASE: ${{ github.event.before }}

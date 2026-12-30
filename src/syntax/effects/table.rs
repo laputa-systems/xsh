@@ -8,7 +8,7 @@ use crate::syntax::node::Effect;
 use xsh_registry::signature::MethodReceiver;
 
 /// The module-call rows; the first row that applies wins (`moduleCallRows`).
-pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 35] = [
+pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 36] = [
     ModuleCallRow {
         modules: &["fs", "sqlite", "archive", "compression", "fat", "diff", "elf", "patch", "user", "group", "module"],
         functions: Functions::Any,
@@ -48,6 +48,12 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 35] = [
     ModuleCallRow {
         modules: &["env", "random"],
         functions: Functions::Any,
+        linux_only: false,
+        effects: &[Effect::Env],
+    },
+    ModuleCallRow {
+        modules: &["crypto"],
+        functions: Functions::Named(&["sae_p256_start"]),
         linux_only: false,
         effects: &[Effect::Env],
     },

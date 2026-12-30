@@ -1,4 +1,4 @@
-##! Verify the xld qualification checkout and record its inputs.
+##! Verify the xld qualification checkout, record its inputs and decide whether to build.
 
 const PINS = ["Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", ".github/tools.lock.json", ".github/forge.env", "Dockerfile.test", "dev/images.lock", "dev/bootstrap/xsh-run", "dev/bootstrap/xsh-runtime.lock"]
 
@@ -6,14 +6,6 @@ proc git(...args: List[Str]) [process, error] -> Result[Str, Error] {
   let result = run.capture --text git @args
   guard result.status.ok else { fail f"git {args.join(" ")} failed: {result.stderr.trim()}" }
   result.stdout.trim()
-}
-
-## Path packages can change their dependency edges without changing a pinned package.
-export pure pins(text: Str) -> Result[Map[Any], Error] {
-  var lock = toml.decode(text)?.require(Map[Any])?
-  let packages = lock.get("package")?.require(List[Map[Any]])?
-  lock["package"] = [if "source" in row { row } else { row.remove("dependencies") } for row in packages]
-  lock
 }
 
 ## A lock change must exercise the generated program even if no translator file changed.
@@ -39,9 +31,6 @@ proc main() [fs, process, env, error, io] {
     let parents = git("show", "-s", "--format=%P", "HEAD")?.fields()
     guard parents.len() == 2 and parents[1] == head else { fail "unexpected pull request merge parents" }
     base = parents[0]
-    guard pins(git("show", f"{base}:Cargo.lock")?)? == pins(p"Cargo.lock".read_text()?)? else {
-      fail "the xld qualification requires unchanged Cargo package pins"
-    }
   } else {
     guard event == "push" and head == merge else { fail "unexpected xld qualification event" }
     base = env.get("BASE")?
