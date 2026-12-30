@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-753"
+  },
+  "title": "DHCP client keeps the old hardware address after an adapter is replaced",
+  "priority": "P2",
+  "state": "open",
+  "problem": "When an interface comes back under the same name with another hardware address, live_rebind in core/lib/dhcp_live.xsh takes over only the new index. The link keeps the old hardware address and DHCP identity. The client then keeps the lease of the old adapter, names the old address in its requests, and drops replies sent to the new one. The Wi-Fi station found it when a USB adapter was swapped.",
+  "recommendation": "Take the hardware address and identity from the observation. When the address changed, start again from discovery instead of confirming the old lease.",
+  "done_when": [
+    "An integration test recreates the interface with another hardware address and sees a discovery that names the new address and a lease bound to it.",
+    "Recreating it with the same address still keeps the lease without a new discovery."
+  ],
+  "scope": [
+    "core/lib/dhcp_live.xsh",
+    "core/lib/dhcp_client.xsh",
+    "core/tests/test-dhcp-integration.xsh"
+  ]
+}
