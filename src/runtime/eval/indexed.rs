@@ -5,6 +5,21 @@ pub(super) mod full;
 mod semantic;
 mod semantic_match;
 
+pub(in crate::runtime::eval) use semantic_match::PendingCheck;
+
+/// Takes the semantic accepted entries that name the container at `address`.
+pub(in crate::runtime::eval) fn take_accepted_container(address: usize) -> Vec<(u64, TypeId, PendingCheck)> {
+    semantic_match::take_accepted(address)
+}
+
+/// Restores a semantic accepted entry for the container now at `address`,
+/// marking the item the write changed for the next check to validate.
+pub(in crate::runtime::eval) fn restore_accepted_container(
+    store: u64, ty: TypeId, address: usize, container: crate::runtime::eval::lowered_run::CheckedRecord, pending: PendingCheck,
+) {
+    semantic_match::remember_restored(store, ty, address, container, pending);
+}
+
 const IR_NONE: u32 = u32::MAX;
 
 macro_rules! ir_id {

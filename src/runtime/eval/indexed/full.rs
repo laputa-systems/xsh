@@ -2293,6 +2293,17 @@ impl FullProgram {
         super::semantic_match::value_fits_semantic_type(value, &self.store.semantic, id)
     }
 
+    /// Remembers the shared containers in `value` that a materialized check
+    /// proved fit the semantic type `id`, so later checks answer from the
+    /// accepted table instead of walking a value the bounded walk declined.
+    pub(in crate::runtime::eval) fn remember_semantic_acceptance(
+        &self,
+        value: crate::runtime::eval::type_view::ValueView<'_>,
+        id: TypeId,
+    ) {
+        super::semantic_match::remember_accepted_value(value, &self.store.semantic, id);
+    }
+
     /// Prepares the constant tables derived from the store's columns.
     ///
     /// Their shapes depend only on the program, not on which functions run,

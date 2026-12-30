@@ -5513,16 +5513,31 @@ pub(super) fn release_accepted(address: usize) -> Option<Type> {
 /// whole map read again each time.
 pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key: crate::map_key::MapKeyRef<'_>, value: LoweredValue) {
     let value = lowered_held_value(value);
-    let accepted = (Arc::strong_count(map) == 1).then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
+    let sole = Arc::strong_count(map) == 1;
+    let accepted = sole.then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
         matches!(ty, Type::Map(expected, item)
             if value_matches_static_type(ValueView::Key(key), expected) && lowered_value_fits(&value, item))
     });
+    let semantic = if sole { super::indexed::take_accepted_container(Arc::as_ptr(map) as usize) } else { Vec::new() };
+    let pending_key = (!semantic.is_empty()).then(|| key.to_owned());
     let entries = Arc::make_mut(map);
     match key.get_mut(entries) {
         Some(entry) => *entry = value,
         None => { entries.insert(key.to_owned(), value); }
     }
-    if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+    if let Some(ty) = accepted {
+        remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty);
+    }
+    let address = Arc::as_ptr(map) as usize;
+    for (store, id, pending) in semantic {
+        let pending = match &pending_key {
+            Some(key) => pending.merge(super::indexed::PendingCheck::Key(key.clone())),
+            None => pending,
+        };
+        super::indexed::restore_accepted_container(
+            store, id, address, CheckedRecord::Map(Arc::downgrade(map)), pending,
+        );
+    }
 }
 
 /// The mutable item of a shared list and the evidence caches it had, copying the list
@@ -5543,10 +5558,7 @@ pub(super) fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, 
 /// `store_map_entry` for an item that `items` already has.
 pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
     let value = lowered_held_value(value);
-    let accepted = (Arc::strong_count(items) == 1).then(|| release_accepted(Arc::as_ptr(items) as usize)).flatten()
-        .filter(|ty| matches!(ty, Type::List(item) if lowered_value_fits(&value, item)));
     super::replace_shared_list_item(items, index, value);
-    if let Some(ty) = accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &ty); }
 }
 
 /// `value_matches_static_type`, except that a long list or map inside `value`
@@ -5607,22 +5619,59 @@ pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
 /// Answers a parameter type check from the program's semantic pool when the
 /// header carries the pool type id, so a wide record costs a contiguous field
 /// walk instead of a materialized `Type` tree; types the pool walk does not
-/// cover fall back to the materialized check.
+/// cover fall back to the materialized check. A check that accepts a long
+/// shared list or map records it so a write can release and restore it.
 fn lowered_value_fits_check(
     value: &LoweredValue,
     check: &LoweredTypeCheck,
     type_id: Option<super::indexed::TypeId>,
     program: Option<&super::indexed::full::FullProgram>,
 ) -> bool {
-    if let (Some(program), Some(id)) = (program, type_id)
-        && let Ok(Some(fits)) = program.value_fits_semantic_type(
+    if let (Some(program), Some(id)) = (program, type_id) {
+        if let Ok(Some(fits)) = program.value_fits_semantic_type(
             crate::runtime::eval::type_view::ValueView::Lowered(value),
             id,
-        )
-    {
+        ) {
+            if fits {
+                // The semantic walk records the container it accepted; record
+                // the materialized acceptance too so the write path can drop
+                // it before an in-place write and restore it afterwards.
+                remember_checked_container(value, &check.ty);
+            }
+            return fits;
+        }
+        let fits = lowered_value_fits(value, &check.ty);
+        if fits {
+            // The semantic walk declines values past its work limit, such as a
+            // long list, and cannot reach its remember then; keep the accepted
+            // entry the materialized check proved so the next check answers
+            // from the table instead of walking the value again.
+            program.remember_semantic_acceptance(
+                crate::runtime::eval::type_view::ValueView::Lowered(value),
+                id,
+            );
+        }
         return fits;
     }
     lowered_value_fits(value, &check.ty)
+}
+
+/// Records a long shared list or map that a check proved fits `ty`, as
+/// `lowered_value_fits` does when it walks the value.
+fn remember_checked_container(value: &LoweredValue, ty: &Type) {
+    match (value, ty) {
+        (LoweredValue::SharedList(items), Type::List(_)) if items.len() >= ACCEPTED_CONTAINER_MIN_LEN => {
+            remember_accepted(CheckedRecord::List(Arc::downgrade(items)), ty);
+        }
+        // A lone map stays uncached, like the semantic check keeps it: a weak
+        // reference would make `Arc::make_mut` clone it on the next write.
+        (LoweredValue::Map(entries), Type::Map(_, _))
+            if entries.len() >= ACCEPTED_CONTAINER_MIN_LEN && Arc::strong_count(entries) > 1 =>
+        {
+            remember_accepted(CheckedRecord::Map(Arc::downgrade(entries)), ty);
+        }
+        _ => {}
+    }
 }
 
 fn lowered_value_matches_param(
