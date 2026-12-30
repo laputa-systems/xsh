@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 747
+Next: 748
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -401,4 +401,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** tinyspy-test parse steady exec back to ≤ ~233 ms/pass with allocations still ≤181,942/pass; `punct_at`/`word_at` leaf times back to pre-regression levels; stuff-dashboard/worker warm walls back; outputs byte-identical; per-record rows unchanged (span 1.0, payload 1.0, statement ≤2.0, spread ≤2.0, map_rebuild ≤30, fieldwrite 0); `semantic_match` semantics identical on sorted/unsorted/extra-field records.
 - **Fix with:** none
 - **Effort:** M
-- **Status (2026-12-30):** lane `fix/record-wall-746` active (worktree `.work/wt/record-wall-746`); raised as XSH ask #1 by XTS and the CoS; primary culprit is #1810's Ground check, secondary #1819.
+- **Status (2026-12-30):** fixed in #1835 (merged 12:05:39Z, master `cf94a1530`); lane `fix/record-wall-746` retired.
+
+### XSH-747 · P4 · Darling: spawn may leak a transient low fd (RPC socket / compat sync pipe) to the exec'd child under load
+
+- **Area:** Test flake under Darling only (spawn descriptor isolation is the compat layer's)
+- **Where:** `tests/xsh/stdlib/net.xsh::test_net_runtime_descriptors_do_not_survive_exec` (host test `integration::runtime::modules::native_xsh_net_runtime_descriptors_do_not_survive_exec`), `tests/helpers/show_fds.rs`; xsh spawns with `POSIX_SPAWN_CLOEXEC_DEFAULT` (`src/runtime/spawn.rs`) and names only stdio, so no XSH change is expected
+- **Problem:** under Darling on 26.04 the two `show-fds` snapshots around `net.start` sometimes differ: one helper sees an unreferenced low fd without `FD_CLOEXEC` — either an AF_UNIX `SOCK_DGRAM` `socket:[…]` (fd 8, `cloexec=0 mode=0140777 socktype=2 family=1`, the fork child's per-thread darlingserver RPC socket created at a low number before mldr relocates it) or the `pipe:[…]` of the compat library's `DARLING_COMPAT_SYNC_FD` `posix_spawn` sync pipe (fd 4, `cloexec=0 mode=010600`). xsh's `posix_spawn` uses `POSIX_SPAWN_CLOEXEC_DEFAULT` with only stdio `dup2` actions; the compat wrapper adds an INHERIT action for its sync pipe and the Darling fork child creates the RPC socket before CLOEXEC lands, so the fd reaches the exec'd child only when the race lands between the two snapshots. ~1–2% under 6-way parallel load; sequential runs pass 15/15. Not reproducible on Linux or real macOS.
+- **Recommendation:** fix in the Darling compat layer (sync pipe CLOEXEC handling and/or the fork child's RPC socket CLOEXEC from creation); tracked by the macos27 campaign's F4-19 lane, mechanism in its `campaign/preflight/F4-16-descriptor-isolation.md` §9. Until then treat the test as a known Darling-only load flake; do not filter fd kinds in the test.
+- **Acceptance:** the test passes repeatedly under 6-way parallel Darling load once F4-19 lands; no XSH change.
+- **Fix with:** none
+- **Effort:** S
+- **Status (2026-12-30):** filed at the macos27 captain's request; no XSH action.
