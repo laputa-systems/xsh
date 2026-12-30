@@ -1,4 +1,5 @@
 use native_kit
+use native_kit_timing as timing
 
 pure pin() -> native_kit.Pin {
   {runtime_revision: "0123456789abcdef0123456789abcdef01234567", target: "x86_64-unknown-linux-musl", profile: "verification",
@@ -118,4 +119,19 @@ test test_native_cli_partial_kit_options_never_fall_back_to_cargo { |ctx|
   let empty = run.capture --text ${ctx.xsh_bin} $driver -- native $program --out $out --kit-dir ""
   assert !empty.status.ok and "native kit requires all five kit options" in empty.stderr, empty.stderr
   assert !out.exists(follow_symlinks: false)?
+}
+
+
+test test_native_kit_wall_phase_accounting {
+  let phases = timing.BuildPhases(initial_verify_ns: 10, package_ns: 20, package_validation_ns: 5, rustc_link_ns: 30,
+    final_validation_ns: 7, final_verify_ns: 8)
+  assert timing.account(100, phases, 9)? == timing.Timing(total_wall_ns: 100, phases:, publish_ns: 9, residual_ns: 11)
+  assert timing.account(89, phases, 9)?.residual_ns == 0
+  assert timing.account(88, phases, 9) is Err(_)
+  assert timing.account(-1, phases, 9) is Err(_)
+  assert timing.account(100, phases, -1) is Err(_)
+  assert timing.account(100, {...phases, package_ns: -1}, 9) is Err(_)
+  assert timing.account(9223372036854775807, {...phases, rustc_link_ns: 9223372036854775807}, 9) is Err(_)
+  assert timing.stamp(false)? == 0
+  assert timing.elapsed(false, 987654321)? == 0
 }
