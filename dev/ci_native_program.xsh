@@ -514,10 +514,12 @@ proc fixture_results(ctx: Context, sources: Path, self_test: Bool) [fs, process,
 }
 
 type ImagePhase = {count: Int, ns: Int}
-type EmbeddedReceipt = {phases: {decode: ImagePhase, structure: ImagePhase, proof: ImagePhase, full: ImagePhase}}
+type ImagePhases = {decode: ImagePhase, structure: ImagePhase, proof: ImagePhase, full: ImagePhase}
+type EmbeddedReceipt = {phases: ImagePhases}
+type EmbeddedProofWitness = {mode: Str, phases: ImagePhases, dispatch: List[Str]}
 
-## Execute the installed native binary with the trusted proof, forced full verification,
-## and the independent full-verifier oracle, while proving actual dispatch and load phases.
+# Execute the installed native binary with the trusted proof, forced full verification,
+# and the independent full-verifier oracle, while proving actual dispatch and load phases.
 proc embedded_proof_parity(ctx: Context, native: Program, sleeper: Str, expected: Exit) [fs, process, env, time, error, io] {
   for mode in ["trusted", "full", "oracle"] {
     let slot = fp"{ctx.work}/embedded-proof-{mode}"
@@ -530,8 +532,8 @@ proc embedded_proof_parity(ctx: Context, native: Program, sleeper: Str, expected
       XSH_PREPARED_CACHE_ORACLE: if mode == "oracle" { "1" } else { "" },
     }
     let remove = ISOLATE |> where . != "XSH_NATIVE_TEST_DISPATCH" and . != "XSH_PREPARED_CACHE_RECEIPT" |> collect
-    let run = measure.launch(command(native, [slot.display(), sleeper, "short"]), ctx.work, env, remove, 180s, ctx.work)?
-    let actual = result(native, run.status, run.stdout, run.stderr, true)?
+    let launched = measure.launch(command(native, [slot.display(), sleeper, "short"]), ctx.work, env, remove, 180s, ctx.work)?
+    let actual = result(native, launched.status, launched.stdout, launched.stderr, true)?
     parity(f"embedded proof {mode}", expected, actual)
     guard actual.status == 0 and saw(actual.dispatch, "spin") else { fail f"embedded proof {mode} lacked native dispatch" }
     child_gone(slot)
@@ -544,7 +546,7 @@ proc embedded_proof_parity(ctx: Context, native: Program, sleeper: Str, expected
     } else {
       guard phases.proof.count > 0 and phases.full.count > 0 else { fail "embedded proof oracle did not run both paths" }
     }
-    measure.write_json(fp"{ctx.work}/embedded-proof-{mode}.json", {mode:, phases:, dispatch: actual.dispatch})
+    measure.write_json(fp"{ctx.work}/embedded-proof-{mode}.json", EmbeddedProofWitness(mode: mode, phases: phases, dispatch: actual.dispatch))
   }
 }
 
