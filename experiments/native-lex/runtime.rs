@@ -1229,17 +1229,17 @@ impl<'e> Runtime<'e> {
 
     /// `bytes.pack_le(value, width)`
     pub fn bytes_pack_le(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::pack_int_le(value, width, at.span()).map(V::bytes_arc).map_err(Self::result_error)
+        crate::modules::bytes::pack_int_le(value, width, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes))).map_err(Self::result_error)
     }
 
     /// `bytes.pack_be(value, width)`
     pub fn bytes_pack_be(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::pack_int_be(value, width, at.span()).map(V::bytes_arc).map_err(Self::result_error)
+        crate::modules::bytes::pack_int_be(value, width, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes))).map_err(Self::result_error)
     }
 
     /// `bytes.pack_signed(value, width, endian)`
     pub fn bytes_pack_signed(&self, value: i64, width: i64, endian: &str, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(V::bytes_arc).map_err(Self::result_error)
+        crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes))).map_err(Self::result_error)
     }
 
     /// The `(key, value)` pairs of a map, in key order, for `for {key, value} in map`.
@@ -1300,13 +1300,13 @@ impl<'e> Runtime<'e> {
 
     /// `bytes.zero(length)`
     pub fn bytes_zero(&self, length: i64, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::zero_arc(length, at.span()).map(V::bytes_arc).map_err(Self::result_error)
+        crate::modules::bytes::zero_arc(length, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes))).map_err(Self::result_error)
     }
 
     /// `bytes.from_ints(values)`: every value must be 0 to 255.
     pub fn bytes_from_ints(&self, values: R<'_>, at: At) -> Result<V, Exit> {
         let items = values.int_items().ok_or_else(|| self.fault("type-error", "bytes.from_ints expected List[Int]", at.0, at.1, at.2))?;
-        crate::modules::bytes::from_ints(items.into_iter(), at.span()).map(V::bytes_arc).map_err(Self::result_error)
+        crate::modules::bytes::from_ints(items.into_iter(), at.span()).map(|bytes| V(LoweredValue::Bytes(bytes))).map_err(Self::result_error)
     }
 
     /// `bytes.concat(chunks)`
@@ -1316,7 +1316,7 @@ impl<'e> Runtime<'e> {
             let chunk = chunks.get(index).ok_or_else(|| self.fault("type-error", "bytes.concat expected List[Bytes]", at.0, at.1, at.2))?;
             parts.push(chunk.bytes());
         }
-        Ok(V::bytes_arc(crate::modules::bytes::concat(&parts)))
+        Ok(V(LoweredValue::Bytes(crate::modules::bytes::concat(&parts))))
     }
 
     /// `bytes.with_bytes(data, offset, patch)`: the patched data, or nothing when the range does not fit.
@@ -1707,8 +1707,6 @@ impl V {
     pub fn str(text: &str) -> Self { Self(LoweredValue::Str(text.into())) }
     #[inline]
     pub fn bytes(data: &[u8]) -> Self { Self(LoweredValue::Bytes(Arc::from(data))) }
-    #[inline]
-    pub fn bytes_arc(bytes: Arc<[u8]>) -> Self { Self(LoweredValue::Bytes(bytes)) }
     #[inline]
     pub fn empty_list() -> Self { Self(LoweredValue::List(Vec::new())) }
     #[inline]
@@ -2691,6 +2689,30 @@ fn bytes_with_handover_patches_a_sole_value_in_place_and_copies_a_shared_one() {
         assert!(runtime.bytes_with_handover(&mut kept, 4, patch.borrow(), at).is_none(), "past the end");
         assert_eq!(kept.borrow().bytes(), b"abc");
         assert_eq!(address(&kept), kept_address, "a failed patch puts the original back");
+    });
+}
+
+#[test]
+fn compiled_bytes_zero_and_concat_return_shared_bytes() {
+    let mut program = Program::load("bytes-zero.xsh", "pure identity(n: Int) -> Int { n }").expect("program");
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let length = 1usize << 20;
+        let zeroed = runtime.bytes_zero(length as i64, at).expect("bytes.zero");
+        assert_eq!(zeroed.borrow().bytes().len(), length);
+        assert!(zeroed.borrow().bytes().iter().all(|byte| *byte == 0));
+        assert!(runtime.bytes_zero(-1, at).is_err(), "negative length fails");
+        assert!(runtime.bytes_zero(i64::MAX, at).is_err(), "unaddressable length fails");
+
+        let first = V::bytes(&[b'a'; 4096]);
+        let second = V::bytes(&[b'b'; 8192]);
+        let joined = runtime.bytes_concat(V::list(vec![first, second]).borrow(), at).expect("bytes.concat");
+        let bytes = joined.borrow().bytes();
+        assert_eq!(bytes.len(), 4096 + 8192);
+        assert!(bytes[..4096].iter().all(|byte| *byte == b'a'));
+        assert!(bytes[4096..].iter().all(|byte| *byte == b'b'));
+        let ints = runtime.bytes_from_ints(V::list(vec![V::int(65), V::int(66)]).borrow(), at).expect("bytes.from_ints");
+        assert_eq!(ints.borrow().bytes(), b"AB");
     });
 }
 

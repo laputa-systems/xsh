@@ -10499,6 +10499,89 @@ mod bytes_argument_tests {
         assert_eq!(error.message, "bytes.from_ints expected List[Int]");
         assert_eq!(error.span, Some(span));
     }
+
+    #[test]
+    fn lowered_bytes_zero_and_concat_return_shared_bytes_with_unchanged_errors() {
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+
+        let length = 1usize << 20;
+        let zero = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesZero,
+                NativeArgumentValues::new(vec![Some(LoweredValue::Int(length as i64))]),
+                span,
+                None,
+            )
+            .expect("bytes.zero");
+        let ControlFlow::Continue(value) = zero else { panic!("bytes.zero returns a value") };
+        let LoweredValue::ResultOk(payload) = value else { panic!("bytes.zero returns a Result") };
+        let LoweredValue::Bytes(bytes) = payload.as_ref() else { panic!("bytes.zero returns Bytes") };
+        assert_eq!(bytes.len(), length);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+
+        let negative = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesZero,
+                NativeArgumentValues::new(vec![Some(LoweredValue::Int(-1))]),
+                span,
+                None,
+            )
+            .expect("bytes.zero negative length");
+        let ControlFlow::Continue(value) = negative else { panic!("bytes.zero returns a value") };
+        let LoweredValue::ResultErr(error) = value else { panic!("bytes.zero negative length is Err") };
+        let Value::Error(error) = error.as_ref() else { panic!("bytes.zero negative length is an Error") };
+        assert_eq!(error.kind, "bytes-zero");
+        assert_eq!(error.message, "length cannot be negative");
+        assert_eq!(error.span, Some(span));
+
+        let huge = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesZero,
+                NativeArgumentValues::new(vec![Some(LoweredValue::Int(i64::MAX))]),
+                span,
+                None,
+            )
+            .expect("bytes.zero huge length");
+        let ControlFlow::Continue(value) = huge else { panic!("bytes.zero returns a value") };
+        let LoweredValue::ResultErr(error) = value else { panic!("bytes.zero huge length is Err") };
+        let Value::Error(error) = error.as_ref() else { panic!("bytes.zero huge length is an Error") };
+        assert_eq!(error.kind, "bytes-zero");
+        assert_eq!(error.errno(), Some(i64::from(libc::ENOMEM)));
+        assert_eq!(error.span, Some(span));
+
+        let first: Arc<[u8]> = Arc::from(&[b'a'; 4096][..]);
+        let second: Arc<[u8]> = Arc::from(&[b'b'; 8192][..]);
+        let total = first.len() + second.len();
+        let items = vec![LoweredValue::Bytes(first), LoweredValue::Bytes(second)];
+        let concat = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesConcat,
+                NativeArgumentValues::new(vec![Some(LoweredValue::List(items))]),
+                span,
+                None,
+            )
+            .expect("bytes.concat");
+        let ControlFlow::Continue(value) = concat else { panic!("bytes.concat returns a value") };
+        let LoweredValue::Bytes(joined) = value else { panic!("bytes.concat returns Bytes") };
+        assert_eq!(joined.len(), total);
+        assert!(joined[..4096].iter().all(|byte| *byte == b'a'));
+        assert!(joined[4096..].iter().all(|byte| *byte == b'b'));
+
+        let part_a = [b'a'; 4096];
+        let part_b = [b'b'; 8192];
+        let parts: [&[u8]; 2] = [&part_a, &part_b];
+        assert_eq!(&*bytes_module::concat(&parts), &*joined);
+        let zeroed = bytes_module::zero_arc(length as i64, span).expect("zero_arc");
+        assert_eq!(zeroed.len(), length);
+        assert!(zeroed.iter().all(|byte| *byte == 0));
+        let ints = bytes_module::from_ints([65_i64, 66, 67].into_iter(), span).expect("from_ints");
+        assert_eq!(&*ints, b"ABC");
+        let squeezed = bytes_module::squeeze(b"\xff\xffx\xff", 255, span).expect("squeeze");
+        assert_eq!(&*squeezed, b"\xffx\xff");
+        let packed = bytes_module::pack_int_le(0x1122_3344, 4, span).expect("pack_int_le");
+        assert_eq!(&*packed, b"\x44\x33\x22\x11");
+    }
 }
 
 #[cfg(test)]

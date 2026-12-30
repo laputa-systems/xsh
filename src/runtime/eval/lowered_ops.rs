@@ -2944,7 +2944,7 @@ pub(super) fn lowered_bytes_method_value(
                 return Err(RuntimeError::new("type-error", "chunks expected Int").with_span(span));
             };
             lowered_runtime_list(
-                crate::modules::bytes::chunks(bytes.to_vec(), size, span)?,
+                crate::modules::bytes::chunks(bytes, size, span)?,
                 span,
             )
         }

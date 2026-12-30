@@ -38,7 +38,7 @@ pub(crate) fn slice_range(
     Ok(offset..end)
 }
 
-pub(crate) fn chunks(bytes: Vec<u8>, size: i64, span: Span) -> Result<Vec<Value>, RuntimeError> {
+pub(crate) fn chunks(bytes: &[u8], size: i64, span: Span) -> Result<Vec<Value>, RuntimeError> {
     if size <= 0 {
         return Err(
             RuntimeError::new("bytes-chunks", "chunk size must be positive").with_span(span),
@@ -112,7 +112,6 @@ pub(crate) fn strings(bytes: &[u8], min_len: i64, span: Span) -> Result<Vec<Valu
     Ok(output)
 }
 
-/// Allocates `length` zero-filled bytes as one shared allocation.
 pub(crate) fn zero_arc(length: i64, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
     let out_of_memory = || {
         RuntimeError::host("bytes-zero", &std::io::Error::from_raw_os_error(libc::ENOMEM))
@@ -125,11 +124,18 @@ pub(crate) fn zero_arc(length: i64, span: Span) -> Result<Arc<[u8]>, RuntimeErro
     shared_zeroed_arc(length).ok_or_else(out_of_memory)
 }
 
-/// One zero-filled shared slice, or `None` when the length cannot fit an Arc allocation.
-fn shared_zeroed_arc(length: usize) -> Option<Arc<[u8]>> {
+fn arc_payload_fits(length: usize) -> bool {
     // An Arc adds its header to the payload. Half the address space is well
     // above any allocatable payload and well below the header overflow bound.
-    if length > isize::MAX as usize / 2 {
+    length <= isize::MAX as usize / 2
+}
+
+fn shared_uninit_arc(length: usize) -> Option<Arc<[std::mem::MaybeUninit<u8>]>> {
+    arc_payload_fits(length).then(|| Arc::<[u8]>::new_uninit_slice(length))
+}
+
+fn shared_zeroed_arc(length: usize) -> Option<Arc<[u8]>> {
+    if !arc_payload_fits(length) {
         return None;
     }
     // SAFETY: structure(none): reads no prepared IR; zero is a valid u8,
@@ -137,28 +143,28 @@ fn shared_zeroed_arc(length: usize) -> Option<Arc<[u8]>> {
     Some(unsafe { Arc::<[u8]>::new_zeroed_slice(length).assume_init() })
 }
 
-fn zeroed_arc(length: usize) -> Arc<[u8]> {
-    shared_zeroed_arc(length).expect("shared byte lengths fit an Arc allocation")
-}
-
 pub(crate) fn concat(chunks: &[&[u8]]) -> Arc<[u8]> {
     let length: usize = chunks.iter().map(|chunk| chunk.len()).sum();
-    let mut bytes = zeroed_arc(length);
+    let mut bytes = shared_uninit_arc(length).expect("concat length fits an Arc allocation");
     let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
     let mut offset = 0;
     for chunk in chunks {
-        target[offset..offset + chunk.len()].copy_from_slice(chunk);
+        for (slot, byte) in target[offset..offset + chunk.len()].iter_mut().zip(chunk.iter()) {
+            slot.write(*byte);
+        }
         offset += chunk.len();
     }
     debug_assert_eq!(offset, length);
-    bytes
+    // SAFETY: structure(none): reads no prepared IR; the loop above initialized every slot,
+    // and the chunks' lengths sum to `length`.
+    unsafe { bytes.assume_init() }
 }
 
 pub(crate) fn from_ints(
     values: impl ExactSizeIterator<Item = i64>,
     span: Span,
 ) -> Result<Arc<[u8]>, RuntimeError> {
-    let mut bytes = zeroed_arc(values.len());
+    let mut bytes = shared_uninit_arc(values.len()).expect("list length fits an Arc allocation");
     let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
     for (index, value) in values.enumerate() {
         if !(0..=255).contains(&value) {
@@ -168,9 +174,10 @@ pub(crate) fn from_ints(
             )
             .with_span(span));
         }
-        target[index] = value as u8;
+        target[index].write(value as u8);
     }
-    Ok(bytes)
+    // SAFETY: structure(none): reads no prepared IR; every slot was written above.
+    Ok(unsafe { bytes.assume_init() })
 }
 
 pub(crate) fn squeeze(bytes: &[u8], byte: i64, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
@@ -196,25 +203,26 @@ pub(crate) fn squeeze(bytes: &[u8], byte: i64, span: Span) -> Result<Arc<[u8]>, 
             previous_was_target = false;
         }
     }
-    let mut output = zeroed_arc(length);
+    let mut output = shared_uninit_arc(length).expect("squeezed length fits an Arc allocation");
     let target = Arc::get_mut(&mut output).expect("new Arc has no aliases");
     let mut index = 0;
     previous_was_target = false;
     for &value in bytes {
         if value == byte {
             if !previous_was_target {
-                target[index] = value;
+                target[index].write(value);
                 index += 1;
             }
             previous_was_target = true;
         } else {
-            target[index] = value;
+            target[index].write(value);
             index += 1;
             previous_was_target = false;
         }
     }
     debug_assert_eq!(index, length);
-    Ok(output)
+    // SAFETY: structure(none): reads no prepared IR; every slot was written above.
+    Ok(unsafe { output.assume_init() })
 }
 
 pub(crate) fn repeat_prefix_count(
@@ -717,10 +725,11 @@ pub(crate) fn read_at(
     file.seek(SeekFrom::Start(offset as u64))
         .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
     let Some(mut data) = shared_zeroed_arc(length) else {
-        let error = Vec::<u8>::new()
+        let message = Vec::<u8>::new()
             .try_reserve_exact(length)
-            .expect_err("a length beyond shared allocation capacity cannot be reserved");
-        return Err(RuntimeError::new(kind, error.to_string()).with_span(span));
+            .err()
+            .map_or_else(|| std::io::Error::from_raw_os_error(libc::ENOMEM).to_string(), |error| error.to_string());
+        return Err(RuntimeError::new(kind, message).with_span(span));
     };
     let buffer = Arc::get_mut(&mut data).expect("new Arc has no aliases");
     file.read_exact(buffer)
@@ -1237,7 +1246,7 @@ mod tests {
             };
             let check = |value: f64, expected: u16| {
                 let bytes = pack_float(value, format, "little", test_span()).unwrap();
-                assert_eq!(&*bytes, &expected.to_le_bytes(), "{format} {value:?}");
+                assert_eq!(bytes.as_ref(), expected.to_le_bytes().as_slice(), "{format} {value:?}");
             };
             for bits in 0..=u16::MAX {
                 let value = decode(bits);
@@ -1408,6 +1417,44 @@ mod tests {
         assert_eq!(&*unchanged, b"abc");
         assert!(with_bytes_vec(b"abc".to_vec(), 4, b"").is_none());
         assert_eq!(with_bytes_vec(b"abc".to_vec(), 1, b""), Some(b"abc".to_vec()));
+    }
+
+    #[test]
+    fn zero_arc_preserves_zero_fill_and_errors() {
+        let span = test_span();
+        let length = 1usize << 20;
+        let bytes = zero_arc(length as i64, span).expect("zeroed shared bytes");
+        assert_eq!(bytes.len(), length);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+
+        let error = zero_arc(-1, span).expect_err("negative length");
+        assert_eq!(error.kind, "bytes-zero");
+        assert_eq!(error.message, "length cannot be negative");
+        assert_eq!(error.span, Some(span));
+        let error = zero_arc(i64::MAX, span).expect_err("unaddressable length");
+        assert_eq!(error.kind, "bytes-zero");
+        assert_eq!(error.errno(), Some(i64::from(libc::ENOMEM)));
+        assert_eq!(error.span, Some(span));
+        assert_eq!(&*zero_arc(0, span).expect("empty"), b"");
+        assert_eq!(&*zero_arc(3, span).expect("small"), b"\0\0\0");
+    }
+
+    #[test]
+    fn byte_constructors_preserve_values_in_shared_bytes() {
+        let span = test_span();
+        let first = [b'a'; 4096];
+        let second = [b'b'; 8192];
+        let parts: [&[u8]; 2] = [&first, &second];
+        let total = first.len() + second.len();
+        let joined = concat(&parts);
+        assert_eq!(joined.len(), total);
+        assert!(joined[..first.len()].iter().all(|byte| *byte == b'a'));
+        assert!(joined[first.len()..].iter().all(|byte| *byte == b'b'));
+        assert_eq!(&*concat(&[]), b"");
+
+        assert_eq!(&*from_ints([65_i64, 66, 67].into_iter(), span).expect("bytes from ints"), b"ABC");
+        assert_eq!(&*squeeze(b"\xff\xffx\xff", 255, span).expect("squeezed bytes"), b"\xffx\xff");
+        assert_eq!(&*pack_int_le(0x1122_3344, 4, span).expect("packed int"), b"\x44\x33\x22\x11");
     }
 
     #[test]
