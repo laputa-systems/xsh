@@ -465,13 +465,21 @@ proc build_jobs() [env, process, error] -> Result[List[Str], Error] {
 }
 
 ## The container arguments that select a distribution build's C library: the
-## provider, and for Crabc the pinned product mounted read-only.
+## provider, and for Crabc the pinned product mounted read-only with the sysroot
+## identity the build records in its binaries.
 export proc dist_libc_arguments(ctx: context.Context) [fs, process, env, error, io] -> Result[List[Str], Error] {
   let provider = libc.dist_provider(ctx.target)?
   return [] when provider == null
   return ["-e", f"{libc.variable}=musl"] when provider == .Musl
   let product = libc.product_root(ctx.root, ctx.target.triple)?
-  ["-v", f"{product}:{libc.container_root}:ro", "-e", f"{libc.variable}=crabc", "-e", f"{libc.product_variable}={libc.container_root}"]
+  var identity_arguments = []
+  if let identity = libc.sysroot_identity(ctx.root, ctx.target.triple)? {
+    identity_arguments = [
+      "-e", f"{libc.commit_variable}={identity.commit}",
+      "-e", f"{libc.sha256_variable}={identity.sha256}",
+    ]
+  }
+  ["-v", f"{product}:{libc.container_root}:ro", "-e", f"{libc.variable}=crabc", "-e", f"{libc.product_variable}={libc.container_root}", @identity_arguments]
 }
 
 ## The source identity a distribution build was given, as container environment assignments.
