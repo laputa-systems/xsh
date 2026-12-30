@@ -1,3 +1,43 @@
+test test_fd_preserves_root_raw_bytes_and_directory_separator { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-paths")?
+  let folder = fp"{root}/child"
+  folder.mkdir()
+  let raw = bytes.concat([folder.bytes(), b"/file-\xff\n"]) as Path
+  raw.write("raw")
+  let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -H -I --print0 "" $root
+  assert output == bytes.concat([folder.bytes(), b"/\0", raw.bytes(), b"\0"])
+}
+
+test test_fd_pruned_glob_stops_at_a_matching_directory { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-pruned")?
+  fp"{root}/src/Cache/inner/Cache".mkdir()
+  fp"{root}/.nested".mkdir()
+  fp"{root}/.nested/Cache".write("cache")
+  let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune --print0 -H -I -g Cache $root
+  assert output == bytes.from_text(f"{root}/.nested/Cache\0{root}/src/Cache/\0")
+  let all = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune -H -I -g "*" $root
+  assert all == f"{root}/.nested/\n{root}/src/\n"
+}
+
+test test_fd_relative_root_depth_case_and_ignore { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-depth")?
+  fp"{root}/src/deep".mkdir()
+  fp"{root}/src/.ignore".write("omit.txt\n")
+  for name in ["Note.TXT", "omit.txt", "deep/Note.txt"] {
+    fp"{root}/src/{name}".write("content")
+  }
+  cd (root) {
+    let observed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -e txt -d 1 note src
+    assert observed == "src/Note.TXT\n"
+    let omitted = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- omit src
+    assert omitted == ""
+    let included = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -I omit src
+    assert included == "src/omit.txt\n"
+    let implicit = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -s Note
+    assert implicit == "src/Note.TXT\nsrc/deep/Note.txt\n"
+  }
+}
+
 test test_fd_finds_by_name_extension_and_type { |ctx|
   let root = test.temp_dir(ctx, name: "fd")?
   fp"{root}/alpha.txt".write("a")
