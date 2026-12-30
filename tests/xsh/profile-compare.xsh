@@ -145,18 +145,15 @@ test test_profile_compare_matches_qualified_same_clock_sampling_by_location { |c
   let metadata = sample_metadata + "," + synthetic_provenance
   let before = sampling_site("assign", 10, 40000000, 4)? |> document(metadata, _)
   let after_metadata = metadata.replace("\"samples\":4", with: "\"samples\":5").replace("\"direct_leaf_samples\":4", with: "\"direct_leaf_samples\":5")
-  let after = sampling_site("version/assign.xsh.assign", 10, 50000000, 5)? |> document(after_metadata, _)
-  let text = compare(ctx, before, after, "same-clock", 1, "regressed")?
+  let text = sampling_site("version/assign.xsh.assign", 10, 50000000, 5)? |> document(after_metadata, _) |> compare(ctx, before, _, "same-clock", 1, "regressed")?
   assert "version/assign.xsh.assign a.xsh matched REGRESSED" in text
   let unchanged = compare(ctx, before, before, "same-clock-self", 0, "clean")?
   assert "REGRESSED" not in unchanged
   let incompatible = after_metadata.replace("\"rate_hz\":100", with: "\"rate_hz\":200")
-  let mismatched = sampling_site("version/assign.xsh.assign", 10, 25000000, 5)? |> document(incompatible, _)
-  let descriptive = compare(ctx, before, mismatched, "different-rate", 3, "inconclusive")?
+  let descriptive = sampling_site("version/assign.xsh.assign", 10, 25000000, 5)? |> document(incompatible, _) |> compare(ctx, before, _, "different-rate", 3, "inconclusive")?
   assert "profile collection clocks or sample rates differ" in descriptive
 
   let corrupt_metadata = after_metadata.replace("\"direct_leaf_samples\":5", with: "\"direct_leaf_samples\":4")
-  let corrupt = sampling_site("version/assign.xsh.assign", 10, 50000000, 5)? |> document(corrupt_metadata, _)
-  let invalid = compare(ctx, before, corrupt, "inconsistent-accounting", 3, "inconclusive")?
+  let invalid = sampling_site("version/assign.xsh.assign", 10, 50000000, 5)? |> document(corrupt_metadata, _) |> compare(ctx, before, _, "inconsistent-accounting", 3, "inconclusive")?
   assert "new profile has missing or inconsistent sample accounting" in invalid
 }
