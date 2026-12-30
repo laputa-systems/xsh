@@ -17,7 +17,7 @@
     "Allocations per record stay within the existing gates."
   ],
   "scope": [
-    "src/runtime/semantic_match.rs",
+    "src/runtime/eval/indexed/semantic_match.rs",
     "src/runtime/eval.rs",
     "src/runtime/eval"
   ]
