@@ -1,5 +1,5 @@
 use xsh::native_lex::{
-    At, Boundary, BoundaryReturn, CallSite, Exit, Flow, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,
+    At, Boundary, BoundaryReturn, CallSite, Exit, Flow, Native, R, Requirement, Runtime, RuntimeOp, Shape, V, byte_at, count_chars, error_value, failure, find,
     ord, parse_int, present, raise, raise_value, same, text_in, unwrap,
 };
 
@@ -22,6 +22,8 @@ pub struct Image {
     shape15: Shape<3>,
     shape16: Shape<3>,
     shape17: Shape<2>,
+    shape18: Shape<4>,
+    shape19: Shape<406>,
     constants: Vec<V>,
     checks: Vec<Requirement>,
 }
@@ -46,7 +48,9 @@ impl Image {
         let shape15 = rt.shape(["count", "items", "labels"]);
         let shape16 = rt.shape(["codes", "flags", "rows"]);
         let shape17 = rt.shape(["items", "label"]);
-        let mut constants = Vec::with_capacity(174);
+        let shape18 = rt.shape(["count", "empty", "flags", "text"]);
+        let shape19 = rt.shape(["AF_INET", "AF_INET6", "AF_NETLINK", "AF_PACKET", "AF_UNIX", "AF_UNSPEC", "ARPHRD_ETHER", "ARPHRD_LOOPBACK", "ARPREQ_SIZE", "ATF_COM", "ATF_PERM", "ATF_PUBL", "CTRL_ATTR_FAMILY_ID", "CTRL_ATTR_FAMILY_NAME", "CTRL_ATTR_HDRSIZE", "CTRL_ATTR_MAXATTR", "CTRL_ATTR_MCAST_GROUPS", "CTRL_ATTR_VERSION", "CTRL_CMD_GETFAMILY", "DRM_IOCTL_DROP_MASTER", "DRM_IOCTL_SET_MASTER", "ETHTOOL_GCOALESCE", "ETHTOOL_GDRVINFO", "ETHTOOL_GLINK", "ETHTOOL_GLINKSETTINGS", "ETHTOOL_GMSGLVL", "ETHTOOL_GPAUSEPARAM", "ETHTOOL_GPERMADDR", "ETHTOOL_GRINGPARAM", "ETHTOOL_GSET", "ETHTOOL_GSSET_INFO", "ETHTOOL_GSTATS", "ETHTOOL_GSTRINGS", "ETHTOOL_GWOL", "ETHTOOL_SSET", "ETH_P_ALL", "ETH_P_ARP", "ETH_P_IP", "EVIOCREVOKE", "GENL_ID_CTRL", "ICMPV6_FILTER", "ICMP_FILTER", "IFA_ADDRESS", "IFA_BROADCAST", "IFA_CACHEINFO", "IFA_FLAGS", "IFA_LABEL", "IFA_LOCAL", "IFF_ALLMULTI", "IFF_BROADCAST", "IFF_DEBUG", "IFF_DORMANT", "IFF_LOOPBACK", "IFF_LOWER_UP", "IFF_MASTER", "IFF_MULTICAST", "IFF_NOARP", "IFF_NOTRAILERS", "IFF_POINTOPOINT", "IFF_PROMISC", "IFF_RUNNING", "IFF_SLAVE", "IFF_UP", "IFNAMSIZ", "IFREQ_SIZE", "INET_DIAG_CONG", "INET_DIAG_INFO", "INET_DIAG_PROTOCOL", "INET_DIAG_SHUTDOWN", "INET_DIAG_SKMEMINFO", "INET_DIAG_TCLASS", "INET_DIAG_TOS", "IPPROTO_ICMP", "IPPROTO_ICMPV6", "IPPROTO_IP", "IPPROTO_IPV6", "IPPROTO_RAW", "IPPROTO_TCP", "IPPROTO_UDP", "IPV6_CHECKSUM", "IPV6_DONTFRAG", "IPV6_HOPLIMIT", "IPV6_JOIN_GROUP", "IPV6_LEAVE_GROUP", "IPV6_MTU", "IPV6_MTU_DISCOVER", "IPV6_MULTICAST_HOPS", "IPV6_MULTICAST_IF", "IPV6_MULTICAST_LOOP", "IPV6_PKTINFO", "IPV6_PMTUDISC_DO", "IPV6_PMTUDISC_DONT", "IPV6_PMTUDISC_PROBE", "IPV6_RECVERR", "IPV6_RECVHOPLIMIT", "IPV6_RECVPKTINFO", "IPV6_RECVTCLASS", "IPV6_TCLASS", "IPV6_UNICAST_HOPS", "IPV6_V6ONLY", "IP_ADD_MEMBERSHIP", "IP_BIND_ADDRESS_NO_PORT", "IP_DROP_MEMBERSHIP", "IP_FREEBIND", "IP_HDRINCL", "IP_MTU", "IP_MTU_DISCOVER", "IP_MULTICAST_IF", "IP_MULTICAST_LOOP", "IP_MULTICAST_TTL", "IP_OPTIONS", "IP_PKTINFO", "IP_PMTUDISC_DO", "IP_PMTUDISC_DONT", "IP_PMTUDISC_PROBE", "IP_PMTUDISC_WANT", "IP_RECVERR", "IP_RECVORIGDSTADDR", "IP_RECVTOS", "IP_RECVTTL", "IP_TOS", "IP_TRANSPARENT", "IP_TTL", "KDGETMODE", "KDGKBMODE", "KDSETMODE", "KDSKBMODE", "KVM_CHECK_EXTENSION", "KVM_CREATE_IRQCHIP", "KVM_CREATE_PIT2", "KVM_CREATE_VCPU", "KVM_CREATE_VM", "KVM_GET_API_VERSION", "KVM_GET_CLOCK", "KVM_GET_CPUID2", "KVM_GET_DEBUGREGS", "KVM_GET_FPU", "KVM_GET_IRQCHIP", "KVM_GET_LAPIC", "KVM_GET_MP_STATE", "KVM_GET_MSRS", "KVM_GET_MSR_INDEX_LIST", "KVM_GET_PIT2", "KVM_GET_REGS", "KVM_GET_SREGS", "KVM_GET_SUPPORTED_CPUID", "KVM_GET_TSC_KHZ", "KVM_GET_VCPU_EVENTS", "KVM_GET_VCPU_MMAP_SIZE", "KVM_GET_XCRS", "KVM_GET_XSAVE", "KVM_IOEVENTFD", "KVM_IRQFD", "KVM_IRQ_LINE", "KVM_KVMCLOCK_CTRL", "KVM_NMI", "KVM_SET_CLOCK", "KVM_SET_CPUID2", "KVM_SET_DEBUGREGS", "KVM_SET_FPU", "KVM_SET_GSI_ROUTING", "KVM_SET_IDENTITY_MAP_ADDR", "KVM_SET_IRQCHIP", "KVM_SET_LAPIC", "KVM_SET_MP_STATE", "KVM_SET_MSRS", "KVM_SET_PIT2", "KVM_SET_REGS", "KVM_SET_SREGS", "KVM_SET_TSC_KHZ", "KVM_SET_TSS_ADDR", "KVM_SET_VCPU_EVENTS", "KVM_SET_XCRS", "KVM_SET_XSAVE", "KVM_SIGNAL_MSI", "MSG_CTRUNC", "MSG_DONTROUTE", "MSG_DONTWAIT", "MSG_EOR", "MSG_ERRQUEUE", "MSG_NOSIGNAL", "MSG_OOB", "MSG_PEEK", "MSG_TRUNC", "MSG_WAITALL", "NETLINK_AUDIT", "NETLINK_CONNECTOR", "NETLINK_FIB_LOOKUP", "NETLINK_FIREWALL", "NETLINK_GENERIC", "NETLINK_KOBJECT_UEVENT", "NETLINK_NETFILTER", "NETLINK_ROUTE", "NETLINK_SELINUX", "NETLINK_SOCK_DIAG", "NETLINK_USERSOCK", "NETLINK_XFRM", "NLMSG_DONE", "NLMSG_ERROR", "NLMSG_NOOP", "NLMSG_OVERRUN", "NLM_F_ACK", "NLM_F_APPEND", "NLM_F_ATOMIC", "NLM_F_CREATE", "NLM_F_DUMP", "NLM_F_DUMP_FILTERED", "NLM_F_DUMP_INTR", "NLM_F_ECHO", "NLM_F_EXCL", "NLM_F_MATCH", "NLM_F_MULTI", "NLM_F_REPLACE", "NLM_F_REQUEST", "NLM_F_ROOT", "PACKET_BROADCAST", "PACKET_HOST", "PACKET_MULTICAST", "PACKET_OTHERHOST", "PACKET_OUTGOING", "RTA_DST", "RTA_GATEWAY", "RTA_OIF", "RTA_PREFSRC", "RTA_PRIORITY", "RTA_TABLE", "RTMGRP_IPV4_IFADDR", "RTMGRP_IPV4_ROUTE", "RTMGRP_IPV6_IFADDR", "RTMGRP_IPV6_ROUTE", "RTMGRP_LINK", "RTM_DELADDR", "RTM_DELLINK", "RTM_DELNEIGH", "RTM_DELROUTE", "RTM_DELRULE", "RTM_GETADDR", "RTM_GETLINK", "RTM_GETNEIGH", "RTM_GETROUTE", "RTM_GETRULE", "RTM_NEWADDR", "RTM_NEWLINK", "RTM_NEWNEIGH", "RTM_NEWROUTE", "RTM_NEWRULE", "RTN_BROADCAST", "RTN_LOCAL", "RTN_UNICAST", "RTPROT_BOOT", "RTPROT_DHCP", "RTPROT_KERNEL", "RTPROT_STATIC", "RTPROT_UNSPEC", "RT_SCOPE_HOST", "RT_SCOPE_LINK", "RT_SCOPE_NOWHERE", "RT_SCOPE_SITE", "RT_SCOPE_UNIVERSE", "RT_TABLE_MAIN", "SCM_CREDENTIALS", "SCM_RIGHTS", "SHUT_RD", "SHUT_RDWR", "SHUT_WR", "SIOCDARP", "SIOCETHTOOL", "SIOCGARP", "SIOCGIFADDR", "SIOCGIFBRDADDR", "SIOCGIFDSTADDR", "SIOCGIFFLAGS", "SIOCGIFHWADDR", "SIOCGIFINDEX", "SIOCGIFMAP", "SIOCGIFMETRIC", "SIOCGIFMTU", "SIOCGIFNAME", "SIOCGIFNETMASK", "SIOCGIFTXQLEN", "SIOCGIWNAME", "SIOCGMIIPHY", "SIOCGMIIREG", "SIOCINQ", "SIOCOUTQ", "SIOCSARP", "SIOCSIFADDR", "SIOCSIFBRDADDR", "SIOCSIFDSTADDR", "SIOCSIFFLAGS", "SIOCSIFHWADDR", "SIOCSIFMETRIC", "SIOCSIFMTU", "SIOCSIFNAME", "SIOCSIFNETMASK", "SIOCSIFTXQLEN", "SNDRV_CTL_IOCTL_CARD_INFO", "SNDRV_CTL_IOCTL_ELEM_ADD", "SNDRV_CTL_IOCTL_ELEM_INFO", "SNDRV_CTL_IOCTL_ELEM_READ", "SNDRV_CTL_IOCTL_ELEM_REMOVE", "SNDRV_CTL_IOCTL_ELEM_WRITE", "SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE", "SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS", "SNDRV_CTL_IOCTL_TLV_READ", "SNDRV_CTL_IOCTL_TLV_WRITE", "SNDRV_PCM_IOCTL_DELAY", "SNDRV_PCM_IOCTL_DRAIN", "SNDRV_PCM_IOCTL_DROP", "SNDRV_PCM_IOCTL_HW_PARAMS", "SNDRV_PCM_IOCTL_HW_REFINE", "SNDRV_PCM_IOCTL_PREPARE", "SNDRV_PCM_IOCTL_START", "SNDRV_PCM_IOCTL_STATUS", "SNDRV_PCM_IOCTL_SW_PARAMS", "SOCK_CLOEXEC", "SOCK_DESTROY", "SOCK_DGRAM", "SOCK_DIAG_BY_FAMILY", "SOCK_NONBLOCK", "SOCK_RAW", "SOCK_SEQPACKET", "SOCK_STREAM", "SOL_ICMPV6", "SOL_IP", "SOL_IPV6", "SOL_NETLINK", "SOL_PACKET", "SOL_RAW", "SOL_SOCKET", "SOL_TCP", "SOL_UDP", "SO_ACCEPTCONN", "SO_ATTACH_FILTER", "SO_BINDTODEVICE", "SO_BINDTOIFINDEX", "SO_BROADCAST", "SO_BUSY_POLL", "SO_DEBUG", "SO_DETACH_FILTER", "SO_DOMAIN", "SO_DONTROUTE", "SO_EE_ORIGIN_ICMP", "SO_EE_ORIGIN_ICMP6", "SO_EE_ORIGIN_LOCAL", "SO_EE_ORIGIN_NONE", "SO_ERROR", "SO_KEEPALIVE", "SO_LINGER", "SO_MARK", "SO_MEMINFO", "SO_OOBINLINE", "SO_PASSCRED", "SO_PEERCRED", "SO_PRIORITY", "SO_PROTOCOL", "SO_RCVBUF", "SO_RCVBUFFORCE", "SO_RCVLOWAT", "SO_RCVTIMEO", "SO_REUSEADDR", "SO_REUSEPORT", "SO_RXQ_OVFL", "SO_SNDBUF", "SO_SNDBUFFORCE", "SO_SNDLOWAT", "SO_SNDTIMEO", "SO_TIMESTAMP", "SO_TIMESTAMPNS", "SO_TYPE", "TCP_CLOSE", "TCP_CLOSE_WAIT", "TCP_CLOSING", "TCP_CONGESTION", "TCP_CORK", "TCP_DEFER_ACCEPT", "TCP_ESTABLISHED", "TCP_FASTOPEN", "TCP_FIN_WAIT1", "TCP_FIN_WAIT2", "TCP_INFO", "TCP_KEEPCNT", "TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_LAST_ACK", "TCP_LINGER2", "TCP_LISTEN", "TCP_MAXSEG", "TCP_NODELAY", "TCP_NOTSENT_LOWAT", "TCP_QUICKACK", "TCP_SYNCNT", "TCP_SYN_RECV", "TCP_SYN_SENT", "TCP_TIME_WAIT", "TCP_USER_TIMEOUT", "TCP_WINDOW_CLAMP", "TUNSETIFF", "TUNSETOFFLOAD", "TUNSETVNETHDRSZ", "VT_ACTIVATE", "VT_GETMODE", "VT_GETSTATE", "VT_RELDISP", "VT_SETMODE", "VT_WAITACTIVE"]);
+        let mut constants = Vec::with_capacity(183);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -221,6 +225,15 @@ impl Image {
         constants.push(V::path(&[108, 111, 103, 115]));
         constants.push(V::str("boom"));
         constants.push(V::str("body"));
+        constants.push(V::bytes(&[48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102]));
+        constants.push(V::bytes(&[33]));
+        constants.push(V::bytes(&[115, 104, 111, 114, 116]));
+        constants.push(V::list(vec![V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64), V::int(11_i64)]));
+        constants.push(V::list(vec![V::int(176_i64), V::int(52_i64), V::int(76_i64), V::int(97_i64), V::int(216_i64), V::int(219_i64), V::int(56_i64), V::int(83_i64), V::int(92_i64), V::int(168_i64), V::int(175_i64), V::int(206_i64), V::int(175_i64), V::int(11_i64), V::int(241_i64), V::int(43_i64), V::int(136_i64), V::int(29_i64), V::int(194_i64), V::int(0_i64), V::int(201_i64), V::int(131_i64), V::int(61_i64), V::int(167_i64), V::int(38_i64), V::int(233_i64), V::int(55_i64), V::int(108_i64), V::int(46_i64), V::int(50_i64), V::int(207_i64), V::int(247_i64)]));
+        constants.push(V::bytes(&[72, 105, 32, 84, 104, 101, 114, 101]));
+        constants.push(V::bytes(&[72, 105, 32, 84, 104, 101, 114, 101, 33]));
+        constants.push(V::list(vec![V::str("text"), V::str("count")]));
+        constants.push(V::list(vec![V::int(97_i64), V::int(0_i64), V::int(98_i64)]));
         let mut checks = Vec::with_capacity(5);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
@@ -246,6 +259,8 @@ impl Image {
             shape15,
             shape16,
             shape17,
+            shape18,
+            shape19,
             constants,
             checks,
         })
@@ -2135,6 +2150,87 @@ let mut s3 = { let f0 = V::list(vec![V::int(s0)]); let f1 = V::str(s1); image.sh
 return { let a0 = s3.borrow(); let a1 = len1; rt.enter_call(185); let result = xsh_185_defer_box_copy(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 185, At(0, 57245, 57281))) };
 }
 
+fn xsh_187_case_module_unpack(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(187);
+let mut s3 = V::bytes(s1.as_bytes());
+let mut s4 = (if (s0 < (1_i64)) { { (2_i64) } } else if (s0 > (8_i64)) { { (8_i64) } } else { { s0 } });
+let mut s5 = (if (s0 < (0_i64)) { { (0_i64) } } else if (s0 > (3_i64)) { { (3_i64) } } else { { s0 } });
+let mut s6 = match unwrap({ let a0 = s3.clone(); let a1 = V::int(s4); let a2 = V::int(s5); rt.module_call(RuntimeOp::BytesUnpackBe, vec![Some(a0), Some(a1), Some(a2)], At(0, 57644, 57680), 0u8) }?).map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 57644, 57681))) };
+let mut s7 = match unwrap({ let a0 = s3.clone(); let a1 = V::int((2_i64)); let a2 = V::int(s5); rt.module_call(RuntimeOp::BytesUnpackLe, vec![Some(a0), Some(a1), Some(a2)], At(0, 57697, 57729), 0u8) }?).map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 57697, 57730))) };
+let mut s8 = match unwrap({ let a0 = s3.clone(); let a1 = V::int((2_i64)); rt.module_call(RuntimeOp::BytesUnpackBe, vec![Some(a0), Some(a1)], At(0, 57749, 57773), 0u8) }?).map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 57749, 57774))) };
+return Ok::<V, Exit>({ let mut items = Vec::with_capacity(6); let item = V::int(s6); items.push(item); let item = V::int(s7); items.push(item); let item = V::int(s8); items.push(item); let item = V::int(s4); items.push(item); let item = V::int(s5); items.push(item); let item = V::int(s3.borrow().bytes_count()); items.push(item); V::list(items) });
+}
+
+fn xsh_188_case_module_crypto(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(188);
+let mut s3 = image.constants[174].clone();
+let mut s4 = V::bytes(s1.as_bytes());
+let mut s5 = match unwrap({ let a0 = s3.clone(); rt.module_call(RuntimeOp::CryptoEd25519Public, vec![Some(a0)], At(0, 57997, 58024), 0u8) }?) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[68].clone() } };
+let mut s6 = match unwrap({ let a0 = s3.clone(); let a1 = s4.clone(); rt.module_call(RuntimeOp::CryptoEd25519Sign, vec![Some(a0), Some(a1)], At(0, 58050, 58084), 0u8) }?) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[68].clone() } };
+let mut s7 = match unwrap({ let a0 = s4.clone(); let a1 = s5.clone(); let a2 = s6.clone(); rt.module_call(RuntimeOp::CryptoEd25519Verify, vec![Some(a0), Some(a1), Some(a2)], At(0, 58109, 58158), 0u8) }?).map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; false } };
+let mut s8 = match unwrap({ let a0 = rt.bytes_concat((V::list(vec![s4.clone(), image.constants[175].clone()])).borrow(), At(0, 58207, 58236))?; let a1 = s5.clone(); let a2 = s6.clone(); rt.module_call(RuntimeOp::CryptoEd25519Verify, vec![Some(a0), Some(a1), Some(a2)], At(0, 58185, 58256), 0u8) }?).map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; false } };
+let mut s9 = match unwrap({ let a0 = s4.clone(); let a1 = image.constants[176].clone(); let a2 = s6.clone(); rt.module_call(RuntimeOp::CryptoEd25519Verify, vec![Some(a0), Some(a1), Some(a2)], At(0, 58282, 58333), 0u8) }?).map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; false } };
+let mut s10 = match unwrap({ let a0 = s3.clone(); rt.module_call(RuntimeOp::CryptoX25519Public, vec![Some(a0)], At(0, 58359, 58385), 0u8) }?) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[68].clone() } };
+let mut s11 = match rt.bytes_from_ints(image.constants[177].borrow(), At(0, 58405, 58502)) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[68].clone() } };
+let mut s12 = match rt.bytes_from_ints(image.constants[178].borrow(), At(0, 58522, 58683)) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; image.constants[68].clone() } };
+let mut s13 = match unwrap({ let a0 = s11.clone(); let a1 = image.constants[179].clone(); let a2 = s12.clone(); rt.module_call(RuntimeOp::CryptoHmacSha256Verify, vec![Some(a0), Some(a1), Some(a2)], At(0, 58707, 58755), 0u8) }?).map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; false } };
+let mut s14 = match unwrap({ let a0 = s11.clone(); let a1 = image.constants[180].clone(); let a2 = s12.clone(); rt.module_call(RuntimeOp::CryptoHmacSha256Verify, vec![Some(a0), Some(a1), Some(a2)], At(0, 58782, 58831), 0u8) }?).map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => { rt.caught(exit)?; false } };
+return Ok({ let mut items = Vec::with_capacity(7); let item = V::bool(s7); items.push(item); let item = V::bool(s8); items.push(item); let item = V::bool(s9); items.push(item); let item = V::bool((s10.borrow().bytes_count() == (32_i64))); items.push(item); let item = V::bool(s13); items.push(item); let item = V::bool(s14); items.push(item); let item = V::bool((s0 < (0_i64))); items.push(item); V::list(items) });
+}
+
+fn xsh_189_case_module_hmac(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(189);
+let mut s3 = match rt.bytes_from_ints(image.constants[177].borrow(), At(0, 59007, 59104)) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59007, 59105))) };
+let mut s4 = match unwrap({ let a0 = s3.clone(); let a1 = V::bytes(s1.as_bytes()); rt.module_call(RuntimeOp::CryptoHmacSha256, vec![Some(a0), Some(a1)], At(0, 59121, 59167), 0u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59121, 59168))) };
+let _ = s4.clone();
+let mut s5 = match rt.bytes_from_ints(image.constants[178].borrow(), At(0, 59198, 59359)) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59198, 59360))) };
+let mut s6 = match unwrap({ let a0 = s3.clone(); let a1 = image.constants[179].clone(); let a2 = s5.clone(); rt.module_call(RuntimeOp::CryptoHmacSha256Verify, vec![Some(a0), Some(a1), Some(a2)], At(0, 59377, 59425), 0u8) }?).map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59377, 59426))) };
+let mut s7 = match unwrap({ let a0 = s3.clone(); let a1 = V::bytes(s1.as_bytes()); let a2 = s5.clone(); rt.module_call(RuntimeOp::CryptoHmacSha256Verify, vec![Some(a0), Some(a1), Some(a2)], At(0, 59444, 59502), 0u8) }?).map(|value| value.borrow().bool()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59444, 59503))) };
+return Ok::<V, Exit>(V::list(vec![V::bool(s6), V::bool(s7), V::bool((s1 == "Hi There")), V::bool((s0 < (0_i64)))]));
+}
+
+fn xsh_190_case_module_json(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(190);
+let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); let f2 = V::bool((s1 == "")); let f3 = V::list(vec![V::bool((s0 > (0_i64))), V::bool((s0 < (3_i64)))]); image.shape18.record([f0, f2, f3, f1]) };
+let mut s4 = match unwrap({ let a0 = s3.clone(); rt.module_call(RuntimeOp::JsonEncode, vec![Some(a0)], At(0, 59724, 59742), 0u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59724, 59743))) };
+let mut s7 = match unwrap({ let a0 = s3.clone(); let a1 = V::bool(true); rt.module_call(RuntimeOp::JsonEncode, vec![Some(a0), Some(a1)], At(0, 59759, 59791), 0u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59759, 59792))) };
+let mut s11 = match unwrap({ let a0 = s3.clone(); let a1 = V::bool(true); let a2 = V::bool(true); rt.module_call(RuntimeOp::JsonEncode, vec![Some(a0), Some(a1), Some(a2)], At(0, 59807, 59859), 0u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59807, 59860))) };
+let mut s14 = match unwrap({ let a0 = s3.clone(); let a3 = V::bool(true); rt.module_call(RuntimeOp::JsonEncode, vec![Some(a0), None, None, Some(a3)], At(0, 59876, 59908), 0u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59876, 59909))) };
+let mut s17 = match unwrap({ let a0 = s3.clone(); let a4 = image.constants[181].clone(); rt.module_call(RuntimeOp::JsonEncode, vec![Some(a0), None, None, None, Some(a4)], At(0, 59926, 59976), 0u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 59926, 59977))) };
+return Ok::<V, Exit>({ let mut items = Vec::with_capacity(5); let item = s4; items.push(item); let item = s7; items.push(item); let item = s11; items.push(item); let item = s14; items.push(item); let item = s17; items.push(item); V::list(items) });
+}
+
+fn xsh_191_case_module_hash(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(191);
+let mut s3 = V::bytes(s1.as_bytes());
+let _ = { let a0 = s3.clone(); rt.module_call(RuntimeOp::HashSha256, vec![Some(a0)], At(0, 60128, 60145), 0u8) }?;
+let mut s4 = { { let a0 = s3.clone(); rt.module_call(RuntimeOp::HashCrc32, vec![Some(a0)], At(0, 60158, 60174), 0u8) }?.borrow().int() };
+return Ok(V::list(vec![V::int(s4), V::int(s3.borrow().bytes_count()), V::int(s0)]));
+}
+
+fn xsh_192_case_module_net_constants(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(192);
+let len1 = (s1.len() as i64);
+let mut s3 = { rt.module_call(RuntimeOp::LinuxNetConstants, vec![], At(0, 60284, 60305), 0u8) }?;
+return Ok({ let mut items = Vec::with_capacity(10); let item = V::int(image.shape19.field(s3.borrow(), 0, At(0, 60309, 60326))?.int()); items.push(item); let item = V::int(image.shape19.field(s3.borrow(), 1, At(0, 60328, 60346))?.int()); items.push(item); let item = V::int(image.shape19.field(s3.borrow(), 322, At(0, 60348, 60369))?.int()); items.push(item); let item = V::int(image.shape19.field(s3.borrow(), 317, At(0, 60371, 60391))?.int()); items.push(item); let item = V::int(image.shape19.field(s3.borrow(), 329, At(0, 60396, 60416))?.int()); items.push(item); let item = V::int(image.shape19.field(s3.borrow(), 359, At(0, 60418, 60439))?.int()); items.push(item); let item = V::int(image.shape19.field(s3.borrow(), 192, At(0, 60441, 60464))?.int()); items.push(item); let item = V::int(image.shape19.field(s3.borrow(), 191, At(0, 60466, 60493))?.int()); items.push(item); let item = (if (s0 < (0_i64)) { { V::int((0_i64)) } } else { { V::int(s0) } }); items.push(item); let item = V::int(len1); items.push(item); V::list(items) });
+}
+
+fn xsh_193_case_module_path(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(193);
+let mut s3 = V::bytes(s1.as_bytes());
+let mut s4 = V::empty_list();
+{ let subject = { let result = unwrap({ let a0 = s3.clone(); rt.module_call(RuntimeOp::PathParseBytes, vec![Some(a0)], At(0, 60673, 60694), 0u8) }?); rt.settle(result)? }; if let Some(value) = subject.borrow().result_ok(false) { let mut s5 = value; { let value = V::list(vec![V::int((1_i64)), V::int((({ let a0 = s5.borrow(); rt.path_method(a0, "display", vec![], At(0, 60726, 60740))? }).borrow().text().len() as i64))]); rt.list_extend(&mut s4, &value); }
+ } else if let Some(value) = subject.borrow().result_err(false) { let mut s6 = value; { let value = V::list(vec![V::int((0_i64)), V::int((({ let base = s6.clone(); let element = rt.error_value_field(base.borrow(), "message", At(0, 60786, 60799))?.to_owned(); element }).borrow().text().len() as i64))]); rt.list_extend(&mut s4, &value); }
+ } else { unreachable!("a match that names every variant") } }
+let mut s7 = match rt.bytes_from_ints(image.constants[182].borrow(), At(0, 60830, 60858)) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 60830, 60859))) };
+{ let subject = { let result = unwrap({ let a0 = s7.clone(); rt.module_call(RuntimeOp::PathParseBytes, vec![Some(a0)], At(0, 60880, 60901), 0u8) }?); rt.settle(result)? }; match subject.borrow().result_ok(false) { Some(value) => { let mut s8 = value; { let value = V::list(vec![V::int((2_i64)), V::int((({ let a0 = s8.borrow(); rt.path_method(a0, "display", vec![], At(0, 60919, 60933))? }).borrow().text().len() as i64))]); rt.list_extend(&mut s4, &value); }
+ }, None => { { let item = V::int((3_i64)); rt.list_push(&mut s4, item); }
+ } } }
+let mut s9 = match unwrap({ let a0 = image.constants[68].clone(); rt.module_call(RuntimeOp::PathParseBytes, vec![Some(a0)], At(0, 60990, 61001), 0u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 60990, 61001))) };
+{ let value = V::list(vec![V::int((({ let a0 = s9.borrow(); rt.path_method(a0, "display", vec![], At(0, 61012, 61027))? }).borrow().text().len() as i64)), (if (s0 < (0_i64)) { { V::int((0_i64)) } } else { { V::int(s0) } })]); rt.list_extend(&mut s4, &value); }
+return Ok::<V, Exit>(s4);
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -2302,4 +2398,11 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 184, name: "case_defer_return", depth: 1, fallible: true, run: |rt, image, args| xsh_184_case_defer_return(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
     Native { index: 185, name: "defer_box_copy", depth: 1, fallible: true, run: |rt, image, args| xsh_185_defer_box_copy(rt, image, args.at(0), args.at(1).int()).map(V::int), boundaries: &[] },
     Native { index: 186, name: "case_defer_taken", depth: 2, fallible: true, run: |rt, image, args| xsh_186_case_defer_taken(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
+    Native { index: 187, name: "case_module_unpack", depth: 1, fallible: true, run: |rt, image, args| xsh_187_case_module_unpack(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 188, name: "case_module_crypto", depth: 1, fallible: false, run: |rt, image, args| xsh_188_case_module_crypto(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 189, name: "case_module_hmac", depth: 1, fallible: true, run: |rt, image, args| xsh_189_case_module_hmac(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 190, name: "case_module_json", depth: 1, fallible: true, run: |rt, image, args| xsh_190_case_module_json(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 191, name: "case_module_hash", depth: 1, fallible: false, run: |rt, image, args| xsh_191_case_module_hash(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 192, name: "case_module_net_constants", depth: 1, fallible: false, run: |rt, image, args| xsh_192_case_module_net_constants(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 193, name: "case_module_path", depth: 1, fallible: true, run: |rt, image, args| xsh_193_case_module_path(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
 ];
