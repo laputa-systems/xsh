@@ -131,7 +131,7 @@ pure kit_build_receipt(output: Bytes, kit: Kit, script_sha: Str, artifact: Str, 
     row.output == artifact and row.output_sha256 == artifact_sha and row.program_sha256 == script_sha else {
     fail "native kit did not report the exact pinned build route and artifact"
   }
-  var names: Map[Bool] = {}
+  var names: Set[Str] = set.empty()
   for member in row.package_members {
     guard member.name != "" and !(member.name in names) and member.size >= 0 and
       (member.name.split("/") |> all . != "" and . != "." and . != "..") and "\n" not in member.name and "\t" not in member.name and
@@ -141,7 +141,7 @@ pure kit_build_receipt(output: Bytes, kit: Kit, script_sha: Str, artifact: Str, 
     if member.name in ["compiled.rs", "image", "sources", "proof"] {
       guard member.size > 0 else { fail "empty required package member in native kit receipt" }
     }
-    names[member.name] = true
+    names = names.add(member.name)
   }
   guard "compiled.rs" in names and "image" in names and "sources" in names else { fail "incomplete native kit package receipt" }
   let has_proof = "proof" in names
@@ -1024,7 +1024,7 @@ proc measure_arm(
     fp"{directory}/native-dispatch.stderr".write(launched.stderr)
     let observed = result(program, launched.status, launched.stdout, launched.stderr, true)?
     let package_after = if ctx.kit != null {
-      kit_package_hash(json.read(fp"{directory}/warm.build.log.kit.json")?.require(KitBuildReceipt)?)?
+      kit_package_hash(json.read(fp"{directory}/warm.build.log.kit.json")?.require()?)?
     } else { package_hash(package_identity(ctx, script)?) }
     guard observed.status == 0 and observed.stderr.is_empty() and saw(observed.dispatch, "join_tokens") and
       observed.stdout as Str == phases[0].stdout and measure.sha256_file(witness)? == phases[0].report_sha256 and
