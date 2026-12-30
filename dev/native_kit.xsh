@@ -3,6 +3,8 @@
 ##! supplies an installed immutable tree and independent identity from its lock.
 ##! Only the qualified Linux x86-64 verification profile is admitted here.
 
+use native_kit_timing as timing
+
 const triple = "x86_64-unknown-linux-musl"
 const profile = "verification"
 const entry = "experiments/native-lex/program.rs"
@@ -37,6 +39,7 @@ export type Pin = {
 export type Compiled = {
   built: Path, output: Path, package_report: Str, package_members: List[Member],
   program_sha256: Str, output_sha256: Str, package_format: Str,
+  phases: timing.BuildPhases? = null,
 }
 
 proc identity(path: Path) -> Result[Tool, Error] {
@@ -240,8 +243,10 @@ proc output_path(output: Path, kit: Path, manifest: Recipe, work: Path) -> Resul
 
 ## Compile in an owned, fresh build directory. There is no Cargo or network
 ## acquisition route here, and no substitution of a mismatched runtime.
-export proc compile(kit: Path, pin: Pin, program: Path, work: Path, out: Path) [fs, process, env, error, io] -> Result[Compiled, Error] {
+export proc compile(kit: Path, pin: Pin, program: Path, work: Path, out: Path, observe = false) [fs, process, env, time, error, io] -> Result[Compiled, Error] {
+  let verify_started = timing.stamp(observe)?
   let manifest = verified_tools(kit, pin)?
+  let initial_verify_ns = timing.elapsed(observe, verify_started)?
   let output = output_path(out, kit, manifest, work)?
   let script = program.resolve()?
   regular(script)
@@ -257,10 +262,16 @@ export proc compile(kit: Path, pin: Pin, program: Path, work: Path, out: Path) [
   var package_report = ""
   var package_members: List[Member] = []
   var package_format = "full-verification"
+  var package_ns = 0
+  var package_validation_ns = 0
+  var rustc_link_ns = 0
   env ({LC_ALL: "C", XSH_PREPARED_CACHE: "off", CARGO_PKG_VERSION: "0.0.1",
         XSH_NATIVE_PROGRAM: pack.display(), XSH_CRABC: manifest.crabc_root,
         FORGE_LTO: "0", FORGE_LAZY_LIBS: "0", FORGE_NO_LLVM_FALLBACK: "1", TMPDIR: work.display()}) {
+    let package_started = timing.stamp(observe)?
     package_report = run.text $translator package $script $pack
+    package_ns = timing.elapsed(observe, package_started)?
+    let package_validation_started = timing.stamp(observe)?
     package_members = members(pack)?
     for file in ["compiled.rs", "image", "sources"] {
       guard package_members |> any .name == file and .size > 0 else { fail f"native package omitted {file}" }
@@ -268,14 +279,18 @@ export proc compile(kit: Path, pin: Pin, program: Path, work: Path, out: Path) [
     let proof = [row for row in package_members if row.name == "proof"]
     guard proof.is_empty() or (proof.len() == 1 and proof[0].size > 0) else { fail "empty embedded proof member" }
     package_format = if proof.is_empty() { "full-verification" } else { "embedded-proof" }
+    package_validation_ns = timing.elapsed(observe, package_validation_started)?
     let command = [tool, @[arg.replace("@KIT@", with: kit.display()).replace("@OUT@", with: objects.display())
                           for arg in manifest.argv]]
     guard command |> all { |arg| "@KIT@" not in arg and "@OUT@" not in arg } else { fail "unresolved native recipe placeholder" }
     let argv = command.require(NonEmpty[Str])?
+    let rustc_started = timing.stamp(observe)?
     cd (work) {
       run @argv
     }
+    rustc_link_ns = timing.elapsed(observe, rustc_started)?
   }
+  let validation_started = timing.stamp(observe)?
   let built = fp"{objects}/{manifest.output_name}"
   regular(built)
   let header = run.text readelf -h -lW -dW $built
@@ -286,7 +301,11 @@ export proc compile(kit: Path, pin: Pin, program: Path, work: Path, out: Path) [
   guard members(pack)? == package_members and hash.sha256(script)?.hex() == program_sha256 else {
     fail "native package or direct source changed during compile"
   }
+  let final_validation_ns = timing.elapsed(observe, validation_started)?
+  let reverify_started = timing.stamp(observe)?
   let _ = verified_tools(kit, pin)?
+  let final_verify_ns = timing.elapsed(observe, reverify_started)?
   guard output_path(output, kit, manifest, work)? == output else { fail "native output path changed during compile" }
-  Compiled(built:, output:, package_report:, package_members:, program_sha256:, output_sha256: hash.sha256(built)?.hex(), package_format:)
+  let phases = if observe { timing.BuildPhases(initial_verify_ns:, package_ns:, package_validation_ns:, rustc_link_ns:, final_validation_ns:, final_verify_ns:) } else { null }
+  Compiled(built:, output:, package_report:, package_members:, program_sha256:, output_sha256: hash.sha256(built)?.hex(), package_format:, phases:)
 }
