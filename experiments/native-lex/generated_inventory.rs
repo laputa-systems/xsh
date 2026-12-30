@@ -1,5 +1,5 @@
 use xsh::native_lex::{
-    At, Boundary, BoundaryReturn, CallSite, Exit, Flow, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,
+    At, Boundary, BoundaryReturn, CallSite, Exit, Flow, Native, R, Requirement, Runtime, RuntimeOp, Shape, V, byte_at, count_chars, error_value, failure, find,
     ord, parse_int, present, raise, raise_value, same, text_in, unwrap,
 };
 

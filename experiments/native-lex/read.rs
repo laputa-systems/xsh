@@ -138,7 +138,28 @@ pub enum Expr {
     Abort { status: Box<Expr>, at: At },
     /// `try { ... }`
     Capture { body: Vec<Stmt> },
+    /// A native module or method call, with the registry overloads that share its operation.
+    ModuleCall { op: RuntimeOp, sigs: Vec<ModuleCallSig>, args: Vec<Option<Expr>>, at: At },
     Refused(String),
+}
+
+/// One parameter of a module call overload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleCallParam {
+    pub ty: Ty,
+    pub defaulted: bool,
+}
+
+/// One native overload of a module call operation, as the registry declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleCallSig {
+    pub label: String,
+    pub params: Vec<ModuleCallParam>,
+    pub returns: Ty,
+    pub pure: bool,
+    pub effects: Vec<Effect>,
+    /// Why this overload cannot be lowered, when its parameter or result type is outside the translator's values.
+    pub unsupported: Option<String>,
 }
 
 /// When a deferred action runs.
@@ -395,6 +416,98 @@ fn ty(ty: &Type) -> Ty {
         Type::Regex => Ty::Regex,
         other => Ty::Other(format!("{other:?}")),
     }
+}
+
+fn module_ty(value: &Type) -> Ty {
+    match value {
+        Type::UInt => Ty::Int,
+        Type::List(item) => Ty::List(Box::new(module_ty(item))),
+        Type::Map(key, item) => Ty::Map(Box::new(module_ty(key)), Box::new(module_ty(item))),
+        Type::Optional(item) => Ty::Optional(Box::new(module_ty(item))),
+        Type::Result(ok, _) => Ty::Result(Box::new(module_ty(ok))),
+        Type::Record(fields) => Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), module_ty(field))).collect()),
+        other => ty(other),
+    }
+}
+
+/// The name of a type that a native module call cannot carry, if it is one.
+fn unsupported_module_type(ty: &Type) -> Option<String> {
+    match ty {
+        Type::List(item) | Type::Optional(item) => unsupported_module_type(item),
+        Type::Map(key, value) => unsupported_module_type(key).or_else(|| unsupported_module_type(value)),
+        Type::Result(ok, _) => unsupported_module_type(ok),
+        Type::Record(fields) => fields.iter().find_map(|(_, field)| unsupported_module_type(field)),
+        Type::Any | Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Str | Type::Bytes | Type::Digest
+        | Type::Duration | Type::Regex | Type::Path | Type::Error | Type::ErrorFamily(_) | Type::ErrorVariant { .. }
+        | Type::ErrorFacet(_) | Type::ProcessError | Type::Unit | Type::Tag(_) => None,
+        Type::Float => Some("Float".into()),
+        Type::Stream(_) => Some("Stream".into()),
+        Type::Set(_) => Some("Set".into()),
+        Type::FsTree => Some("FsTree".into()),
+        Type::EnvPathList => Some("EnvPathList".into()),
+        Type::Command => Some("Command".into()),
+        Type::ProcessHandle => Some("ProcessHandle".into()),
+        Type::NetJob => Some("NetJob".into()),
+        Type::FsRoot => Some("FsRoot".into()),
+        Type::FsLock => Some("FsLock".into()),
+        Type::FsFile => Some("FsFile".into()),
+        Type::SharedMap => Some("SharedMap".into()),
+        Type::SshSession => Some("SshSession".into()),
+        Type::SqliteDb => Some("SqliteDb".into()),
+        Type::TcpListener => Some("TcpListener".into()),
+        Type::TcpConnection => Some("TcpConnection".into()),
+        Type::UdpSocket => Some("UdpSocket".into()),
+        Type::HttpStream => Some("HttpStream".into()),
+        Type::Http2Connection => Some("Http2Connection".into()),
+        Type::Status => Some("Status".into()),
+        Type::Union(_) => Some("Union".into()),
+        Type::Validated(_) => Some("a validated type".into()),
+        Type::ErasedRecord => Some("ErasedRecord".into()),
+        Type::Module(_) | Type::DynamicModule => Some("a module".into()),
+        Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_) => Some("a callable".into()),
+        Type::Unknown | Type::Invalid | Type::Inference(_) | Type::BuiltinParameter(_) => Some("an unknown type".into()),
+    }
+}
+
+/// The public spelling of an operation, for refusal messages.
+fn module_call_label(op: RuntimeOp) -> String {
+    let spec = crate::modules::api_spec();
+    if let Some(name) = spec.op_trace_name(op) { return name.to_string(); }
+    for (receiver, methods) in spec.method_entries() {
+        for method in methods {
+            if method.overloads.iter().any(|overload| overload.sig.op == op) {
+                let owner = if matches!(receiver, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::PathConstructor) {
+                    "Path".to_string()
+                } else { format!("{receiver:?}") };
+                return format!("{owner}.{}", method.name);
+            }
+        }
+    }
+    format!("{op:?}")
+}
+
+fn module_call_candidates(op: RuntimeOp) -> Vec<ModuleCallSig> {
+    let label = module_call_label(op);
+    crate::modules::signature::native_static_operation_signatures(op)
+        .filter(|sig| sig.binding == crate::modules::signature::ImplBinding::Native)
+        .map(|sig| {
+            let unknown = sig.params.iter().find_map(|param| {
+                if matches!(param.ty, Type::Unit) {
+                    Some("a parameter of Unit".to_string())
+                } else {
+                    unsupported_module_type(&param.ty).map(|kind| format!("a parameter of {kind}"))
+                }
+            }).or_else(|| unsupported_module_type(&sig.return_ty).map(|kind| format!("a result of {kind}")));
+            ModuleCallSig {
+                label: label.clone(),
+                params: sig.params.iter().map(|param| ModuleCallParam { ty: module_ty(&param.ty), defaulted: param.defaulted }).collect(),
+                returns: module_ty(&sig.return_ty),
+                pure: sig.pure,
+                effects: sig.effects.to_vec(),
+                unsupported: unknown,
+            }
+        })
+        .collect()
 }
 
 fn type_ref(reference: TypeRef<'_>) -> Read<Ty> { Ok(ty(&reference.materialize()?)) }
@@ -748,6 +861,32 @@ impl Reader<'_, '_> {
                     },
                     _ => Expr::Refused("bytes.with_bytes with a spliced argument".into()),
                 }
+            }
+            ExprView::ModuleCall { op, call_plan, args, span } => {
+                let label = module_call_label(op);
+                if call_plan.is_some() {
+                    return Ok(Expr::Refused(format!("ExprModuleCall[{label}]: a call plan")));
+                }
+                if !super::module_call_supported(op) {
+                    return Ok(Expr::Refused(format!("ExprModuleCall[{label}]: no native evaluator route")));
+                }
+                let raw = args.collect::<Read<Vec<_>>>()?;
+                let mut read = Vec::with_capacity(raw.len());
+                for arg in raw {
+                    read.push(match arg {
+                        Some(arg) => Some(self.expr(arg.raw())?),
+                        None => None,
+                    });
+                }
+                let sigs = module_call_candidates(op);
+                if sigs.is_empty() {
+                    return Ok(Expr::Refused(format!("ExprModuleCall[{label}]: no native signature")));
+                }
+                if sigs.iter().all(|sig| sig.unsupported.is_some()) {
+                    let reason = sigs[0].unsupported.clone().unwrap_or_default();
+                    return Ok(Expr::Refused(format!("ExprModuleCall[{label}]: {reason}")));
+                }
+                Expr::ModuleCall { op, sigs, args: read, at: at(span) }
             }
             ExprView::Require { value, check, span, .. } => Expr::Require {
                 value: Box::new(self.expr(value.raw())?),
