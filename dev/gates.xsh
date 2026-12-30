@@ -347,6 +347,7 @@ const laputa_inventory_case_id = "laputa/pm.plan/inventory"
 const laputa_world_case_id = "laputa/world/host-plan"
 const root_native_case_id = "lane/root-native"
 const namespace_native_case_id = "lane/namespace-native"
+const cgroup_native_case_id = "lane/cgroup-native"
 const cat_byte_stream_case_id = "core/cat/byte-stream"
 const cat_full_module_case_id = "core/cat/full-module"
 const cat_external_consumers_case_id = "core/cat/external-consumers"
@@ -1055,7 +1056,7 @@ pure declared_case(spec: contract.CommandSpec, products: List[tests.Product], re
 }
 
 const laputa_case_ids = [laputa_case_id, laputa_kbuild_case_id, laputa_kbuild_graph_case_id, laputa_kbuild_make_case_id, laputa_reuse_case_id, laputa_root_case_id, laputa_inventory_case_id, laputa_world_case_id]
-const lane_scenario_ids = [root_native_case_id, namespace_native_case_id]
+const lane_scenario_ids = [root_native_case_id, namespace_native_case_id, cgroup_native_case_id]
 
 ## The products a Laputa case runs against, which its record binds.
 export pure laputa_products(case_id: Str) -> List[tests.Product] {
@@ -1134,6 +1135,10 @@ export pure catalogue(ctx: context.Context, profile: tests.TestProfile, selectio
     limit: RuntimeSeconds(300), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
     reasons: ["native tests that create user, mount and PID namespaces; the container swaps only the seccomp profile"],
     execution: RunCommand(native_exact_ids_gate(ctx, profile, "lane/namespace-native", gate_lane.namespace_tests)))]
+  entries += [CatalogCase(id: cgroup_native_case_id, tier: Scenario,
+    limit: RuntimeSeconds(300), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
+    reasons: ["native tests that divide their own cgroup; the container mounts its private cgroup tree writable"],
+    execution: RunCommand(native_exact_ids_gate(ctx, profile, "lane/cgroup-native", gate_lane.cgroup_tests)))]
   for case in source_edit_cases {
     entries += [CatalogCase(id: case.id, tier: Edit,
       limit: RuntimeSeconds(120), products: [tests.Xsh, tests.Xsht], prerequisite_ids: [],
@@ -2117,9 +2122,10 @@ export proc cancel_owned_work(ctx: context.Context, signal: Str, grace_ms = 3000
   }
 }
 
-## The container a request runs in. The root lane needs no network, and the namespace lane swaps only its seccomp profile.
+## The container a request runs in. The root lane needs no network, the namespace lane swaps only its
+## seccomp profile, and the cgroup lane only makes the container's own cgroup tree writable.
 export pure lane_confinement(ids: List[Str]) -> docker.Confinement {
-  if root_native_case_id in ids { docker.Isolated } else if namespace_native_case_id in ids { docker.Namespaces } else { docker.Default }
+  if root_native_case_id in ids { docker.Isolated } else if namespace_native_case_id in ids { docker.Namespaces } else if cgroup_native_case_id in ids { docker.Cgroups } else { docker.Default }
 }
 
 ## An adapter that stops on SIGINT exits 130 and on SIGTERM exits 143; both are cancellation, not failure.
@@ -2394,7 +2400,7 @@ type EvidenceRecord = {case: Str, source: Str, target: Str, profile: Str, produc
 
 ## The verdict line of a run that left tests outside the unprivileged lane, so it cannot be read as full coverage.
 export pure reduced_verdict(outside: Int) -> Str {
-  f"Selected scope: passed, reduced ({outside} tests outside the lane; see {root_native_case_id}, {namespace_native_case_id})"
+  f"Selected scope: passed, reduced ({outside} tests outside the lane; see {lane_scenario_ids.join(", ")})"
 }
 
 ## What the recorded evidence for a case says about the current source and products.
@@ -2594,7 +2600,7 @@ export proc native_user(ctx: context.Context) [fs, process, env, error, io] -> R
 }
 
 pure lane_excluded_tests() -> List[Str] {
-  var excluded: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests]
+  var excluded: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests, @gate_lane.cgroup_tests]
   for exclusion in gate_lane.lane_exclusions {
     excluded += exclusion.tests
   }
@@ -2622,14 +2628,15 @@ proc lane_note(ctx: context.Context, file: Str) [fs, error] -> Result[LaneNote, 
   var scenarios: List[Str] = []
   scenarios += [root_native_case_id] when ! [id for id in excluded if id in gate_lane.root_tests].is_empty()
   scenarios += [namespace_native_case_id] when ! [id for id in excluded if id in gate_lane.namespace_tests].is_empty()
+  scenarios += [cgroup_native_case_id] when ! [id for id in excluded if id in gate_lane.cgroup_tests].is_empty()
   return LaneNote(keep: false, unresolved: [unprivileged_lane_gap(file)], scenarios:) when declared == excluded.len()
   let remaining = declared - excluded.len()
-  let routes = if scenarios.is_empty() { "" } else { f"; {scenarios.join(" and ")} cover the ones that need root or namespaces" }
+  let routes = if scenarios.is_empty() { "" } else { f"; {scenarios.join(" and ")} cover the ones that need root, namespaces or a cgroup of their own" }
   LaneNote(keep: true, unresolved: [f"{file}: {excluded.len()} of {declared} native tests are outside the unprivileged Linux lane, so the case runs only the other {remaining}{routes}"], scenarios:)
 }
 
 pure unprivileged_lane_gap(file: Str) -> Str {
-  f"{file} has no test the unprivileged Linux lane can run; {root_native_case_id} and {namespace_native_case_id} run the ones that need root or namespaces"
+  f"{file} has no test the unprivileged Linux lane can run; {lane_scenario_ids.join(", ")} run the ones that need root, namespaces or a cgroup of their own"
 }
 
 pure as_native_user(account: NativeUser?, spec: contract.CommandSpec) -> contract.CommandSpec {
@@ -2641,6 +2648,25 @@ pure as_native_user(account: NativeUser?, spec: contract.CommandSpec) -> contrac
   } else {
     spec
   }
+}
+
+# Gives the native user the container's own cgroup tree. A cgroup with processes cannot pass controllers on, so they
+# all move to a leaf first. A listed process may have ended; if one stays, the kernel refuses the controllers.
+proc delegate_cgroup(ctx: context.Context, account: NativeUser?) [fs, process, error, io] {
+  guard let owner = account else {
+    return Err(stages.StageError.Failed(stage: "native-user-cgroup", target: ctx.target.triple,
+      detail: "only the gate container can delegate its cgroup"))
+  }
+  let root = p"/sys/fs/cgroup"
+  let leaf = fp"{root}/gate"
+  leaf.mkdir(parents: false)
+  for pid in fp"{root}/cgroup.procs".read_lines()? {
+    let _ = fp"{leaf}/cgroup.procs".write(pid)
+  }
+  fp"{root}/cgroup.subtree_control".write("+cpu +memory")
+  stages.execute(stages.command("native-user-cgroup", ctx.target.triple, "chown",
+    ["chown", f"{owner.uid}:{owner.gid}", root.display(), fp"{root}/cgroup.procs".display(),
+      leaf.display(), fp"{leaf}/cgroup.procs".display()], ctx.root, {}))
 }
 
 proc hand_to_native_user(ctx: context.Context, account: NativeUser?, directory: Path) [process, error, io] {
@@ -2713,7 +2739,7 @@ proc execute_case_command(ctx: context.Context, profile: tests.TestProfile, entr
     outside_lane = outside
     print f"lane scope: {outside} of {seen.len() - not_applicable} native tests need a capability the unprivileged Linux lane lacks; they are not selected" when outside > 0
     if in_lane.is_empty() and ! seen.is_empty() {
-      print f"lane scope: every selected native test is outside the unprivileged Linux lane; request {root_native_case_id} or {namespace_native_case_id} for the ones a container can run"
+      print f"lane scope: every selected native test is outside the unprivileged Linux lane; request one of {lane_scenario_ids.join(", ")} for the ones a container can run"
     }
     return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when in_lane.is_empty()
     selected_ids = in_lane
@@ -2785,6 +2811,7 @@ proc execute_case_command(ctx: context.Context, profile: tests.TestProfile, entr
   let execution_ns = available_ns - (time.monotonic()? - case_started)
   return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when execution_ns < 1000000
   let limit = gate_execution.limit_ms(seconds, execution_ns)?
+  if entry.id == cgroup_native_case_id { delegate_cgroup(ctx, native) }
   let launched = if native_command and entry.id != root_native_case_id { as_native_user(native, selected_command) } else { selected_command }
   let outcome = gate_execution.execute(launched, limit, output: if result_runner == "cargo" { events } else { null })?
   match outcome {

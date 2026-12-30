@@ -1,5 +1,6 @@
 ##! Linux syscall census for a trusted disposable workload. Only successful
 ##! calls in the selected families are counted, including child processes.
+##! `openat` leaves out files opened with `open`, which musl uses on x86-64.
 use lib.workload
 
 enum Call: Str {

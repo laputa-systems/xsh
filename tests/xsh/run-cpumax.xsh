@@ -59,6 +59,17 @@ run --cpumax=80 true
   assert scopes(root)? == []
 }
 
+test test_a_child_that_forks_at_once_shares_its_limit { |ctx|
+  let root = limited_root("fork")?
+  defer remove_root(root)
+  test.expect(ctx, r"""let output = run.text --cpumax=80 sh -c r"cat /proc/self/cgroup & cat /proc/self/cgroup; wait; cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cpu.max"
+let seen = output.lines()
+assert seen.len() == 3 and seen[0] == seen[1] and "/xsh-" in seen[0], seen.join(", ")
+assert seen[2] == "80000 100000", seen[2]
+""", status: 0, env: {XSH_CGROUP_ROOT: root})?
+  assert scopes(root)? == []
+}
+
 test test_canceling_a_limited_command_ends_what_left_its_group { |ctx|
   let root = limited_root("cancel")?
   defer remove_root(root)
