@@ -1874,7 +1874,7 @@ fn sync_disk_cache_fd_native(fd: i64, span: Span) -> Result<(), RuntimeError> {
     #[cfg(target_os = "macos")]
     let request: libc::c_ulong = 0x20006416;
     #[cfg(target_os = "linux")]
-    let request: libc::c_int = 0x1261;
+    let request: libc::Ioctl = 0x1261;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = fd;
