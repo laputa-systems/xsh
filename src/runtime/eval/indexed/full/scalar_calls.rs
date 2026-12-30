@@ -13,7 +13,7 @@ use super::{
     BinaryOp, ExecutableOwner, FullExecution, FullProgram, FullTag, FxHashMap, IrBlockId,
     LoweredFunctionKey, PreparedInvocationBindings, PreparedInvocationLayouts, Span, verify_schemes,
 };
-use crate::runtime::eval::lowered_ops::{BitOp, checked_int_binary, lowered_str_value};
+use crate::runtime::eval::lowered_ops::{BitOp, checked_int_binary, lowered_str_parts, lowered_str_value};
 use crate::runtime::eval::{
     FunctionHeader, LoweredParamKind, LoweredReturnKind, LoweredType, LoweredValue, RuntimeError,
 };
@@ -23,6 +23,27 @@ use smallvec::SmallVec;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+/// Trims a checked `Str` value, sharing its backing when the result is a
+/// slice of the receiver.
+#[inline]
+fn trimmed_str_view(value: &LoweredValue) -> LoweredValue {
+    let Some(text) = lowered_str_value(value) else {
+        return value.clone();
+    };
+    let trimmed = text.trim();
+    if trimmed.len() == text.len() {
+        return value.clone();
+    }
+    let (backing, start, _) = lowered_str_parts(value).expect("checked Str value");
+    let trim_start = trimmed.as_ptr() as usize - text.as_ptr() as usize;
+    crate::runtime::eval::lowered_str_view_value(
+        backing,
+        start + trim_start,
+        start + trim_start + trimmed.len(),
+    )
+}
+
 
 pub(in crate::runtime::eval) const MAX_STEPS: usize = 31;
 const MAX_PARAMETERS: usize = 16;
@@ -673,16 +694,8 @@ impl ScalarBodyPlan {
         match view.kind {
             ScalarBodyKind::StrTrim { param_slot } => {
                 let Some(value) = args.get(*param_slot as usize) else { return Ok(None); };
-                let Some(text) = lowered_str_value(value) else { return Ok(None); };
-                Ok(Some(view.observe_method(observer, || {
-                    let trimmed = text.trim();
-                    if trimmed.len() == text.len()
-                        && let LoweredValue::Str(arc) = value
-                    {
-                        return LoweredValue::Str(Arc::clone(arc));
-                    }
-                    LoweredValue::Str(Arc::from(trimmed))
-                })))
+                if lowered_str_value(value).is_none() { return Ok(None); }
+                Ok(Some(view.observe_method(observer, || trimmed_str_view(value))))
             }
             ScalarBodyKind::IntBool { ops, local_count, return_bool } => {
                 let mut locals = [0i64; MAX_LOCALS];
@@ -1082,16 +1095,16 @@ fn eval_record_return<O: ScalarCallObserver>(
     if !prefix_ops.is_empty() {
         let _ = eval_observed_ops(prefix_ops, locals, sites, observer)?;
     }
-    let mut evaluated = SmallVec::<[i64; 8]>::with_capacity(fields.len());
+    let mut evaluated = SmallVec::<[i64; 24]>::with_capacity(fields.len());
     for (_, ops) in fields {
         evaluated.push(eval_observed_ops(ops, locals, sites, observer)?);
     }
-    let mut record = Vec::with_capacity(fields.len());
-    for &idx in sorted_order {
-        let idx = idx as usize;
-        record.push((fields[idx].0, LoweredValue::Int(evaluated[idx])));
-    }
-    Ok(LoweredValue::RecordVec(Arc::new(record)))
+    Ok(LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_iter(
+        sorted_order.iter().map(|&idx| {
+            let idx = idx as usize;
+            (fields[idx].0, LoweredValue::Int(evaluated[idx]))
+        }),
+    )))
 }
 
 struct CompiledBody {
@@ -2612,16 +2625,7 @@ impl ScalarCall {
             }
             ScalarBodyKind::StrTrim { .. } => {
                 let value = trim_receiver.expect("prepared scalar string argument");
-                Ok(view.observe_method(observer, move || {
-                    let text = lowered_str_value(&value).expect("prepared scalar string layout");
-                    let trimmed = text.trim();
-                    if trimmed.len() == text.len()
-                        && let LoweredValue::Str(arc) = value
-                    {
-                        return LoweredValue::Str(arc);
-                    }
-                    LoweredValue::Str(Arc::from(trimmed))
-                }))
+                Ok(view.observe_method(observer, move || trimmed_str_view(&value)))
             }
             ScalarBodyKind::ForwardPureCall { prefix_ops, arg_ops, local_count, .. } => {
                 let target = forward_target.expect("prepared scalar callable argument");

@@ -11,12 +11,14 @@ Usage:
   xsht -h | --help
   xsht -V | --version
   xsht --startup
+  xsht --build-info
   xsht <COMMAND> -h | --help
   xsht help [COMMAND|TOPIC]
 
 Common options:
   -h, --help     Show help
   -V, --version  Print the version and source revision and exit
+  --build-info   Print the version, source revision and C library identity and exit
   --startup      Start and exit without running a command
 
 Start here:

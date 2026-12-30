@@ -1781,6 +1781,161 @@ pub(crate) fn seek_fd(fd: i64, offset: i64, whence: &str, span: Span) -> Result<
     }
 }
 
+pub(crate) fn read_at_fd(fd: i64, offset: i64, length: i64, span: Span) -> Result<Value, RuntimeError> {
+    match read_at_fd_native(fd, offset, length, span) {
+        Ok(data) => Ok(Value::ok(Value::Bytes(data))),
+        Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
+    }
+}
+
+pub(crate) fn write_at_fd(fd: i64, offset: i64, data: &[u8], span: Span) -> Result<Value, RuntimeError> {
+    match write_at_fd_native(fd, offset, data, span) {
+        Ok(written) => Ok(Value::ok(Value::Int(written as i64))),
+        Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
+    }
+}
+
+pub(crate) fn fsync_fd(fd: i64, span: Span) -> Result<Value, RuntimeError> {
+    match fsync_fd_native(fd, span) {
+        Ok(()) => Ok(Value::ok(Value::Unit)),
+        Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
+    }
+}
+
+pub(crate) fn sync_disk_cache_fd(fd: i64, span: Span) -> Result<Value, RuntimeError> {
+    match sync_disk_cache_fd_native(fd, span) {
+        Ok(()) => Ok(Value::ok(Value::Unit)),
+        Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
+    }
+}
+
+fn positioned_offset(offset: i64, kind: &str, span: Span) -> Result<libc::off_t, RuntimeError> {
+    if offset < 0 {
+        return Err(RuntimeError::new(kind, "offset must be non-negative").with_span(span));
+    }
+    libc::off_t::try_from(offset).map_err(|_| {
+        RuntimeError::host(kind, &io::Error::from_raw_os_error(libc::EOVERFLOW)).with_span(span)
+    })
+}
+
+fn read_at_fd_native(fd: i64, offset: i64, length: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let kind = "unix-read-at-fd";
+    let fd = raw_fd_arg(fd, kind, span)?;
+    let offset = positioned_offset(offset, kind, span)?;
+    let count = usize::try_from(length).ok().filter(|count| *count > 0)
+        .ok_or_else(|| RuntimeError::new(kind, "length must be positive").with_span(span))?;
+    let mut bounce = if is_direct(fd) {
+        Some(
+            AlignedBuffer::new(count)
+                .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))?,
+        )
+    } else {
+        None
+    };
+    let mut data = Vec::new();
+    if bounce.is_none() {
+        data.try_reserve_exact(count)
+            .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))?;
+        data.resize(count, 0);
+    }
+    // SAFETY: the descriptor number is only addressed by value; the
+    // kernel rejects a bad descriptor.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    loop {
+        let target: &mut [u8] = match bounce.as_mut() {
+            Some(buffer) => buffer.bytes(),
+            None => &mut data[..],
+        };
+        match rustix::io::pread(borrowed, target, offset as u64) {
+            Ok(read) => {
+                if let Some(buffer) = bounce.as_mut() {
+                    return Ok(buffer.bytes()[..read].to_vec());
+                }
+                data.truncate(read);
+                return Ok(data);
+            }
+            Err(error) if error.raw_os_error() == libc::EINTR => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
+        }
+    }
+}
+
+fn write_at_fd_native(fd: i64, offset: i64, data: &[u8], span: Span) -> Result<usize, RuntimeError> {
+    let kind = "unix-write-at-fd";
+    let fd = raw_fd_arg(fd, kind, span)?;
+    let offset = positioned_offset(offset, kind, span)?;
+    let count = data.len().min(isize::MAX as usize);
+    let mut bounce = if is_direct(fd) && count > 0 {
+        let mut buffer = AlignedBuffer::new(count)
+            .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))?;
+        buffer.bytes().copy_from_slice(&data[..count]);
+        Some(buffer)
+    } else {
+        None
+    };
+    let source: &[u8] = match bounce.as_mut() {
+        Some(buffer) => buffer.bytes(),
+        None => &data[..count],
+    };
+    // SAFETY: the descriptor number is only addressed by value; the
+    // kernel rejects a bad descriptor.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    loop {
+        match rustix::io::pwrite(borrowed, source, offset as u64) {
+            Ok(written) => return Ok(written),
+            Err(error) if error.raw_os_error() == libc::EINTR => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
+        }
+    }
+}
+
+fn fsync_fd_native(fd: i64, span: Span) -> Result<(), RuntimeError> {
+    let kind = "unix-fsync-fd";
+    let fd = raw_fd_arg(fd, kind, span)?;
+    // SAFETY: the descriptor number is only addressed by value; the
+    // kernel rejects a descriptor that is not open.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    loop {
+        match rustix::fs::fsync(borrowed) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.raw_os_error() == libc::EINTR => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
+        }
+    }
+}
+
+fn sync_disk_cache_fd_native(fd: i64, span: Span) -> Result<(), RuntimeError> {
+    let kind = "unix-sync-disk-cache-fd";
+    let fd = raw_fd_arg(fd, kind, span)?;
+    #[cfg(target_os = "macos")]
+    let request: libc::c_ulong = 0x20006416;
+    #[cfg(target_os = "linux")]
+    let request: libc::c_int = 0x1261;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = fd;
+        return Err(RuntimeError::host(
+            kind,
+            &io::Error::from_raw_os_error(libc::ENOSYS),
+        )
+        .with_span(span));
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    loop {
+        // SAFETY: DKIOCSYNCHRONIZECACHE (macOS) and BLKFLSBUF (Linux) take
+        // no argument; the descriptor stays open for the call.
+        let result = unsafe { libc::ioctl(fd, request) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(RuntimeError::host(kind, &error).with_span(span));
+    }
+}
+
 /// Exposes runtime CPU feature detection to scripts that report SIMD policy.
 pub(crate) fn cpu_features() -> Value {
     let mut features = Vec::new();
@@ -1828,7 +1983,36 @@ fn is_direct(fd: libc::c_int) -> bool {
     rfs::fcntl_getfl(borrowed).is_ok_and(|flags| flags.contains(rfs::OFlags::DIRECT))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
+static DIRECT_FDS: std::sync::Mutex<std::collections::BTreeSet<libc::c_int>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn mark_direct_fd(_fd: libc::c_int) {}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn clear_direct_fd(_fd: libc::c_int) {}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mark_direct_fd(fd: libc::c_int) {
+    if let Ok(mut set) = DIRECT_FDS.lock() {
+        set.insert(fd);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn clear_direct_fd(fd: libc::c_int) {
+    if let Ok(mut set) = DIRECT_FDS.lock() {
+        set.remove(&fd);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn is_direct(fd: libc::c_int) -> bool {
+    DIRECT_FDS.lock().map(|set| set.contains(&fd)).unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn is_direct(_fd: libc::c_int) -> bool {
     false
 }

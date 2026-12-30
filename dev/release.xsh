@@ -1,5 +1,6 @@
-##! Release artifact names, packaging, core script staging, checksums, and validation.
+##! Release artifact names, packaging, core script staging, checksums, Crabc sysroot receipts, and validation.
 use context
+use libc
 use stage as stages
 use targets
 use verify
@@ -9,6 +10,9 @@ const apparmor_userns_flag = p"/proc/sys/kernel/apparmor_restrict_unprivileged_u
 ## The project config in the core archive. It lets commands and library modules find `core.lib.*`
 ## and `lib.*` wherever the archive is unpacked.
 export const CORE_CONFIG = "module_path = ..\n  .\n"
+
+## The release asset that records the Crabc sysroot each Linux target links.
+export const receipts_artifact = "crabc-sysroot-receipts.json"
 
 ## Returns the exact SHA-256 sidecar content using the sibling artifact name.
 export proc checksum_line(artifact_path: Path) [fs, error] -> Result[Str, Error] {
@@ -285,7 +289,7 @@ export proc validate_artifacts(
   }
 
   for entry in fs.files(ctx.artifact_dir, hidden: true)? {
-    if entry.kind == "file" and entry.name not in expected_files {
+    if entry.kind == "file" and entry.name not in expected_files and entry.name != receipts_artifact {
       return Err(
         stages.StageError.Failed(
           stage: "release-validate",
@@ -334,6 +338,126 @@ export proc package_archives(
   }
 
   fp"{artifact_dir}/SHA256SUMS".write(listing)
+}
+
+type TargetReceipt = {
+  target: Str,
+  crabc_release: Str,
+  crabc_commit: Str,
+  archive_url: Str,
+  archive_size: Int,
+  archive_sha256: Str,
+  libc_member_count: Int,
+  libc_members: List[libc.ArchiveMember],
+  xsh_source_revision: Str,
+  xsh_binary_sha256: Str,
+  xsht_binary_sha256: Str,
+}
+
+type SysrootReceipt = {schema_version: Int, targets: List[TargetReceipt]}
+
+# The release tag's source revision: `release-` followed by 40 lowercase hex digits.
+pure release_revision(tag: Str) -> Result[Str, Error] {
+  let prefix = "release-"
+  guard tag.starts_with(prefix) else {
+    return Err(stages.StageError.Failed(stage: "release-receipts", target: "", detail: f"release tag {tag} names no source revision"))
+  }
+  let revision = tag[prefix.byte_len()..]
+  guard libc.lowercase_hex(revision, 40) else {
+    return Err(stages.StageError.Failed(stage: "release-receipts", target: "", detail: f"release tag {tag} does not name 40 lowercase hex digits"))
+  }
+  revision
+}
+
+# The first marker text `data` does not carry, or null when every text is embedded.
+pure missing_marker(data: Bytes, marker: List[Str]) -> Str? {
+  for text in marker {
+    guard (data.find(bytes.from_text(text)) ?? -1) >= 0 else {
+      return text
+    }
+  }
+  null
+}
+
+## Builds the deterministic receipt document: schema 1, one entry per target
+## in lexical target order.
+export pure receipt_document(targets: List[TargetReceipt]) -> SysrootReceipt {
+  SysrootReceipt(1, targets |> sort-by .target)
+}
+
+## Writes `crabc-sysroot-receipts.json` beside the release artifacts: for each
+## of `triples` (by default the Linux release targets), the pinned Crabc
+## archive, the members of its sysroot `libc.a`, the XSH source revision the
+## tag names, and the SHA-256 of the delivered products. Each delivered `xsh`
+## and `xsht` must carry the build-info marker naming the revision, Crabc
+## commit and sysroot digest.
+export proc write_crabc_receipts(
+  ctx: context.Context,
+  tag: Str,
+  triples = targets.crabc_release_triples,
+) [fs, process, env, error, io] -> Result[Unit, Error] {
+  if tag.trim() == "" {
+    return Err(stages.StageError.Failed(stage: "release-receipts", target: "", detail: "missing release tag"))
+  }
+  let revision = release_revision(tag)?
+  let ordered = triples |> sort
+  guard ! ordered.is_empty() else {
+    return Err(stages.StageError.Failed(stage: "release-receipts", target: "", detail: "no target to receipt"))
+  }
+
+  var receipts: List[TargetReceipt] = []
+  for triple in ordered {
+    let target = targets.resolve(triple)?
+    guard target.static_musl else {
+      return Err(stages.StageError.Failed(stage: "release-receipts", target: triple, detail: "only Linux musl targets link a Crabc sysroot"))
+    }
+    let suffix = targets.release_suffix(triple)?
+    let locked = libc.pin(ctx.root, triple)?
+    let product = libc.pinned_product_root(ctx.root, triple)?
+    let members = libc.archive_members(fp"{product}/sysroot/usr/lib/libc.a".read_bytes()?)?
+    guard ! members.is_empty() else {
+      return Err(stages.StageError.Failed(stage: "release-receipts", target: triple, detail: "sysroot libc.a has no members"))
+    }
+    let xsh_artifact = fp"{ctx.artifact_dir}/xsh-{tag}-{suffix}"
+    let xsht_artifact = fp"{ctx.artifact_dir}/xsht-{tag}-{suffix}"
+    for artifact in [xsh_artifact, xsht_artifact] {
+      guard artifact.exists() and artifact.is_file() else {
+        return Err(stages.StageError.Failed(stage: "release-receipts", target: triple, detail: f"missing artifact {artifact}"))
+      }
+    }
+    let xsh_data = xsh_artifact.read_bytes()?
+    let xsht_data = xsht_artifact.read_bytes()?
+    let marker = [revision, locked.revision, locked.sha256]
+    for artifact in [{name: "xsh", data: xsh_data}, {name: "xsht", data: xsht_data}] {
+      if let missing = missing_marker(artifact.data, marker) {
+        return Err(
+          stages.StageError.Failed(
+            stage: "release-receipts",
+            target: triple,
+            detail: f"{artifact.name}-{tag}-{suffix} does not carry build-info marker {missing}",
+          ),
+        )
+      }
+    }
+    receipts += [
+      TargetReceipt(
+        target: triple,
+        crabc_release: libc.crabc_release(locked.url)?,
+        crabc_commit: locked.revision,
+        archive_url: locked.url,
+        archive_size: locked.size,
+        archive_sha256: locked.sha256,
+        libc_member_count: members.len(),
+        libc_members: members,
+        xsh_source_revision: revision,
+        xsh_binary_sha256: hash.sha256(xsh_data).hex(),
+        xsht_binary_sha256: hash.sha256(xsht_data).hex(),
+      ),
+    ]
+  }
+
+  let document = receipt_document(receipts)
+  fp"{ctx.artifact_dir}/{receipts_artifact}".write(json.encode(document, pretty: true)? + "\n")
 }
 
 ## Runs the native release suite on the shipped Linux products. Ubuntu's AppArmor

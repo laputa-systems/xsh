@@ -710,6 +710,10 @@ test test_release_validation_requires_exactly_the_expected_programs { |ctx|
   }
 
   releases.validate_artifacts(release_ctx, tag)
+  let receipts = fp"{artifact_dir}/{releases.receipts_artifact}"
+  receipts.write("{}\n")
+  releases.validate_artifacts(release_ctx, tag)
+  receipts.remove()
   for name in ["unexpected-file", f"xshi-{tag}-x86_64-linux-musl"] {
     let unexpected = fp"{artifact_dir}/{name}"
     unexpected.write("not a release artifact", mode: 0o755)

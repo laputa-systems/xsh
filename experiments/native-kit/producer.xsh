@@ -7,7 +7,7 @@ const revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
 const triple = "x86_64-unknown-linux-musl"
 const features = "native-lex,allocator-bun,net,ssh,tools"
 const crabc_sha = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
-type CrabcEnv = {XSH_CRABC: Str, CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST: Str, CARGO_TARGET_APPLIES_TO_HOST: Str,
+type CrabcEnv = {XSH_CRABC: Str, XSH_CRABC_COMMIT: Str, XSH_CRABC_SYSROOT_SHA256: Str, CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST: Str, CARGO_TARGET_APPLIES_TO_HOST: Str,
   CARGO_UNSTABLE_HOST_CONFIG: Str, CARGO_HOST_LINKER: Str, CFLAGS_x86_64_unknown_linux_musl: Str,
   CC_x86_64_unknown_linux_musl: Str, CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: Str,
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: Str}
@@ -73,7 +73,7 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
   fresh(package)
   let policy = targets.resolve(triple)?
   let distribution = targets.distribution_env(policy, "", "", "27.0")?
-  let selected = libc.crabc_environment(policy, distribution, crabc.display(), root.display(), host_linker.display())?
+  let selected = libc.crabc_environment(policy, distribution, crabc.display(), root.display(), host_linker.display(), null)?
   let common = ["build", "--locked", "--profile", "verification", "-Z", "build-std=std",
                 "-Z", "build-std-features=optimize_for_size", "--target", triple, "-p", "xsh",
                 "--no-default-features", "--features", features, "--bin", "native-lex", "--bin", "xsh",

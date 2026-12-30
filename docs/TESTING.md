@@ -949,7 +949,10 @@ per-product assets are validated, `cargo dev release archive` builds
 `dist/xsh-TAG-TRIPLE.tar.xz` for each release target and writes
 `dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`
 and `xsht` with mode 0755 and `xshi`, a link to `xsh`, all with owner 0 and
-modification time 0, so the same inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
+modification time 0, so the same inputs give the same bytes. `cargo dev release
+receipts` writes `dist/crabc-sysroot-receipts.json`, the pinned Crabc archive
+and `libc.a` member digests for each Linux target together with the delivered
+binaries' digests. `dev/tests/test-release.xsh` covers these commands.
 
 ## Remove a Docker-backed worktree
 

@@ -40,6 +40,18 @@ test xsht_primary_help_is_offline_complete_and_ends_with_the_owned_footer { |ctx
   assert unknown.status.exited_with(2)
 }
 
+test xsht_reports_its_build_info_and_lists_the_option { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let output = capture_help(tool, root, ["--build-info"])?
+  assert output.status.exited_with(0), output.stderr
+  assert output.stderr.is_empty()
+  let form = rx"^xsht [0-9]+\.[0-9]+\.[0-9]+( \([0-9a-f]{40}(-dirty)?\))? (crabc [0-9a-f]{40} sysroot [0-9a-f]{64}|libc (stock-musl|system))\n$"
+  assert form.matches(output.stdout), output.stdout
+  let help = capture_help(tool, root, ["--help"])?
+  assert "--build-info" in help.stdout, help.stdout
+}
+
 test xsht_runtime_stats_help_distinguishes_thread_traffic_from_process_memory { |ctx|
   let root = test.temp_dir(ctx)?.resolve()?
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
