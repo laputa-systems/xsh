@@ -5086,10 +5086,10 @@ session and group whose IDs are its PID, and the result's `new_session` is
 supervisor find every process a dead child left behind by session ID.
 `unix.spawn_with_tty` always starts a new session.
 
-`unix.spawn_process_group`, `unix.spawn_process_group_log`, and
-`unix.spawn_with_tty` reject ignored `SIGCHLD` or `SA_NOCLDWAIT` before launch
-when the command has a CPU limit. `unix.spawn_logged_process_group` requires
-retained child status for every command. Setup retains exact child identities
+`unix.spawn_process_group`, `unix.spawn_process_group_log`, `unix.spawn_with_tty`
+and `unix.spawn_logged_process_group` reject `cpu_max`. Only a managed process
+owns a transient CPU scope. The logged pipeline requires retained child
+status for every command. Setup retains exact child identities
 until success transfers PID ownership to the caller. A setup failure attempts
 to terminate and reap owned children. Any cleanup failure accompanies the
 primary error.
