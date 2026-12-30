@@ -33,10 +33,11 @@ export type Workload = {
 }
 
 # `lock` is held while the measurement uses `work`. A later one removes the
-# scopes that nobody holds.
+# scopes that nobody holds. Releases that take no lock name theirs
+# workload-PID-N, which must not be reclaimed.
 type Scope = {work: Path, lock: FsLock, note: Str?}
 
-const SCOPE_NAME = rx"^workload-[0-9]+-[0-9]+$"
+const SCOPE_NAME = rx"^workload-locked-[0-9]+-[0-9]+$"
 
 type Waits = {last: Map[Int, Int], total: Int}
 
@@ -69,7 +70,7 @@ proc open_scope() [fs, process, env, error] -> Result[Scope] {
   let _ = reclaim_scopes(home)
   var refused = ""
   for attempt in range(1000) {
-    let work = fp"{home}/workload-{pid}-{attempt}"
+    let work = fp"{home}/workload-locked-{pid}-{attempt}"
     if let Err(problem) = work.mkdir(parents: false) {
       refused = problem.message
       continue

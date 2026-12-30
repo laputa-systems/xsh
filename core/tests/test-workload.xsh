@@ -162,7 +162,7 @@ test test_workload_reports_a_kill_it_was_refused { |ctx|
   defer { let _ = process.kill(left, signal: "KILL") }
   let groups = [line[3..] for line in fp"/proc/{left}/cgroup".read_lines()? if line.starts_with("0::")]
   let work = fp"/sys/fs/cgroup{groups[0]}"
-  let delegated = work.basename().starts_with(f"workload-{reporter.pid}-")
+  let delegated = work.basename().starts_with(f"workload-locked-{reporter.pid}-")
   let refuses = ! fs.access(fp"{work}/cgroup.kill", write: true)?
   process.kill(reporter.pid, signal: "TERM")
   let _ = process.wait_any([reporter])?
@@ -235,7 +235,7 @@ test test_workload_cancellation_ends_a_detached_descendant { |ctx|
   assert groups.len() == 1 and groups[0] != lines[0]
   let nested = fp"/sys/fs/cgroup{groups[0]}"
   let work = nested.parent()
-  assert nested.basename() == "nested" and work.parent().resolve()? == home.resolve()? and work.basename().starts_with(f"workload-{reporter.pid}-"), f"nested={nested}, work={work}, home={home}, reporter={reporter.pid}"
+  assert nested.basename() == "nested" and work.parent().resolve()? == home.resolve()? and work.basename().starts_with(f"workload-locked-{reporter.pid}-"), f"nested={nested}, work={work}, home={home}, reporter={reporter.pid}"
   defer {
     if work.exists() ?? false {
       let _ = fp"{work}/cgroup.kill".write("1")

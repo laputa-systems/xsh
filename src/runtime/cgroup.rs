@@ -3,9 +3,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub(crate) const RUN_PREFIX: &str = "xsh-run";
-pub(crate) const SPAWN_PREFIX: &str = "xsh-spawn";
-pub(crate) const PIPELINE_PREFIX: &str = "xsh-pipeline";
+// Releases that take no lock name their scopes xsh-run, xsh-spawn and
+// xsh-pipeline. Those names must not be reclaimed.
+pub(crate) const RUN_PREFIX: &str = "xsh-run-locked";
+pub(crate) const SPAWN_PREFIX: &str = "xsh-spawn-locked";
+pub(crate) const PIPELINE_PREFIX: &str = "xsh-pipeline-locked";
 #[cfg(target_os = "linux")]
 const SCOPE_PREFIXES: [&str; 3] = [RUN_PREFIX, SPAWN_PREFIX, PIPELINE_PREFIX];
 
@@ -418,9 +420,9 @@ mod tests {
             std::fs::create_dir(&path).expect("directory");
             path
         };
-        let abandoned = ["xsh-run-1-1", "xsh-spawn-22-3", "xsh-pipeline-4-55"].map(dir);
-        let foreign = ["xsh-run-1", "xsh-run--1", "xsh-run-1-1x", "xsh-tree-1-1", "my-xsh-run-1-1", "workload-1-1"].map(dir);
-        let held = dir("xsh-run-7-7");
+        let abandoned = ["xsh-run-locked-1-1", "xsh-spawn-locked-22-3", "xsh-pipeline-locked-4-55"].map(dir);
+        let foreign = ["xsh-run-1-1", "xsh-run-locked-1", "xsh-run-locked--1", "xsh-run-locked-1-1x", "xsh-tree-1-1", "my-xsh-run-locked-1-1", "workload-1-1"].map(dir);
+        let held = dir("xsh-run-locked-7-7");
         let lock = lock_dir(&held).expect("lock").expect("the lock is free");
 
         reclaim_abandoned(root.path());
