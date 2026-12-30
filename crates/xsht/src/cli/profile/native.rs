@@ -5,7 +5,7 @@
 use super::{
     AllocationReport, AllocationSiteReport, BoundaryKind, BoundaryReport, BoundarySiteReport, Completeness, CowKindReport, CowReport,
     CowSiteReport, CriticalSite, Edge, ExecutionReport, FunctionKind, Location, NativeCowKind, NativeFunction, NativeProfile, PhaseReport,
-    ProfileMode, ProfileOptions, Report, Site, Stage, TimingPhase, PROFILE_FORMAT, write_json_report,
+    ProfileMode, ProfileOptions, Report, SampleAccounting, Site, Stage, TimingPhase, PROFILE_FORMAT, SAMPLE_CLOCK, write_json_report,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -167,6 +167,44 @@ fn parse_xsh_token(token: &str) -> Option<u32> {
     token.strip_prefix("xsh:")?.parse().ok()
 }
 
+/// Validate the raw report before mapping function indices to sites. Periodic
+/// sampling estimates elapsed time, not CPU time; every recorded sample has
+/// exactly one leaf category even if its stack could not be symbolized.
+fn account_samples(raw: &NativeProfile, expected_rate: u32) -> Result<SampleAccounting, &'static str> {
+    if raw.rate_hz == 0 || raw.rate_hz > 10_000 || raw.rate_hz != expected_rate {
+        return Err("native profile sampling rate does not match the requested rate");
+    }
+    let functions: std::collections::BTreeSet<u32> = raw.functions.iter().map(|function| function.index).collect();
+    if functions.len() != raw.functions.len() { return Err("duplicate function index in native profile"); }
+    let known = |token: &str| {
+        parse_xsh_token(token).is_some_and(|index| functions.contains(&index))
+    };
+    let mut result = SampleAccounting::default();
+    for stack in &raw.stacks {
+        if stack.count == 0 || (stack.leaf.is_none() && stack.frames.is_empty()) {
+            return Err("empty stack or zero-count sample in native profile");
+        }
+        if stack.leaf.as_deref().is_some_and(|token| !known(token))
+            || stack.frames.iter().any(|token| token.starts_with("xsh:") && !known(token))
+        { return Err("unknown XSH function index in native profile"); }
+        let category = if stack.leaf.is_some() {
+            &mut result.direct_leaf_samples
+        } else if stack.frames.iter().any(|frame| known(frame)) {
+            &mut result.frame_fallback_samples
+        } else {
+            &mut result.unattributed_samples
+        };
+        *category = category.checked_add(stack.count).ok_or("native profile sample count overflow")?;
+        if stack.frames.iter().any(|frame| frame == "unknown" || frame.starts_with("unknown:")) {
+            result.unresolved_frame_samples = result.unresolved_frame_samples.checked_add(stack.count).ok_or("native profile sample count overflow")?;
+        }
+    }
+    if result.recorded() != Some(raw.samples) || raw.samples.checked_add(raw.dropped).is_none() {
+        return Err("native profile sample totals do not reconcile");
+    }
+    Ok(result)
+}
+
 /// Reads the program's own timing marks: `PHASE\t<name>\t<monotonic_ns>\t<cpu_ticks>\t<rss_kb>\t<hwm_kb>`
 /// lines, where consecutive marks bound a phase. Returns `None` when no timing file exists or
 /// has no marks.
@@ -316,10 +354,14 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     if raw.mode != mode {
         return failure(2, format!("xsht profile: the native profile was written for `{}` mode, not `{mode}`\n", raw.mode));
     }
+    let sample_accounting = match account_samples(&raw, rate_hz) {
+        Ok(accounting) => accounting,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
+    };
     let phases = read_receipt_phases(&receipt_path);
     let timing_phases = read_timing_phases(&timing_path);
     let mut source_cache: HashMap<String, Option<Vec<u8>>> = HashMap::new();
-    let period_ns = 1_000_000_000u64 / u64::from(raw.rate_hz.max(1));
+    let period_ns = 1_000_000_000u64 / u64::from(raw.rate_hz);
 
     let functions_by_index: HashMap<u32, &NativeFunction> = raw.functions.iter().map(|function| (function.index, function)).collect();
     let allocations_by_index: HashMap<u32, &super::NativeFunctionAllocation> = raw.allocations.by_function.iter().map(|alloc| (alloc.index, alloc)).collect();
@@ -487,7 +529,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
 
     let compiled_functions = raw.functions.iter().filter(|function| function.compiled).count();
     let interpreted_functions = raw.functions.len().saturating_sub(compiled_functions);
-    let complete = raw.dropped == 0;
+    let complete = raw.dropped == 0 && raw.samples > 0;
     let execution = ExecutionReport {
         mode,
         compiled_functions,
@@ -495,6 +537,8 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         rate_hz: raw.rate_hz,
         samples: raw.samples,
         dropped: raw.dropped,
+        sample_clock: SAMPLE_CLOCK,
+        sample_accounting,
         wall_ns,
         boundary: BoundaryReport { native_calls, native_ns, interpreted_calls, interpreted_ns, sites: boundary_sites },
         prepared_cache_phases: phases,
@@ -566,9 +610,10 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     }
     let mut stdout = ran.stdout;
     super::push_text(&mut stdout, &format!("profile: mode: {mode} ({compiled_functions} compiled, {interpreted_functions} interpreted functions)\n"));
-    super::push_text(&mut stdout, &format!("profile: samples: {} at {} Hz, dropped {}, wall {}\n", raw.samples, raw.rate_hz, raw.dropped, seconds(wall_ns)));
+    super::push_text(&mut stdout, &format!("profile: elapsed samples: {} at {} Hz, dropped {}, wall {}\n", raw.samples, raw.rate_hz, raw.dropped, seconds(wall_ns)));
+    super::push_text(&mut stdout, &format!("profile: sample accounting: direct leaf {}, frame fallback {}, unattributed {}, unresolved frames {}\n", sample_accounting.direct_leaf_samples, sample_accounting.frame_fallback_samples, sample_accounting.unattributed_samples, sample_accounting.unresolved_frame_samples));
     super::push_text(&mut stdout, &format!("profile: complete: {complete}\n"));
-    super::push_text(&mut stdout, "profile: exclusive ns  samples  calls  site\n");
+    super::push_text(&mut stdout, "profile: estimated elapsed ns  samples  calls  site\n");
     let mut ranked: Vec<&Site> = sites.iter().collect();
     ranked.sort_by_key(|site| std::cmp::Reverse(site.exclusive_ns));
     for site in ranked.iter().take(20) {
@@ -752,4 +797,42 @@ mod tests {
         assert_eq!(report.stacks[0].leaf.as_deref(), Some("xsh:0"));
         assert!(!report.functions[2].compiled);
     }
+    #[test]
+    fn native_sample_accounting_reconciles_direct_fallback_unknown_and_dropped() {
+        let mut profile = sample_profile();
+        let all_direct = account_samples(&profile, 100).unwrap();
+        assert_eq!(all_direct.direct_leaf_samples, 4);
+        assert_eq!(all_direct.recorded(), Some(4));
+        profile.stacks.push(NativeStack { leaf: None, frames: vec!["unknown:1".into(), "xsh:1".into()], count: 2 });
+        profile.stacks.push(NativeStack { leaf: None, frames: vec!["unknown:2".into()], count: 1 });
+        profile.samples = 7;
+        profile.dropped = 1;
+        let accounting = account_samples(&profile, 100).unwrap();
+        assert_eq!(accounting, SampleAccounting { direct_leaf_samples: 4, frame_fallback_samples: 2, unattributed_samples: 1, unresolved_frame_samples: 3 });
+        assert_eq!(accounting.recorded(), Some(profile.samples));
+        assert_eq!(accounting.attributed(), Some(6));
+    }
+
+    #[test]
+    fn native_sample_accounting_rejects_wrong_rate_missing_counts_and_unknown_indices() {
+        let mut profile = sample_profile();
+        assert!(account_samples(&profile, 200).is_err());
+        profile.samples += 1;
+        assert!(account_samples(&profile, 100).is_err());
+        profile.samples -= 1;
+        profile.stacks[0].frames.push("xsh:99".into());
+        assert!(account_samples(&profile, 100).is_err());
+        profile.stacks[0].frames.pop();
+        profile.stacks[0].leaf = Some("xsh:99".into());
+        assert!(account_samples(&profile, 100).is_err());
+        profile.stacks[0].leaf = Some("xsh:0".into());
+        profile.functions[1].index = 0;
+        assert!(account_samples(&profile, 100).is_err());
+        profile.functions[1].index = 1;
+        profile.stacks[0].count = 0;
+        assert!(account_samples(&profile, 100).is_err());
+        profile.stacks[0].count = u64::MAX;
+        assert!(account_samples(&profile, 100).is_err());
+    }
+
 }
