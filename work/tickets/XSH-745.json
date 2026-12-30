@@ -7,7 +7,7 @@
   },
   "title": "Isolate concurrent measured workloads and reap nested cgroups on cancellation",
   "priority": "P1",
-  "state": "open",
+  "state": "closed",
   "problem": "Concurrent workload measurements shared one cgroup, and a cancelled measurement left its nested cgroups and surviving processes behind.",
   "done_when": [
     "Concurrent measurements use distinct cgroups.",
@@ -17,5 +17,10 @@
   "scope": [
     "core/lib/workload.xsh",
     "core/tests/test-workload.xsh"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "2f23e1e666560581ffc4cf5402c4675a2b230bb7",
+    "verified": "core/tests/test-workload.xsh passed all 14 tests as uid 1000 in a delegated cgroup in Linux guests on x86_64 under KVM and emulated aarch64, with no test cgroup left behind. cargo dev gate --case lane/cgroup-native also passed on x86_64."
+  }
 }
