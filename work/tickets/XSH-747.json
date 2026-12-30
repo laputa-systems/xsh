@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-747"
+  },
+  "title": "Trace a bounded Linux workload without disclosing process arguments or buffers",
+  "priority": "P1",
+  "state": "open",
+  "problem": "Workload reports count CPU, memory and I/O but not system calls. A tracer that prints raw events would expose process arguments and buffers.",
+  "done_when": [
+    "An owned test command reports counts for the selected system calls within a fixed bound, with no arguments or buffer contents in the output.",
+    "Counts from native kernel events match a known workload.",
+    "core/tests/test-workload-trace.xsh passes on linux-x86_64 and linux-aarch64."
+  ],
+  "scope": [
+    "core/lib/workload_trace.xsh",
+    "core/tests/test-workload-trace.xsh"
+  ]
+}

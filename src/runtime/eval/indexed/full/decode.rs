@@ -688,6 +688,44 @@ impl ValueRef<'_> {
         }
     }
 
+    /// Compares a constant scalar value against a slot without materializing
+    /// its `LoweredValue`; string and byte payloads stay borrowed. `None` asks
+    /// the caller for full materialization and semantic equality.
+    pub(in crate::runtime::eval) fn equals_slot(
+        self,
+        slot: &crate::runtime::eval::LoweredValue,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        use super::FullValueTag as V;
+        use crate::runtime::eval::LoweredValue;
+        let index = self.raw as usize;
+        let tag = self.context.store.values.get(index).copied()
+            .ok_or_else(|| IrVerifyError::new("literal value id is out of bounds"))?;
+        let data = self.context.store.value_data[index];
+        let words = self.context.store.payload(data.range())?;
+        let mut payload = if self.context.verified { FullCursor::verified(words) } else { FullCursor::new(words) };
+        let result = match tag {
+            V::Null => Some(matches!(slot, LoweredValue::Null)),
+            V::Unit => Some(matches!(slot, LoweredValue::Unit)),
+            V::Int => Some(matches!(slot, LoweredValue::Int(value) if *value == i64::borrow(self.context, &mut payload)?)),
+            V::Float => Some(matches!(slot, LoweredValue::Float(value) if value.0 == FloatValue::borrow(self.context, &mut payload)?.0)),
+            V::Duration => Some(matches!(slot, LoweredValue::Duration(value) if *value == DurationValue::borrow(self.context, &mut payload)?)),
+            V::Bool => Some(matches!(slot, LoweredValue::Bool(value) if *value == bool::borrow(self.context, &mut payload)?)),
+            V::Str => {
+                let text = self.context.store.string(payload.raw()?)?;
+                Some(crate::runtime::eval::lowered_ops::lowered_str_value(slot).is_some_and(|value| value == text))
+            }
+            V::Bytes => {
+                let bytes = self.context.store.bytes(payload.raw()?)?;
+                Some(crate::runtime::eval::lowered_ops::lowered_bytes_value(slot).is_some_and(|value| value == bytes))
+            }
+            _ => None,
+        };
+        if result.is_some() {
+            payload.finish()?;
+        }
+        Ok(result)
+    }
+
     pub(in crate::runtime::eval) fn materialize(self) -> Result<LoweredValue, IrVerifyError> {
         use super::FullValueTag as V;
         let index = self.raw as usize;

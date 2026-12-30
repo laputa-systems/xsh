@@ -1,13 +1,19 @@
 {
   "kind": "ticket",
-  "version": 1,
+  "version": 2,
   "ref": {
     "repo": "laputa-systems/xsh",
     "id": "XSH-716"
   },
-  "title": "Limit early forks before exec and remove each CPU cgroup after the last child exits",
+  "title": "A CPU limit misses early children and leaves its cgroup behind",
   "priority": "P3",
-  "campaign": "xsh-linux-observability",
+  "state": "open",
+  "problem": "The --cpumax option moved the child into its cgroup after the spawn, so a process it started earlier ran without the limit. Spawn variants that return a running process dropped the scope at once, so its directory stayed for good.",
+  "done_when": [
+    "A child that forks at once is limited together with its children.",
+    "No launch leaves a cgroup after its processes end, on return, cancel, timeout or an aborted pipeline.",
+    "cargo dev gate covers tests/xsh/run-cpumax.xsh, src/runtime/cgroup.rs, src/modules/unix.rs and src/runtime/process.rs on linux-x86_64 and linux-aarch64, and the cgroup cases run rather than skip."
+  ],
   "scope": [
     "src/runtime/cgroup.rs",
     "src/modules/unix.rs",
@@ -15,13 +21,5 @@
     "src/runtime/eval/lowered_run/module_unix.rs",
     "tests/xsh/run-cpumax.xsh",
     "docs/SPEC.md"
-  ],
-  "gate_ids": [
-    "linux-cpu-limit"
-  ],
-  "capabilities": [],
-  "depends_on": [],
-  "state": "open",
-  "resolution": null,
-  "acceptance": null
+  ]
 }

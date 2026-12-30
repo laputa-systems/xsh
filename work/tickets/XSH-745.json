@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-745"
+  },
+  "title": "Isolate concurrent measured workloads and reap nested cgroups on cancellation",
+  "priority": "P1",
+  "state": "open",
+  "problem": "Concurrent workload measurements shared one cgroup, and a cancelled measurement left its nested cgroups and surviving processes behind.",
+  "done_when": [
+    "Concurrent measurements use distinct cgroups.",
+    "Cancelling a measurement removes its nested cgroups.",
+    "core/tests/test-workload.xsh passes on linux-x86_64 and linux-aarch64 with the cgroup cases running rather than skipped."
+  ],
+  "scope": [
+    "core/lib/workload.xsh",
+    "core/tests/test-workload.xsh"
+  ]
+}

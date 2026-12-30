@@ -217,7 +217,7 @@ proc visit(item: Dispatch, ready: Bool) -> Int {
         let value = |type_name| LoweredValue::Tag(Arc::new(LoweredTagValue {
             type_name,
             name: Arc::from("Last"),
-            fields: vec![LoweredValue::Int(1)],
+            fields: smallvec::smallvec![LoweredValue::Int(1)],
             wire: None,
         }));
         let matching = value(plan.family);

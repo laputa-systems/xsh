@@ -396,7 +396,7 @@ impl<const N: usize> Shape<N> {
         for ((value, name), stored) in values.into_iter().zip(self.names).zip(self.stored) {
             fields[stored] = (name, lowered_run::lowered_held_value(value.0));
         }
-        V(LoweredValue::RecordVec(Arc::new(Vec::from(fields))))
+        V(LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_iter(fields)))
     }
 
     #[inline]
@@ -1005,7 +1005,8 @@ impl<'e> Runtime<'e> {
 
     /// `Family.Variant(a, b)`: a variant of an enum with fields.
     pub fn tag(&self, family: &str, variant: &str, fields: Vec<V>) -> V {
-        let fields = fields.into_iter().map(|field| lowered_run::lowered_held_value(field.0)).collect();
+        let fields: crate::runtime::eval::LoweredTagFields =
+            fields.into_iter().map(|field| lowered_run::lowered_held_value(field.0)).collect();
         V(LoweredValue::Tag(Arc::new(LoweredTagValue {
             type_name: Name::intern(family),
             name: Arc::from(variant),

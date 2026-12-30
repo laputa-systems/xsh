@@ -5,8 +5,7 @@ use super::{
     TraceKind, TracePayload, Value, bytes_contains, checked_int_binary, indexed_error,
     indexed_value,
     lowered_contains_value,
-    lowered_path_method_value, lowered_record_field, lowered_record_field_value, lowered_record_vec_or_stats,
-    lowered_result_err_value, lowered_status_segment_record,
+    lowered_path_method_value, lowered_record_field, lowered_record_field_value, lowered_record_vec_or_stats,     lowered_result_err_value, lowered_status_segment_record,
     lowered_str_byte_at_value, lowered_str_byte_len_value, lowered_str_count_lines_value,
     lowered_str_predicate_text, lowered_str_value, lowered_trim_is_empty_value,
     lowered_trim_str_predicate_value, lowered_value_from_runtime_any,
@@ -242,9 +241,9 @@ pub(super) fn lowered_err_with_cause(
 }
 
 
-pub(super) fn finish_record_entries(mut fields: Vec<(Name, LoweredValue)>) -> LoweredValue {
+pub(super) fn finish_record_field_buffer(mut fields: crate::runtime::eval::RecordFieldBuffer) -> LoweredValue {
     fields.sort_unstable_by_key(|(name, _)| *name);
-    lowered_record_vec_or_stats(fields)
+    lowered_record_vec_or_stats(crate::runtime::eval::record_fields_from_iter(fields.into_iter()))
 }
 
 pub(super) fn lowered_comp_iterable(value: LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
@@ -808,7 +807,7 @@ pub(super) fn eval_immediate_node(execution: &FullExecution<'_>, node: u32, slot
             if fields.is_empty() {
                 return Ok(super::indexed_unit_tag_value(*type_name, wire.as_ref(), name));
             }
-            let mut values = Vec::with_capacity(fields.len());
+            let mut values = crate::runtime::eval::LoweredTagFields::with_capacity(fields.len());
             for field in fields.iter() {
                 values.push(eval_immediate_node(execution, *field, slots, call_span)?);
             }
@@ -1155,12 +1154,20 @@ fn eval_typed_scalar_work(
                         &slots[slot], predicate, needle, span,
                     )?)),
                     BoolView::LiteralCompareSlot { op, slot, value } => {
-                        let value = value
-                            .materialize()
-                            .map_err(|error| indexed_error(error, call_span))?;
-                        let equal = crate::runtime::eval::lowered_values_semantically_equal(
-                            &slots[slot], &value,
-                        );
+                        let equal = match value
+                            .equals_slot(&slots[slot])
+                            .map_err(|error| indexed_error(error, call_span))?
+                        {
+                            Some(equal) => equal,
+                            None => {
+                                let value = value
+                                    .materialize()
+                                    .map_err(|error| indexed_error(error, call_span))?;
+                                crate::runtime::eval::lowered_values_semantically_equal(
+                                    &slots[slot], &value,
+                                )
+                            }
+                        };
                         let result = match op {
                             BinaryOp::Eq => equal,
                             BinaryOp::Ne => !equal,
