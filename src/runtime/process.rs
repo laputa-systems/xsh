@@ -1,4 +1,4 @@
-use crate::runtime::cgroup::{CgroupError, CgroupScope};
+use crate::runtime::cgroup::{self, CgroupError, CgroupScope};
 use crate::runtime::spawn::{WaitEvent, wait4};
 use crate::runtime::value::{ErrorContext, RunError, Value};
 use rustc_hash::FxHashMap;
@@ -530,6 +530,15 @@ pub(crate) fn signal_snapshot() -> SignalSnapshot {
 pub(crate) fn install_hook_signal_handler(signal: i32) -> io::Result<Option<SignalHandlerGuard>> {
     let guard = SignalHandlerGuard::install_many_preserving_ignored(&[signal])?;
     Ok((!guard.previous.is_empty()).then_some(guard))
+}
+
+/// Whether `signal` still reaches the hook handler. A script can replace that
+/// handler with `process.set_signal_action` while its hook stays registered.
+pub(crate) fn hook_signal_handler_is_installed(signal: i32) -> bool {
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action only queries the current one into `current`.
+    unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) == 0
+        && current.sa_sigaction == handle_cancellation_signal as *const () as usize }
 }
 
 extern "C" fn handle_cancellation_signal(signal: i32) {
@@ -1713,14 +1722,16 @@ pub fn run_pipeline_inherit_with_policy(
             &mut started.segment_statuses,
             pipeline_deadline(invocations),
             policy,
-        )?
+        )
+        .map_err(|error| abort_scope(&mut started.cgroup, error))?
     } else {
         None
     };
     let status = started.status(invocations);
     if let Some(cancellation) = cancellation {
-        return Err(cancellation.error(Some(status)));
+        return Err(abort_scope(&mut started.cgroup, cancellation.error(Some(status))));
     }
+    started.cgroup.keep_survivors();
     Ok(ProcessEnd {
         pid: None,
         status: Some(status),
@@ -1734,7 +1745,7 @@ struct StartedPipeline {
     group: Option<ProcessGroup>,
     /// The last segment's stdout when the pipeline captures it.
     stdout: Option<ChildStdout>,
-    _cgroup: CgroupScope,
+    cgroup: CgroupScope,
 }
 
 impl StartedPipeline {
@@ -1789,14 +1800,20 @@ static STREAM_REAPER_TEST_LOCK: Mutex<()> = Mutex::new(());
 struct StartingPipeline {
     children: Vec<StartedChild>,
     group: Option<ProcessGroup>,
+    cgroup: CgroupScope,
+}
+
+impl StartingPipeline {
+    fn stop(&mut self) -> Option<RunError> {
+        let group = self.group.take()?;
+        let segments = self.children.last().map_or(0, |started| started.index + 1);
+        stop_pipeline(&mut self.children, group, &mut vec![None; segments])
+    }
 }
 
 impl Drop for StartingPipeline {
     fn drop(&mut self) {
-        if let Some(group) = self.group {
-            let segments = self.children.last().map_or(0, |started| started.index + 1);
-            let _ = stop_pipeline(&mut self.children, group, &mut vec![None; segments]);
-        }
+        let _ = self.stop();
     }
 }
 
@@ -1821,18 +1838,26 @@ fn start_pipeline(
             "Bytes input is only valid on the first byte pipeline segment",
         ));
     }
-    let mut starting = StartingPipeline { children: Vec::new(), group: None };
+    let cgroup = cpu_scope(invocations, cgroup::PIPELINE_PREFIX)?;
+    let mut starting = StartingPipeline { children: Vec::new(), group: None, cgroup };
+    start_stages(&mut starting, invocations, capture_stdout, stderr, stage_failure, policy).map_err(|error| {
+        let error = with_optional_cleanup(error, starting.stop());
+        abort_scope(&mut starting.cgroup, error)
+    })
+}
+
+fn start_stages(
+    starting: &mut StartingPipeline,
+    invocations: &[ProcessInvocation],
+    capture_stdout: bool,
+    stderr: Option<&io::PipeWriter>,
+    stage_failure: StageFailure,
+    policy: &mut dyn CancellationPolicy,
+) -> Result<StartedPipeline, RunError> {
     let mut previous_stdout: Option<ChildStdout> = None;
     let mut last_stdout = None;
     let mut segment_statuses: Vec<Option<ProcessSegmentStatus>> = vec![None; invocations.len()];
     let mut process_group = None;
-    let cgroup = CgroupScope::cpu_max(
-        invocations
-            .first()
-            .and_then(|invocation| invocation.cpu_max),
-        "xsh-pipeline",
-    )
-    .map_err(map_cgroup_error)?;
 
     for (index, invocation) in invocations.iter().enumerate() {
         let last = index + 1 == invocations.len();
@@ -1884,6 +1909,7 @@ fn start_pipeline(
             (if index == 0 { 1 } else { 0 })
                 | (if last && !capture_stdout { 2 } else { 0 })
                 | (if stderr.is_none() { 4 } else { 0 }),
+            &starting.cgroup,
             policy,
         ) {
             Ok(command) => command,
@@ -1921,7 +1947,6 @@ fn start_pipeline(
                     identity,
                 });
                 let started = starting.children.last_mut().expect("the stage was just recorded");
-                cgroup.assign_pid(i64::from(started.child.id())).map_err(map_cgroup_error)?;
                 if last {
                     last_stdout = started.child.stdout.take();
                 } else {
@@ -1954,7 +1979,7 @@ fn start_pipeline(
         segment_statuses,
         group: process_group,
         stdout: last_stdout,
-        _cgroup: cgroup,
+        cgroup: std::mem::replace(&mut starting.cgroup, CgroupScope::none()),
     })
 }
 
@@ -1975,6 +2000,16 @@ pub fn run_pipeline_capture_with_policy(
     };
     let mut started = start_pipeline(invocations, true, stderr_writer.as_ref(), StageFailure::Halt, policy)?;
     drop(stderr_writer);
+    capture_pipeline(invocations, &mut started, stderr_reader, policy)
+        .map_err(|error| close_scope(&mut started.cgroup, error))
+}
+
+fn capture_pipeline(
+    invocations: &[ProcessInvocation],
+    started: &mut StartedPipeline,
+    stderr_reader: Option<io::PipeReader>,
+    policy: &mut dyn CancellationPolicy,
+) -> Result<ProcessOutput, RunError> {
     let stdout = started.stdout.take();
     let stdout_fd = stdout.as_ref().map(AsRawFd::as_raw_fd);
     let stderr_fd = stderr_reader.as_ref().map(AsRawFd::as_raw_fd);
@@ -2070,6 +2105,7 @@ pub fn run_pipeline_capture_with_policy(
     if let Some(cancellation) = cancellation {
         return Err(cancellation.error(Some(status)));
     }
+    started.cgroup.keep_survivors();
     let policies = invocations
         .iter()
         .map(|invocation| invocation.accepted_exit_codes)
@@ -2127,7 +2163,19 @@ fn run_capture_stdio(
     policy: &mut dyn CancellationPolicy,
 ) -> Result<ProcessOutput, RunError> {
     let executable = invocation_program(invocation)?;
-    let cgroup = CgroupScope::cpu_max(invocation.cpu_max, "xsh-run").map_err(map_cgroup_error)?;
+    let mut cgroup = cpu_scope(std::slice::from_ref(invocation), cgroup::RUN_PREFIX)?;
+    capture_in_scope(invocation, executable, &mut cgroup, capture_stderr, limit, policy)
+        .map_err(|error| close_scope(&mut cgroup, error))
+}
+
+fn capture_in_scope(
+    invocation: &ProcessInvocation,
+    executable: PathBuf,
+    cgroup: &mut CgroupScope,
+    capture_stderr: bool,
+    limit: usize,
+    policy: &mut dyn CancellationPolicy,
+) -> Result<ProcessOutput, RunError> {
     policy.before_shared_stdio();
     let stderr = if capture_stderr {
         ChildStdio::Piped
@@ -2142,6 +2190,7 @@ fn run_capture_stdio(
         stderr,
         ProcessGroupConfig::NewRoot,
         1 | if capture_stderr { 0 } else { 4 },
+        cgroup,
         policy,
     )?;
     let _reservation = invocation.timeout.map(|_| CaptureReaperReservation::acquire()).transpose()?;
@@ -2160,9 +2209,6 @@ fn run_capture_stdio(
     let group = ProcessGroup::from_child(&child);
     assign_child_to_process_group(&child, group);
     let abandon = |error| cleanup_stream_spawn_failure(error, group, &identity, &mut None);
-    if let Err(error) = cgroup.assign_pid(i64::from(child.id())) {
-        return Err(abandon(map_cgroup_error(error)));
-    }
     let _foreground = ForegroundTerminal::take_for_started(group);
     let mut input = InputDelivery::start(&mut child, invocation).map_err(abandon)?;
     let stdout = child.stdout.take();
@@ -2286,6 +2332,7 @@ fn run_capture_stdio(
     if let Some(cancellation) = cancellation {
         return Err(cancellation.error(Some(status)));
     }
+    cgroup.keep_survivors();
     if let Some(error) = completion_error(&status, &[invocation.accepted_exit_codes], false) {
         return Err(error);
     }
@@ -2550,8 +2597,8 @@ fn spawn_managed_inner(
         ));
     }
     let executable = invocation_program(invocation)?;
-    let cgroup = CgroupScope::cpu_max(invocation.cpu_max, "xsh-spawn").map_err(map_cgroup_error)?;
-    let command = command_with_managed_stdio(invocation, executable, options, policy)?;
+    let mut cgroup = cpu_scope(std::slice::from_ref(invocation), cgroup::SPAWN_PREFIX)?;
+    let command = command_with_managed_stdio(invocation, executable, options, &cgroup, policy)?;
     let mut launch_authority = if stream {
         begin_waitable_child_launch().map_err(map_wait_error)?
     } else {
@@ -2588,18 +2635,9 @@ fn spawn_managed_inner(
                     &identity,
                     &mut timeout_watch,
                 );
-                return Err(error);
+                return Err(abort_scope(&mut cgroup, error));
             }
         }
-    }
-    if let Err(error) = cgroup.assign_pid(i64::from(pid)) {
-        let error = cleanup_stream_spawn_failure(
-            map_cgroup_error(error),
-            group,
-            &identity,
-            &mut timeout_watch,
-        );
-        return Err(error);
     }
     let input = match InputDelivery::start(&mut child, invocation) {
         Ok(input) => input,
@@ -2610,9 +2648,10 @@ fn spawn_managed_inner(
                 &identity,
                 &mut timeout_watch,
             );
-            return Err(error);
+            return Err(abort_scope(&mut cgroup, error));
         }
     };
+    cgroup.keep_survivors();
     let mut managed = ManagedChild {
         child,
         identity: identity.clone(),
@@ -2639,7 +2678,8 @@ fn spawn_managed_inner(
     };
     if stream {
         feed_input(&mut managed.input).map_err(|error| {
-            cleanup_stream_spawn_failure(error, group, &identity, &mut timeout_watch)
+            let error = cleanup_stream_spawn_failure(error, group, &identity, &mut timeout_watch);
+            abort_scope(&mut managed.cgroup, error)
         })?;
     } else {
         drive_managed_input(&mut managed)?;
@@ -2660,6 +2700,7 @@ pub(crate) fn drive_managed_input(child: &mut ManagedChild) -> Result<(), RunErr
             ) {}
         }
         child.consumed = true;
+        let error = abort_scope(&mut child.cgroup, error);
         child.input_error = Some(error.clone());
         return Err(error);
     }
@@ -3437,10 +3478,12 @@ impl ProcessStream {
                 && self.stdout.is_none()
             {
                 if self.is_timed_out() {
-                    return Err(self.timeout_error(Some(status.clone())));
+                    let error = self.timeout_error(Some(status.clone()));
+                    return Err(abort_scope(&mut self.child.cgroup, error));
                 }
                 if let Some(cancellation) = &self.cancellation {
-                    return Err(cancellation.error(Some(status.clone())));
+                    let error = cancellation.error(Some(status.clone()));
+                    return Err(abort_scope(&mut self.child.cgroup, error));
                 }
                 if let Some(error) =
                     completion_error(status, &[self.child.accepted_exit_codes], true)
@@ -3451,11 +3494,13 @@ impl ProcessStream {
             }
             if self.is_timed_out() {
                 self.stdout = None;
-                if !self.identity.is_valid() {
+                let error = if self.identity.is_valid() {
+                    self.finish_timed_out_pull()
+                } else {
                     self.child.consumed = true;
-                    return Err(self.timeout_error(None));
-                }
-                return Err(self.finish_timed_out_pull());
+                    self.timeout_error(None)
+                };
+                return Err(abort_scope(&mut self.child.cgroup, error));
             }
             check_cancellation(
                 self.child.process_group(),
@@ -3494,17 +3539,19 @@ impl ProcessStream {
             }
             ProcessTimeoutOutcome::Failed(failure) => {
                 self.timeout = None;
-                Err(self.cleanup_after_timeout_watch_failure(
+                let error = self.cleanup_after_timeout_watch_failure(
                     failure.error,
                     failure.child_identity_lost,
-                ))
+                );
+                Err(abort_scope(&mut self.child.cgroup, error))
             }
             ProcessTimeoutOutcome::Stopped => {
                 self.timeout = None;
-                Err(self.cleanup_after_timeout_watch_failure(RunError::new(
+                let error = self.cleanup_after_timeout_watch_failure(RunError::new(
                     "io",
                     "process timeout monitor stopped before the stream ended",
-                ), false))
+                ), false);
+                Err(abort_scope(&mut self.child.cgroup, error))
             }
         }
     }
@@ -3628,8 +3675,9 @@ impl ProcessStream {
         }
         self.child.input = None;
         let had_stdout = self.stdout.take().is_some();
+        let unfinished = had_stdout || !self.child.consumed;
         if had_stdout && self.child.consumed && self.child.deadline.is_none() {
-            signal_process_group_checked(self.child.process_group(), libc::SIGKILL)?;
+            failure = signal_process_group_checked(self.child.process_group(), libc::SIGKILL).err();
         } else if had_stdout || !self.child.consumed {
             let group = self.child.process_group();
             match terminate_stream_child(
@@ -3655,6 +3703,9 @@ impl ProcessStream {
                     });
                 }
             }
+        }
+        if unfinished && let Err(error) = self.child.cgroup.abort() {
+            record_stream_failure(&mut failure, map_cgroup_error(error));
         }
         if self.is_timed_out()
             && !reported_error.is_some_and(|error| error.kind == "timeout")
@@ -3766,6 +3817,12 @@ pub fn wait_managed(
                     policy.process_group_finished(child.process_group());
                     child.consumed = true;
                 }
+                if let Some(canceled) = cancellation
+                    && let ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) = &outcome
+                    && let Err(cleanup) = child.cgroup.abort()
+                {
+                    return Err(with_cleanup_error(canceled.error(Some(status.clone())), map_cgroup_error(cleanup)));
+                }
                 if cancellation.is_none()
                     && let ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) =
                         &outcome
@@ -3777,7 +3834,7 @@ pub fn wait_managed(
             }
         }
         if timeout_elapsed(child.deadline) {
-            return Err(finish_managed_timeout(child));
+            return Err(expire_managed(child));
         }
         check_cancellation(
             child.process_group(), std::slice::from_ref(&child.identity),
@@ -3793,6 +3850,21 @@ pub fn wait_managed(
         let exit_fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.pid));
         await_child_exit(exit_fd.iter(), WAIT_POLL);
     }
+}
+
+/// Polls like `poll_managed`, and ends a child that ran past its deadline.
+pub(crate) fn poll_managed_with_deadline(child: &mut ManagedChild) -> Result<ChildWaitOutcome, RunError> {
+    match poll_managed(child)? {
+        ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning
+            if !child.consumed && timeout_elapsed(child.deadline) => Err(expire_managed(child)),
+        outcome => Ok(outcome),
+    }
+}
+
+/// Ends a child at its deadline together with every process in its scope.
+fn expire_managed(child: &mut ManagedChild) -> RunError {
+    let error = finish_managed_timeout(child);
+    abort_scope(&mut child.cgroup, error)
 }
 
 fn finish_managed_timeout(child: &mut ManagedChild) -> RunError {
@@ -3889,7 +3961,7 @@ const GROUP_KILL_LIMIT: Duration = Duration::from_secs(5);
 /// see `cancel_group_leader`. Any other child is signalled alone.
 #[allow(dead_code)]
 pub fn cancel_managed(
-    child: ManagedChild,
+    mut child: ManagedChild,
     signal: i32,
     kill_after: Duration,
 ) -> Result<Option<ProcessStatus>, RunError> {
@@ -3897,25 +3969,28 @@ pub fn cancel_managed(
         return Ok(None);
     }
     let group = child.process_group();
-    if !child.identity.signal_for_cancellation(group, signal) {
-        return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
-    }
     let started = Instant::now();
-    if child.group_id().is_some() {
-        return cancel_group_leader(child, group, started, kill_after);
-    }
-    cancel_child_only(child, group, started, kill_after)
+    let canceled = if !child.identity.signal_for_cancellation(group, signal) {
+        Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)))
+    } else if child.group_id().is_some() {
+        cancel_group_leader(&mut child, group, started, kill_after)
+    } else {
+        cancel_child_only(&mut child, group, started, kill_after)
+    };
+    let status = canceled.map_err(|error| abort_scope(&mut child.cgroup, error))?;
+    child.cgroup.abort().map_err(map_cgroup_error)?;
+    Ok(status)
 }
 
 fn cancel_child_only(
-    mut child: ManagedChild,
+    child: &mut ManagedChild,
     group: ProcessGroup,
     started: Instant,
     kill_after: Duration,
 ) -> Result<Option<ProcessStatus>, RunError> {
     let mut killed = false;
     loop {
-        match poll_managed(&mut child)? {
+        match poll_managed(child)? {
             ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => {
                 child.consumed = true;
                 return Ok(Some(status));
@@ -3964,14 +4039,14 @@ fn peek_leader(child: &ManagedChild) -> Result<LeaderState, RunError> {
 /// process is reaped, nor, while a group with that id exists, before the group
 /// ends. The id therefore still names this group for every signal below.
 fn cancel_group_leader(
-    mut child: ManagedChild,
+    child: &mut ManagedChild,
     group: ProcessGroup,
     started: Instant,
     kill_after: Duration,
 ) -> Result<Option<ProcessStatus>, RunError> {
     let mut killed_at: Option<Instant> = None;
     loop {
-        let leader_exited = match peek_leader(&child)? {
+        let leader_exited = match peek_leader(child)? {
             LeaderState::Running => false,
             LeaderState::ExitedUnreaped => true,
             LeaderState::NotOurs => {
@@ -3997,7 +4072,7 @@ fn cancel_group_leader(
         }
         std::thread::sleep(WAIT_POLL);
     }
-    match waitpid_blocking_until_exit(&mut child)? {
+    match waitpid_blocking_until_exit(child)? {
         ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => {
             child.consumed = true;
             Ok(Some(status))
@@ -4426,7 +4501,7 @@ pub struct PipelineJob {
     stages: Vec<JobStage>,
     group: ProcessGroup,
     accepted: Vec<Option<AcceptedExitCodes>>,
-    _cgroup: CgroupScope,
+    cgroup: CgroupScope,
 }
 
 struct JobStage {
@@ -4466,11 +4541,12 @@ impl PipelineJob {
         if started.children.len() + refused != invocations.len() {
             let status = started.status(invocations);
             let _ = stop_pipeline(&mut started.children, group, &mut started.segment_statuses);
-            return Err(RunError::new(
+            let error = RunError::new(
                 "spawn",
                 "pipeline job segment failed to start",
             )
-            .with_status(status));
+            .with_status(status);
+            return Err(abort_scope(&mut started.cgroup, error));
         }
         let mut children = started.children.into_iter();
         let mut stages = Vec::with_capacity(invocations.len());
@@ -4508,7 +4584,7 @@ impl PipelineJob {
             stages,
             group,
             accepted: invocation_accept_policies(invocations),
-            _cgroup: started._cgroup,
+            cgroup: started.cgroup,
         })
     }
 
@@ -4744,6 +4820,7 @@ impl Drop for PipelineJob {
             .iter()
             .all(|stage| job_stage_terminated(&stage.outcome))
         {
+            self.cgroup.keep_survivors();
             return;
         }
         self.kill_group_and_stages();
@@ -4955,6 +5032,7 @@ fn wait_managed_status(child: &mut ManagedChild, mode: WaitMode) -> Result<Child
                 ) {
                     child.consumed = true;
                     child.input = None;
+                    let _ = child.cgroup.close();
                 }
                 return Ok(outcome);
             }
@@ -5305,8 +5383,8 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
 /// the caller sees, namespaces while it has
 /// the caller's privileges, the requested identity, the Landlock domain, then a
 /// held executable.
-fn prepare_child(command: &mut Command, invocation: &ProcessInvocation) -> Result<(), RunError> {
-    if let Some(cgroup) = &invocation.cgroup {
+fn prepare_child(command: &mut Command, invocation: &ProcessInvocation, scope: &CgroupScope) -> Result<(), RunError> {
+    if let Some(cgroup) = scope.path().or(invocation.cgroup.as_deref()) {
         command.cgroup(cgroup).map_err(map_spawn_error)?;
     }
     if let Some(entry) = &invocation.namespaces {
@@ -5332,6 +5410,7 @@ fn command_with_stdio(
     stderr: ChildStdio,
     group: ProcessGroupConfig,
     inherited: u8,
+    scope: &CgroupScope,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<Command, RunError> {
     let mut command = invocation_command(invocation, executable)?;
@@ -5346,7 +5425,7 @@ fn command_with_stdio(
     configure_process_group(&mut command, group);
     inherit_standard_streams(&mut command, inherited, &invocation.redirections);
     apply_redirections(&mut command, &invocation.redirections, policy)?;
-    prepare_child(&mut command, invocation)?;
+    prepare_child(&mut command, invocation, scope)?;
     Ok(command)
 }
 
@@ -5354,6 +5433,7 @@ fn command_with_managed_stdio(
     invocation: &ProcessInvocation,
     executable: PathBuf,
     options: SpawnManagedOptions,
+    scope: &CgroupScope,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<Command, RunError> {
     let mut command = invocation_command(invocation, executable)?;
@@ -5371,7 +5451,7 @@ fn command_with_managed_stdio(
         | (if options.stderr == ManagedStdio::Inherit { 4 } else { 0 });
     inherit_standard_streams(&mut command, inherited, &invocation.redirections);
     apply_redirections(&mut command, &invocation.redirections, policy)?;
-    prepare_child(&mut command, invocation)?;
+    prepare_child(&mut command, invocation, scope)?;
     Ok(command)
 }
 
@@ -6048,6 +6128,23 @@ fn map_cgroup_error(error: CgroupError) -> RunError {
     RunError::new(error.kind, error.message)
 }
 
+/// The scope that limits every one of `invocations`, as the first asks.
+fn cpu_scope(invocations: &[ProcessInvocation], prefix: &str) -> Result<CgroupScope, RunError> {
+    let cpu_max = invocations.first().and_then(|invocation| invocation.cpu_max);
+    if cpu_max.is_some() && invocations.iter().any(|invocation| invocation.cgroup.is_some()) {
+        return Err(RunError::new("cgroup", "cpu_max cannot be combined with an explicit cgroup"));
+    }
+    CgroupScope::cpu_max(cpu_max, prefix).map_err(map_cgroup_error)
+}
+
+fn close_scope(scope: &mut CgroupScope, error: RunError) -> RunError {
+    with_optional_cleanup(error, scope.close().err().map(map_cgroup_error))
+}
+
+fn abort_scope(scope: &mut CgroupScope, error: RunError) -> RunError {
+    with_optional_cleanup(error, scope.abort().err().map(map_cgroup_error))
+}
+
 fn setup_error_is_hard(error: &RunError) -> bool {
     matches!(
         error.kind.as_str(),
@@ -6564,6 +6661,30 @@ mod tests {
             let _ = rprocess::waitpid(Some(pid), rprocess::WaitOptions::empty());
         }
         assert!(matches!(result, Err(rustix::io::Errno::CHILD)), "started child was still running or unreaped: {result:?}");
+    }
+
+    #[test]
+    fn a_later_stage_with_its_own_cgroup_stops_a_limited_pipeline_before_any_spawn() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("started");
+        let mut first = sleep_invocation();
+        first.target = b"/bin/sh".to_vec();
+        first.argv0 = first.target.clone();
+        first.argv = vec![
+            b"-c".to_vec(), b"echo started > \"$1\"".to_vec(), b"sh".to_vec(),
+            marker.as_os_str().as_bytes().to_vec(),
+        ];
+        first.cpu_max = Some(80);
+        let mut second = sleep_invocation();
+        second.cgroup = Some(root.path().to_path_buf());
+        for halt in [StageFailure::Halt, StageFailure::Skip] {
+            let refused = start_pipeline(
+                &[first.clone(), second.clone()], false, None, halt, &mut DefaultCancellationPolicy,
+            );
+            let error = refused.err().expect("the options conflict");
+            assert_eq!(error.message, "cpu_max cannot be combined with an explicit cgroup");
+        }
+        assert!(!marker.exists());
     }
 
     #[test]

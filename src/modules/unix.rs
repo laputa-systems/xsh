@@ -1,5 +1,4 @@
 use crate::modules::process::{list_processes, signal_info};
-use crate::runtime::cgroup::{CgroupError, CgroupScope};
 use crate::runtime::process::{
     CancellationPolicy, ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
     ProcessStatus, RedirectionStream, apply_redirections, resolve_executable, validate_input_sources,
@@ -253,18 +252,12 @@ pub(crate) fn spawn_process_group_native(
 
 pub(crate) fn spawn_process_group_with_stdio_native(
     invocation: &ProcessInvocation,
-    stdout: File,
-    stderr: File,
+    open_logs: impl FnOnce() -> Result<(File, File), RuntimeError>,
     notify: bool,
     span: Span,
 ) -> Result<SpawnedChild, RuntimeError> {
-    let _status_retention = if invocation.cpu_max.is_some() {
-        Some(retain_child_status().map_err(|error| RuntimeError::host("unix-spawn", &error).with_span(span))?)
-    } else {
-        None
-    };
     let mut command = spawn_command_from_invocation(invocation, span)?;
-    let cgroup = invocation_cgroup(invocation, "xsh-unix", span)?;
+    let (stdout, stderr) = open_logs()?;
     command
         .stdin(ChildStdio::Null)
         .stdout(ChildStdio::Fd(stdout.into()))
@@ -273,15 +266,12 @@ pub(crate) fn spawn_process_group_with_stdio_native(
         .map_err(|error| RuntimeError::host("unix-notify", &error).with_span(span))?;
     let notify_write = notify_pipe.as_ref().map(|(_, write)| write.as_raw_fd());
     configure_init_child(&mut command, ChildSession::Group, notify_write);
-    let mut child = match command.spawn() {
+    let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             return Err(launch_error("unix-spawn", error, span));
         }
     };
-    if let Err(error) = assign_cgroup_pid(&cgroup, child.id() as i64, span) {
-        return Err(cleanup_spawn_failure(error, &mut [&mut child], span));
-    }
     Ok(SpawnedChild {
         pid: child.id() as i64,
         command: String::from_utf8_lossy(&invocation.target).into_owned(),
@@ -302,7 +292,6 @@ pub(crate) fn spawn_logged_process_group_native(
         .map_err(|error| RuntimeError::host("unix-spawn", &error).with_span(span))?;
     let mut command = spawn_command_from_invocation(invocation, span)?;
     let mut logger_command = spawn_command_from_invocation(logger, span)?;
-    let cgroup = invocation_cgroup(invocation, "xsh-unix", span)?;
     let (reader, writer) = pipe_files()
         .map_err(|error| RuntimeError::host("unix-spawn-log-pipe", &error).with_span(span))?;
     let stdout = duplicate_file(&writer)
@@ -324,24 +313,18 @@ pub(crate) fn spawn_logged_process_group_native(
     };
 
     let pid = child.id() as i64;
-    if let Err(error) = assign_cgroup_pid(&cgroup, pid, span) {
-        return Err(cleanup_spawn_failure(error, &mut [&mut child], span));
-    }
     logger_command
         .stdin(ChildStdio::Fd(reader.into()))
         .stdout(ChildStdio::Null)
         .stderr(ChildStdio::Null);
     configure_logger_child(&mut logger_command, child.id() as libc::pid_t);
-    let mut logger_child = match logger_command.spawn() {
+    let logger_child = match logger_command.spawn() {
         Ok(child) => child,
         Err(error) => {
             let error = launch_error("unix-spawn-logger", error, span);
             return Err(cleanup_spawn_failure(error, &mut [&mut child], span));
         }
     };
-    if let Err(error) = assign_cgroup_pid(&cgroup, logger_child.id() as i64, span) {
-        return Err(cleanup_spawn_failure(error, &mut [&mut child, &mut logger_child], span));
-    }
 
     Ok(LoggedSpawnedChild {
         pid,
@@ -587,6 +570,7 @@ fn place_child(command: &mut SpawnCommand, invocation: &ProcessInvocation, kind:
 }
 
 fn place_this_process(command: &mut Command, invocation: &ProcessInvocation, kind: &str, span: Span) -> Result<(), RuntimeError> {
+    reject_unowned_cpu_limit(invocation, span)?;
     let mut setup = SpawnCommand::new("");
     place_child(&mut setup, invocation, kind, span)?;
     setup.transfer_setup_to(command);
@@ -1175,13 +1159,7 @@ fn spawn_child(
     notify: bool,
     span: Span,
 ) -> Result<SpawnedChild, RuntimeError> {
-    let _status_retention = if invocation.cpu_max.is_some() {
-        Some(retain_child_status().map_err(|error| RuntimeError::host("unix-spawn", &error).with_span(span))?)
-    } else {
-        None
-    };
     let mut command = spawn_command_from_invocation(invocation, span)?;
-    let cgroup = invocation_cgroup(invocation, "xsh-unix", span)?;
     let new_session = !matches!(session, ChildSession::Group);
     if !matches!(session, ChildSession::ControllingTty(_)) {
         command
@@ -1193,15 +1171,12 @@ fn spawn_child(
         .map_err(|error| RuntimeError::host("unix-notify", &error).with_span(span))?;
     let notify_write = notify_pipe.as_ref().map(|(_, write)| write.as_raw_fd());
     configure_init_child(&mut command, session, notify_write);
-    let mut child = match command.spawn() {
+    let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             return Err(launch_error("unix-spawn", error, span));
         }
     };
-    if let Err(error) = assign_cgroup_pid(&cgroup, child.id() as i64, span) {
-        return Err(cleanup_spawn_failure(error, &mut [&mut child], span));
-    }
     Ok(SpawnedChild {
         pid: child.id() as i64,
         command: String::from_utf8_lossy(&invocation.target).into_owned(),
@@ -1225,6 +1200,7 @@ fn spawn_command_from_invocation_cwd(
     cwd: Option<&Path>,
     span: Span,
 ) -> Result<SpawnCommand, RuntimeError> {
+    reject_unowned_cpu_limit(invocation, span)?;
     let executable = resolve_executable(invocation)
         .map_err(|error| process_error(error, span))?;
     let mut command = SpawnCommand::new(executable);
@@ -1264,19 +1240,11 @@ fn command_from_invocation_cwd(
     Ok(command)
 }
 
-fn invocation_cgroup(
-    invocation: &ProcessInvocation,
-    prefix: &str,
-    span: Span,
-) -> Result<CgroupScope, RuntimeError> {
-    CgroupScope::cpu_max(invocation.cpu_max, prefix)
-        .map_err(|error| cgroup_runtime_error(error, span))
-}
-
-fn assign_cgroup_pid(scope: &CgroupScope, pid: i64, span: Span) -> Result<(), RuntimeError> {
-    scope
-        .assign_pid(pid)
-        .map_err(|error| cgroup_runtime_error(error, span))
+fn reject_unowned_cpu_limit(invocation: &ProcessInvocation, span: Span) -> Result<(), RuntimeError> {
+    if invocation.cpu_max.is_some() {
+        return Err(RuntimeError::new("cgroup", "cpu_max requires a managed process; use process.with_cgroup for an owned cgroup").with_span(span));
+    }
+    Ok(())
 }
 
 fn cleanup_spawn_failure(
@@ -1316,10 +1284,6 @@ fn cleanup_spawn_failure(
         }
     }
     primary
-}
-
-fn cgroup_runtime_error(error: CgroupError, span: Span) -> RuntimeError {
-    RuntimeError::new(error.kind, error.message).with_span(span)
 }
 
 enum ChildSession {
@@ -1924,7 +1888,7 @@ fn sync_disk_cache_fd_native(fd: i64, span: Span) -> Result<(), RuntimeError> {
     loop {
         // SAFETY: DKIOCSYNCHRONIZECACHE (macOS) and BLKFLSBUF (Linux) take
         // no argument; the descriptor stays open for the call.
-        let result = unsafe { libc::ioctl(fd, request) };
+        let result = unsafe { libc::ioctl(fd, request as _) };
         if result == 0 {
             return Ok(());
         }

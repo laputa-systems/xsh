@@ -3688,8 +3688,6 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     let evidence = take_shared_list_evidence(items);
     let inert = evidence.facts.inert && suffix.iter().all(LoweredValue::is_inert);
     let context_plain = inert || evidence.facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
-    #[cfg(feature = "native-lex")]
-    let shared = std::sync::Arc::strong_count(items) > 1;
     if std::sync::Arc::strong_count(items) == 1 {
         if std::sync::Arc::weak_count(items) > 0 {
             forget_shared_list_caches(Arc::as_ptr(items));
@@ -3714,15 +3712,27 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     }
     let source = Arc::downgrade(items);
     let prefix = items.len();
-    let list = Arc::make_mut(items);
-    list.append(suffix);
-    #[cfg(feature = "native-lex")]
-    if shared {
-        crate::runtime::eval::native_profile::record_cow(
-            crate::runtime::eval::native_profile::CowKind::ListAppendCopyOnWrite,
-            list.len(),
-            list.len() * std::mem::size_of::<LoweredValue>(),
-        );
+    if std::sync::Arc::strong_count(items) == 1 {
+        // Cache weak entries still name the list, but this write is its only strong owner:
+        // `Arc::make_mut` moves the vector into a new `Arc` without copying its buffer,
+        // which invalidates those entries, and the append then grows that buffer in place.
+        Arc::make_mut(items).append(suffix);
+    } else {
+        // Another strong holder shares the list: copy it into one allocation with the
+        // suffix appended instead of an exact-length clone and a grow.
+        let mut copy = Vec::with_capacity(prefix + suffix.len());
+        copy.extend_from_slice(items);
+        copy.append(suffix);
+        *items = Arc::new(copy);
+        #[cfg(feature = "native-lex")]
+        {
+            let len = items.len();
+            crate::runtime::eval::native_profile::record_cow(
+                crate::runtime::eval::native_profile::CowKind::ListAppendCopyOnWrite,
+                len,
+                len * std::mem::size_of::<LoweredValue>(),
+            );
+        }
     }
     if context_plain {
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
@@ -3798,6 +3808,28 @@ fn a_sole_owner_writes_a_pinned_list_in_place_and_a_shared_one_copies() {
     assert_ne!(Arc::as_ptr(&items), Arc::as_ptr(&snapshot), "a shared list copies on write");
     assert_eq!(snapshot[0], LoweredValue::Int(3));
     assert_eq!(items[0], LoweredValue::Int(5));
+}
+
+#[cfg(test)]
+#[test]
+fn appending_to_a_sole_owner_pinned_by_a_cache_weak_moves_the_vector_not_its_buffer() {
+    let mut data = Vec::with_capacity(SHARED_LIST_FACT_MIN_LEN + 4);
+    data.extend((0..SHARED_LIST_FACT_MIN_LEN as i64).map(LoweredValue::Int));
+    let mut items = Arc::new(data);
+    // A weak entry that no cache cleanup reaches, like an argument slot's accepted record.
+    let pinned = Arc::downgrade(&items);
+    let buffer = items.as_ptr();
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(9)]);
+    assert_ne!(Arc::as_ptr(&items), pinned.as_ptr(), "the write moves the list off the pinned address");
+    assert!(pinned.upgrade().is_none(), "the stale weak entry can no longer reach the list");
+    assert_eq!(items.as_ptr(), buffer, "a sole strong owner keeps the vector's buffer");
+    assert_eq!(items[SHARED_LIST_FACT_MIN_LEN], LoweredValue::Int(9));
+
+    let sibling = Arc::clone(&items);
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(10)]);
+    assert_ne!(items.as_ptr(), buffer, "another strong holder makes the append copy the buffer");
+    assert_eq!(sibling.len(), SHARED_LIST_FACT_MIN_LEN + 1, "the sibling keeps the old length");
+    assert_eq!(items.len(), SHARED_LIST_FACT_MIN_LEN + 2);
 }
 
 #[cfg(test)]
@@ -7158,6 +7190,7 @@ impl Evaluator {
             CliLowering::SelectedEntry => self.prepare_signature_cli(program, &declarations)?,
             CliLowering::EveryEntry => None,
         };
+        let scope = scope.clone().with_unbound_modules(program, &declarations.bodies, &declarations);
         let selected_scope = match (signature_cli.as_mut(), cli_lowering) {
             (Some(cli), _) => {
                 let selected = self.select_signature_cli_command(cli);
@@ -7167,7 +7200,7 @@ impl Evaluator {
             (None, CliLowering::SelectedEntry) => Some(scope.clone().reachable_from_root(program, &declarations.bodies, &self.sources)),
             (None, CliLowering::EveryEntry) => None,
         };
-        let scope = selected_scope.as_ref().unwrap_or(scope);
+        let scope = selected_scope.as_ref().unwrap_or(&scope);
         let build = |scope: &lower::CompactRootScope<'_>| FullBuilder::build_compact_with_scope(
             program,
             &declarations,

@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-722"
+  },
+  "title": "tls_accept cannot request client certificates",
+  "priority": "P2",
+  "state": "open",
+  "problem": "`TcpConnection.tls_accept(cert_chain, key, ...)` builds a server config with no client verifier, so a per-device authenticated control channel cannot use mTLS; xnet has to fall back to an in-session signed challenge. Where: `tls_accept` in `crates/xsh-registry/src/signature/methods.rs`; `net_tcp_tls_accept` in `src/runtime/eval/lowered_run/module_net_socket.rs`; `laputa-rustls-graviola`.",
+  "recommendation": "Add an optional `client_ca: Path?` parameter to `tls_accept`. When given, install a `WebPkiClientVerifier` rooted at that CA and require a client certificate. Check first whether `laputa-rustls-graviola` 0.4.0 exposes the verifier; if not, that crate change blocks this ticket.",
+  "done_when": [
+    "A client with a certificate signed by `client_ca` connects and one without, or signed by another CA, is refused; the existing `tls_accept` callers without `client_ca` behave as before."
+  ],
+  "scope": [
+    "crates/xsh-registry/src/signature/methods.rs",
+    "src/runtime/eval/lowered_run/module_net_socket.rs"
+  ]
+}

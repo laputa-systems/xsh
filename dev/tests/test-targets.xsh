@@ -944,6 +944,15 @@ test test_namespace_confinement_swaps_only_the_seccomp_profile {
   assert [word for word in plain if word.starts_with("seccomp=")].is_empty()
 }
 
+test test_cgroup_confinement_only_makes_the_private_cgroup_tree_writable {
+  let ctx = fixtures.linux_context(p"/repo", "verification")?
+  let argv = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [], confinement: docker_workflows.Cgroups)?
+  let plain = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [])?
+  let added = ["--cgroupns", "private", "--security-opt", "writable-cgroups=true"]
+  assert [word for word in argv if word not in added] == plain
+  assert [word for word in argv if word in added] == added
+}
+
 test test_isolated_confinement_only_removes_the_network {
   let ctx = fixtures.linux_context(p"/repo", "verification")?
   let isolated = docker_workflows.internal_argv(ctx, "docker", "linux/amd64", "gate-lane", false, 1000, 1000, "", [], confinement: docker_workflows.Isolated)?

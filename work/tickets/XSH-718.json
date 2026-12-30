@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-718"
+  },
+  "title": "A counted repeat inside another repeat can match too much",
+  "priority": "P4",
+  "state": "open",
+  "problem": "`echo abbb | grep -oE '((b{2})?.){2}.'` prints `abbb`. GNU grep prints `abb`, the only possible match. The matcher writes a counted repeat out as copies, and the copies of an inner one probably share position numbers. Unproven. Upstream musl has the same fault. Of 2,000 random patterns with counted repeats, two answered differently from GNU grep; of 3,000 without, none did. Where: `tre_expand_ast` and `tre_copy_ast` in `third_party/musl-regex/regcomp.c`; `native_pattern` in `core/lib/gnu_regex.xsh`.",
+  "recommendation": "Number the copies apart in the expansion, or keep such patterns off the C matcher in `native_pattern`.",
+  "done_when": [
+    "The pattern above prints `abb`, and random patterns with counted repeats answer as in GNU grep."
+  ],
+  "scope": [
+    "third_party/musl-regex/regcomp.c",
+    "core/lib/gnu_regex.xsh"
+  ]
+}

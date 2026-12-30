@@ -1,4 +1,4 @@
-##! Native tests the unprivileged Linux gate lane cannot run, and the two scenarios that run the ones a container can.
+##! Native tests the unprivileged Linux gate lane cannot run, and the three scenarios that run the ones a container can.
 
 ## Tests outside every gate lane, grouped by what each lacks.
 export type Exclusion = {missing: Str, tests: List[Str]}
@@ -132,6 +132,24 @@ export const namespace_tests = [
   "tests/xsh/stdlib/linux_namespaces.xsh::test_linux_run_in_namespaces_unshares_each_kind",
 ]
 
+## Tests that divide their own cgroup, which Docker mounts read-only; lane/cgroup-native runs them.
+export const cgroup_tests = [
+  "core/tests/test-workload.xsh::test_concurrent_measurements_keep_distinct_cgroups",
+  "core/tests/test-workload.xsh::test_workload_cancellation_ends_a_detached_descendant",
+  "core/tests/test-workload.xsh::test_workload_names_what_still_runs",
+  "core/tests/test-workload.xsh::test_workload_removes_empty_nested_cgroups",
+  "core/tests/test-workload.xsh::test_workload_reports_a_kill_it_was_refused",
+  "core/tests/test-workload.xsh::test_workload_reports_descendants_in_nested_cgroups",
+  "core/tests/test-workload.xsh::test_workload_timeout_ends_a_detached_descendant",
+  "tests/xsh/run-cpumax.xsh::test_a_child_that_forks_at_once_shares_its_limit",
+  "tests/xsh/run-cpumax.xsh::test_a_deadline_seen_by_a_wait_over_handles_ends_what_left_the_group",
+  "tests/xsh/run-cpumax.xsh::test_a_later_cpu_limit_removes_the_scope_a_background_child_left",
+  "tests/xsh/run-cpumax.xsh::test_a_limited_pipeline_aborted_at_its_second_stage_leaves_no_scope",
+  "tests/xsh/run-cpumax.xsh::test_a_timeout_ends_what_left_the_limited_group",
+  "tests/xsh/run-cpumax.xsh::test_canceling_a_limited_command_ends_what_left_its_group",
+  "tests/xsh/stdlib/process_cgroup.xsh::test_a_cgroup_holds_what_leaves_the_session_and_group",
+]
+
 ## Why an excluded test needs no Linux lane: it covers another platform and skips here.
 export const other_platform = "the test covers a platform other than Linux"
 
@@ -165,6 +183,7 @@ export const lane_exclusions: List[Exclusion] = [
     "core/tests/test-uu-dd-2.xsh::test_uu_dd_seek_past_dev",
     "core/tests/test-uu-dd-2.xsh::test_uu_dd_skip_past_dev",
     "core/tests/test-uu-mv-1.xsh::test_uu_mv_acl",
+    "core/tests/test-workload-trace.xsh::test_workload_trace_agrees_with_kernel_events",
   ]),
   Exclusion(missing: "real root with network administration and dnsmasq, which the confined lane root lacks", tests: [
     "core/tests/test-dhcp-reference.xsh::test_dnsmasq_offers_and_acknowledges_the_clients_request_and_both_captures_agree",

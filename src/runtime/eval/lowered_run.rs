@@ -18,7 +18,7 @@ use crate::modules::{
 use crate::runtime::process::{timeval_ns, 
     CancellationPolicy, ChildWaitOutcome, FileRedirectionMode, ManagedStdio, ProcessEnd,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
-    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, cancel_managed, path_bytes, poll_managed,
+    ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, cancel_managed, path_bytes,
     resolve_executable, run_capture_with_stderr_policy, run_inherit_with_policy,
     run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command_with_policy, spawn_managed_with_policy,
 };
@@ -4101,10 +4101,6 @@ fn lowered_process_run_error(error: RunError) -> LoweredValue {
     LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(error))))
 }
 
-fn lowered_timeout_elapsed(deadline: Option<Instant>) -> bool {
-    deadline.is_some_and(|deadline| Instant::now() >= deadline)
-}
-
 fn lowered_str_list_runtime_arg(
     value: LoweredValue,
     operation: &str,
@@ -5316,6 +5312,17 @@ pub(super) enum CheckedRecord {
     Map(std::sync::Weak<BTreeMap<MapKey, LoweredValue>>),
 }
 
+impl CheckedRecord {
+    pub(super) fn address(&self) -> usize {
+        match self {
+            Self::Named(fields) => fields.as_ptr() as usize,
+            Self::Indexed(fields) => fields.as_ptr() as *const (Name, LoweredValue) as usize,
+            Self::List(items) => items.as_ptr() as usize,
+            Self::Map(entries) => entries.as_ptr() as usize,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CheckedStorageRecord(std::sync::Mutex<Option<(Type, Option<CheckedRecord>)>>);
 
@@ -5408,12 +5415,7 @@ struct AcceptedContainer {
 
 impl AcceptedContainer {
     fn address(&self) -> usize {
-        match &self.container {
-            CheckedRecord::Named(fields) => fields.as_ptr() as usize,
-            CheckedRecord::Indexed(fields) => fields.as_ptr() as *const (Name, LoweredValue) as usize,
-            CheckedRecord::List(items) => items.as_ptr() as usize,
-            CheckedRecord::Map(entries) => entries.as_ptr() as usize,
-        }
+        self.container.address()
     }
 }
 
@@ -5489,6 +5491,21 @@ pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key
         None => { entries.insert(key.to_owned(), value); }
     }
     if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+}
+
+/// The mutable item of a shared list and the evidence caches it had, copying the list
+/// once when another holder shares it. The caller restores the evidence with
+/// [`restore_shared_list_item_evidence`] after the item changes.
+#[cfg(feature = "native-lex")]
+pub(super) fn shared_list_item_mut(items: &mut Arc<Vec<LoweredValue>>, index: usize) -> (&mut LoweredValue, super::SharedListEvidence) {
+    let (list, evidence) = super::make_mut_shared_list(items);
+    (&mut list[index], evidence)
+}
+
+/// Puts back the facts and accepted type of a shared list after one item changed in place.
+#[cfg(feature = "native-lex")]
+pub(super) fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: super::SharedListEvidence, index: usize) {
+    super::restore_shared_list_item_evidence(items, evidence, index);
 }
 
 /// `store_map_entry` for an item that `items` already has.

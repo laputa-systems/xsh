@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-751"
+  },
+  "title": "A native-lex test records a process-wide SIGTERM and makes parallel runs flake",
+  "priority": "P3",
+  "state": "open",
+  "problem": "boundary_deadline_and_signal_fault_through_interpreted_callee calls record_signal(SIGTERM), which sets process-wide cancellation for about 50 ms. With the native-lex feature it shares a process with the lib suite, so tests running at that moment abort with status 3. nested_machine_depth_is_restored_after_an_execution_error and production_matches_lean_result_context_provenance have both failed this way. They pass alone, and the whole suite passes with one test thread (3808 passed).",
+  "recommendation": "Keep the fault inside the test with a scoped cancellation hook, or run the test in its own binary.",
+  "done_when": [
+    "cargo test --locked --features native-lex --lib passes repeatedly in parallel on a loaded host.",
+    "Real signal handling is unchanged."
+  ],
+  "scope": [
+    "experiments/native-lex/runtime.rs"
+  ]
+}

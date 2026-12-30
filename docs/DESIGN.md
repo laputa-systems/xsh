@@ -255,7 +255,7 @@ that names its survivor:
 Keep sigils' meanings fixed: `$` and `${...}` interpolate command words, `@`
 splices argv, and `?` propagates a result. Do not reuse a sigil or add delimiter
 noise to work around a conflict. If no clear spelling exists, record the
-problem in `TODO.md` and wait.
+problem in `work/tickets/` and wait.
 
 ## Reserve every word a form needs
 

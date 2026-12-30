@@ -18,7 +18,7 @@ use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, L
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::modules::text::split_text;
 pub use crate::runtime::value::RuntimeError;
-use crate::runtime::value::{RecordMap, Value, error_constructor, identified_structured_error_constructor};
+use crate::runtime::value::{PathValue, RecordMap, Value, error_constructor, identified_structured_error_constructor};
 use crate::source::{SourceId, SourceMap, Span};
 use crate::sema::types::CallableKind;
 use crate::symbol::Name;
@@ -98,6 +98,33 @@ fn effect_names(bits: u8) -> String {
 /// An owned XSH value, in the evaluator's own representation.
 #[derive(Clone, Debug)]
 pub struct V(LoweredValue);
+
+/// A list literal built from runtime values, with the evaluator's held-list rules.
+pub struct ListBuilder(lowered_run::LoweredListBuilder);
+
+impl std::fmt::Debug for ListBuilder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ListBuilder")
+    }
+}
+
+impl ListBuilder {
+    /// Appends one item.
+    #[inline]
+    pub fn push(&mut self, value: V, at: At) -> Result<(), Exit> {
+        self.0.append_held(value.0, false, at.span()).map_err(Exit::fault)
+    }
+
+    /// Splices the items of a list.
+    #[inline]
+    pub fn splice(&mut self, value: V, at: At) -> Result<(), Exit> {
+        self.0.append_held(value.0, true, at.span()).map_err(Exit::fault)
+    }
+
+    /// Finishes the list with the evaluator's held-list rules.
+    #[inline]
+    pub fn finish(self) -> V { V(self.0.finish()) }
+}
 
 /// A borrowed XSH value.
 #[derive(Clone, Copy, Debug)]
@@ -184,6 +211,19 @@ impl At {
 /// Why compiled code left a function before its end.
 #[derive(Debug)]
 pub struct Exit(Box<ExitKind>);
+
+/// The outcome of a compiled block that may leave its enclosing function or loop.
+#[derive(Debug)]
+pub enum Flow<T, Ret> {
+    /// The block completed normally with its value.
+    Normal(T),
+    /// A `return` of the enclosing function, already shaped as its Rust result.
+    Return(Result<Ret, Exit>),
+    /// A loop's `break` left the block.
+    Break,
+    /// A loop's `continue` left the block.
+    Continue,
+}
 
 #[derive(Debug)]
 enum ExitKind {
@@ -438,6 +478,25 @@ impl<const N: usize> Shape<N> {
         store_list_slot(self.field_mut(record, field, at)?, index, value.0, at)
     }
 
+    /// `record.field[key] = value` for a map field: the record's field is changed in
+    /// place, so the map is not copied on every write by a temporary clone of it.
+    pub fn field_text_map_store(&self, record: &mut V, field: usize, key: &str, value: V, at: At) -> Result<(), Exit> {
+        match self.field_mut(record, field, at)? {
+            LoweredValue::Map(entries) => lowered_run::store_map_entry(entries, MapKeyRef::Str(key), value.0),
+            other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+        Ok(())
+    }
+
+    /// `record.field[key] = value` for a map field with integer keys.
+    pub fn field_int_map_store(&self, record: &mut V, field: usize, key: i64, value: V, at: At) -> Result<(), Exit> {
+        match self.field_mut(record, field, at)? {
+            LoweredValue::Map(entries) => lowered_run::store_map_entry(entries, MapKeyRef::Int(key), value.0),
+            other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+        Ok(())
+    }
+
     /// `record.field += list`
     #[inline]
     pub fn extend(&self, record: &mut V, field: usize, list: &V, at: At) -> Result<(), Exit> {
@@ -505,9 +564,42 @@ impl<const N: usize> Shape<N> {
 
 fn extend(list: &mut LoweredValue, other: &V) {
     let source = other.borrow();
+    if let LoweredValue::SharedList(items) = list
+        && (Arc::strong_count(items) > 1 || Arc::weak_count(items) > 0)
+    {
+        let shared = Arc::strong_count(items) > 1;
+        let appended: Vec<LoweredValue> = (0..source.len())
+            .map(|index| lowered_run::lowered_held_value(source.at(index).expect("index in list").to_owned().0))
+            .collect();
+        let list = unique_shared(items, appended.len());
+        list.extend(appended);
+        if shared {
+            native_profile::record_cow(
+                native_profile::CowKind::ListAppendCopyOnWrite,
+                list.len(),
+                list.len() * std::mem::size_of::<LoweredValue>(),
+            );
+        }
+        return;
+    }
     for index in 0..source.len() {
         push(list, source.at(index).expect("index in list").to_owned());
     }
+}
+
+/// Makes a shared list unique and returns it for mutation. A sole strong owner keeps
+/// its buffer: `Arc::make_mut` moves the vector into a new `Arc` when a cache weak entry
+/// still names the list, which invalidates that entry without copying the elements. A
+/// list another holder shares is copied into one allocation with room for `extra` more.
+#[inline]
+fn unique_shared(items: &mut Arc<Vec<LoweredValue>>, extra: usize) -> &mut Vec<LoweredValue> {
+    if Arc::strong_count(items) == 1 {
+        return Arc::make_mut(items);
+    }
+    let mut copy = Vec::with_capacity(items.len() + extra);
+    copy.extend_from_slice(items);
+    *items = Arc::new(copy);
+    Arc::get_mut(items).expect("the new list has one owner")
 }
 
 /// Appends to a list, which is copied only when another value shares it.
@@ -522,11 +614,43 @@ fn push(list: &mut LoweredValue, item: V) {
                 *list = lowered_run::lowered_held_value(LoweredValue::List(values));
             }
         }
-        LoweredValue::SharedList(items) => Arc::make_mut(items).push(item),
+        LoweredValue::SharedList(items) => {
+            let shared = Arc::strong_count(items) > 1;
+            let list = unique_shared(items, 1);
+            list.push(item);
+            if shared {
+                native_profile::record_cow(
+                    native_profile::CowKind::ListAppendCopyOnWrite,
+                    list.len(),
+                    list.len() * std::mem::size_of::<LoweredValue>(),
+                );
+            }
+        }
         LoweredValue::List(items) => {
             items.push(item);
             let items = std::mem::replace(list, LoweredValue::Unit);
             *list = lowered_run::lowered_held_value(items);
+        }
+        other => unreachable!("a checked list, not {}", other.type_name()),
+    }
+}
+
+/// Runs `change` on the row `list[outer]` of a nested store. A row another value
+/// shares is copied once, and the outer list's caches are restored from what the
+/// changed row still supports afterwards.
+fn with_row_mut<T>(list: &mut V, outer: i64, at: At, change: impl FnOnce(&mut LoweredValue) -> T) -> Result<T, Exit> {
+    let len = R::borrow(&list.0).len();
+    if outer < 0 || outer as usize >= len {
+        return Err(Exit::fault(RuntimeError::new("index-out-of-range", "list index").with_span(at.span())));
+    }
+    let outer = outer as usize;
+    match &mut list.0 {
+        LoweredValue::List(items) => Ok(change(&mut items[outer])),
+        LoweredValue::SharedList(items) => {
+            let (row, evidence) = lowered_run::shared_list_item_mut(items, outer);
+            let result = change(row);
+            lowered_run::restore_shared_list_item_evidence(items, evidence, outer);
+            Ok(result)
         }
         other => unreachable!("a checked list, not {}", other.type_name()),
     }
@@ -585,6 +709,8 @@ pub struct Runtime<'e> {
     /// Whether the evaluator's local checkpoint state is known quiet: 0 unknown,
     /// 1 quiet, 2 not quiet. Any call that can run interpreted code clears it.
     checkpoint: u8,
+    /// The traceback path of a deferred action's failure that became primary.
+    defer_path: Option<(Span, Vec<TracebackFrame>)>,
 }
 
 impl<'e> Runtime<'e> {
@@ -592,7 +718,7 @@ impl<'e> Runtime<'e> {
         let witness = program.native.get().is_some_and(|table| table.1);
         Self {
             evaluator, program, caught: Cell::new(false), effectful: Cell::new(false), call_span: None, witness,
-            checkpoint: 0,
+            checkpoint: 0, defer_path: None,
         }
     }
 
@@ -904,6 +1030,135 @@ impl<'e> Runtime<'e> {
         ValueView::Lowered(&value.0).push_display(text, at.span()).map_err(Exit::fault)
     }
 
+    /// A list literal builder over runtime values.
+    #[inline]
+    pub fn list_builder(&self, capacity: usize) -> ListBuilder {
+        ListBuilder(lowered_run::LoweredListBuilder::with_capacity(capacity))
+    }
+
+    /// A `Path` format string: literal text.
+    #[inline]
+    pub fn path_text(&self, path: &mut Vec<u8>, text: &str) {
+        path.extend_from_slice(text.as_bytes());
+    }
+
+    /// A `Path` format string: an interpolated value, keeping a `Path` fragment's bytes.
+    pub fn path_value(&self, path: &mut Vec<u8>, value: R<'_>, at: At) -> Result<(), Exit> {
+        let value = value.borrowed();
+        if let LoweredValue::Path(path_value) = value {
+            path.extend_from_slice(&path_value.bytes);
+            return Ok(());
+        }
+        let mut text = String::new();
+        ValueView::Lowered(value).push_display(&mut text, at.span()).map_err(Exit::fault)?;
+        path.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+
+    /// The `Path` that a path format string built from `path`.
+    pub fn path_finish(&self, path: Vec<u8>, at: At) -> Result<V, Exit> {
+        PathValue::new(path).map(|value| V(LoweredValue::Path(value))).map_err(|error| Exit::fault(error.with_span(at.span())))
+    }
+
+    /// Writes one buffered stdout line.
+    pub fn print_stdout(&mut self, line: &str) { self.evaluator.write_stdout_line(line); }
+
+    /// Writes one flushed stdout line.
+    pub fn print_stdout_flush(&mut self, line: &str) { self.evaluator.flush_stdout_line(line); }
+
+    /// Writes one buffered stderr line.
+    pub fn print_stderr(&mut self, line: &str) { self.evaluator.write_stderr_line(line); }
+
+    /// Writes one flushed stderr line.
+    pub fn print_stderr_flush(&mut self, line: &str) { self.evaluator.flush_stderr_line(line); }
+
+    /// `exit status`: the fault that ends the script.
+    #[cold]
+    pub fn abort(&self, status: i64, at: At) -> Exit {
+        match super::exit_status(status, at.span()) {
+            Ok(status) => Exit::fault(RuntimeError::abort(status, false).with_span(at.span())),
+            Err(error) => Exit::fault(error),
+        }
+    }
+
+    /// The failure a deferred action's `Exit` stands for.
+    pub fn defer_failure(&mut self, exit: Exit, at: At) -> RuntimeError {
+        let span = self.call_span.unwrap_or_else(|| at.span());
+        match *exit.0 {
+            ExitKind::Raised(mut raised) => {
+                self.defer_path = raised.path.take();
+                lowered_ops::lowered_propagated_runtime_error(raised.error, span)
+            }
+            ExitKind::Fault(error) => error,
+        }
+    }
+
+    /// The `Exit` of a primary cleanup failure that faults.
+    #[cold]
+    pub fn cleanup_exit(&mut self, error: RuntimeError) -> Exit {
+        self.defer_path = None;
+        Exit::fault(error)
+    }
+
+    /// The `Exit` of a primary cleanup failure that a Result function returns as its `Err`.
+    #[cold]
+    pub fn cleanup_exit_result(&mut self, mut error: RuntimeError) -> Exit {
+        if error.abort.is_none() && error.propagated {
+            error.propagated = false;
+            error.enclosing_result = false;
+            let value = if let Some(mut original) = error.propagated_run_error.take() {
+                original.contexts = error.contexts.clone();
+                original.cause = error.cause.clone();
+                Value::RunError(original)
+            } else {
+                Value::Error(Box::new(error))
+            };
+            let path = self.defer_path.take();
+            Exit(Box::new(ExitKind::Raised(Raised { error: value, path })))
+        } else {
+            self.defer_path = None;
+            Exit::fault(error)
+        }
+    }
+
+    /// A pure method of a `Path` value.
+    pub fn path_method(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
+        let args = args.into_iter().map(|arg| arg.0).collect();
+        lowered_ops::lowered_method_value(receiver.to_owned().0, name, args, at.span()).map(V).map_err(Exit::fault)
+    }
+
+    /// A `Result`-returning method of a `Path` value, raising its `Err`.
+    pub fn path_method_result(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
+        match self.path_method(receiver, name, args, at)?.0 {
+            LoweredValue::ResultOk(inner) => Ok(V(*inner)),
+            LoweredValue::ResultErr(error) => Err(Exit::raised(*error)),
+            other => Ok(V(other)),
+        }
+    }
+
+    /// Whether leaving with this `Exit` makes a block leave with an error.
+    pub fn exit_leaves_with_error(&self, exit: &Exit) -> bool {
+        match &*exit.0 {
+            ExitKind::Raised(_) => true,
+            ExitKind::Fault(error) => !error.abort.as_ref().is_some_and(|signal| signal.status == 0),
+        }
+    }
+
+    /// Reports a cleanup failure that is secondary to a primary error.
+    pub fn report_cleanup_error(&mut self, error: &RuntimeError, at: At) {
+        let span = self.call_span.unwrap_or_else(|| at.span());
+        self.evaluator.report_cleanup_error(error, span);
+    }
+
+    /// A deferred action's evaluated value, checked as `Unit` or a `Result`.
+    pub fn defer_value(&self, value: V, at: At) -> Result<(), Exit> {
+        match value.0 {
+            LoweredValue::ResultErr(error) => Err(Exit::raised(*error)),
+            LoweredValue::ResultOk(_) | LoweredValue::Unit | LoweredValue::Status(_) => Ok(()),
+            _ => Err(Exit::fault(RuntimeError::new("defer-type", "deferred cleanup must produce Unit").with_span(at.span()))),
+        }
+    }
+
     #[cold]
     fn arithmetic(&self, op: BinaryOp, left: i64, right: i64, file: u32, start: u32, end: u32) -> Exit {
         match lowered_ops::checked_int_binary(op, left, right, At(file, start, end).span()) {
@@ -1001,6 +1256,26 @@ impl<'e> Runtime<'e> {
             return Ok(V(field));
         }
         Err(Exit::fault(RuntimeError::new("missing-field", name.to_string()).with_span(at.span())))
+    }
+
+    /// `error.field` on an error value: its virtual `kind`, `message` or `errno`.
+    pub fn error_value_field(&self, error: R<'_>, name: &str, at: At) -> Result<V, Exit> {
+        let LoweredValue::Error(value) = error.borrowed() else {
+            return Err(Exit::fault(RuntimeError::new("missing-field", name.to_string()).with_span(at.span())));
+        };
+        let errno = match value.as_ref() {
+            Value::Error(error) => error.errno(),
+            Value::RunError(error) => error.errno.map(i64::from),
+            _ => None,
+        };
+        let (kind, message) = value.error_kind().zip(value.error_message())
+            .ok_or_else(|| Exit::fault(RuntimeError::new("type-error", "field access expected Error").with_span(at.span())))?;
+        match name {
+            "kind" => Ok(V::str(kind)),
+            "message" => Ok(V::str(message)),
+            "errno" => Ok(V::optional(errno)),
+            _ => Err(Exit::fault(RuntimeError::new("missing-field", name.to_string()).with_span(at.span()))),
+        }
     }
 
     /// `Family.Variant(a, b)`: a variant of an enum with fields.
@@ -1361,8 +1636,47 @@ impl<'e> Runtime<'e> {
     #[inline]
     pub fn list_push(&self, list: &mut V, value: V) { push(&mut list.0, value); }
 
+    /// A `List[Int]` comprehension's numbers in the storage the evaluator uses: dense at
+    /// the shared-list threshold, an owned list below it.
+    pub fn int_list(&self, values: Vec<i64>) -> V {
+        if values.len() >= lowered_run::LOWERED_SHARED_LIST_THRESHOLD {
+            V(LoweredValue::DenseList(super::DenseList::Ints(Arc::new(values))))
+        } else {
+            V(LoweredValue::List(values.into_iter().map(LoweredValue::Int).collect()))
+        }
+    }
+
     /// `list += other`
     pub fn list_extend(&self, list: &mut V, other: &V) { extend(&mut list.0, other); }
+
+    /// `list[outer][inner] = value`: a row the outer list owns is updated in place, and a
+    /// row another holder shares copies once, instead of the read-clone-and-store pattern
+    /// that copied the row on every write.
+    #[inline]
+    pub fn list_row_store(&self, list: &mut V, outer: i64, inner: i64, value: V, at: At) -> Result<(), Exit> {
+        with_row_mut(list, outer, at, |row| store_list_slot(row, inner, value.0, at))?
+    }
+
+    /// `list[outer][inner] = value` for a list of maps with integer keys.
+    #[inline]
+    pub fn list_row_map_store(&self, list: &mut V, outer: i64, inner: i64, value: V, at: At) -> Result<(), Exit> {
+        with_row_mut(list, outer, at, |row| match row {
+            LoweredValue::Map(entries) => lowered_run::store_map_entry(entries, MapKeyRef::Int(inner), value.0),
+            other => unreachable!("a checked map, not {}", other.type_name()),
+        })
+    }
+
+    /// `list[outer] += [item]`: the row is extended in place unless another value shares it.
+    #[inline]
+    pub fn list_row_push(&self, list: &mut V, outer: i64, item: V, at: At) -> Result<(), Exit> {
+        with_row_mut(list, outer, at, |row| push(row, item))
+    }
+
+    /// `list[outer] += other`: the row is extended in place unless another value shares it.
+    #[inline]
+    pub fn list_row_extend(&self, list: &mut V, outer: i64, other: &V, at: At) -> Result<(), Exit> {
+        with_row_mut(list, outer, at, |row| extend(row, other))
+    }
 
     /// `map[key] = value` for a map whose keys are `Int`.
     #[inline]
@@ -1411,6 +1725,12 @@ impl V {
     pub fn list(items: Vec<Self>) -> Self {
         let items = items.into_iter().map(|item| lowered_run::lowered_held_value(item.0)).collect();
         Self(lowered_run::lowered_held_value(LoweredValue::List(items)))
+    }
+
+    /// A prepared `Path` literal, whose bytes were verified.
+    #[inline]
+    pub fn path(bytes: &[u8]) -> Self {
+        Self(LoweredValue::Path(PathValue { bytes: bytes.to_vec() }))
     }
 
     /// The `Any` that decoding a JSON document gives.
@@ -1853,6 +2173,96 @@ fn text_map_index_reads_and_matches_the_integer_key_fault() {
 }
 
 #[test]
+fn int_list_storage_matches_the_shared_list_threshold() {
+    let mut program = Program::load("ints.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    program.with_runtime(|runtime| {
+        let small = runtime.int_list((0..15).collect());
+        assert!(matches!(small.0, LoweredValue::List(ref items) if items.len() == 15));
+        let dense = runtime.int_list((0..16).collect());
+        assert!(matches!(dense.0, LoweredValue::DenseList(super::DenseList::Ints(ref values)) if values.len() == 16));
+        let empty = runtime.int_list(Vec::new());
+        assert!(matches!(empty.0, LoweredValue::List(ref items) if items.is_empty()));
+    });
+}
+
+#[test]
+fn list_push_on_a_sole_owner_keeps_the_buffer_when_a_cache_weak_pins_the_list() {
+    let mut program = Program::load("append.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    program.with_runtime(|runtime| {
+        let mut data = Vec::with_capacity(20);
+        data.extend((0..16_i64).map(LoweredValue::Int));
+        let mut values = V(LoweredValue::SharedList(Arc::new(data)));
+        let (pinned, buffer) = match &values.0 {
+            LoweredValue::SharedList(items) => (Arc::downgrade(items), items.as_ptr()),
+            other => panic!("a checked list, not {}", other.type_name()),
+        };
+        runtime.list_push(&mut values, V::int(2));
+        match &values.0 {
+            LoweredValue::SharedList(items) => {
+                assert_ne!(Arc::as_ptr(items), pinned.as_ptr(), "the append moves the list off the pinned address");
+                assert!(pinned.upgrade().is_none(), "the stale weak entry can no longer reach the list");
+                assert_eq!(items.as_ptr(), buffer, "a sole strong owner keeps the buffer");
+                assert_eq!(items.len(), 17);
+                assert_eq!(items[16], LoweredValue::Int(2));
+            }
+            other => panic!("a checked list, not {}", other.type_name()),
+        }
+
+        let snapshot = values.clone();
+        runtime.list_push(&mut values, V::int(3));
+        match (&values.0, &snapshot.0) {
+            (LoweredValue::SharedList(items), LoweredValue::SharedList(kept)) => {
+                assert_ne!(items.as_ptr(), buffer, "another strong holder makes the append copy the buffer");
+                assert_eq!(items.len(), 18);
+                assert_eq!(kept.len(), 17);
+            }
+            _ => panic!("checked lists"),
+        }
+    });
+}
+
+#[test]
+fn nested_row_store_copies_only_a_shared_row() {
+    let mut program = Program::load("rows.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let mut grid = V::empty_list();
+        for _ in 0..4 {
+            runtime.list_push(&mut grid, V::list(vec![V::bool(false); 16]));
+        }
+        let row_at = |grid: &V, outer: usize, inner: usize| {
+            runtime.list_at(runtime.list_at(grid.borrow(), outer as i64, at).unwrap(), inner as i64, at).unwrap().bool()
+        };
+        let row_ptr = |grid: &V, outer: usize| -> usize {
+            match &grid.0 {
+                LoweredValue::List(rows) => match &rows[outer] {
+                    LoweredValue::List(row) => row.as_ptr() as usize,
+                    LoweredValue::SharedList(row) => row.as_ptr() as usize,
+                    other => panic!("a checked list row, not {}", other.type_name()),
+                },
+                other => panic!("a checked list, not {}", other.type_name()),
+            }
+        };
+        let before = row_ptr(&grid, 0);
+        runtime.list_row_store(&mut grid, 0, 1, V::bool(true), at).unwrap();
+        assert_eq!(row_ptr(&grid, 0), before, "a row the outer list owns is stored in place");
+        assert!(row_at(&grid, 0, 1));
+        assert!(!row_at(&grid, 0, 0));
+        assert!(!row_at(&grid, 1, 1), "the store reached only the addressed row");
+        let snapshot = grid.clone();
+        runtime.list_row_store(&mut grid, 0, 1, V::bool(false), at).unwrap();
+        assert!(row_at(&snapshot, 0, 1), "a shared row keeps the snapshot's value");
+        assert!(!row_at(&grid, 0, 1));
+        assert!(runtime.list_row_store(&mut grid, 9, 0, V::bool(true), at).is_err());
+        assert!(runtime.list_row_store(&mut grid, 0, 16, V::bool(true), at).is_err());
+        let mut rows_of_maps = V::empty_list();
+        runtime.list_push(&mut rows_of_maps, V::empty_map());
+        runtime.list_row_map_store(&mut rows_of_maps, 0, 3, V::int(9), at).unwrap();
+        assert_eq!(runtime.list_at(rows_of_maps.borrow(), 0, at).unwrap().int_entry(3).unwrap().int(), 9);
+    });
+}
+
+#[test]
 fn dense_list_reads_and_writes_preserve_snapshots() {
     let mut program = Program::load("lists.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
     let at = At(program.source.raw() as u32, 0, 0);
@@ -2136,20 +2546,28 @@ impl Program {
             Ok(value) => format!("{:?}", value.0.clone().into_value()),
             Err(error) => format!("{error:?}"),
         };
+        let stdout = String::from_utf8_lossy(&std::mem::take(&mut self.evaluator.stdout)).into_owned();
+        let stderr = String::from_utf8_lossy(&std::mem::take(&mut self.evaluator.stderr)).into_owned();
+        let output = |mut text: String| {
+            if !stdout.is_empty() || !stderr.is_empty() {
+                text.push_str(&format!("\nstdout: {stdout:?}\nstderr: {stderr:?}"));
+            }
+            text
+        };
         let start = Span::new(self.source, 0, 0);
         let evaluator = &mut self.evaluator;
         let traceback = match outcome {
             Ok(V(LoweredValue::ResultErr(error))) => evaluator.pending_traceback.take()
                 .unwrap_or_else(|| evaluator.traceback_for_value(start, "main", error)),
-            Ok(_) => return (false, shown),
-            Err(error) if error.abort.is_some() => return (true, shown),
+            Ok(_) => return (false, output(shown)),
+            Err(error) if error.abort.is_some() => return (true, output(shown)),
             Err(error) => evaluator.take_traceback_for_runtime_error(error).unwrap_or_else(|| {
                 let value = Value::Error(Box::new(error.clone()));
                 evaluator.traceback_for_value(error.span.unwrap_or(start), "runtime.error", &value)
             }),
         };
         let text = TracebackRenderer::new().render(&traceback, &evaluator.sources);
-        (true, format!("{shown}\n{text}{traceback:?}"))
+        (true, output(format!("{shown}\n{text}{traceback:?}")))
     }
 
     /// Lends the runtime that compiled code and its constants need.
@@ -2161,9 +2579,11 @@ impl Program {
     /// Calls a compiled function in place of the interpreted one.
     pub fn native<I>(&mut self, native: &Native<I>, image: &I, arguments: &[V]) -> Result<V, RuntimeError> {
         let start = At(self.source.raw() as u32, 0, 0);
+        let source = self.source;
         let arguments: Vec<LoweredValue> = arguments.iter().map(|value| value.0.clone()).collect();
         self.evaluator.pending_traceback = None;
         let raised = match self.with_runtime(|runtime| {
+            runtime.call_span = Some(Span::new(source, 0, 0));
             (native.run)(runtime, image, Args(&arguments)).map_err(|exit| runtime.left(exit, native.index, start))
         }) {
             Ok(value) => return Ok(if native.fallible { V::ok(value) } else { value }),
