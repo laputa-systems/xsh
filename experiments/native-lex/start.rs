@@ -83,7 +83,7 @@ impl<I: Send + Sync> Embedded<I> {
         let source_id = sources.files().first().ok_or_else(|| refused("no source"))?.id();
         let digests = source_digests(&sources);
         let sources = Arc::new(sources);
-        let (image, _) = PreparedImage::load(self.image, None, &sources, &digests, source_id, ProofPolicy::Full)
+        let (image, _) = PreparedImage::load(self.image, *blake3::hash(self.image).as_bytes(), None, &sources, &digests, source_id, ProofPolicy::Full)
             .ok_or_else(|| refused("its image does not verify"))?;
         let mut evaluator = evaluator_with_script_arguments(
             &options.args, image.byte_arguments(), sources, script_command_name(&options.script),
@@ -103,14 +103,28 @@ impl<I: Send + Sync> Embedded<I> {
         };
         let script = sources.files().first().map_or_else(String::new, |source| source.name().to_owned());
         let options = RunOptions { script, args, coverage_trace_dir: None };
+        // Report the embedded image's verification phases in the prepared-cache receipt format
+        // when the caller asked for a receipt (`xsht profile --hybrid` merges them into its report).
+        crate::prepared_cache::receipt::begin_entry_recording();
         let mut output = match self.prepare(&options, sources) {
-            Ok(prepared) => finish_run_attempt(&options, prepared.run()),
+            Ok(prepared) => {
+                let profiling = crate::runtime::eval::native_profile::begin();
+                let output = finish_run_attempt(&options, prepared.run());
+                if profiling {
+                    crate::runtime::eval::native_profile::finish();
+                }
+                output
+            }
             Err(output) => output,
         };
+        crate::prepared_cache::receipt::write_if_requested();
         if std::env::var_os("XSH_NATIVE_BOUNDARY_STATS").is_some_and(|value| value != "0") {
             let (calls, ns) = crate::runtime::eval::native_lex::native_boundary_stats();
+            let (interpreted_calls, interpreted_ns) = crate::runtime::eval::native_lex::interpreted_boundary_stats();
             let mut stderr = std::mem::take(&mut output.stderr);
-            stderr.extend_from_slice(format!("xsh-native-boundary calls={calls} ns={ns}\n").as_bytes());
+            stderr.extend_from_slice(format!(
+                "xsh-native-boundary calls={calls} ns={ns} interpreted_calls={interpreted_calls} interpreted_ns={interpreted_ns}\n"
+            ).as_bytes());
             output.stderr = stderr;
         }
         output

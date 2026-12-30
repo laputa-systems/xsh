@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-756"
+  },
+  "title": "bytes.zero and bytes.concat peak at twice their result: a Vec<u8> is built and then copied into an Arc<[u8]>",
+  "priority": "P2",
+  "state": "open",
+  "problem": "On the full xld hybrid link (w1 musl, master 72cf45b24, XLD's memory-round probe) the `emit` phase peak is dominated by `serialize`'s `bytes.zero(41.88 MB)` costing about +75 MB: the runtime's Vec-to-Arc double allocation (42 MB -> 84 MB peak) - `src/modules/bytes.rs::zero` reserves and zero-fills a `Vec<u8>` and `eval_lowered` then converts it with `LoweredValue::Bytes(bytes.into())`, which allocates a second `Arc<[u8]>` and copies while the Vec is still alive. XLD's other emit peaks (`symbols.build` +59 MB, `sections.tail` +2 MB) are its own data; the fill loop is +0 because in-place `with_bytes` already COWs. The same shape applies to `bytes.concat` / other ops that return `Vec<u8>` and are converted to shared bytes, and to the interpreter's `Value::Bytes(Arc<[u8]>)` path: any program calling `bytes.zero(N)` or `bytes.concat` pays 2x peak during the copy. Note `src/runtime/eval/lowered_run.rs` already has the right pattern for fs reads: `Arc::<[u8]>::new_zeroed_slice(len)` and fill the Arc in place (`read_host_path_bytes_unnamed`), and `bytes::from_text` already returns `Arc<[u8]>`.",
+  "recommendation": "Build the shared bytes directly: add an `Arc<[u8]>`-returning zero (e.g. `zero_arc` using `Arc::<[u8]>::new_zeroed_slice(len)` + `Arc::get_mut` fill, like the fs-read path) and use it in the `RuntimeOp::BytesZero` arm (and the interpreter's bytes.zero) so no Vec copy exists; extend to `bytes.concat` (pre-sized Arc filled from parts, or build in a Vec only when length is unknown) and audit the other `bytes.*` ops that return `Vec<u8>` only to convert to `Arc<[u8]>`. Keep the length/negative/ENOMEM error behaviour and spans identical, and add a peak-memory measurement (the XSH-741 gate `dev/performance/hybrid_memory.xsh` or a targeted allocation test) showing bytes.zero(N) no longer double-peaks.",
+  "done_when": [
+    "bytes.zero(N) allocates one N-byte buffer (no transient second N-byte allocation) in compiled and interpreted paths, with identical results and errors for negative/huge N.",
+    "bytes.concat no longer holds a full Vec copy alongside the result where the total length is known from the parts.",
+    "A measurement (allocation or peak RSS around serialize's bytes.zero in the xld w1 link, or a focused test) shows the emit peak drops by the saved copy; outputs byte-identical.",
+    "cargo test --locked -p xsh --lib passes; allocation gates unchanged."
+  ],
+  "scope": [
+    "src/modules/bytes.rs",
+    "src/runtime/eval/lowered_run.rs",
+    "src/runtime/eval/lowered_ops.rs",
+    "src/runtime/eval.rs"
+  ]
+}

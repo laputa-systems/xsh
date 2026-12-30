@@ -296,8 +296,18 @@ pub(crate) fn with_bytes_arc(
     let Some(range) = patch_range(data.len(), offset, patch.len()) else {
         return Err(data);
     };
+    #[cfg(feature = "native-lex")]
+    let shared = Arc::strong_count(&data) > 1;
     let slice = Arc::make_mut(&mut data);
     slice[range].copy_from_slice(patch);
+    #[cfg(feature = "native-lex")]
+    if shared {
+        crate::runtime::eval::native_profile::record_cow(
+            crate::runtime::eval::native_profile::CowKind::BytesCopyOnWrite,
+            1,
+            data.len(),
+        );
+    }
     Ok(data)
 }
 
@@ -319,8 +329,18 @@ fn with_int_arc(
     let Some(write) = int_write(data.len(), value, width, offset, little_endian) else {
         return Err(data);
     };
+    #[cfg(feature = "native-lex")]
+    let shared = Arc::strong_count(&data) > 1;
     let slice = Arc::make_mut(&mut data);
     slice[write.offset..write.offset + write.width].copy_from_slice(&write.bytes[..write.width]);
+    #[cfg(feature = "native-lex")]
+    if shared {
+        crate::runtime::eval::native_profile::record_cow(
+            crate::runtime::eval::native_profile::CowKind::BytesCopyOnWrite,
+            1,
+            data.len(),
+        );
+    }
     Ok(data)
 }
 

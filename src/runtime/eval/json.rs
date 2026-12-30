@@ -34,7 +34,7 @@ impl crate::modules::codec::DecodeValue for LoweredValue {
             if let Some(names) = names {
                 let mut fields = names.into_iter().zip(fields.into_values()).collect::<Vec<_>>();
                 fields.sort_by_key(|(name, _)| *name);
-                return Self::RecordVec(Arc::new(fields));
+                return Self::RecordVec(super::record_fields_from_vec(fields));
             }
         }
         Self::Record(Arc::new(fields))
@@ -94,7 +94,7 @@ impl crate::modules::codec::json_fast::FastRecords for LoweredValue {
         };
         let mut named = shapes.recent[index].names.iter().zip(entries.drain(start..)).map(|(name, (_, value))| (*name, value)).collect::<Vec<_>>();
         named.sort_by_key(|(name, _)| *name);
-        Some(Self::RecordVec(Arc::new(named)))
+        Some(Self::RecordVec(super::record_fields_from_vec(named)))
     }
 }
 
@@ -522,7 +522,7 @@ mod tests {
         let before = program.dynamic_stats();
         let direct = crate::modules::codec::decode_json_into::<LoweredValue>(r#"{"direct_program_key_7q":7}"#, span()).unwrap();
         let LoweredValue::RecordVec(fields) = direct else { panic!("program-owned field remains compact") };
-        assert!(matches!(fields.as_slice(), [(field, LoweredValue::Int(7))] if *field == name));
+        assert!(matches!(&fields[..], [(field, LoweredValue::Int(7))] if *field == name));
         for (format, text) in [
             (Format::Json, r#"{"direct_bad_key_7q":1,"direct_bad_key_7q":2}"#),
             (Format::Json, "9223372036854775808"),
@@ -780,7 +780,7 @@ mod tests {
                                 })
                                 .collect::<Vec<_>>()
                         });
-                        let value = LoweredValue::RecordVec(Arc::new(fields));
+                        let value = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(fields));
                         let expected = format!(
                             "{{{}}}",
                             (0..FIELD_COUNT)
@@ -900,7 +900,7 @@ mod tests {
             let lowered = LoweredValue::Tag(Arc::new(LoweredTagValue {
                 type_name,
                 name: Arc::from("Missing"),
-                fields: Vec::new(),
+                fields: crate::runtime::eval::LoweredTagFields::new(),
                 wire: Some(mapping),
             }));
             for result in [encode_runtime(&runtime, false, span()), encode_lowered(&lowered, &Encoding::default(), span())] {
@@ -916,7 +916,7 @@ mod tests {
             let malformed_lowered = LoweredValue::Tag(Arc::new(LoweredTagValue {
                 type_name,
                 name: Arc::from("Missing"),
-                fields: vec![LoweredValue::Int(1)],
+                fields: smallvec::smallvec![LoweredValue::Int(1)],
                 wire: Some(Arc::new(crate::sema::wire_enums::WireEnumMapping {
                     type_name,
                     variants: BTreeMap::new(),

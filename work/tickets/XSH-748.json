@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-748"
+  },
+  "title": "SAE secrets stay in memory after use",
+  "priority": "P3",
+  "state": "open",
+  "problem": "sae_p256_start and sae_p256_finish return the exchange state and the PMK in plain byte vectors. Only the intermediate MACs and keys are cleared when dropped.",
+  "done_when": [
+    "The state and PMK copies made in Rust are cleared when dropped, or docs/SPEC.md says why the byte values handed to a script cannot be.",
+    "cargo dev gate passes for the changed files."
+  ],
+  "scope": [
+    "src/modules/crypto/sae.rs",
+    "src/modules/crypto.rs",
+    "docs/SPEC.md"
+  ]
+}

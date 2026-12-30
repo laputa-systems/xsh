@@ -27,10 +27,10 @@ dev/**                               *
 docs/snippets/**                     *
 docs/templates/**                    *
 
-# Records that only dev/prose.xsh reads, in the Lint workflow: tickets, the roadmap and dated records
-# (RFCs, reviews, measurements, design studies). Only markdown is skipped, so a script or a data
-# file added next to a record runs everything.
-TODO.md                              -
+# Tickets and decisions, which fleet-policy checks. Then records that only dev/prose.xsh reads, in the
+# Lint workflow: the roadmap and dated records (RFCs, reviews, measurements, design studies). Only
+# markdown is skipped there, so a script or a data file added next to a record runs everything.
+work/**                              -
 docs/roadmap.md                      -
 docs/rfc/*.md                        -
 docs/reviews/*.md                    -

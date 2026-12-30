@@ -1,7 +1,7 @@
 # Inference evidence
 
 Reference for the inference completion contract, capability evidence, corpus
-views, and retained annotations. Open residuals are tickets in [TODO](../TODO.md).
+views, and retained annotations. Open residuals are tickets in [work/tickets](../work/tickets).
 Earlier implementation notes remain in Git history.
 
 ## Completion contract

@@ -26,6 +26,14 @@ const ALLOWED: &[(&str, &str)] = &[
         "cgroup support intentionally operates on /proc and /sys/fs/cgroup",
     ),
     (
+        "src/runtime/native_profile.rs",
+        "native profiling reads the running executable's own symbol table and writes the report path supplied in XSH_NATIVE_PROFILE",
+    ),
+    (
+        "src/runtime/native_profile/sampler.rs",
+        "native profiling reads the running executable's path and the process's own /proc maps for stack bounds",
+    ),
+    (
         "crates/xsht/src/cli/check.rs",
         "developer tooling reads user-supplied source paths",
     ),
@@ -64,6 +72,14 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "crates/xsht/src/cli/trace/syscall_trace.rs",
         "developer tooling owns temporary syscall trace files",
+    ),
+    (
+        "crates/xsht/src/cli/profile.rs",
+        "xsht profile reads user-supplied packages and writes the report to the output path supplied on its command line",
+    ),
+    (
+        "crates/xsht/src/cli/profile/native.rs",
+        "xsht profile native mode reads profile JSON, cache receipts and timing files from user-supplied build directories",
     ),
     (
         "src/docs.rs",
@@ -236,6 +252,10 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "src/modules/linux/real/net.rs",
         "Linux real network helpers intentionally operate on host network state",
+    ),
+    (
+        "src/modules/linux/kvm.rs",
+        "KVM runtime ops inspect the host KVM device, /proc/self/fd to identify vCPU descriptors, and drive guest memory slots",
     ),
     (
         "src/modules/linux/tests.rs",

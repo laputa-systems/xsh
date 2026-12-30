@@ -166,6 +166,7 @@ impl Evaluator {
                     let child_steps = program
                         .driver_program_step_views(child_program)
                         .map_err(|error| indexed_error(error, span))?;
+                    let mut modules_before = Vec::new();
                     for child_view in child_steps {
                         if child_view.tag() == FullDriverTag::Defer {
                             continue;
@@ -173,7 +174,7 @@ impl Evaluator {
                         let child_span = child_view
                             .source_span()
                             .map_err(|error| indexed_error(error, span))?;
-                        let mut modules_before = Vec::new();
+                        modules_before.clear();
                         if let Some(scope) = self.scopes.last() {
                             for (&name, identity) in scope {
                                 if let Some(binding) = self.binding_values.get(identity)
@@ -311,7 +312,7 @@ impl Evaluator {
                     let validation = validation
                         .map(|check| {
                             Ok(LoweredTypeCheck {
-                                ty: check.ty.materialize()?,
+                                ty: Arc::new(check.ty.materialize()?),
                                 name: Arc::from(check.name),
                                 schema: check.schema.map(Arc::clone),
                             })
@@ -328,7 +329,7 @@ impl Evaluator {
                             }
                         };
                     if let Some(check) = &validation {
-                        if matches!(&check.ty, Type::Map(_, _)) && lowered_is_empty_record(&value) {
+                        if matches!(check.ty.as_ref(), Type::Map(_, _)) && lowered_is_empty_record(&value) {
                             value = LoweredValue::Map(Arc::default());
                         }
                         let runtime = value.clone().into_value();
@@ -540,6 +541,7 @@ impl Evaluator {
 
     pub(in crate::runtime::eval) fn share_indexed_root_value(value: LoweredValue) -> LoweredValue {
         match value {
+            LoweredValue::List(values) if values.is_empty() => LoweredValue::SharedList(crate::runtime::eval::empty_shared_list()),
             LoweredValue::List(values) => LoweredValue::SharedList(Arc::new(values)),
             value => value,
         }

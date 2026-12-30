@@ -7,29 +7,36 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(crate) fn read_secret(prompt: &str) -> io::Result<String> {
     crate::startup_stdio::check(0)?;
     crate::startup_stdio::check(1)?;
-    let mut out = io::stdout().lock();
-    write!(out, "{prompt}")?;
-    out.flush()?;
-
     let stdin = stdio::stdin();
     let old_attrs = if termios::isatty(stdin) {
-        termios::tcgetattr(stdin).ok()
+        let attrs = termios::tcgetattr(stdin).map_err(io::Error::from)?;
+        let mut new_attrs = attrs.clone();
+        new_attrs.local_modes &= !LocalModes::ECHO;
+        termios::tcsetattr(stdin, OptionalActions::Now, &new_attrs).map_err(io::Error::from)?;
+        Some(attrs)
     } else {
         None
     };
-    if let Some(ref attrs) = old_attrs {
-        let mut new_attrs = attrs.clone();
-        new_attrs.local_modes &= !LocalModes::ECHO;
-        let _ = termios::tcsetattr(stdin, OptionalActions::Now, &new_attrs);
-    }
 
+    let mut out = io::stdout().lock();
     let mut bytes = Vec::new();
-    let read_result = read_line_bytes(stdin, &mut bytes);
+    let read_result = (|| {
+        write!(out, "{prompt}")?;
+        out.flush()?;
+        read_line_bytes(stdin, &mut bytes)
+    })();
 
     if let Some(ref attrs) = old_attrs {
-        let _ = termios::tcsetattr(stdin, OptionalActions::Now, attrs);
-        writeln!(out)?;
-        out.flush()?;
+        if let Err(restore_error) = termios::tcsetattr(stdin, OptionalActions::Now, attrs).map_err(io::Error::from) {
+            return Err(match read_result {
+                Err(read_error) => io::Error::new(read_error.kind(), format!("{read_error}; failed to restore terminal: {restore_error}")),
+                Ok(()) => restore_error,
+            });
+        }
+        if read_result.is_ok() {
+            writeln!(out)?;
+            out.flush()?;
+        }
     }
 
     read_result?;

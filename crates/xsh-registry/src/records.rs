@@ -493,6 +493,23 @@ pub fn net_request_head_type() -> Type {
     ]))
 }
 
+pub fn net_url_type() -> Type {
+    let optional = |ty| Type::Optional(Box::new(ty));
+    Type::Record(name_type_map(vec![
+        ("href".to_string(), Type::Str),
+        ("origin".to_string(), optional(Type::Str)),
+        ("scheme".to_string(), Type::Str),
+        ("username".to_string(), Type::Str),
+        ("password".to_string(), Type::Str),
+        ("host".to_string(), optional(Type::Str)),
+        ("port".to_string(), optional(Type::Int)),
+        ("path".to_string(), Type::Str),
+        ("query".to_string(), optional(Type::Str)),
+        ("params".to_string(), Type::List(Box::new(net_header_type()))),
+        ("fragment".to_string(), optional(Type::Str)),
+    ]))
+}
+
 pub fn net_ready_type() -> Type {
     let indexes = || Type::List(Box::new(Type::Int));
     Type::Record(name_type_map(vec![
@@ -500,6 +517,18 @@ pub fn net_ready_type() -> Type {
         ("writable".to_string(), indexes()),
         ("listeners".to_string(), indexes()),
         ("http2".to_string(), indexes()),
+    ]))
+}
+
+pub fn net_wait_any_type() -> Type {
+    let indexes = || Type::List(Box::new(Type::Int));
+    Type::Record(name_type_map(vec![
+        ("udp_readable".to_string(), indexes()),
+        ("udp_writable".to_string(), indexes()),
+        ("readable".to_string(), indexes()),
+        ("writable".to_string(), indexes()),
+        ("listeners".to_string(), indexes()),
+        ("files".to_string(), indexes()),
     ]))
 }
 

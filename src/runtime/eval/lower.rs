@@ -742,6 +742,10 @@ pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     /// the contract each unit verified.
     links: Rc<FxHashMap<QualifiedName, super::indexed::full::LinkContract>>,
     linked_modules: Rc<FxHashSet<String>>,
+    /// Modules no function of this scope reads as a value: every read of a
+    /// binding to one is a qualified call or constructor that lowers
+    /// without the module value.
+    unbound_modules: Rc<FxHashSet<String>>,
     unit: Option<UnitScope>,
 }
 
@@ -778,6 +782,7 @@ impl<'a> CompactRootScope<'a> {
             test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
+            unbound_modules: Rc::default(),
             unit: None,
         }
     }
@@ -790,6 +795,7 @@ impl<'a> CompactRootScope<'a> {
             test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
+            unbound_modules: Rc::default(),
             unit: None,
         }
     }
@@ -849,6 +855,7 @@ impl<'a> CompactRootScope<'a> {
             test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
+            unbound_modules: Rc::default(),
             unit: Some(UnitScope { exported_schemas: Rc::new(exported_schemas), index }),
         }
     }
@@ -877,6 +884,15 @@ impl<'a> CompactRootScope<'a> {
     /// The modules, by key, this scope reaches only through links.
     pub(in crate::runtime::eval) fn linked_modules(&self) -> &FxHashSet<String> {
         &self.linked_modules
+    }
+
+    /// This scope with the modules that no function reads as a value
+    /// recorded, so functions skip their module bindings.
+    pub(in crate::runtime::eval) fn with_unbound_modules(
+        mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, declarations: &CompactDeclOutput,
+    ) -> Self {
+        self.unbound_modules = Rc::new(reachable_imports::unbound_modules(program, bodies, declarations, &self));
+        self
     }
 
     /// This scope calling `links`, the functions of its linked modules.
@@ -909,10 +925,13 @@ impl<'a> CompactRootScope<'a> {
     }
 
     /// Whether functions reach `module` without its module binding: calls
-    /// into a linked module lower to links, and a unit runs no module
-    /// initialization that could write the binding.
+    /// into a linked module lower to links, a unit runs no module
+    /// initialization that could write the binding, and a module no
+    /// function reads as a value is never reached except by qualified calls.
     fn needs_no_module_binding(&self, module: Name) -> bool {
-        self.unit.is_some() || self.linked_modules.contains(module.as_str().as_ref() as &str)
+        self.unit.is_some()
+            || self.linked_modules.contains(module.as_str().as_ref() as &str)
+            || self.unbound_modules.contains(module.as_str().as_ref() as &str)
     }
 
     pub(in crate::runtime::eval) fn link(&self, function: QualifiedName) -> Option<&super::indexed::full::LinkContract> {
@@ -2524,7 +2543,7 @@ fn lower_prepared_literal_with_purpose(
             regex: literal.prepared.get()?.as_ref().ok()?.clone(),
         })),
         C::Tag { family, variant, fields } => {
-            let mut values = Vec::with_capacity(fields.len());
+            let mut values = crate::runtime::eval::LoweredTagFields::with_capacity(fields.len());
             let mut origins = BTreeMap::new();
             for (index, value) in fields.iter().enumerate() {
                 let V(value, child) = lower_prepared_literal_with_purpose(value, enums, purpose)?;
@@ -3194,7 +3213,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 (Some(expected), Some(_)) if matches!(expected, Type::Callable(_)) => {
                     Some(LoweredTypeCheck {
                         schema: None,
-                        ty: expected.clone(),
+                        ty: Arc::new(expected.clone()),
                         name: Arc::from(expected.to_string()),
                     })
                 }
@@ -3202,7 +3221,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     driver_annotation_requires_validation(kind, expected).then(
                         || LoweredTypeCheck {
                             schema: None,
-                            ty: expected.clone(),
+                            ty: Arc::new(expected.clone()),
                             name: Arc::from(expected.to_string()),
                         },
                     )
@@ -3492,7 +3511,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .filter(Type::has_unsigned_constraint)
             .map(|ty| LoweredTypeCheck {
                 name: Arc::from(ty.to_string()),
-                ty,
+                ty: Arc::new(ty),
                 schema: None,
             });
         Ok(FunctionBuild {
@@ -4316,7 +4335,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     if !path.is_empty() || facts.store_value_site(expression).is_some() { assignment_type = Some(target_type.clone()); }
                     let check = target_type.closed_ground_type().filter(Type::has_unsigned_constraint)
-                        .map(|ty| LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None });
+                        .map(|ty| LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: Arc::new(ty), schema: None });
                     if op != AssignOp::Set && path.is_empty()
                         && let Some(ordinal) = facts.compound_site(expression)
                     {
@@ -4794,7 +4813,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         for argument in arguments {
             let super::LoweredCallArg::Single(value) = argument else { continue; };
             let checked = match self.scratch.borrow().expressions.get(value.index()) {
-                Some(BuildExprRow::CheckedValue { check: LoweredValueCheck::Ground(check), .. }) if matches!(check.ty, Type::Optional(_) | Type::Any) => Some(check.ty.clone()),
+                Some(BuildExprRow::CheckedValue { check: LoweredValueCheck::Ground(check), .. }) if matches!(check.ty.as_ref(), Type::Optional(_) | Type::Any) => Some(check.ty.as_ref().clone()),
                 _ => None,
             };
             if let Some(checked) = checked { self.record_scheme_storage_elaboration(*value, &SchemeType::Ground(checked), lowered_types); }
@@ -4897,8 +4916,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         let value = push_build_row!(self, expr, BuildExprRow::Record(fields));
         lowered_types.insert(value, SchemeType::Record { fields: actual_fields, tail: crate::sema::schemes::SchemeRowTail::Closed });
         let value = if let Some(schema) = ground_schema {
-            let check = LoweredTypeCheck { schema: Some(self.prepared_schema(schema.clone())), ty: schema, name: construction.name };
-            let ty = SchemeType::Ground(check.ty.clone());
+            let check = LoweredTypeCheck { schema: Some(self.prepared_schema(schema.clone())), ty: Arc::new(schema), name: construction.name };
+            let ty = SchemeType::Ground(check.ty.as_ref().clone());
             let value = push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span });
             lowered_types.insert(value, ty);
             value
@@ -4959,7 +4978,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     let source_row = self.scratch.borrow().expressions[source.index()].clone();
                     let BuildExprRow::Param(slot) = source_row else { return self.block_scheme_lowering_expr(expression); };
                     lowered_types.insert(source, bound_types.get(&slot)?.clone());
-                    self.record_scheme_storage_elaboration(*value, &SchemeType::Ground(check.ty), lowered_types);
+                    self.record_scheme_storage_elaboration(*value, &SchemeType::Ground(check.ty.as_ref().clone()), lowered_types);
                 }
                 BuildExprRow::Str(_) => { lowered_types.insert(*value, SchemeType::Ground(Type::Str)); }
                 _ if lowered_types.contains_key(value) => {},
@@ -5237,7 +5256,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 unknown_fields: crate::syntax::arena::UnknownFields::Preserve,
                 value,
                 check: LoweredTypeCheck {
-                    schema: Some(self.prepared_schema(target_type.clone())), ty: target_type.clone(),
+                    schema: Some(self.prepared_schema(target_type.clone())), ty: Arc::new(target_type.clone()),
                     name: match conversion { Conversion::IntToUInt => Arc::from("UInt"), _ => compact_type_expr_name(&self.program.arena, target) },
                 }, span,
             },
@@ -5281,7 +5300,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             _ => super::require::PreparedSchema::compile_boundary(&ty, &self.declarations.wire_enums, unknown_fields),
         };
-        Some(LoweredTypeCheck { schema: Some(prepared), ty, name })
+        Some(LoweredTypeCheck { schema: Some(prepared), ty: Arc::new(ty), name })
     }
 
     fn lower_scheme_pipeline(
@@ -8042,7 +8061,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .filter(Type::has_unsigned_constraint)
                     .map(|ty| LoweredTypeCheck {
                         name: Arc::from(ty.to_string()),
-                        ty,
+                        ty: Arc::new(ty),
                         schema: None,
                     });
                 let value_is_int = match value {
@@ -9021,7 +9040,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             match (contract, scratch.expressions.get(lowered.index())?) {
                 (PhysicalReadContract::Stored(stored), BuildExprRow::Param(_) | BuildExprRow::Field { .. }) => return Some(LoweredContract::Storage(stored)),
                 (_, BuildExprRow::CheckedValue { check, .. }) => return match check {
-                    LoweredValueCheck::Ground(check) => Some(LoweredContract::Checked(std::borrow::Cow::Owned(check.ty.clone()))),
+                    LoweredValueCheck::Ground(check) => Some(LoweredContract::Checked(std::borrow::Cow::Owned(check.ty.as_ref().clone()))),
                     LoweredValueCheck::Materialization(plan) => plan.destination.closed_ground_type().map(|ty| LoweredContract::Checked(std::borrow::Cow::Owned(ty))),
                     LoweredValueCheck::RecordConstructor(_) | LoweredValueCheck::MembershipKey(_) | LoweredValueCheck::MapKey(_) | LoweredValueCheck::FatalUIntKey => None,
                 },
@@ -9049,7 +9068,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         { return None; }
         let PhysicalReadContract::OptionalPayload(payload) = self.storage_read_contract(id, slots, self.bodies.expr_types.get(&id))? else { return None };
         let ty = self.canonicalize_checked_type(payload.clone());
-        Some(LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None })
+        Some(LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: Arc::new(ty), schema: None })
     }
 
     fn checked_invocation(&self, site: &crate::sema::schemes::InstantiationSite<ExprId>) -> Option<&crate::sema::schemes::CallInstantiation> {
@@ -9097,7 +9116,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let Some(&relationship) = self.bodies.scheme_callable_calls.get(&crate::sema::schemes::InstantiationSite::value(id)) {
             let ty = self.canonicalize_checked_type(self.bodies.expr_types.get(&id)?.clone());
             let instantiation = self.checked_invocation(&crate::sema::schemes::InstantiationSite::value(id))?.clone();
-            let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: ty.clone(), schema: None };
+            let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty: Arc::new(ty.clone()), schema: None };
             let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check: LoweredValueCheck::Ground(check), span: self.program.arena.expr_span(id) });
             let mut scratch = self.scratch.borrow_mut();
             if !scratch.record_checked_expr_type(lowered, Type::SchemeCallable(relationship))
@@ -10861,56 +10880,52 @@ pub(super) fn lowered_sum_records(mut acc: LoweredValue, val: LoweredValue, span
             }
         }
         (LoweredValue::RecordVec(acc_map), LoweredValue::RecordVec(val_map)) => {
-            let acc_map = Arc::make_mut(acc_map);
-            for (key, value) in take_shared(val_map) {
-                match lowered_record_vec_get_mut(acc_map, key) {
-                    Some(acc_value) => {
-                        *acc_value = lowered_sum_values(
-                            std::mem::replace(acc_value, LoweredValue::Unit),
-                            value,
-                            span,
-                        )?;
-                    }
-                    None => {
-                        lowered_record_vec_insert(acc_map, key, value);
-                    }
+            for (key, value) in val_map.iter() {
+                let key = *key;
+                if let Some(acc_value) = lowered_record_vec_get_mut(Arc::make_mut(acc_map), key) {
+                    *acc_value = lowered_sum_values(
+                        std::mem::replace(acc_value, LoweredValue::Unit),
+                        value.clone(),
+                        span,
+                    )?;
+                } else {
+                    lowered_record_vec_insert(acc_map, key, value.clone());
                 }
             }
         }
         (LoweredValue::Record(acc_map), LoweredValue::RecordVec(val_map)) => {
             let acc_map = Arc::make_mut(acc_map);
-            for (key, value) in take_shared(val_map) {
+            for (key, value) in val_map.iter() {
                 let key_text = key.as_str();
                 match acc_map.get_mut::<str>(key_text.as_str()) {
                     Some(acc_value) => {
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
-                            value,
+                            value.clone(),
                             span,
                         )?;
                     }
                     None => {
-                        acc_map.insert(Arc::<str>::from(key_text.as_str()), value);
+                        acc_map.insert(Arc::<str>::from(key_text.as_str()), value.clone());
                     }
                 }
             }
         }
         (LoweredValue::RecordVec(acc_map), LoweredValue::Record(val_map)) => {
-            let acc_map = Arc::make_mut(acc_map);
-            for (key, value) in take_shared(val_map) {
-                let index = Name::with_lookup(&key, |name| {
+            for (key, value) in val_map.iter() {
+                let index = Name::with_lookup(key, |name| {
                     super::lowered_record_vec_field_index(acc_map, name)
                 }).flatten();
-                match index.map(|index| &mut acc_map[index].1) {
+                match index.map(|index| &mut Arc::make_mut(acc_map)[index].1) {
                     Some(acc_value) => {
                         *acc_value = lowered_sum_values(
                             std::mem::replace(acc_value, LoweredValue::Unit),
-                            value,
+                            value.clone(),
                             span,
                         )?;
                     }
                     None => {
-                        lowered_record_vec_insert(acc_map, Name::intern(key.as_ref()), value);
+                        lowered_record_vec_insert(acc_map, Name::intern(key.as_ref()), value.clone());
                     }
                 }
             }
@@ -12714,5 +12729,148 @@ mod checked_type_fact_tests {
             missing.len(),
             changed.first().or(missing.first()),
         );
+    }
+}
+
+#[cfg(test)]
+mod unbound_module_tests {
+    use super::super::indexed::full::FullProgram;
+    use super::super::{CallableKind, FullBuilder, LoweredFunctionKey};
+    use super::CompactRootScope;
+    use crate::source::{SourceId, SourceMap};
+    use crate::symbol::{Name, QualifiedName};
+    use crate::syntax::parser::ArenaParseOutput;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    struct Fixture {
+        source: String,
+        sources: SourceMap,
+        parsed: ArenaParseOutput,
+        declarations: crate::sema::check::CompactDeclOutput,
+        source_id: SourceId,
+    }
+
+    fn checked(root_source: &str, modules: &[(&str, &str)]) -> Fixture {
+        let work = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".work/tmp");
+        std::fs::create_dir_all(&work).unwrap();
+        let root = tempfile::tempdir_in(&work).unwrap();
+        for (name, text) in modules {
+            std::fs::write(root.path().join(name), text).unwrap();
+        }
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(
+            "root.xsh",
+            crate::loader::entry_source_from_text("root.xsh", root_source.to_string()),
+            vec![root.path().to_path_buf()],
+        );
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let source_id = sources.files()[0].id();
+        let declarations = crate::sema::check::Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
+        Fixture { source: root_source.to_string(), sources, parsed, declarations, source_id }
+    }
+
+    fn build(fixture: &Fixture) -> FullProgram {
+        let program = &fixture.parsed.arena;
+        let scope = CompactRootScope::whole_program(program)
+            .with_unbound_modules(program, &fixture.declarations.bodies, &fixture.declarations);
+        FullBuilder::build_compact_with_scope(
+            program, &fixture.declarations, &fixture.source, Arc::new(fixture.sources.clone()),
+            fixture.source_id, false, super::StdlibLowerLinkage::Local, &scope,
+        ).expect("the fixture program lowers")
+    }
+
+    fn captures(program: &FullProgram, key: LoweredFunctionKey, kind: CallableKind) -> Vec<String> {
+        program.symbol_owner().with_current(|| {
+            let args = Name::intern("args");
+            let view = program.function_view(key, kind).unwrap().expect("the function is lowered");
+            view.header().unwrap().captures.iter()
+                .filter(|capture| capture.name != args)
+                .map(|capture| capture.name.to_string())
+                .collect()
+        })
+    }
+
+    fn root_captures(program: &FullProgram, name: &str) -> Vec<String> {
+        let key = program.symbol_owner().with_current(|| LoweredFunctionKey::Name(Name::intern(name)));
+        captures(program, key, CallableKind::Pure)
+    }
+
+    fn module_name(fixture: &Fixture, file: &str) -> Name {
+        fixture.parsed.arena.modules.iter()
+            .find(|module| std::path::Path::new(&module.key).file_stem() == Some(std::ffi::OsStr::new(file)))
+            .expect("the module is loaded")
+            .name
+    }
+
+    fn module_captures(program: &FullProgram, module: Name, name: &str) -> Vec<String> {
+        let key = program.symbol_owner().with_current(|| LoweredFunctionKey::Qualified(QualifiedName::new(module, Name::intern(name))));
+        captures(program, key, CallableKind::Pure)
+    }
+
+    #[test]
+    fn qualified_calls_and_constructors_leave_module_bindings_unbound() {
+        let fixture = checked(
+            "use model as m\npure positional(x: Int) -> Int { m.sum(x) }\npure named(x: Int) -> Int { m.sum(x, bias: 2) }\npure constructed(x: Int) -> m.Shape { m.Shape(value: x) }\npure chained(x: Int) -> Int { m.sum(m.Shape(value: x).value) }\n",
+            &[("model.xsh", "##! Model.\n## Shape.\nexport type Shape = {value: Int}\n## Sum.\nexport pure sum(x: Int, bias: Int = 0) -> Int { x + bias }\n")],
+        );
+        let program = build(&fixture);
+        for function in &["positional", "named", "constructed", "chained"] {
+            let found = root_captures(&program, function);
+            assert!(found.is_empty(), "{function} captures {found:?}");
+        }
+    }
+
+    #[test]
+    fn module_reads_as_values_stay_captured() {
+        let const_fixture = checked(
+            "use model\npure read() -> Int { model.LIMIT }\n",
+            &[("model.xsh", "##! Model.\n## Limit.\nexport const LIMIT = 7\n")],
+        );
+        assert_eq!(root_captures(&build(&const_fixture), "read"), vec!["model".to_string()]);
+        let let_fixture = checked(
+            "use model\npure read() -> Int { model.V }\n",
+            &[("model.xsh", "##! Model.\n## Value.\nexport let V: Int = 7\n")],
+        );
+        assert_eq!(root_captures(&build(&let_fixture), "read"), vec!["model".to_string()]);
+        let pass_fixture = checked(
+            "use model\ntype C = module { export pure sum(x: Int) -> Int }\npure take(m: C, x: Int) -> Int { m.sum(x) }\npure pass(x: Int) -> Int { take(model, x) }\n",
+            &[("model.xsh", "##! Model.\n## Sum.\nexport pure sum(x: Int) -> Int { x }\n")],
+        );
+        assert_eq!(root_captures(&build(&pass_fixture), "pass"), vec!["model".to_string()]);
+        let reference_fixture = checked(
+            "use model\npure reference(x: Int) -> Int { let f = model.sum; f(x) }\n",
+            &[("model.xsh", "##! Model.\n## Sum.\nexport pure sum(x: Int) -> Int { x }\n")],
+        );
+        assert_eq!(root_captures(&build(&reference_fixture), "reference"), vec!["model".to_string()]);
+    }
+
+    #[test]
+    fn nested_module_qualified_calls_need_no_capture() {
+        let fixture = checked(
+            "use outer\npure call(x: Int) -> Int { outer.relay(x) }\n",
+            &[
+                ("inner.xsh", "##! Inner.\n## Add.\nexport pure add(x: Int, bias: Int = 0) -> Int { x + bias }\n"),
+                ("outer.xsh", "##! Outer.\nuse inner as inn\n## Relay.\nexport pure relay(x: Int) -> Int { inn.add(x, bias: 1) }\n"),
+            ],
+        );
+        let program = build(&fixture);
+        assert!(root_captures(&program, "call").is_empty());
+        let outer = module_name(&fixture, "outer");
+        assert!(module_captures(&program, outer, "relay").is_empty());
+    }
+
+    #[test]
+    fn unbound_modules_are_chosen_per_module() {
+        let fixture = checked(
+            "use safe_mod\nuse value_mod\npure call(x: Int) -> Int { safe_mod.add(x, bias: 1) }\npure read() -> Int { value_mod.LIMIT }\n",
+            &[
+                ("safe_mod.xsh", "##! Safe.\n## Add.\nexport pure add(x: Int, bias: Int = 0) -> Int { x + bias }\n"),
+                ("value_mod.xsh", "##! Value.\n## Limit.\nexport const LIMIT = 7\n"),
+            ],
+        );
+        let program = build(&fixture);
+        assert!(root_captures(&program, "call").is_empty());
+        assert_eq!(root_captures(&program, "read"), vec!["value_mod".to_string()]);
     }
 }

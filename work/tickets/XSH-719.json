@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-719"
+  },
+  "title": "A TUN device cannot be opened without an ioctl number outside the guarded catalogue",
+  "priority": "P1",
+  "state": "open",
+  "problem": "xnet N0 (`xnet dev/probe/tun_real.xsh`) opens `/dev/net/tun` and calls `linux.ioctl(fd, 0x400454ca, ifreq, 16)`, which the guarded catalogue refuses with `invalid-argument`. TUNSETIFF takes a pointer to a caller-filled `struct ifreq` on a character device; the guard admits only fixed-shape requests whose buffers the kernel may not follow, so the number does not belong in it. Where: `CATALOGUE` in `src/modules/linux/net_prims/ioctl.rs`; `src/modules/linux/real/net.rs`, `unsupported.rs`; `crates/xsh-registry/src/signature/modules.rs` (`linux` module).",
+  "recommendation": "Add one narrow primitive `linux.tun_open(name: Str) -> Result[Int]`: open `/dev/net/tun` with `O_RDWR|O_CLOEXEC`, fill a 16-byte interface name in `struct ifreq`, set `ifr_flags` to `IFF_TUN|IFF_NO_PI`, issue `TUNSETIFF`, and return the descriptor for `unix.read_fd`/`write_fd`/`poll_fd`/`close_fd`. Add its `RuntimeOp`, signature, docs and an unsupported-target stub like `set_ipv4_address`.",
+  "done_when": [
+    "With CAP_NET_ADMIN a script creates a named tun device, reads and writes packets on the descriptor, and closing the fd removes the device; without the capability the call fails with the kernel errno; `xsht lint` and the linux native tests pass."
+  ],
+  "scope": [
+    "src/modules/linux/net_prims/ioctl.rs",
+    "src/modules/linux/real/net.rs",
+    "crates/xsh-registry/src/signature/modules.rs"
+  ]
+}

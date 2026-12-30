@@ -1242,6 +1242,120 @@ fn crypto_module() -> ModuleSig {
             ),
         ),
         (
+            "sae_p256_start",
+            sig(
+                vec![
+                    param("password", Type::Bytes),
+                    param("ssid", Type::Bytes),
+                    param("local", Type::Bytes),
+                    param("peer", Type::Bytes),
+                    param("h2e", Type::Bool),
+                ],
+                result(Type::Record(btree_map(vec![("commit", Type::Bytes), ("state", Type::Bytes)]))),
+                false,
+                RuntimeOp::CryptoSaeP256Start,
+            ),
+        ),
+        (
+            "sae_p256_confirm",
+            sig(
+                vec![
+                    param("state", Type::Bytes),
+                    param("peer_commit", Type::Bytes),
+                    param("counter", Type::Int),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoSaeP256Confirm,
+            ),
+        ),
+        (
+            "sae_p256_finish",
+            sig(
+                vec![
+                    param("state", Type::Bytes),
+                    param("peer_commit", Type::Bytes),
+                    param("counter", Type::Int),
+                    param("tag", Type::Bytes),
+                ],
+                result(Type::Record(btree_map(vec![("pmk", Type::Bytes), ("pmkid", Type::Bytes)]))),
+                true,
+                RuntimeOp::CryptoSaeP256Finish,
+            ),
+        ),
+        (
+            "aes128_cmac",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("message", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoAes128Cmac,
+            ),
+        ),
+        (
+            "constant_time_equal",
+            sig(
+                vec![param("a", Type::Bytes), param("b", Type::Bytes)],
+                Type::Bool,
+                true,
+                RuntimeOp::CryptoConstantTimeEqual,
+            ),
+        ),
+        (
+            "hmac_sha1",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("message", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoHmacSha1,
+            ),
+        ),
+        (
+            "hmac_sha1_128_verify",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("message", Type::Bytes),
+                    param("tag", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoHmacSha1_128Verify,
+            ),
+        ),
+        (
+            "pbkdf2_hmac_sha1",
+            sig(
+                vec![
+                    param("password", Type::Bytes),
+                    param("salt", Type::Bytes),
+                    param("iterations", Type::Int),
+                    param("length", Type::Int),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoPbkdf2HmacSha1,
+            ),
+        ),
+        (
+            "aes128_key_unwrap",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("wrapped", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoAes128KeyUnwrap,
+            ),
+        ),
+        (
             "hmac_sha256",
             sig(
                 vec![param("key", Type::Bytes), param("message", Type::Bytes)],
@@ -1536,6 +1650,23 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "wait_any",
+            sig(
+                vec![
+                    param("udp", Type::List(Box::new(Type::UdpSocket))),
+                    default_param("udp_writable", Type::List(Box::new(Type::UdpSocket))),
+                    default_param("tls_readable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("tls_writable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("listeners", Type::List(Box::new(Type::TcpListener))),
+                    default_param("files", Type::List(Box::new(Type::FsFile))),
+                    default_param("timeout", Type::Duration),
+                ],
+                net_result(crate::records::net_wait_any_type()),
+                false,
+                RuntimeOp::NetWaitAny,
+            ),
+        ),
+        (
             "udp_bind",
             sig(
                 vec![
@@ -1565,6 +1696,15 @@ fn net_module() -> ModuleSig {
                 net_result(Type::Optional(Box::new(crate::records::net_request_head_type()))),
                 true,
                 RuntimeOp::NetParseRequestHead,
+            ),
+        ),
+        (
+            "parse_url",
+            sig(
+                vec![param("text", Type::Str), default_param("base", Type::Optional(Box::new(Type::Str)))],
+                net_result(crate::records::net_url_type()),
+                true,
+                RuntimeOp::NetParseUrl,
             ),
         ),
         (
@@ -3113,6 +3253,14 @@ fn linux_module() -> ModuleSig {
         ("netlink_route_request", sig(vec![param("message_type", Type::Int), param("flags", Type::Int), param("payload", Type::Bytes), param("timeout_ms", Type::Int)], result(crate::records::linux_netlink_ack_type()), false, RuntimeOp::LinuxNetlinkRouteRequest)),
         ("genl_family_id", sig(vec![param("name", Type::Str)], result(Type::Int), false, RuntimeOp::LinuxGenlFamilyId)),
         ("ioctl", sig(vec![param("fd", Type::Int), param("request", Type::Int), param("input", Type::Bytes), param("out_len", Type::Int)], result(Type::Bytes), false, RuntimeOp::LinuxIoctl)),
+        ("kvm_set_memory", sig(vec![param("vm", Type::Int), param("slot", Type::UInt), param("guest_address", Type::UInt), param("memory", fs_shared_map_type()), param("offset", Type::UInt), param("length", Type::UInt), default_param("log_dirty", Type::Bool), default_param("read_only", Type::Bool)], result(Type::Unit), false, RuntimeOp::LinuxKvmSetMemory)),
+        ("kvm_dirty_log", sig(vec![param("vm", Type::Int), param("slot", Type::UInt), param("pages", Type::UInt)], result(Type::Bytes), false, RuntimeOp::LinuxKvmDirtyLog)),
+        ("kvm_map_vcpu", sig(vec![param("kvm", Type::Int), param("vcpu", Type::Int)], result(fs_shared_map_type()), false, RuntimeOp::LinuxKvmMapVcpu)),
+        ("kvm_exit_fd", sig(vec![param("page", fs_shared_map_type())], result(Type::Int), false, RuntimeOp::LinuxKvmExitDescriptor)),
+        ("kvm_run", sig(vec![param("page", fs_shared_map_type())], result(Type::Unit), false, RuntimeOp::LinuxKvmRun)),
+        ("kvm_take_exit", sig(vec![param("page", fs_shared_map_type())], result(Type::Bool), false, RuntimeOp::LinuxKvmTakeExit)),
+        ("kvm_stop", sig(vec![param("page", fs_shared_map_type())], result(Type::Bool), false, RuntimeOp::LinuxKvmStop)),
+        ("set_seccomp_filter", sig(vec![param("program", Type::Bytes)], result(Type::Unit), false, RuntimeOp::LinuxSetSeccompFilter)),
 
         ("privileges", sig(vec![], result(linux_privileges_type()), false, RuntimeOp::LinuxPrivileges)),
         ("set_capabilities", sig(vec![labeled_param("effective", Type::List(Box::new(Type::Int))), labeled_param("permitted", Type::List(Box::new(Type::Int))), labeled_param("inheritable", Type::List(Box::new(Type::Int)))], result(Type::Unit), false, RuntimeOp::LinuxSetCapabilities)),
@@ -3773,6 +3921,10 @@ fn unix_module() -> ModuleSig {
         ("write_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteFd)),
         ("write_all_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Unit), false, RuntimeOp::UnixWriteAllFd)),
         ("seek_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), default_param("whence", Type::Str)], result(Type::Int), false, RuntimeOp::UnixSeekFd)),
+        ("read_at_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("length", Type::Int)], result(Type::Bytes), false, RuntimeOp::UnixReadAtFd)),
+        ("write_at_fd", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteAtFd)),
+        ("fsync_fd", sig(vec![param("fd", Type::Int)], result(Type::Unit), false, RuntimeOp::UnixFsyncFd)),
+        ("sync_disk_cache_fd", sig(vec![param("fd", Type::Int)], result(Type::Unit), false, RuntimeOp::UnixSyncDiskCacheFd)),
         ("fadvise", sig(vec![param("fd", Type::Int), param("offset", Type::Int), param("length", Type::Int), param("advice", Type::Str)], result(Type::Unit), false, RuntimeOp::UnixFadvise)),
 
         (

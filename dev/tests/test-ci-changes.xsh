@@ -29,13 +29,13 @@ proc expect_test(paths: List[Str], want: Bool) [fs, error] {
 
 test test_prose_and_tickets_run_nothing {
   for paths in [
-    ["TODO.md"],
+    ["work/tickets/XSH-1.json"],
     ["docs/roadmap.md"],
     ["docs/rfc/XSH-1-idea.md"],
     ["docs/reviews/2026-12-01-review.md"],
     ["docs/measurements/perf.md"],
     ["docs/design/notes.md"],
-    ["TODO.md", "docs/roadmap.md", "docs/rfc/XSH-1-idea.md"],
+    ["work/tickets/XSH-1.json", "docs/roadmap.md", "docs/rfc/XSH-1-idea.md"],
     [],
   ] {
     expect_test(paths, false)
@@ -102,7 +102,7 @@ test test_the_workflows_the_table_and_the_filter_run_everything {
 }
 
 test test_prose_with_one_source_file_runs_everything {
-  expect_test(["TODO.md", "docs/roadmap.md", "src/lib.rs"], true)
+  expect_test(["work/tickets/XSH-1.json", "docs/roadmap.md", "src/lib.rs"], true)
 }
 
 test test_every_document_a_script_or_test_names_is_not_skipped {
@@ -259,7 +259,7 @@ proc commit_files(root: Path, files: Map[Str]) {
 proc base_repository(ctx: TestContext) -> Result[Path] {
   let root = test.temp_dir(ctx, name: "ci-changes-repo")?
   let _ = git(root, "init", "-q", "-b", "master")?
-  commit_files(root, {"src/lib.rs": "fn main() {}\n", "TODO.md": "tickets\n", "docs/roadmap.md": "plan\n", "docs/SPEC.md": "spec\n", "dev/ci-changed-paths.txt": "table\n"})
+  commit_files(root, {"src/lib.rs": "fn main() {}\n", "work/tickets/XSH-1.json": "tickets\n", "docs/roadmap.md": "plan\n", "docs/SPEC.md": "spec\n", "dev/ci-changed-paths.txt": "table\n"})
   root
 }
 
@@ -312,11 +312,11 @@ proc expect_ci(ctx: TestContext, label: Str, at: Checkout, want: Bool, event: St
 
 test test_a_pull_request_is_diffed_against_the_base_it_merges_into { |ctx|
   let root = base_repository(ctx)?
-  let docs = merge(root, "docs", {"TODO.md": "more\n", "docs/roadmap.md": "more\n"})?
+  let docs = merge(root, "docs", {"work/tickets/XSH-1.json": "more\n", "docs/roadmap.md": "more\n"})?
   let _ = expect_ci(ctx, "a docs-only pull request", docs, false, "pull_request")?
   let source = merge(root, "source", {"src/lib.rs": "fn main() { 1; }\n"})?
   let _ = expect_ci(ctx, "a source pull request", source, true, "pull_request")?
-  let both = merge(root, "both", {"TODO.md": "again\n", "src/other.rs": "x\n"})?
+  let both = merge(root, "both", {"work/tickets/XSH-1.json": "again\n", "src/other.rs": "x\n"})?
   let _ = expect_ci(ctx, "prose with one source file", both, true, "pull_request")?
   let table = merge(root, "table", {"dev/ci-changed-paths.txt": "table 2\n"})?
   let _ = expect_ci(ctx, "an edit of the filter table", table, true, "pull_request")?
@@ -340,7 +340,7 @@ test test_a_move_out_of_a_covered_path_counts { |ctx|
 test test_a_pull_request_counts_only_its_own_change_when_the_base_moved_on { |ctx|
   let root = base_repository(ctx)?
   let _ = git(root, "switch", "-q", "-c", "drifted")?
-  commit_files(root, {"TODO.md": "branch\n"})
+  commit_files(root, {"work/tickets/XSH-1.json": "branch\n"})
   let _ = git(root, "switch", "-q", "master")?
   commit_files(root, {"src/lib.rs": "fn main() { 2; }\n"})
   let _ = git(root, "merge", "-q", "--no-ff", "-m", "merge drifted", "drifted")?
@@ -350,7 +350,7 @@ test test_a_pull_request_counts_only_its_own_change_when_the_base_moved_on { |ct
 
 test test_a_push_onto_a_passing_tip_is_diffed_and_everything_else_runs_in_full { |ctx|
   let root = base_repository(ctx)?
-  let docs = merge(root, "docs", {"TODO.md": "more\n"})?
+  let docs = merge(root, "docs", {"work/tickets/XSH-1.json": "more\n"})?
   let passing = [run_row(number: 4)]
   let failed = [run_row(number: 4, conclusion: "failure")]
   let _ = expect_ci(ctx, "a push onto the tip it replaced", docs, false, "push", before: docs.base, rows: passing, tip: docs.base)?
@@ -380,7 +380,7 @@ test test_a_push_onto_a_passing_tip_is_diffed_and_everything_else_runs_in_full {
 
 test test_a_failed_lookup_runs_everything_and_says_why { |ctx|
   let root = base_repository(ctx)?
-  let docs = merge(root, "docs", {"TODO.md": "more\n"})?
+  let docs = merge(root, "docs", {"work/tickets/XSH-1.json": "more\n"})?
   let found = expect_ci(ctx, "a failed run lookup", docs, true, "push", before: docs.base, fail_lookup: true)?
   assert "fixture API failure" in found.stderr, found.stderr
   let passing = [run_row(number: 4)]
@@ -410,7 +410,7 @@ proc linear(ctx: TestContext, steps: List[Map[Str]]) -> Result[History] {
 }
 
 pure prose(n: Int) -> Map[Str] {
-  {"TODO.md": f"tickets {n}\n"}
+  {"work/tickets/XSH-1.json": f"tickets {n}\n"}
 }
 
 pure code(n: Int) -> Map[Str] {
@@ -556,10 +556,10 @@ test test_the_newest_publication_is_the_one_compared_with { |ctx|
 
 test test_the_decision_names_the_paths_that_keep_a_release_alive {
   let table = real_table()?
-  let skipped = changes.decide(table, "release-a", ["TODO.md", "docs/rfc/x.md"])
+  let skipped = changes.decide(table, "release-a", ["work/tickets/XSH-1.json", "docs/rfc/x.md"])
   assert skipped == changes.Skip("release-a")
   assert changes.decide(table, "release-a", []) == changes.Skip("release-a")
-  let kept = changes.decide(table, "release-a", ["TODO.md", "src/lib.rs", "docs/roadmap.md", "new.thing"])
+  let kept = changes.decide(table, "release-a", ["work/tickets/XSH-1.json", "src/lib.rs", "docs/roadmap.md", "new.thing"])
   assert kept == changes.Publish(.Changed("release-a", ["src/lib.rs", "new.thing"]))
 }
 
@@ -588,9 +588,9 @@ test test_the_command_line_is_checked { |ctx|
 
   let missing = run.capture --text $ctx.xsh_bin $script -- paths /nonexistent/table.txt TODO.md
   assert ! missing.status.ok and missing.stdout == "", missing.stderr
-  let printed = run.capture --text $ctx.xsh_bin $script -- paths $table TODO.md docs/roadmap.md
+  let printed = run.capture --text $ctx.xsh_bin $script -- paths $table work/tickets/XSH-1.json docs/roadmap.md
   assert printed.status.ok and printed.stdout == "test=false\n", printed.stderr
-  let everything = run.capture --text $ctx.xsh_bin $script -- paths $table TODO.md src/lib.rs
+  let everything = run.capture --text $ctx.xsh_bin $script -- paths $table work/tickets/XSH-1.json src/lib.rs
   assert everything.status.ok and everything.stdout == "test=true\n", everything.stderr
 }
 

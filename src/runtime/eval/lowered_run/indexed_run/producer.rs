@@ -280,7 +280,7 @@ impl Evaluator {
         let item = program.stream_origin_item_type(crate::runtime::eval::PreparedStreamOrigin::Function(view.index()), &invocation)
             .map_err(|error| super::indexed_error(error, call_span))?;
         let item_check = item.has_unsigned_constraint().then(|| super::LoweredTypeCheck {
-            name: Arc::from(item.to_string()), ty: item, schema: None,
+            name: Arc::from(item.to_string()), ty: Arc::new(item), schema: None,
         });
         let frame = ProducerFrameState::begin_body(cursor, slots, invocation);
         let binding_namespace_lease =

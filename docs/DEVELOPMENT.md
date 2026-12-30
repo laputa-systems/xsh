@@ -57,7 +57,7 @@ its [OpenRC service](https://github.com/laputa-systems/ctrs/blob/main/docs/openr
 and set `DOCKER_HOST=unix:///run/ctrs/docker.sock`. The full `cargo dev test
 linux` suite passed on ctrs `96ffc26`, and the `lane/root-native` and
 `lane/namespace-native` gates on ctrs `ee9fec6`, with the results Docker 29
-gives.
+gives. The `lane/cgroup-native` gate passed on ctrs `9394424`.
 
 Use `cargo dev gate PATH...` for the narrowest check owned by changed paths.
 `cargo dev gate --plan PATH...` lists the selected cases without building or

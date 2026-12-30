@@ -17,7 +17,7 @@ use crate::map_key::MapKey;
 use crate::sema::types::{CallableKind, Type};
 use crate::source::Span;
 use crate::trace::{TracebackFrame, TracebackFrameKind};
-pub use crate::syntax::node::{AssignOp, BinaryOp};
+pub use crate::syntax::node::{AssignOp, BinaryOp, Effect};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Ty {
@@ -80,6 +80,8 @@ pub enum Expr {
     Variant { family: String, variant: String, fields: Vec<Expr> },
     /// The constant that instruction `id` of a function holds.
     Prepared { ty: Ty, function: usize, id: u32 },
+    /// The default that parameter `slot` holds in the function's header.
+    PreparedDefault { ty: Ty, function: usize, slot: usize },
     /// The argument that a call leaves to the default of a parameter.
     Omitted(usize),
     /// `base[-distance]`
@@ -122,8 +124,22 @@ pub enum Expr {
     IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Box<Expr>, then: Box<Expr>, otherwise: Box<Expr> },
     Checked { value: Box<Expr>, check: Check, at: At },
     Block(Vec<Stmt>),
+    /// A list literal with runtime values: whether each item splices, its value, and its span.
+    ListBuild { items: Vec<(bool, Expr, At)> },
+    /// `p"..."` with interpolated values.
+    PathFormat { parts: Vec<Part>, at: At },
+    /// A `Path` literal, as its raw bytes.
+    Path(Vec<u8>),
+    /// `exit status`
+    Abort { status: Box<Expr>, at: At },
+    /// `try { ... }`
+    Capture { body: Vec<Stmt> },
     Refused(String),
 }
+
+/// When a deferred action runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeferKind { Always, OnError, ManagedRelease }
 
 #[derive(Clone, Debug)]
 pub enum Part { Text(String), Value(Expr, At) }
@@ -199,6 +215,8 @@ pub enum Stmt {
     Default { slot: usize, value: Expr },
     Assign { slot: usize, op: AssignOp, value: Expr, check: Option<Check>, at: At },
     Store { slot: usize, path: Vec<Step>, op: AssignOp, value: Expr, check: Option<Check>, at: At },
+    /// `let _ = value`, which evaluates the value and drops it.
+    Discard { value: Expr },
     Expr { value: Expr, at: At },
     Value(Expr),
     If { branches: Vec<(Expr, Vec<Stmt>)>, otherwise: Vec<Stmt> },
@@ -216,6 +234,10 @@ pub enum Stmt {
     Return(Expr),
     Break,
     Continue,
+    /// `print ...` or `eprint ...`
+    Print { args: Vec<Expr>, stderr: bool, flush: bool, propagate_result: bool, at: At },
+    /// `defer ...` or `errdefer ...`
+    Defer { value: Expr, kind: DeferKind, at: At },
     Refused(String),
 }
 
@@ -234,8 +256,72 @@ pub struct Function {
     /// What a call that omits a parameter passes for it.
     pub defaults: Vec<Option<Expr>>,
     pub returns: Returns,
+    /// The slot of the rest parameter, when the function has one.
+    pub rest: Option<usize>,
+    /// The effects the verified signature permits, or `None` when unknown or unresolved.
+    pub effects: Option<Vec<Effect>>,
     pub slots: usize,
     pub body: Vec<Stmt>,
+}
+
+/// What a boundary declaration is verified against, without reading the body.
+#[derive(Clone, Debug)]
+pub(super) struct Facts {
+    pub name: String,
+    pub arity: usize,
+    pub rest: Option<usize>,
+    pub returns: Returns,
+    pub effects: Option<Vec<Effect>>,
+}
+
+impl Function {
+    pub(super) fn facts(&self) -> Facts {
+        Facts {
+            name: self.name.clone(),
+            arity: self.params.len(),
+            rest: self.rest,
+            returns: self.returns.clone(),
+            effects: self.effects.clone(),
+        }
+    }
+}
+
+pub(super) fn facts_at(functions: &[Function], index: usize) -> Result<Facts, String> {
+    functions.get(index)
+        .filter(|function| function.index == index)
+        .map(Function::facts)
+        .ok_or_else(|| format!("function {index} is absent from the function table"))
+}
+
+/// The verified facts of a function of the program, without reading its body.
+pub(super) fn facts(program: &FullProgram, index: usize) -> Result<Facts, String> {
+    let _symbols = program.symbol_owner().enter();
+    let (key, kind) = program.function_identity(index).map_err(|error| error.message.to_string())?;
+    let view = program.function_view_at(index).ok_or_else(|| format!("function {index} is absent"))?;
+    let header = view.header().map_err(|error| error.message.to_string())?;
+    let mut facts = Facts {
+        name: key.display_name(),
+        arity: header.params.len(),
+        rest: header.param_rest.iter().position(|rest| *rest),
+        returns: Returns::Other("a stream".into()),
+        effects: None,
+    };
+    let signature = match program.verified_callable_type(key, kind) {
+        Some(signature) if kind != CallableKind::Stream => signature,
+        _ => {
+            facts.returns = Returns::Other(if kind == CallableKind::Stream { "a stream".into() } else { "a generic function".into() });
+            return Ok(facts);
+        }
+    };
+    facts.arity = signature.params.len();
+    facts.rest = signature.params.iter().position(|param| param.rest);
+    facts.effects = signature.effects.concrete().ok().flatten();
+    facts.returns = match (header.return_kind, ty(&signature.return_ty)) {
+        (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
+        (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),
+        (kind, _) => Returns::Other(format!("{kind:?}")),
+    };
+    Ok(facts)
 }
 
 type Read<T> = Result<T, IrVerifyError>;
@@ -264,6 +350,7 @@ fn ty(ty: &Type) -> Ty {
             Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), self::ty(field))).collect())
         }
         Type::Tag(name) => Ty::Tag(name.to_string()),
+        Type::Error => Ty::Error(String::new()),
         Type::ErrorFamily(name) => Ty::Error(name.to_string()),
         Type::ErrorVariant { family, .. } => Ty::Error(family.to_string()),
         Type::Regex => Ty::Regex,
@@ -285,6 +372,7 @@ fn constant(value: &LoweredValue) -> Expr {
         LoweredValue::SharedList(items) => Expr::List(items.iter().map(constant).collect()),
         LoweredValue::DenseList(items) => Expr::List(items.to_values().iter().map(constant).collect()),
         LoweredValue::Bytes(value) => Expr::Bytes(value.to_vec()),
+        LoweredValue::Path(value) => Expr::Path(value.bytes.clone()),
         LoweredValue::Map(entries) if entries.is_empty() => Expr::EmptyMap,
         other => Expr::Refused(format!("constant {}", other.type_name())),
     }
@@ -311,6 +399,7 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
         LoweredValue::Bool(_) => Ty::Bool,
         LoweredValue::Str(_) => Ty::Str,
         LoweredValue::Bytes(_) => Ty::Bytes,
+        LoweredValue::Path(_) => Ty::Other("Path".into()),
         LoweredValue::Tag(tag) => Ty::Tag(tag.type_name.to_string()),
         LoweredValue::List(items) => Ty::List(Box::new(shared(items.iter())?)),
         LoweredValue::SharedList(items) => Ty::List(Box::new(shared(items.iter())?)),
@@ -456,9 +545,26 @@ impl Reader<'_, '_> {
                 for value in values { items.push(self.expr(value?.raw())?); }
                 Expr::List(items)
             }
+            ExprView::ListBuild(values) => {
+                let mut items = Vec::new();
+                for value in values {
+                    let (splice, value, span) = value?;
+                    items.push((splice, self.expr(value.raw())?, at(span)));
+                }
+                Expr::ListBuild { items }
+            }
+            ExprView::Path(value) => Expr::Path(value.to_vec()),
+            ExprView::Abort { status, span } => {
+                Expr::Abort { status: Box::new(self.expr(status.raw())?), at: at(span) }
+            }
+            ExprView::Capture { body, .. } => Expr::Capture { body: self.block(body)? },
             ExprView::Field { base, name, span } => {
                 let name = name.to_string();
-                let error_ty = self.execution.error_field_type("", &name).map(|declared| ty(&declared));
+                let error_ty = self.execution.error_field_type("", &name).map(|declared| ty(&declared)).or_else(|| match name.as_str() {
+                    "kind" | "message" => Some(Ty::Str),
+                    "errno" => Some(Ty::Optional(Box::new(Ty::Int))),
+                    _ => None,
+                });
                 Expr::Field { base: Box::new(self.expr(base.raw())?), name, at: at(span), error_ty }
             }
             ExprView::Index { base, index: IndexOperand::Ordinary(index), span, .. } => Expr::Index {
@@ -604,6 +710,17 @@ impl Reader<'_, '_> {
                     });
                 }
                 Expr::Format(read)
+            }
+            ExprView::PathFmtString { parts, span } => {
+                let mut read = Vec::new();
+                for part in parts {
+                    read.push(match part? {
+                        FmtPartView::Text(text) => Part::Text(text.to_string()),
+                        FmtPartView::Expr(value, span, None) => Part::Value(self.expr(value.raw())?, at(span)),
+                        FmtPartView::Expr(..) => return Ok(Expr::Refused("a format specification".into())),
+                    });
+                }
+                Expr::PathFormat { parts: read, at: at(span) }
             }
             ExprView::ListComp { value, qualifiers, .. } => {
                 let mut clauses = Vec::new();
@@ -799,7 +916,7 @@ impl Reader<'_, '_> {
             },
             BoolView::StrPredicateSlot { slot, predicate, needle, span } => match std::str::from_utf8(needle) {
                 Ok(needle) => self.method(Expr::Slot(slot), predicate_name(predicate), vec![Expr::Str(needle.into())], span),
-                Err(_) => Expr::Refused("a predicate on bytes that are not UTF-8".into()),
+                Err(_) => self.method(Expr::Slot(slot), predicate_name(predicate), vec![Expr::Bytes(needle.to_vec())], span),
             },
             BoolView::StrContainsSlot { slot, needle, span } => Expr::Binary {
                 op: BinaryOp::In,
@@ -890,6 +1007,13 @@ impl Reader<'_, '_> {
                     at: at(span),
                 }
             }
+            StmtView::LetRecord { source, target, .. } => {
+                let source = self.expr(source.raw())?;
+                match target.materialize()? {
+                    LoweredCompTarget::Discard => Stmt::Discard { value: source },
+                    _ => Stmt::Refused("a record target in a let".into()),
+                }
+            }
             StmtView::Value { value } => Stmt::Value(self.expr(value.raw())?),
             StmtView::Expr { value, span } => Stmt::Expr { value: self.expr(value.raw())?, at: at(span) },
             StmtView::If { branches, else_body } => {
@@ -936,7 +1060,7 @@ impl Reader<'_, '_> {
                             other => return Ok(Stmt::Refused(format!("a for loop field {other} outside index and value"))),
                         }
                     }
-                    if names != 2 || index.is_none() || value.is_none() {
+                    if names == 0 {
                         return Ok(Stmt::Refused("a record target in a for loop that is not index and value".into()));
                     }
                     return Ok(Stmt::ForEnumerate {
@@ -962,7 +1086,7 @@ impl Reader<'_, '_> {
                         other => return Ok(Stmt::Refused(format!("a for loop field {other} outside key and value"))),
                     }
                 }
-                if names != 2 || key.is_none() || value.is_none() {
+                if names == 0 {
                     return Ok(Stmt::Refused("a record target in a for loop that is not key and value".into()));
                 }
                 Stmt::ForMap { key: key.flatten(), value: value.flatten(), iter, body: self.block(body)?, at: at(span) }
@@ -990,6 +1114,19 @@ impl Reader<'_, '_> {
             StmtView::Return { value } => Stmt::Return(self.expr(value.raw())?),
             StmtView::Break => Stmt::Break,
             StmtView::Continue => Stmt::Continue,
+            StmtView::Print { args, stderr, flush, propagate_result, span } => {
+                let args = args.map(|arg| self.expr(arg?.raw())).collect::<Read<Vec<_>>>()?;
+                Stmt::Print { args, stderr, flush, propagate_result, at: at(span) }
+            }
+            StmtView::Defer { value, kind } => {
+                use crate::runtime::eval::DeferKind as Ir;
+                let kind = match kind {
+                    Ir::Always => DeferKind::Always,
+                    Ir::OnError => DeferKind::OnError,
+                    Ir::ManagedRelease => DeferKind::ManagedRelease,
+                };
+                Stmt::Defer { value: self.expr(value.raw())?, kind, at: here }
+            }
             _ => Stmt::Refused(format!("{tag:?}")),
         })
     }
@@ -1037,7 +1174,7 @@ pub(super) fn requirement(program: &FullProgram, index: usize, id: u32) -> Resul
         let execution = view.execution()?;
         let (tag, payload) = execution.instruction_id(id)?;
         let ExprView::Require { check, .. } = ExprView::decode(&execution, tag, payload)? else { return Ok(None) };
-        Ok(Some(LoweredTypeCheck { ty: check.ty.materialize()?, name: check.name.into(), schema: check.schema.cloned() }))
+        Ok(Some(LoweredTypeCheck { ty: check.ty.materialize()?.into(), name: check.name.into(), schema: check.schema.cloned() }))
     };
     read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no requirement {id}"))
 }
@@ -1057,8 +1194,18 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
         calls: Vec::new(),
         captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
         params: Vec::new(),
-        defaults: header.param_defaults.iter().map(|default| default.as_ref().map(constant)).collect(),
+        defaults: header.param_defaults.iter().enumerate().map(|(slot, default)| {
+            default.as_ref().map(|value| match (constant(value), constant_ty(value)) {
+                (written, _) if !refused(&written) => written,
+                (_, Some(ty)) if !matches!(value, LoweredValue::OmittedArgument) => {
+                    Expr::PreparedDefault { ty, function: index, slot }
+                }
+                (written, _) => written,
+            })
+        }).collect(),
         returns: Returns::Other("a stream".into()),
+        rest: None,
+        effects: None,
         slots: header.slot_count,
         body: Vec::new(),
     };
@@ -1077,10 +1224,12 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
         if let Stmt::Default { slot, value } = statement { read.defaults[*slot] = Some(value.clone()); }
     }
     read.calls = reader.calls;
+    read.rest = signature.params.iter().position(|param| param.rest);
     read.params = signature.params.iter().map(|param| match param.rest {
         true => Ty::Other("rest parameter".into()),
         false => ty(&param.ty),
     }).collect();
+    read.effects = signature.effects.concrete().ok().flatten();
     read.returns = match (header.return_kind, ty(&signature.return_ty)) {
         (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
         (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),

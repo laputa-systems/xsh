@@ -10,6 +10,7 @@ const for_second_map: Map[Int] = {bb: 7, a: 9}
 const dense_digits = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
 
 error Case = Failed(message: Str, code: Int)
+error OtherCase = Boom
 
 type Kept = {first: Result[Int], second: Int}
 
@@ -1051,6 +1052,497 @@ pure case_method_results(n: Int, text: Str) -> Result[List[Int]] {
   Ok(out)
 }
 
+# Recursive helpers are refused by the default translator; hybrid callers reach them through a boundary.
+pure hybrid_countdown(k: Int) -> Int {
+  if k < 1 { 0 } else if k > 17 { 17 } else { hybrid_countdown(k - 1) + 1 }
+}
+
+pure case_hybrid_recursive(n: Int, text: Str) -> Int {
+  hybrid_countdown(if n > 20 { 20 } else { n }) + text.byte_len()
+}
+
+# A refused callee for an uncovered construct: `Str.lines()`.
+pure hybrid_lines_count(text: Str) -> Int {
+  text.lines().len()
+}
+
+pure case_hybrid_construct(n: Int, text: Str) -> Int {
+  hybrid_lines_count(text) * 10 + n
+}
+
+pure hybrid_forward(k: Int, text: Str) -> Int {
+  hybrid_lines_count(text) + k
+}
+
+pure case_hybrid_transitive(n: Int, text: Str) -> Int {
+  hybrid_forward(n, text) * 2
+}
+
+# A refused callee that returns Err.
+pure hybrid_result(k: Int, text: Str) -> Result[Int] {
+  return Err(Case.Failed(message: "hybrid", code: k)) when k < 0 or text == ""
+  Ok(text.lines().len() + k)
+}
+
+pure case_hybrid_result(n: Int, text: Str) -> Result[Int] {
+  if let Ok(value) = hybrid_result(n, text) { Ok(value * 2) } else { Err(Case.Failed(message: "kept", code: n)) }
+}
+
+pure case_hybrid_propagate(n: Int, text: Str) -> Result[Int] {
+  Ok(hybrid_result(n, text)? + 1)
+}
+
+pure hybrid_inner_question(k: Int, text: Str) -> Result[Int] {
+  let extra = text.lines().len()
+  Ok(hybrid_result(k, text)? + extra)
+}
+
+pure case_hybrid_nested(n: Int, text: Str) -> Result[Int] {
+  hybrid_inner_question(n, text)
+}
+
+# A refused callee that handles its own propagated error before returning.
+pure hybrid_handles(k: Int, text: Str) -> Int {
+  let extra = text.lines().len()
+  (hybrid_inner_question(k, text) ?? 11) + extra
+}
+
+pure case_hybrid_handled(n: Int, text: Str) -> Result[Int] {
+  let first = hybrid_handles(n, text)
+  return Err(Case.Failed(message: "later", code: first)) when n < 0
+  Ok(first)
+}
+
+# A refused callee with a defer: a failing deferred action becomes the Result's Err.
+pure hybrid_defer_fails(k: Int) -> Result[Unit] {
+  return Err(Case.Failed(message: "deferred", code: k)) when k < 0
+  Ok(())
+}
+
+proc hybrid_deferred(k: Int, text: Str) [error] -> Result[Int] {
+  var count = text.lines().len()
+  defer hybrid_defer_fails(k)
+  return Err(Case.Failed(message: "body", code: k)) when k == 7
+  Ok(count + k)
+}
+
+proc case_hybrid_defer(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(hybrid_deferred(n, text)? + 1)
+}
+
+
+# `let _ = value` evaluates and drops a value, whether or not it is a Result.
+pure case_let_discard(n: Int, text: Str) -> Result[Int] {
+  let _ = ()
+  let _ = if n > 0 { 1 } else { 2 }
+  let _ = bytes.zero(if n < 0 { 0 } else { 2 })?
+  let _ = checked(n)
+  var total = text.byte_len()
+  if n > 3 { let _ = Case.Failed(message: text, code: n); total += 5 }
+  let _ = text.split(",")
+  if n == 1 { let _ = checked(n)?; total += 200 }
+  Ok(total + n)
+}
+
+const DEFAULT_LONG: Size = .Long
+type Defaulted = {count: Int = 3, label: Str = "f", items: List[Int] = [], flags: Map[Int] = {}, choice: Size = DEFAULT_LONG, note: Str? = null}
+
+pure default_total(options: Defaulted = Defaulted(), extra: List[Int] = [], flags: Map[Int] = {}, note: Str? = null, choice: Size = .Short, base: Int = 1) -> Int {
+  options.count + options.label.byte_len() + options.items.len() + options.flags.len() + size_name(options.choice).byte_len() + extra.len() + flags.len() + (note ?? "").byte_len() + size_name(choice).byte_len() + base
+}
+
+# Omitted defaults: null, empty list, empty map, a record constructor and enum tags.
+pure case_defaults(n: Int, text: Str) -> List[Int] {
+  let plain = default_total()
+  var flags: Map[Int] = {}
+  flags[text] = n
+  let explicit = default_total(Defaulted(n, text, [n], flags, .Empty), [n, n + 1], flags, null, .Long, n)
+  let mixed = default_total(note: text)
+  let custom = default_total(Defaulted(label: "z"), base: n)
+  [plain, explicit, mixed, custom]
+}
+
+type NamedRow = {name: Str, at: Int}
+
+# Indexing a `Map(Str, T)` yields its value, and a missing key raises the same failure as Int keys.
+pure case_str_map_index(n: Int, text: Str) -> List[Int] {
+  var values: Map[Int] = {}
+  values["a"] = n
+  values[text] = text.byte_len()
+  values["b"] = n + 1
+  var rows: Map[NamedRow] = {}
+  rows[text] = NamedRow(text, n)
+  let row = rows[text]
+  return [values["missing"], row.at] when n == 2 and text == ""
+  [values["a"], values[text], values["b"], row.at, row.name.byte_len(), rows[text].at]
+}
+
+# Loop targets that bind only the key or only the value of a map.
+pure case_partial_targets(n: Int, text: Str) -> List[Int] {
+  var out = [n, text.byte_len()]
+  for {key: name} in for_text_map { out += [name.byte_len()] }
+  for {value: number} in for_second_map { out += [number] }
+  for {key: name} in for_second_map { out += [name.byte_len() * 10] }
+  for {value: number} in for_text_map { out += [number * 100] }
+  out
+}
+
+pure call_name(n: Int, text: Str) -> Str {
+  if n < 0 { "zz" } else if text == "" { "x" } else { text.byte_slice(0, 1) }
+}
+
+pure call_num(n: Int) -> Int { n.word_and(3) }
+
+# Membership whose needle is a call: in a list and in a map, Int and Str.
+pure case_membership_calls(n: Int, text: Str) -> List[Int] {
+  let parts = text.split(",")
+  let numbers = [call_num(n), call_num(n + 1)]
+  [if call_name(n, text) in parts { 1 } else { 0 }, if call_name(n + 1, text) not in parts { 1 } else { 0 }, if call_name(n, text) in for_text_map { 1 } else { 0 }, if call_name(n + 1, text) not in for_text_map { 1 } else { 0 }, if call_num(n + 2) in numbers { 1 } else { 0 }]
+}
+
+type NestedLeaf = {count: Int, items: List[Int], labels: Map[Int]}
+type NestedBranch = {leaf: NestedLeaf, scores: Map[Int], name: Str}
+
+# Stores through nested record fields, and through a list of Int-keyed maps.
+pure case_nested_stores(n: Int, text: Str) -> List[Int] {
+  var branch = NestedBranch(leaf: NestedLeaf(n, [n], {}), scores: {}, name: text)
+  let before = branch
+  branch.leaf.count = n + 10
+  branch.leaf.items += [n + 1]
+  branch.leaf.items[0] += 3
+  branch.leaf.items[1] = n + 5
+  branch.leaf.labels[text] = n
+  branch.scores[text] = n + 2
+  branch.name += "!"
+  var table: List[Map[Int, Int]] = [{}, {}]
+  table[n.word_and(1)][1] = n
+  table[0][2] = n + 1
+  [before.leaf.count, before.leaf.items.len(), before.leaf.labels.len(), before.scores.len(), branch.leaf.count, branch.leaf.items.len(), branch.leaf.items[0], branch.leaf.items[1], branch.leaf.labels[text], branch.scores[text], branch.name.byte_len(), table[0].get(2) ?? -1, table[1].get(1) ?? table[0].get(1) ?? -2]
+}
+
+# `Result[Unit]` functions return `Ok(())`; the unit literal is an empty value block.
+pure unit_check(n: Int, text: Str) -> Result[Unit, Case] {
+  return Ok(()) when n == 2
+  for part in text.split(",") {
+    fail .Failed(message: text, code: n) when part == "a"
+  }
+  Ok(())
+}
+
+pure case_unit_returns(n: Int, text: Str) -> Result[Unit, Case] {
+  unit_check(n, text)
+  let _ = unit_check(n - 2, "a")
+  return Ok(()) when n == 1
+  unit_check(n + 1, text)
+}
+
+# A text match whose arms are Results: the function tail and a `??` fallback propagate its error.
+pure size_result(name: Str) -> Result[Size, Case] {
+  match name {
+    "Empty" => Ok(.Empty)
+    "Short" => Ok(.Short)
+    else => Err(.Failed(message: name, code: -1))
+  }
+}
+
+pure case_str_match_result(n: Int, text: Str) -> Result[List[Str]] {
+  let first = size_result(if n == 7 or text == "ab" { "Short" } else { "Empty" })?
+  let fallback = size_result(text) ?? .Long
+  Ok([size_name(first), size_name(fallback)])
+}
+
+# Bytes predicates whose needle is not UTF-8, so it cannot be a Str literal.
+pure case_bytes_predicates(n: Int, text: Str) -> List[Int] {
+  let data = b"ab\xde\xc0"
+  let typed = bytes.from_text(text)
+  var out = [if data.starts_with(b"\xde") { 1 } else { 0 }, if data.starts_with(b"ab\xde") { 1 } else { 0 }, if data.ends_with(b"\xde\xc0") { 1 } else { 0 }, if data.ends_with(b"ab") { 1 } else { 0 }, if typed.starts_with(b"a") { 1 } else { 0 }, if typed.ends_with(b"b") { 1 } else { 0 }]
+  if data.starts_with(b"ab\xde") { out += [7] }
+  if data.ends_with(b"\xc0") { out += [8] }
+  if typed.starts_with(b"a") { out += [9] }
+  if typed.ends_with(b"b") { out += [10] }
+  out += [data.len() + n]
+  out
+}
+
+type FieldLists = {codes: List[Int], flags: List[Bool], rows: List[Str]}
+
+# `record.field[index] = value` changes an owned record's lists in place and copies those a snapshot shares.
+pure case_field_list_store(n: Int, text: Str) -> Result[Int] {
+  let count = if n < 0 { 0 } else if n > 40 { 40 } else { n }
+  let bias = count % 5
+  let row_text = text + "!"
+  var codes = []
+  var flags = []
+  var rows = []
+  var i = 0
+  while i < count {
+    codes += [i + bias]
+    flags += [i % 2 == 0]
+    rows += [text]
+    i += 1
+  }
+  var state = FieldLists(codes:, flags:, rows:)
+  var tick = 0
+  while tick < 3 {
+    var j = 0
+    while j < count {
+      state.codes[j] = j + tick
+      state.flags[j] = tick % 2 == 0
+      state.rows[j] = row_text
+      j += 1
+    }
+    tick += 1
+  }
+  let before = state
+  if count > 0 {
+    state.codes[0] = 77
+    state.flags[0] = !before.flags[0]
+    state.rows[0] = "changed"
+  }
+  var total = 0
+  var k = 0
+  while k < count {
+    total += state.codes[k]
+    if state.flags[k] { total += 3 }
+    total += state.rows[k].byte_len()
+    if before.codes[k] == 77 { total += 1000 }
+    if before.flags[k] != state.flags[k] { total += 100 }
+    if before.rows[k] != state.rows[k] { total += 10 }
+    k += 1
+  }
+  Ok(total)
+}
+
+# `slot = bytes.with_bytes(slot, offset, patch) ?? slot` changes a sole value in place and copies one another binding shares.
+pure case_bytes_patch_handover(n: Int, text: Str) -> Result[Str] {
+  let count = if n < 0 { 0 } else if n > 60 { 60 } else { n }
+  let base = bytes.from_text(text)
+  var out = base
+  let patch = b"XY"
+  var i = 0
+  while i < count {
+    out = bytes.with_bytes(out, i % 7, patch) ?? out
+    i += 1
+  }
+  let missed = bytes.with_bytes(out, 100000, patch) ?? out
+  let alias = out
+  out = bytes.with_bytes(out, 0, b"Z") ?? out
+  var view = base[..2]
+  view = bytes.with_bytes(view, 1, b"Q") ?? view
+  out = bytes.with_bytes(out, 1, out[..1]) ?? out
+  let other = bytes.with_bytes(base, 100000, patch) ?? b"none"
+  Ok(base.hex() + "|" + out.hex() + "|" + missed.hex() + "|" + alias.hex() + "|" + view.hex() + "|" + other.hex())
+}
+
+# List literals with runtime splices keep value semantics while sharing held lists.
+pure case_list_build(n: Int, text: Str) -> List[Int] {
+  let base = [n, text.byte_len()]
+  let tail = [n + 1, 4]
+  let built = [@base, 9, @tail, n]
+  let words = [@text.split(","), "end"]
+  [@built, words.len()]
+}
+
+pure case_list_build_shared(n: Int, text: Str) -> List[Str] {
+  var source = [text, f"{n}"]
+  let built = [@source, "b"]
+  source += ["c"]
+  [@built, @source]
+}
+
+pure case_list_build_alias(n: Int, text: Str) -> List[Int] {
+  var source = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+  let built = [@source, n]
+  source[0] = 99
+  source += [100]
+  [built[0], built.len(), source[0], source.len(), built[20], text.byte_len()]
+}
+
+# A Path parameter and path format strings.
+pure path_join_case(prefix: Path, name: Str) -> Str {
+  let direct = fp"{prefix}/{name}.sock"
+  let nested = fp"{direct}/run"
+  let shown = direct.display()
+  let shown_prefix = prefix.display()
+  f"{shown}|{nested.name()}|{shown_prefix}"
+}
+
+pure case_path_format(n: Int, text: Str) -> Str {
+  let absolute = p"/var/run"
+  let relative = p"logs"
+  let combined = fp"{absolute}/{n}/{text}"
+  let shown = combined.display()
+  f"{path_join_case(absolute, text)};{path_join_case(relative, text)};{shown};{combined.name()}"
+}
+
+# A generic Error parameter, its pattern matching and its message field.
+pure error_param_label(problem: Error) -> Str {
+  match problem {
+    Case.Failed { message, code } => f"{code}:{message}"
+    OtherCase.Boom => "boom"
+    else => problem.message
+  }
+}
+
+pure error_param_message(problem: Error) -> Str {
+  problem.message
+}
+
+pure case_error_param(n: Int, text: Str) -> Str {
+  let failure = Case.Failed(message: text, code: n)
+  let other = OtherCase.Boom(text)
+  f"{error_param_label(failure)}|{error_param_label(other)}|{error_param_message(failure)}|{other.message}"
+}
+
+# print and eprint write their values separated by spaces.
+proc case_print(n: Int, text: Str) [] -> Int {
+  print f"n={n} text={text}"
+  if n == 7 { eprint "seven" }
+  n + text.byte_len()
+}
+
+# exit aborts the script with a status from 0 to 255.
+proc case_abort(n: Int, text: Str) [process] -> Int {
+  if n >= 0 {
+    if n == 7 { exit 256 }
+    n + text.byte_len()
+  } else {
+    exit 2
+  }
+}
+
+# Block-scoped defers run last-in first-out on normal and early exits.
+proc case_defer(n: Int, text: Str) [] -> Result[List[Int]] {
+  var marks = []
+  if n > -100 {
+    defer { marks += [n] }
+    let inside = text.byte_len()
+    defer { marks += [inside] }
+    if inside < 2 {
+      marks += [10]
+    } else {
+      marks += [20]
+    }
+  }
+  Ok(marks)
+}
+
+proc case_defer_loop(n: Int, text: Str) [] -> Result[List[Int]] {
+  var marks = []
+  var i = 0
+  while i < 3 {
+    defer { marks += [i] }
+    i += 1
+    break when i > n or text == "stop"
+    marks += [100 + i]
+  }
+  Ok(marks)
+}
+
+pure defer_fallible(n: Int, text: Str) -> Result[Int] {
+  return Err(Case.Failed(message: text, code: n)) when n < 0
+  Ok(n + text.byte_len())
+}
+
+# try captures a propagated error; its block defers run on both exits.
+proc case_defer_flow(n: Int, text: Str) [error] -> Result[List[Int]] {
+  var marks = []
+  let captured = try {
+    defer { marks += [1] }
+    errdefer { marks += [4] }
+    let value = defer_fallible(n, text)?
+    defer { marks += [2] }
+    marks += [3]
+    value
+  }
+  if let Ok(value) = captured { Ok([@marks, value]) } else { Ok(marks) }
+}
+
+proc case_try(n: Int, text: Str) [error] -> Result[List[Int]] {
+  let one = try { defer_fallible(n, text)? + 1 }
+  let two = try { defer_fallible(n - 2, text)? }
+  if let Ok(value) = one { Ok([value, two ?? -1]) } else { Ok([-1, 2]) }
+}
+
+# A failing deferred action becomes the Result's Err when the body succeeded.
+pure defer_action_fails(k: Int, text: Str) -> Result[Unit] {
+  return Err(Case.Failed(message: text, code: k)) when k < 0
+  Ok(())
+}
+
+proc case_defer_failure(n: Int, text: Str) [error] -> Result[Int] {
+  defer defer_action_fails(n, text)
+  return Err(Case.Failed(message: "body", code: n)) when n == 7
+  Ok(text.byte_len())
+}
+
+proc case_defer_block_failure(n: Int, text: Str) [error] -> Result[Int] {
+  defer { defer_action_fails(n, text) }
+  Ok(text.byte_len())
+}
+
+proc case_defer_return(n: Int, text: Str) [process] -> Result[Int] {
+  defer { exit 4 when n == 0 }
+  return Ok(text.byte_len()) when n == 0
+  Ok(n)
+}
+
+type DeferBox = {items: List[Int], label: Str}
+
+proc defer_box_copy(box: DeferBox, n: Int) [] -> Result[Int] {
+  var own = box
+  defer { own.items += [n] }
+  own.items += [100]
+  Ok(own.items.len() + own.label.byte_len())
+}
+
+proc case_defer_taken(n: Int, text: Str) [] -> Result[Int] {
+  let box = DeferBox([n], text)
+  defer_box_copy(box, text.byte_len())
+}
+
+test test_generic_constructs {
+  assert case_list_build(2, "ab") == [2, 2, 9, 3, 4, 2, 2]
+  assert case_list_build_shared(2, "ab") == ["ab", "2", "b", "ab", "2", "c"]
+  assert case_list_build_alias(2, "ab") == [1, 21, 99, 21, 2, 2]
+  assert case_path_format(2, "ab").starts_with("/var/run/ab.sock|")
+  assert case_error_param(2, "ab").starts_with("2:ab|boom|")
+  assert case_print(1, "a") == 2
+  assert case_abort(3, "a") == 4
+  assert case_defer(1, "a")? == [10, 1, 1]
+  assert case_defer_taken(2, "a")? == 4
+  assert case_defer_loop(1, "ab")? == [101, 1, 2]
+  assert case_defer_flow(3, "ab")? == [3, 2, 1, 5]
+  assert case_defer_flow(-1, "ab")? == [4, 1]
+  assert case_try(3, "ab")? == [6, 3]
+  assert case_try(-1, "ab")? == [-1, 2]
+  assert case_defer_failure(-1, "ab") == Err(Case.Failed(message: "ab", code: -1))
+  assert case_defer_block_failure(-1, "ab") == Err(Case.Failed(message: "ab", code: -1))
+  assert case_defer_block_failure(1, "ab")? == 2
+  assert case_defer_return(1, "ab")? == 2
+}
+
+test test_hybrid_cases_keep_their_results {
+  assert case_hybrid_recursive(3, "ab") == 5
+  assert case_hybrid_recursive(-2, "") == 0
+  assert case_hybrid_recursive(20, "abcd") == 21
+  assert case_hybrid_construct(3, "abc") == 13
+  assert case_hybrid_construct(1, "a\nb") == 21
+  assert case_hybrid_transitive(2, "a\nb") == 8
+  assert case_hybrid_result(3, "abc")? == 8
+  assert case_hybrid_result(-1, "abc") == Err(Case.Failed(message: "kept", code: -1))
+  assert case_hybrid_result(3, "") == Err(Case.Failed(message: "kept", code: 3))
+  assert case_hybrid_propagate(3, "abc")? == 5
+  assert case_hybrid_propagate(-1, "abc") == Err(Case.Failed(message: "hybrid", code: -1))
+  assert case_hybrid_nested(3, "abc")? == 5
+  assert case_hybrid_nested(-1, "abc") == Err(Case.Failed(message: "hybrid", code: -1))
+  assert case_hybrid_handled(3, "abc")? == 6
+  assert case_hybrid_handled(-1, "abc") == Err(Case.Failed(message: "later", code: 12))
+  assert case_hybrid_defer(3, "abc")? == 5
+  assert case_hybrid_defer(-1, "abc") == Err(Case.Failed(message: "deferred", code: -1))
+  assert case_hybrid_defer(7, "abc") == Err(Case.Failed(message: "body", code: 7))
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -1101,6 +1593,26 @@ test test_cases_keep_their_results {
   assert [token.at.len() for token in case_constant_records(5, "ab")] == [2, 3, 0, 2]
   assert case_method_results(1, "banana")? == [1, 0, 1, 2, -1, -1, -2, 20, 30, 30, 20, 1, -4, 1, -5, 6, 1, 3, 12, 9]
   assert case_method_results(5, "aa")? == [1, 0, 1, 2, -1, -1, -2, -1, 30, 20, 1, -4, 5, -5, 6, -6, -6, 12, 4]
+}
+
+test test_new_translator_leaves {
+  assert case_let_discard(1, "ab") == Err(Case.Failed(message: "low", code: 1))
+  assert case_let_discard(3, "ab")? == 5
+  assert default_total() == 14
+  assert case_defaults(2, "ab")[0] == 14
+  assert case_str_map_index(5, "ab")[4] == 2
+  assert case_partial_targets(1, "a").len() == 12
+  assert case_membership_calls(1, "a,b")[2] == 1
+  assert case_nested_stores(4, "ab")[0] == 4 and case_nested_stores(4, "ab")[4] == 14
+  assert case_unit_returns(2, "b") == Ok(())
+  assert case_unit_returns(1, "b")? == ()
+  assert case_str_match_result(0, "ab")? == ["short", "long"]
+  assert case_str_match_result(0, "Short")? == ["empty", "short"]
+  assert case_bytes_predicates(1, "ab") == [0, 1, 1, 0, 1, 1, 7, 8, 9, 10, 5]
+  assert case_field_list_store(7, "ab")? == 263
+  assert case_field_list_store(0, "")? == 0
+  assert case_bytes_patch_handover(1, "ab")? == "6162|5a5a|5859|5859|6151|6e6f6e65"
+  assert case_bytes_patch_handover(0, "")? == "|||||6e6f6e65"
 }
 
 test test_record_semantic_controls {

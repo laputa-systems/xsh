@@ -618,8 +618,9 @@ the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
 `use stdlib.git` is an ordinary dotted import of a library whose source every
-XSH executable carries. There are two: `git`, and `redact`, which hides secrets in
-text for display. `redact` reduces accidental exposure and is not a security
+XSH executable carries. There are three: `git`; `html`, which parses and writes HTML as
+browsers do; and `redact`, which hides secrets in text for display. `html` does not
+sanitize: a parsed page still holds its scripts. `redact` reduces accidental exposure and is not a security
 boundary. The search above still runs: a
 file it finds at `stdlib/git.xsh` with other contents is an error that names
 both, so neither replaces the other unnoticed. A byte-identical file passes,
@@ -1643,8 +1644,9 @@ response, `Status` a response that `fail_status` turned into a failure,
 none naming a `Location`), `Unsupported` a scheme or method the module does not
 send, `Write` a failure on the destination file (it implements `HostIo`), `Io`
 a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
-request head that `net.parse_request_head` refuses, and `Other` the rest, such
-as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
+request head that `net.parse_request_head` refuses, `MalformedUrl` an address
+that `net.parse_url` refuses, and `Other` the rest, such as a malformed
+request. Callers branch on the variant: `Err(NetError.Connect)`.
 
 `ArchiveError` is the family of failures the `archive` module returns, along
 with `compression.compress` and `compression.decompress`. Every
@@ -1711,14 +1713,20 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   `FsFile` and `length` a positive byte count no larger than the file's
   current size; the mapping starts at offset zero and is shared, so stores
   reach the file and other mappings of it. `length`, `read_at`, `write_at`,
-  `load_u32`, `store_u32`, `fence` and `close` operate on the mapping; byte
-  and word operations check their ranges against the mapped length, words
-  require a 4-byte aligned offset, and failures never touch memory outside
-  the mapping. Atomic operations take a `fs.MemoryOrder` (`Relaxed`,
+  `load_u16`, `store_u16`, `load_u32`, `store_u32`, `fence` and `close`
+  operate on the mapping; byte and word operations check their ranges against
+  the mapped length, 16-bit operations require a 2-byte aligned offset and
+  `store_u16` a value at most 65535, `load_u32` and `store_u32` require a
+  4-byte aligned offset, and failures never touch memory outside the mapping.
+  Atomic operations take a `fs.MemoryOrder` (`Relaxed`,
   `Acquire`, `Release`, `AcqRel` or `SeqCst`); a load accepts `Relaxed`,
   `Acquire` or `SeqCst`, a store accepts `Relaxed`, `Release` or `SeqCst`,
   and a fence accepts `Acquire`, `Release`, `AcqRel` or `SeqCst`. A
-  failure of the mapping calls is an `fs-map` error. Another process that
+  failure of the mapping calls is an `fs-map` error. A mapping named by a
+  `linux.kvm_set_memory` slot stays mapped while that slot survives: `close`
+  fails with `fs-map`, and deleting the slot, replacing it or closing the VM
+  descriptor ends the pin; `close` then unmaps it, and a handle dropped while
+  a slot names it leaves the unmap to the last slot's end. Another process that
   truncates the file below
   the mapped length can make the process fault with `SIGBUS`; the caller
   must serialize truncation against live mappings. Within this process,
@@ -5246,7 +5254,10 @@ processes; do not combine them with `fs.lock` on the same file, because on
 macOS `flock` and `fcntl` locks conflict with each other. `SharedMap` is
 opaque in the same way with no fields: it owns one shared mapping of an open
 file until `close` or scope release unmaps it; an unmapped or foreign handle
-fails with `fs-map`. Truncating the file below a live mapping through another
+fails with `fs-map`. While a `linux.kvm_set_memory` slot names the mapping,
+`close` fails with `fs-map` and keeps the handle active and the mapping
+mapped; the slot's end releases the pin, and a handle dropped while pinned
+leaves the unmap to the last slot's end. Truncating the file below a live mapping through another
 process can raise `SIGBUS`; the caller must serialize truncation, while this
 process's own truncating operations refuse truncation below a live mapping.
 `SshSession` is opaque in the same way and has no
@@ -5552,9 +5563,9 @@ evaluation.
   terminated and the form fails with `Timeout`.
 - `--cpumax=N` requests a CPU quota of `N` percent of one core (values above
   100 are allowed). Linux enforces it with cgroups v2 and fails with a
-  `ProcessError` if that is unavailable. macOS ignores it, and other platforms
-  reject it. In a pipeline it is allowed only on the first segment and covers
-  the whole pipeline.
+  `ProcessError` if that is unavailable. Timeout or cancellation ends every
+  process in the cgroup. macOS ignores the option; other platforms reject it.
+  In a pipeline only the first segment takes it, and it covers every segment.
 - `--accept=CODES` takes a non-empty `List[Int]` of unique codes in `0..=255`,
   evaluated once before spawning. An ordinary exit counts as success exactly
   when its code is in the list, including rejecting `0` if `0` is absent. The
@@ -5944,10 +5955,10 @@ session and group whose IDs are its PID, and the result's `new_session` is
 supervisor find every process a dead child left behind by session ID.
 `unix.spawn_with_tty` always starts a new session.
 
-`unix.spawn_process_group`, `unix.spawn_process_group_log`, and
-`unix.spawn_with_tty` reject ignored `SIGCHLD` or `SA_NOCLDWAIT` before launch
-when the command has a CPU limit. `unix.spawn_logged_process_group` requires
-retained child status for every command. Setup retains exact child identities
+`unix.spawn_process_group`, `unix.spawn_process_group_log`, `unix.spawn_with_tty`
+and `unix.spawn_logged_process_group` reject `cpu_max`. Only a managed process
+owns a transient CPU scope. The logged pipeline requires retained child
+status for every command. Setup retains exact child identities
 until success transfers PID ownership to the caller. A setup failure attempts
 to terminate and reap owned children. Any cleanup failure accompanies the
 primary error.

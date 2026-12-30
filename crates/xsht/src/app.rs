@@ -1,6 +1,6 @@
 use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
-    AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
+    AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileMode, ProfileOptions, profile_script,
     api_command, query_syntax, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
     highlight_script, lint_files_selected_timed, module_graph, refactor_scripts, surface_command, trace_script,
 };
@@ -220,6 +220,7 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
     match command {
         "--help" | "-h" => Ok(Command::Help(root_help())),
         "--version" | "-V" => Ok(Command::Text(xsh::version::version_output("xsht", env!("CARGO_PKG_VERSION"), &std::io::stdout()))),
+        "--build-info" => Ok(Command::Text(xsh::version::build_info_output("xsht", env!("CARGO_PKG_VERSION")))),
         "--startup" => Ok(Command::Text(String::new())),
         "help" => parse_help(&args[1..]),
         "guide" => parse_guide(&args[1..]),
@@ -740,17 +741,24 @@ fn parse_profile(args: &[String]) -> Result<Command, String> {
     }
     parse_command("profile", &reordered, |parsed| {
         let json = parsed.value("--json").map(str::to_string);
+        let mode = match (parsed.flag("--native"), parsed.flag("--hybrid")) {
+            (true, true) => return Err("`--native` and `--hybrid` cannot be combined".into()),
+            (true, false) => ProfileMode::Native,
+            (false, true) => ProfileMode::Hybrid,
+            (false, false) => ProfileMode::Interpreted,
+        };
         if parsed.flag("--compare") {
             if parsed.flag("--quiet") { return Err("`--quiet` cannot be combined with `--compare`".into()); }
+            if mode != ProfileMode::Interpreted { return Err("`xsht profile --compare` does not accept `--native` or `--hybrid`".into()); }
             if parsed.positionals.len() != 2 || parsed.value("--folded").is_some() { return Err("`xsht profile --compare` requires BASE.json NEW.json and does not accept --folded".into()); }
             let threshold = parsed.value("--threshold").unwrap_or("10").parse::<f64>().map_err(|_| "`--threshold` must be a nonnegative percentage".to_string())?;
             if !threshold.is_finite() || threshold < 0.0 { return Err("`--threshold` must be a nonnegative percentage".into()); }
-            return Ok(Command::Profile { options: ProfileOptions { script: String::new(), args: Vec::new(), json, folded: None, quiet: false, compare: Some((parsed.positionals[0].clone(), parsed.positionals[1].clone(), threshold)) } });
+            return Ok(Command::Profile { options: ProfileOptions { script: String::new(), args: Vec::new(), json, folded: None, quiet: false, compare: Some((parsed.positionals[0].clone(), parsed.positionals[1].clone(), threshold)), mode: ProfileMode::Interpreted } });
         }
         if parsed.value("--threshold").is_some() { return Err("`--threshold` requires `--compare`".into()); }
         let Some((script, args)) = parsed.positionals.split_first() else { return Err("`xsht profile` requires SCRIPT".to_string()); };
         let args = match args { [separator, rest @ ..] if separator == "--" => rest, all => all };
-        Ok(Command::Profile { options: ProfileOptions { script: script.clone(), args: args.to_vec(), json, folded: parsed.value("--folded").map(str::to_string), quiet: parsed.flag("--quiet"), compare: None } })
+        Ok(Command::Profile { options: ProfileOptions { script: script.clone(), args: args.to_vec(), json, folded: parsed.value("--folded").map(str::to_string), quiet: parsed.flag("--quiet"), compare: None, mode } })
     })
 }
 
@@ -1021,6 +1029,12 @@ mod tests {
         assert!(version.starts_with("xsht "), "{version}");
         assert!(matches!(parse_tool(vec!["-V".to_string()]), Ok(Command::Text(text)) if text == version));
         assert!(matches!(parse_tool(vec!["--startup".to_string()]), Ok(Command::Text(text)) if text.is_empty()));
+        let Ok(Command::Text(build_info)) = parse_tool(vec!["--build-info".to_string()]) else {
+            panic!("xsht --build-info did not print text");
+        };
+        assert!(build_info.starts_with("xsht "), "{build_info}");
+        assert!(build_info.ends_with('\n'));
+        assert!(build_info.contains(" libc ") || build_info.contains(" crabc "));
     }
 
     #[test]

@@ -33,4 +33,6 @@ pub(crate) unsafe fn close(fd: RawFd) {
     let _closing = CLOSES.read().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: the caller guarantees the script owns this descriptor.
     unsafe { rustix::io::close(fd) };
+    // A closed VM descriptor ends every guest-memory slot that named it.
+    crate::modules::guest_memory::close_vm(fd);
 }

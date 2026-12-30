@@ -177,6 +177,10 @@ fn program_image_round_trip_rederives_immediate_loop_bodies() {
     });
 }
 
+fn image_digest(image: &[u8]) -> [u8; 32] {
+    *blake3::hash(image).as_bytes()
+}
+
 const DAMAGED_IMAGE_SAMPLES: usize = 150;
 
 #[test]
@@ -186,15 +190,15 @@ fn damaged_program_images_decode_without_panicking() {
         let LoadedEntry { sources, source_id, .. } = load_entry(AWK_SCRIPT);
         let sources = Arc::new(sources);
         let digests = source_digests(&sources);
-        assert!(load_entry_image(&image, None, &sources, &digests, source_id, ProofPolicy::Full).is_some());
+        assert!(load_entry_image(&image, image_digest(&image), None, &sources, &digests, source_id, ProofPolicy::Full).is_some());
         let stride = image.len().div_ceil(DAMAGED_IMAGE_SAMPLES);
         for position in (0..image.len()).step_by(stride) {
             for mask in [0x01, 0x80] {
                 let mut damaged = image.clone();
                 damaged[position] ^= mask;
-                let _ = load_entry_image(&damaged, None, &sources, &digests, source_id, ProofPolicy::Full);
+                let _ = load_entry_image(&damaged, image_digest(&damaged), None, &sources, &digests, source_id, ProofPolicy::Full);
             }
-            assert!(load_entry_image(&image[..position], None, &sources, &digests, source_id, ProofPolicy::Full).is_none());
+            assert!(load_entry_image(&image[..position], image_digest(&image[..position]), None, &sources, &digests, source_id, ProofPolicy::Full).is_none());
         }
     });
 }
@@ -207,6 +211,7 @@ struct ProofFixture {
     script: &'static str,
     args: &'static [&'static str],
     image: Vec<u8>,
+    image_digest: [u8; 32],
     sources: Arc<SourceMap>,
     digests: SourceDigests,
     source_id: SourceId,
@@ -228,15 +233,16 @@ fn proof_fixture_of(script: &'static str, args: &'static [&'static str]) -> Proo
     drop(arena);
     let sources = Arc::new(sources);
     let digests = source_digests(&sources);
-    let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, None, &sources, &digests, source_id, trusting(&PROOF_EXECUTABLE, true)) else {
+    let digest = image_digest(&image);
+    let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, digest, None, &sources, &digests, source_id, trusting(&PROOF_EXECUTABLE, true)) else {
         panic!("a first hit derives the proof of its image");
     };
-    ProofFixture { script, args, image, sources, digests, source_id, module_roots, proof }
+    ProofFixture { script, args, image, image_digest: digest, sources, digests, source_id, module_roots, proof }
 }
 
 impl ProofFixture {
     fn load(&self, proof: &[u8], executable: &[u8], oracle: bool) -> (VerifiedProgram, ImageRunState, ImageProof) {
-        load_entry_image(&self.image, Some(proof), &self.sources, &self.digests, self.source_id, trusting(executable, oracle)).expect("the image itself verifies")
+        load_entry_image(&self.image, self.image_digest, Some(proof), &self.sources, &self.digests, self.source_id, trusting(executable, oracle)).expect("the image itself verifies")
     }
 
     fn run(&self, program: VerifiedProgram, state: ImageRunState) -> crate::runtime::eval::EvalOutput {
@@ -247,7 +253,7 @@ impl ProofFixture {
 
     fn tables(&self) -> (FullProgram, Vec<bool>, ImmediateRows) {
         let (program, _) = decode_image(&self.image, Arc::clone(&self.sources), &self.digests).unwrap();
-        let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image: &self.image, kind: ImageKind::Entry }).unwrap();
+        let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image_digest: self.image_digest, kind: ImageKind::Entry }).unwrap();
         (program, in_place, immediate)
     }
 }
@@ -265,7 +271,7 @@ fn only_a_hit_that_trusts_its_proof_leaves_the_entry_source_unparsed() {
         ] {
             let before = derived();
             let policy = trusting(&executable, oracle);
-            assert!(load_entry_image(&fixture.image, proof.map(Vec::as_slice), &fixture.sources, &fixture.digests, fixture.source_id, policy).is_some(), "{label}");
+            assert!(load_entry_image(&fixture.image, fixture.image_digest, proof.map(Vec::as_slice), &fixture.sources, &fixture.digests, fixture.source_id, policy).is_some(), "{label}");
             assert_eq!(derived() - before, drivers, "{label}");
         }
     });
@@ -283,9 +289,9 @@ fn a_first_hit_derives_the_proof_a_later_hit_trusts() {
         assert_eq!(trusted.stdout, expected.stdout);
         assert_eq!(trusted.stderr, expected.stderr);
         assert_eq!(trusted.stdout, b"1\n");
-        let (_, _, forced) = load_entry_image(&fixture.image, Some(&fixture.proof), &fixture.sources, &fixture.digests, fixture.source_id, ProofPolicy::Full).unwrap();
+        let (_, _, forced) = load_entry_image(&fixture.image, fixture.image_digest, Some(&fixture.proof), &fixture.sources, &fixture.digests, fixture.source_id, ProofPolicy::Full).unwrap();
         assert_eq!(forced, ImageProof::Absent, "a forced full verification neither trusts nor derives a proof");
-        let Some((_, _, ImageProof::Derived(again))) = load_entry_image(&fixture.image, None, &fixture.sources, &fixture.digests, fixture.source_id, trusting(&PROOF_EXECUTABLE, false)) else {
+        let Some((_, _, ImageProof::Derived(again))) = load_entry_image(&fixture.image, fixture.image_digest, None, &fixture.sources, &fixture.digests, fixture.source_id, trusting(&PROOF_EXECUTABLE, false)) else {
             panic!("a second derivation derives a proof");
         };
         assert!(again == fixture.proof, "two derivations of one image encode the same proof");
@@ -383,7 +389,7 @@ fn a_proof_naming_anything_outside_the_program_is_refused() {
     super::super::super::tests::run_with_large_stack(|| {
         let fixture = proof_fixture_of(PROOF_TABLES_SCRIPT, &[]);
         let (program, in_place, immediate) = fixture.tables();
-        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image, kind: ImageKind::Entry };
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image_digest: fixture.image_digest, kind: ImageKind::Entry };
         assert!(encode_tables(&in_place, &immediate, &program, &binding).unwrap() == fixture.proof, "decoded tables encode the proof again");
         let (tags, pool) = (program.store.tags.len() as u32, program.store.string_bytes.len() as u32);
         for (label, forge) in PROOF_FORGERIES {
@@ -403,7 +409,7 @@ fn an_in_bounds_forged_proof_is_caught_by_the_oracle_and_can_only_misroute_or_pa
     super::super::super::tests::run_with_large_stack(|| {
         let fixture = proof_fixture();
         let (program, in_place, immediate) = fixture.tables();
-        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image, kind: ImageKind::Entry };
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image_digest: fixture.image_digest, kind: ImageKind::Entry };
         for (case, marks) in [vec![false; in_place.len()], vec![true; in_place.len()]].into_iter().enumerate() {
             let mut table = immediate.clone();
             let named = table.statements.iter().enumerate().filter(|(_, statement)| **statement != IR_NONE).map(|(row, _)| row).collect::<Vec<_>>();

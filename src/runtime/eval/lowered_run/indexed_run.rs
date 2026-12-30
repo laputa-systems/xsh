@@ -3,7 +3,7 @@ use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 use super::{
     Arc, AssignOp, BTreeMap, BinaryOp, Binding, ControlFlow, Duration,
     DeferKind, Evaluator, FileRedirectionMode, Flow, FormatSpec, FunctionHeader, FunctionName,
-    LoweredFunctionKey, CallableKind, LoweredMapCursor,
+    LoweredFunctionKey, CallableKind, LoweredCompItem, LoweredMapCursor,
     LoweredProjectedReduceState, LoweredReduceProjection,
     LoweredListItems, LoweredReturnKind, LoweredScalarCursor, LoweredStrPredicate,
     LoweredTagValue, LoweredType, LoweredValue, MethodArgs, Name, PathValue, ProcessEnd, ProcessInvocation,
@@ -27,7 +27,7 @@ use super::{
     lowered_path_arg, lowered_path_from_value, lowered_path_like_arg,
     lowered_path_method_value, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list, lowered_process_run_error,
-    lowered_record_field_value, lowered_record_vec_append_or_replace_unsorted, lowered_held_record_field_value,
+    lowered_record_field_value, lowered_held_record_field_value,
     lowered_record_vec_or_stats, lowered_reduce_fields_owned,
     lowered_reduce_group_insert, lowered_reduce_key_value_owned, lowered_result_err_value,
     lowered_result_ok, lowered_slice_value, lowered_sort_key_orderable, lowered_splice_arg_items,
@@ -103,7 +103,7 @@ use operands::{
 use process::run_target_and_leading_argv;
 use values::{
     capture_checked_error, lowered_condition_bool, lowered_fallback_value,
-    lowered_err_with_cause, finish_record_entries, lowered_comp_iterable,
+    lowered_err_with_cause, finish_record_field_buffer, lowered_comp_iterable,
     proc_call_result,
 };
 
@@ -203,69 +203,186 @@ struct ParMapItemOutcome {
     interrupted: bool,
 }
 
-fn append_indexed_record_entry(
-    entry: RecordEntryView<'_>,
-    fields: &mut Vec<(Name, LoweredValue)>,
-    value: LoweredValue,
-    span: Span,
-) -> Result<(), RuntimeError> {
-    if let RecordEntryView::Field(name, _) = entry {
-        append_record_field(fields, name, value);
-        return Ok(());
-    }
-    append_record_spread(fields, value).map_err(|error| error.with_span(span))
+pub(super) trait RecordFieldSink {
+    fn field_reserve(&mut self, additional: usize);
+    fn field_put_unsorted(&mut self, field: Name, value: LoweredValue);
 }
 
-pub(in crate::runtime::eval) fn append_record_field(
-    fields: &mut Vec<(Name, LoweredValue)>,
+impl RecordFieldSink for Vec<(Name, LoweredValue)> {
+    fn field_reserve(&mut self, additional: usize) { self.reserve_exact(additional); }
+    fn field_put_unsorted(&mut self, field: Name, value: LoweredValue) {
+        if let Some((_, slot)) = self.iter_mut().find(|(key, _)| *key == field) {
+            *slot = value;
+        } else {
+            self.push((field, value));
+        }
+    }
+}
+
+impl RecordFieldSink for crate::runtime::eval::RecordFieldBuffer {
+    fn field_reserve(&mut self, additional: usize) { self.reserve_exact(additional); }
+    fn field_put_unsorted(&mut self, field: Name, value: LoweredValue) {
+        if let Some((_, slot)) = self.iter_mut().find(|(key, _)| *key == field) {
+            *slot = value;
+        } else {
+            self.push((field, value));
+        }
+    }
+}
+
+/// Whether a spread operand is a record value this representation can spread.
+pub(in crate::runtime::eval) fn spread_record_supported(value: &LoweredValue) -> bool {
+    matches!(
+        value,
+        LoweredValue::Record(_)
+            | LoweredValue::Module(_)
+            | LoweredValue::RecordVec(_)
+            | LoweredValue::Stats { .. }
+            | LoweredValue::StatsBlob(_)
+    )
+}
+
+pub(in crate::runtime::eval) fn spread_record_error_unlocated(value: &LoweredValue) -> RuntimeError {
+    RuntimeError::new(
+        "type-error",
+        format!("record spread expected Record, found {}", value.type_name()),
+    )
+}
+
+pub(super) fn spread_record_error(value: &LoweredValue, span: Span) -> RuntimeError {
+    spread_record_error_unlocated(value).with_span(span)
+}
+
+pub(in crate::runtime::eval) fn put_record_override(
+    fields: &mut crate::runtime::eval::RecordFieldBuffer,
     name: Name,
     value: LoweredValue,
 ) {
-    lowered_record_vec_append_or_replace_unsorted(fields, name, lowered_held_record_field_value(value));
+    fields.field_put_unsorted(name, lowered_held_record_field_value(value));
 }
 
-pub(in crate::runtime::eval) fn append_record_spread(
-    fields: &mut Vec<(Name, LoweredValue)>,
+/// Builds `{...base, name: value, ...}` from an already sorted `RecordVec`
+/// base and its evaluated overrides in one shared allocation.
+pub(super) fn finish_spread_record(
+    base: crate::runtime::eval::RecordFields,
+    mut overrides: crate::runtime::eval::RecordFieldBuffer,
+) -> LoweredValue {
+    // Collapse duplicate override names, keeping the last value.
+    let mut unique = crate::runtime::eval::RecordFieldBuffer::new();
+    for (name, value) in overrides.drain(..) {
+        if let Some((_, slot)) = unique.iter_mut().find(|(key, _)| *key == name) {
+            *slot = value;
+        } else {
+            unique.push((name, value));
+        }
+    }
+    let mut new_fields = 0;
+    for (name, _) in unique.iter() {
+        if !base.iter().any(|(field, _)| field == name) {
+            new_fields += 1;
+        }
+    }
+    let len = base.len() + new_fields;
+    let mut target = Arc::<[(Name, LoweredValue)]>::new_uninit_slice(len);
+    {
+        let slice = Arc::get_mut(&mut target).expect("new Arc has no aliases");
+        let mut slot = slice.iter_mut();
+        for (field, value) in base.iter() {
+            let output = slot.next().expect("spread target length covers base fields");
+            match unique.iter().position(|(name, _)| name == field) {
+                Some(index) => {
+                    let (_, replacement) = unique.remove(index);
+                    output.write((*field, replacement));
+                }
+                None => { output.write((*field, LoweredValue::clone(value))); }
+            }
+        }
+        for (name, value) in unique.drain(..) {
+            slot.next().expect("spread target length covers new fields").write((name, value));
+        }
+        assert!(slot.next().is_none(), "spread target length matches its fields");
+    }
+    // SAFETY: structure(none): reads no prepared IR; every slot was initialized above, so the whole slice is initialized.
+    let mut fields = unsafe { target.assume_init() };
+    Arc::get_mut(&mut fields).expect("new Arc has no aliases").sort_unstable_by_key(|(name, _)| *name);
+    lowered_record_vec_or_stats(fields)
+}
+
+fn append_indexed_record_entry<S: RecordFieldSink>(
+    entry: RecordEntryView<'_>,
+    fields: &mut S,
     value: LoweredValue,
+    remaining_entries: usize,
+    span: Span,
 ) -> Result<(), RuntimeError> {
+    if let RecordEntryView::Field(name, _) = entry {
+        fields.field_put_unsorted(name, lowered_held_record_field_value(value));
+        return Ok(());
+    }
+    append_spread_value(fields, value, remaining_entries, Some(span))
+}
+
+fn append_spread_value<S: RecordFieldSink>(
+    fields: &mut S,
+    value: LoweredValue,
+    remaining_entries: usize,
+    span: Option<Span>,
+) -> Result<(), RuntimeError> {
+    let spread_len = match &value {
+        LoweredValue::Record(record) | LoweredValue::Module(record) => record.len(),
+        LoweredValue::RecordVec(record) => record.len(),
+        LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => 4,
+        value => {
+            let error = spread_record_error_unlocated(value);
+            return Err(match span {
+                Some(span) => error.with_span(span),
+                None => error,
+            });
+        }
+    };
+    fields.field_reserve(spread_len + remaining_entries);
     match value {
         LoweredValue::Record(record) | LoweredValue::Module(record) => {
             for (key, value) in record.iter() {
-                lowered_record_vec_append_or_replace_unsorted(
-                    fields,
-                    Name::intern(key.as_ref()),
-                    value.clone(),
-                );
+                fields.field_put_unsorted(Name::intern(key.as_ref()), value.clone());
             }
         }
         LoweredValue::RecordVec(record) => {
             for (key, value) in record.iter() {
-                lowered_record_vec_append_or_replace_unsorted(fields, *key, value.clone());
+                fields.field_put_unsorted(*key, LoweredValue::clone(value));
             }
         }
         LoweredValue::Stats { blanks, code, comments } => {
             for (key, value) in lowered_inline_stats_to_record_vec(blanks, code, comments) {
-                lowered_record_vec_append_or_replace_unsorted(fields, key, value);
+                fields.field_put_unsorted(key, value);
             }
         }
         LoweredValue::StatsBlob(stats) => {
             for (key, value) in stats.to_record_vec() {
-                lowered_record_vec_append_or_replace_unsorted(fields, key, value);
+                fields.field_put_unsorted(key, value);
             }
         }
-        value => {
-            return Err(RuntimeError::new(
-                "type-error",
-                format!("record spread expected Record, found {}", value.type_name()),
-            ));
-        }
+        _ => unreachable!("spread source was checked above"),
     }
     Ok(())
 }
 
-#[cfg(feature = "native-lex")]
-pub(in crate::runtime::eval) fn finish_spread_record(fields: Vec<(Name, LoweredValue)>) -> LoweredValue {
-    finish_record_entries(fields)
+/// Finish an already evaluated leading spread using its complete runtime record.
+pub(in crate::runtime::eval) fn finish_leading_spread(
+    base: LoweredValue,
+    overrides: crate::runtime::eval::RecordFieldBuffer,
+    span: Option<Span>,
+) -> Result<LoweredValue, RuntimeError> {
+    let base = match base {
+        LoweredValue::RecordVec(fields) => return Ok(finish_spread_record(fields, overrides)),
+        base => base,
+    };
+    let mut record = crate::runtime::eval::RecordFieldBuffer::new();
+    append_spread_value(&mut record, base, overrides.len(), span)?;
+    for (name, value) in overrides {
+        record.field_put_unsorted(name, value);
+    }
+    Ok(finish_record_field_buffer(record))
 }
 
 /// A formatted string or path being assembled from its parts.
@@ -323,10 +440,14 @@ enum ContextScopeRestore {
 fn indexed_eager_atom_value<'e>(
     execution: &'e FullExecution<'_>,
     tag: FullTag,
-    payload: FullPayload<'e>,
+    mut payload: FullPayload<'e>,
     slots: &mut [LoweredValue],
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
+    if tag == FullTag::ExprStr {
+        let raw = payload.raw().map_err(|error| indexed_error(error, span))?;
+        return execution.shared_string(raw).map(LoweredValue::Str).map_err(|error| indexed_error(error, span));
+    }
     let view = ExprView::decode(execution, tag, payload)
         .map_err(|error| indexed_error(error, span))?;
     let value = match view {
@@ -446,7 +567,7 @@ pub(super) fn indexed_type_check(
     Ok(LoweredTypeCheck {
         ty: check
             .ty
-            .materialize()
+            .materialize().map(Arc::new)
             .map_err(|error| indexed_error(error, span))?,
         name: Arc::from(check.name),
         schema: check.schema.cloned(),
@@ -464,7 +585,7 @@ pub(super) enum CheckedValueOutcome {
 }
 
 fn fatal_uint_key(evaluator: &Evaluator, value: LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
-    let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
+    let check = LoweredTypeCheck { ty: Arc::new(Type::UInt), name: Arc::from("UInt"), schema: None };
     match crate::runtime::eval::require::require_value(evaluator, value, &check, span) {
         LoweredValue::ResultOk(value) => Ok(*value),
         LoweredValue::ResultErr(error) => match *error {
@@ -491,7 +612,7 @@ pub(super) fn finish_checked_value(
                 ValueCheckView::MapKey(_) => execution.map_key_check(instruction, *ordinal, invocation),
                 _ => unreachable!(),
             }.map_err(|error| indexed_error(error, span))?;
-            let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
+            let check = LoweredTypeCheck { ty: Arc::new(Type::UInt), name: Arc::from("UInt"), schema: None };
             match mode {
                 crate::runtime::eval::indexed::full::PreparedIndexKeyCheck::UInt => Ok(CheckedValueOutcome::Propagate(crate::runtime::eval::require::require_value(evaluator, value, &check, span))),
                 crate::runtime::eval::indexed::full::PreparedIndexKeyCheck::FatalUInt => fatal_uint_key(evaluator, value, span).map(CheckedValueOutcome::Value),
@@ -502,6 +623,15 @@ pub(super) fn finish_checked_value(
         ValueCheckView::RecordConstructor(_) => Ok(CheckedValueOutcome::Value(value)),
         ValueCheckView::Ground(check) => {
             let value = materialize_indexed_scheme_value(execution, invocation, instruction, value, span)?;
+            let fits = check
+                .ty
+                .value_fits(crate::runtime::eval::type_view::ValueView::Lowered(&value))
+                .map_err(|error| indexed_error(error, span))?;
+            if fits == Some(true) {
+                let list = check.ty.unvalidated_is_list().map_err(|error| indexed_error(error, span))?;
+                let value = if list { value.materialize_list() } else { value };
+                return Ok(CheckedValueOutcome::Value(value));
+            }
             let ty = check.ty.retained().map_err(|error| indexed_error(error, span))?;
             super::checked_storage_value(evaluator, &value, ty, check.name, span)?;
             Ok(CheckedValueOutcome::Value(value.materialize_validated_list(ty)))
@@ -995,7 +1125,7 @@ pub(super) fn indexed_path_from_value(
 }
 
 pub(super) fn indexed_empty_map_value() -> LoweredValue {
-    LoweredValue::Map(Arc::new(BTreeMap::new()))
+    LoweredValue::Map(crate::runtime::eval::empty_map())
 }
 
 pub(super) fn indexed_range_bound(
@@ -1036,11 +1166,39 @@ pub(in crate::runtime::eval) fn indexed_range_bounds(start: &LoweredValue, end: 
     Ok((start, end))
 }
 
+/// Returns a shared `Arc<str>` for a tag variant name. Variant names repeat on
+/// every construction; a small bounded thread-local cache keeps them from
+/// allocating each time. Entries compare by content, so replacing a stale
+/// entry stays correct across programs.
+pub(in crate::runtime::eval) fn shared_tag_name(text: &str) -> Arc<str> {
+    const SLOTS: usize = 512;
+    thread_local! {
+        static NAMES: std::cell::RefCell<[Option<Arc<str>>; SLOTS]> = const { std::cell::RefCell::new([const { None }; SLOTS]) };
+    }
+    if text.len() > 128 {
+        return Arc::from(text);
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let slot = (hash as usize) & (SLOTS - 1);
+    NAMES.with_borrow_mut(|slots| {
+        if let Some(existing) = &slots[slot] && existing.as_ref() == text {
+            return Arc::clone(existing);
+        }
+        let value: Arc<str> = Arc::from(text);
+        slots[slot] = Some(Arc::clone(&value));
+        value
+    })
+}
+
 pub(super) fn indexed_tag_value(
     type_name: Name,
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
     name: Arc<str>,
-    mut fields: Vec<LoweredValue>,
+    mut fields: crate::runtime::eval::LoweredTagFields,
 ) -> LoweredValue {
     if fields.is_empty() {
         return super::super::unit_tag_value(type_name, wire.as_ref(), name.as_ref());
@@ -1356,7 +1514,7 @@ pub(super) fn indexed_frame_apply_value(
             if fields.len() == 0 {
                 Ok(indexed_unit_tag_value(type_name, wire, name))
             } else {
-                Ok(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values.collect()))
+                Ok(indexed_tag_value(type_name, wire.cloned(), shared_tag_name(name), values.collect()))
             }
         }
         ExprView::Slice {
@@ -2002,8 +2160,40 @@ impl Evaluator {
                 let ExprView::Record(entries) = view else {
                     unreachable!("record literal tag has a typed record view")
                 };
-                let mut record = Vec::with_capacity(entries.len());
+                let mut peek = entries.clone();
+                let leading_spread = match peek.next() {
+                    Some(Ok(RecordEntryView::Spread(_))) => peek.all(|entry| matches!(entry, Ok(RecordEntryView::Field(_, _)))),
+                    _ => false,
+                };
+                if leading_spread {
+                    let mut entries = entries;
+                    let first = entries.next().transpose().map_err(|error| indexed_error(error, call_span))?.expect("spread entry");
+                    let RecordEntryView::Spread(base_expr) = first else { unreachable!("checked leading spread") };
+                    let base = match self.eval_indexed_expr(execution, base_expr.raw(), slots, call_span)? {
+                        ControlFlow::Continue(value) => value,
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    };
+                    if !spread_record_supported(&base) { return Err(spread_record_error(&base, call_span)); }
+                    let mut overrides = crate::runtime::eval::RecordFieldBuffer::new();
+                    for entry in entries {
+                        let RecordEntryView::Field(name, value) = entry.map_err(|error| indexed_error(error, call_span))? else {
+                            unreachable!("checked spread overrides are fields")
+                        };
+                        let value = match self.eval_indexed_expr(execution, value.raw(), slots, call_span)? {
+                            ControlFlow::Continue(value) => value,
+                            ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                        };
+                        put_record_override(&mut overrides, name, value);
+                    }
+                    return Ok(ControlFlow::Continue(finish_leading_spread(base, overrides, Some(call_span))?));
+                }
+                let mut record = crate::runtime::eval::RecordFieldBuffer::new();
+                if entries.len() > crate::runtime::eval::RECORD_FIELD_BUFFER_INLINE {
+                    record.reserve_exact(entries.len());
+                }
+                let mut remaining = entries.len();
                 for entry in entries {
+                    remaining = remaining.saturating_sub(1);
                     let entry = entry.map_err(|error| indexed_error(error, call_span))?;
                     let instruction = match &entry {
                         RecordEntryView::Field(_, value) | RecordEntryView::Spread(value) => {
@@ -2017,12 +2207,12 @@ impl Evaluator {
                         call_span,
                     )? {
                         ControlFlow::Continue(value) => {
-                            append_indexed_record_entry(entry, &mut record, value, call_span)?
+                            append_indexed_record_entry(entry, &mut record, value, remaining, call_span)?
                         }
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     }
                 }
-                ControlFlow::Continue(finish_record_entries(record))
+                ControlFlow::Continue(finish_record_field_buffer(record))
             }
             ExprViewKind::Tag => {
                 let view = ExprView::decode(execution, tag, payload)
@@ -2030,7 +2220,7 @@ impl Evaluator {
                 let ExprView::Tag { type_name, name, fields, wire } = view else {
                     unreachable!("tag expression has a typed tag view")
                 };
-                let mut values = Vec::with_capacity(fields.len());
+                let mut values = crate::runtime::eval::LoweredTagFields::with_capacity(fields.len());
                 for field in fields {
                     let field = field.map_err(|error| indexed_error(error, call_span))?;
                     match self.eval_indexed_expr(execution, field.raw(), slots, call_span)? {
@@ -2041,7 +2231,7 @@ impl Evaluator {
                 if values.is_empty() {
                     ControlFlow::Continue(indexed_unit_tag_value(type_name, wire, name))
                 } else {
-                    ControlFlow::Continue(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values))
+                    ControlFlow::Continue(indexed_tag_value(type_name, wire.cloned(), shared_tag_name(name), values))
                 }
             }
             ExprViewKind::List => {
@@ -2050,7 +2240,12 @@ impl Evaluator {
                 let ExprView::List(items) = view else {
                     unreachable!("list literal tag has a typed list view")
                 };
-                let mut result = super::super::lowered_run::LoweredListBuilder::new();
+                let count = items.len();
+                let mut result = if count < super::super::lowered_run::LOWERED_SHARED_LIST_THRESHOLD {
+                    super::super::lowered_run::LoweredListBuilder::for_items(count)
+                } else {
+                    super::super::lowered_run::LoweredListBuilder::with_capacity(count)
+                };
                 for item in items {
                     let expr = item.map_err(|error| indexed_error(error, call_span))?;
                     let span = call_span;
@@ -2428,11 +2623,11 @@ mod tests {
             let fields = [first, second];
             let ty = Type::Record(BTreeMap::from([(first, Type::Int), (second, Type::Int)]).into());
             let values = [
-                LoweredValue::RecordVec(Arc::new(vec![(second, LoweredValue::Int(2)), (first, LoweredValue::Int(1))])),
-                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Int(1))])),
-                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Bool(true)), (second, LoweredValue::Int(2))])),
-                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Bool(true)), (first, LoweredValue::Int(1)), (second, LoweredValue::Int(2))])),
-                LoweredValue::RecordVec(Arc::new(vec![(first, LoweredValue::Int(1)), (second, LoweredValue::Int(2)), (Name::intern("third"), LoweredValue::Int(3))])),
+                LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(second, LoweredValue::Int(2)), (first, LoweredValue::Int(1))])),
+                LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(first, LoweredValue::Int(1))])),
+                LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(first, LoweredValue::Bool(true)), (second, LoweredValue::Int(2))])),
+                LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(first, LoweredValue::Bool(true)), (first, LoweredValue::Int(1)), (second, LoweredValue::Int(2))])),
+                LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(first, LoweredValue::Int(1)), (second, LoweredValue::Int(2)), (Name::intern("third"), LoweredValue::Int(3))])),
                 LoweredValue::Int(1),
             ];
             for value in values {
@@ -2856,6 +3051,78 @@ pure pipeline(values: List[Int]) -> List[Int] {
             .as_bytes()
         );
         assert!(output.2.is_empty());
+    }
+
+    #[test]
+    fn record_spread_views_maps_and_tags_keep_value_semantics() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r#"
+type Span = {start: Int, end: Int}
+type Ctx = {depth: Int, tags: List[Str], span: Span}
+enum Node { Name(Str), Pair(Str, Int), Leaf }
+var base = Ctx(depth: 1, tags: ["a"], span: Span(start: 0, end: 1))
+let snapshot = base
+let spread = {...base, depth: 2, span: Span(start: 3, end: 4)}
+let merged = {depth: 9, ...base, tags: ["m"]}
+base.tags += ["b"]
+print ${snapshot.depth} ${snapshot.span.start} ${snapshot.tags.len()}
+print ${base.tags.len()} ${spread.depth} ${spread.span.start} ${spread.tags.len()} ${spread.tags[0]}
+print ${merged.depth} ${merged.span.start} ${merged.tags.len()} ${merged.tags[0]}
+var held = Ctx(depth: 0, tags: [], span: Span(start: 0, end: 0))
+let tags_snapshot = held.tags
+held.tags += ["z"]
+print ${tags_snapshot.len()} ${held.tags.len()}
+let name = Name("hello")
+let pair = Pair("xy", 7)
+let leaf = Leaf
+match name {
+  Name(text) => print ${text} ${text.byte_len()}
+  Pair(text, number) => print ${text} ${number}
+  Leaf => print "leaf"
+}
+match pair {
+  Name(text) => print ${text}
+  Pair(text, number) => print ${text} ${number}
+  Leaf => print "leaf"
+}
+match leaf {
+  Name(text) => print ${text}
+  Pair(text, number) => print ${text} ${number}
+  Leaf => print "leaf"
+}
+let letters = "abcdef"
+let view = letters.byte_slice(2, 3)
+let padded = "  " + letters + "  "
+let trimmed = padded.trim()
+let sliced = "  a b  ".byte_slice(2, 3)
+print ${view} ${view.byte_len()} ${view == "cde"} ${trimmed} ${trimmed == "abcdef"}
+print ${sliced == "a b"} ${sliced.byte_len()}
+let m: Map[Int] = {a: 1, b: 2}
+let rebuilt = {key: value + 10 for {key, value} in m}
+var mutable = m
+mutable["c"] = 3
+print ${rebuilt.get("a") ?? -1} ${rebuilt.get("b") ?? -1} ${rebuilt.len()} ${m.len()} ${mutable.len()}
+"#;
+            let (status, stdout, stderr) = run_program(source);
+            assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
+            assert_eq!(
+                stdout.as_slice(),
+                concat!(
+                    "1 0 1\n",
+                    "2 2 3 1 a\n",
+                    "1 0 1 m\n",
+                    "0 1\n",
+                    "hello 5\n",
+                    "xy 7\n",
+                    "leaf\n",
+                    "cde 3 true abcdef true\n",
+                    "true 3\n",
+                    "11 12 2 2 3\n",
+                )
+                .as_bytes()
+            );
+            assert!(stderr.is_empty());
+        });
     }
 
     fn run_program(source: &str) -> (u8, Vec<u8>, Vec<u8>) {

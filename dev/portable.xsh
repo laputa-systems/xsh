@@ -1,6 +1,6 @@
-##! The portable release: the `xsh` of one published release built for every x86-64 processor.
+##! The portable release: `xsh` and `xsht` of one published release built for every x86-64 processor.
 ##!
-##! It is a prerelease `portable-SHA` beside `release-SHA`, holding one binary and its checksum.
+##! It is a prerelease `portable-SHA` beside `release-SHA`, holding both binaries and their checksums.
 ##! docs/RELENG.md has the two commands.
 use context
 use dist
@@ -15,8 +15,8 @@ proc refuse(detail: Str) [error] {
   return Err(stages.StageError.Failed(stage: "release-portable", target: targets.default_triple, detail:))
 }
 
-pure asset(root: Path, sha: Str) -> Path {
-  fp"{root}/target/portable/assets/xsh-portable-{sha}-x86_64-linux-musl"
+pure asset(root: Path, sha: Str, product: Str) -> Path {
+  fp"{root}/target/portable/assets/{product}-portable-{sha}-x86_64-linux-musl"
 }
 
 ## The commit that `tag` releases, when this checkout is exactly that commit.
@@ -42,7 +42,7 @@ proc guest_kernel() [fs, env, error] -> Result[Path, Error] {
 
 ## Boots `xsh` as the only program of an emulated Core 2, which raises an illegal-instruction
 ## fault for every instruction newer than SSE4.1, and runs dev/portable_guest.xsh there.
-export proc boot_guest(root: Path, xsh: Path) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc boot_guest(root: Path, xsh: Path, xsht: Path) [fs, process, env, error, io] -> Result[Unit, Error] {
   let kernel = guest_kernel()?
   stages.ensure_dir(fp"{root}/.work/tmp")
   let scratch = fs.tempdir_in(fp"{root}/.work/tmp")?
@@ -52,9 +52,10 @@ export proc boot_guest(root: Path, xsh: Path) [fs, process, env, error, io] -> R
     fp"{image}/{directory}".mkdir()
   }
   fs.install(xsh, fp"{image}/xsh", 0o755)
+  fs.install(xsht, fp"{image}/xsht", 0o755)
   fs.install(fp"{root}/dev/portable_guest.xsh", fp"{image}/guest.xsh", 0o644)
   let initramfs = fp"{work}/initramfs"
-  archive.create(initramfs, image, [p"dev", p"proc", p"tmp", p"xsh", p"guest.xsh"], .Cpio, compression: .Plain)
+  archive.create(initramfs, image, [p"dev", p"proc", p"tmp", p"xsh", p"xsht", p"guest.xsh"], .Cpio, compression: .Plain)
   print f"[release-portable-guest] {xsh} on {kernel}, qemu -accel tcg -cpu Penryn"
   let ran = run.capture --text --timeout=10m qemu-system-x86_64 -accel tcg -cpu Penryn -smp 2 -m 4096 -nic none \
     -nographic -no-reboot -kernel $kernel -initrd $initramfs \
@@ -63,7 +64,7 @@ export proc boot_guest(root: Path, xsh: Path) [fs, process, env, error, io] -> R
   refuse(f"the guest check failed: {ran.stderr}") unless ran.status.ok and guest_passed in ran.stdout
 }
 
-## Builds, checks and packages the portable `xsh` of the release `tag` names.
+## Builds, checks and packages the portable `xsh` and `xsht` of the release `tag` names.
 export proc build(root: Path, tag: Str) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   let sha = released_commit(root, tag)?
   env ({
@@ -77,33 +78,40 @@ export proc build(root: Path, tag: Str) [fs, process, env, time, error, io] -> R
     XSH_SOURCE_REVISION: sha,
     XSH_SOURCE_DIRTY: "",
   }) {
-    let ctx = {...context.create()?, artifact_dir: asset(root, sha).parent()}
+    let ctx = {...context.create()?, artifact_dir: asset(root, sha, "xsh").parent()}
     dist.build_distribution(ctx, dist.parse_docker_policy("always")?, true)
     stages.ensure_dir(fp"{root}/.work/tmp")
     let home = fs.tempdir_in(fp"{root}/.work/tmp")?
     env ({HOME: home.host_path()?.display()}) {
       release.smoke(ctx)
     }
-    boot_guest(root, fp"{ctx.target_dir}/{ctx.target.triple}/dist/xsh")
-    release.package_binaries(ctx, f"portable-{sha}", ["xsh"])
+    boot_guest(root, fp"{ctx.target_dir}/{ctx.target.triple}/dist/xsh", fp"{ctx.target_dir}/{ctx.target.triple}/dist/xsht")
+    release.package_binaries(ctx, f"portable-{sha}", ["xsh", "xsht"])
   }
-  print f"packaged {asset(root, sha)}"
+  for product in ["xsh", "xsht"] {
+    print f"packaged {asset(root, sha, product)}"
+  }
 }
 
-## Publishes the packaged portable `xsh` as the prerelease `portable-SHA`.
+## Publishes the packaged portable `xsh` and `xsht` as the prerelease `portable-SHA`.
 export proc publish(root: Path, tag: Str) [fs, process, error, io] -> Result[Unit, Error] {
   let sha = released_commit(root, tag)?
   let portable_tag = f"portable-{sha}"
-  let binary = asset(root, sha)
-  let checksum = fp"{binary}.sha256"
-  refuse(f"{checksum} does not match {binary}") when checksum.read_text()? != release.checksum_line(binary)?
-  let version = run.text $binary --version
-  refuse(f"{binary} is {version.trim()}") unless version.trim().ends_with(f"({sha})")
+  let assets = collect {
+    for product in ["xsh", "xsht"] {
+      let binary = asset(root, sha, product)
+      let checksum = fp"{binary}.sha256"
+      refuse(f"{checksum} does not match {binary}") when checksum.read_text()? != release.checksum_line(binary)?
+      let version = run.text $binary --version
+      refuse(f"{binary} is {version.trim()}") unless version.trim().ends_with(f"({sha})")
+      yield @[binary, checksum]
+    }
+  }
 
   let draft = run.text gh release view $tag --repo $repository --json isDraft --jq .isDraft
   refuse(f"{tag} is a draft") when draft.trim() != "false"
   let tags = run.text gh api f"repos/{repository}/git/matching-refs/tags/{portable_tag}" --jq length
   refuse(f"the tag {portable_tag} exists") when tags.trim() != "0"
-  run gh release create $portable_tag $binary $checksum --repo $repository --target $sha --prerelease \
-    --title $portable_tag --notes f"The xsh of {tag} for x86-64 processors without x86-64-v3, such as a Core 2. HTTP requests (plain http included), SSH, HMAC and Ed25519 still need a processor with AES, PCLMULQDQ, ADX and AVX2."
+  run gh release create $portable_tag @assets --repo $repository --target $sha --prerelease \
+    --title $portable_tag --notes f"The xsh and xsht of {tag} for x86-64 processors without x86-64-v3, such as a Core 2. HTTP requests (plain http included), SSH, HMAC and Ed25519 still need a processor with AES, PCLMULQDQ, ADX and AVX2."
 }

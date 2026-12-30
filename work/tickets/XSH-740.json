@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-740"
+  },
+  "title": "The macOS signal relay can block forever in sigwait, looking like managed stdin starvation under load",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Originally reported (macos27 owner review 6ba4d63c, 2026-12-29) as \"managed stdin pumping can starve during fused scalar evaluation under concurrent load\": under 4 concurrent `xsht test` runs on the Linux-arm64 Darling runners the scalar-routes owned-child test times out at its `run.capture --timeout=30s`, and sibling signal tests fail in the same class (`signal-hook-publication::test_a_hook_delivered_during_in_place_statements`, stdlib `unix_daemon::test_daemon_start_forwards_startup_signals...`, stdlib FIFO signal-wait tests, `process-regrouped-cancel::test_pipeline_cancellation_stops_a_regrouped_first_stage`). **The stdin-starvation cause was ruled out** from the macos27 probe artifacts (`f4-flake-probe-*`, runs 52524969820 / 52524979591): the pump completed in about 0.5 s and the script ran to its end. Every failing lane showed the test's `xsh` with one thread left: the evaluator worker thread had finished the script, closed the stdin write end (fd 4), reaped `sh`/`wc`, ran the hook and exited; the main thread instead sat for the remaining 29.7–30 s in `do_sigtimedwait` — `libc::sigwait` inside `SignalsRoutedToWorker::relay_pending_signals` (a24 attempt 1 lane 2, pid 4615, item 8 \"map, where, reduce\"; a26 attempt 0 lane 0, pid 2894, item 6 \"leaf call\"). The relay blocks all signals on the joining thread and, every 1 ms while the worker runs, reads `sigpending()` and then calls blocking `sigwait(&selected)` for each pending signal and re-raises it with `kill(getpid(), ...)`. Full text: https://github.com/laputa-systems/xsh/blob/7c7137dd1b086b7ac280bb64c00ca0c1fb177fd1/TODO.md (XSH-740).",
+  "recommendation": "Decide once, before the script's worker starts, whether pending signals are process-shared by observing the kernel rather than asking `sigpending`: block a handled `SIGURG` on the calling thread, spawn a thread that inherits the block, send the signal to the process, then have the spawned thread unblock it. A shared-pending kernel delivers the pending signal to that thread before its `pthread_sigmask` returns (the handler records the thread it ran on: `pending_signals_are_shared`); XNU leaves the signal on the thread that blocked it, so the spawned thread never receives it. With shared pending the join relay does nothing — the kernel itself delivers pending signals to an unblocked thread — so the joining thread never calls `sigwait`; on XNU the existing consume-and-re-raise relay stays, which `tests/xsh/stdlib/unix_daemon.xsh` and `signal-hook-publication.xsh` cover. The probe restores the original disposition and mask, and drains the signal if the kernel left it pending. Keep the regression as a macOS unit test in `src/runtime/process.rs`: `pending_signal_relay_skips_shared_signals_and_re_raises_thread_private_ones` checks that the shared-pending relay leaves a pending signal unconsumed and unhandled on the joining thread, and the thread-private relay consumes and re-raises it to an unblocked receiver.",
+  "done_when": [
+    "The macOS unit test passes; `cargo test --locked -p xsh --lib` passes; `tests/xsh/stdlib/unix_daemon.xsh`, `signal-hook-publication.xsh`, `process-regrouped-cancel.xsh`, `tests/xsh/stdlib/process.xsh`, `binding-publication-matrix.xsh` and `tests/xsh/scalar-routes-live-contexts.xsh` pass on macOS and under 4-way `xsht` load; `cargo build --locked -p xsh` and `cargo check --locked -p xsh --features native-lex --bin native-lex` are warning-free; the Linux-arm64 Darling probe (`f4-flake-probe.yml` `xsh_src_ref=fix/stdin-pump-starvation`, `top_scalar_load` and `top_rotating_load`, repeat 3) passes."
+  ],
+  "scope": [
+    "src/runtime/process.rs",
+    "src/runtime/eval.rs",
+    "tests/xsh/scalar-routes-live-contexts.xsh",
+    "tests/xsh/binding-publication-matrix.xsh"
+  ]
+}

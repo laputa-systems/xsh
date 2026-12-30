@@ -8,7 +8,7 @@ use super::{
     LoweredStrPredicate, ReduceByOp, HashAlgorithm, CallableKind, QualifiedName, FunctionName,
     FormatSpec, LoweredModuleExport, LoweredValueCheck, LoweredTypeCheck, SmallVec, BTreeMap,
     FxHashMap, LoweredRecordUpdates, LoweredAssignPath, LoweredAssignStep, LoweredCompQualifiers,
-    LoweredCompQualifier, FullValueTag, FullBlock, BTreeSet, BLOCK_LIST, IrData,
+    LoweredCompQualifier, FullValueTag, FullBlock, BLOCK_LIST, IrData,
     RawFullRows, IR_NONE,
 };
 use crate::runtime::eval::indexed::full::wire_shape::{CustomValueShape, PayloadShape, PayloadWords, WordRole};
@@ -61,6 +61,7 @@ word_shapes! {
     Arc<crate::sema::wire_enums::WireEnumMapping> => WireEnum,
     RegexValue => Regex,
     Type => Type,
+    Arc<Type> => Type,
     LoweredType => LoweredType,
     Arc<crate::runtime::eval::require::PreparedSchema> => Schema,
     crate::map_key::MapKey => Value,
@@ -248,7 +249,7 @@ impl PayloadWords for crate::runtime::eval::indexed::full::DenseListPayload {
 pub(super) struct PayloadScan<'a> {
     extra: &'a [u32],
     blocks: &'a [FullBlock],
-    symbols: BTreeSet<usize>,
+    symbols: Vec<u64>,
     budget: usize,
     depth: usize,
 }
@@ -257,7 +258,7 @@ const MAX_NAMED_DEPTH: usize = 2 * crate::syntax::arena::MAX_NESTING_DEPTH as us
 
 impl<'a> PayloadScan<'a> {
     fn new(extra: &'a [u32], blocks: &'a [FullBlock]) -> Self {
-        Self { extra, blocks, symbols: BTreeSet::new(), budget: extra.len().saturating_mul(4).saturating_add(64), depth: 0 }
+        Self { extra, blocks, symbols: vec![0; extra.len().div_ceil(64)], budget: extra.len().saturating_mul(4).saturating_add(64), depth: 0 }
     }
 
     fn charge(&mut self, words: usize) -> Result<(), String> {
@@ -306,7 +307,7 @@ impl<'a> PayloadScan<'a> {
                 let at = *cursor;
                 self.take(cursor, end)?;
                 if *role == WordRole::Symbol {
-                    self.symbols.insert(at);
+                    self.symbols[at >> 6] |= 1 << (at & 63);
                 }
             }
             PayloadShape::Fields(fields) => {
@@ -375,7 +376,7 @@ impl<'a> PayloadScan<'a> {
     }
 }
 
-pub(super) fn extra_symbol_positions(rows: &RawFullRows) -> Result<BTreeSet<usize>, String> {
+pub(super) fn extra_symbol_positions(rows: &RawFullRows) -> Result<Vec<usize>, String> {
     let mut scan = PayloadScan::new(&rows.extra, &rows.blocks);
     if rows.data.len() != rows.tags.len() || rows.pattern_data.len() != rows.patterns.len()
         || rows.stage_data.len() != rows.stages.len() || rows.value_data.len() != rows.values.len() {
@@ -396,7 +397,16 @@ pub(super) fn extra_symbol_positions(rows: &RawFullRows) -> Result<BTreeSet<usiz
     for (index, step) in rows.driver_steps.iter().enumerate() {
         scan.row(step.tag.payload_shape(), step.data, || format!("driver step {index} {:?}", step.tag))?;
     }
-    Ok(scan.symbols)
+    let mut positions = Vec::new();
+    for (word_index, word) in scan.symbols.iter().enumerate() {
+        let mut bits = *word;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            positions.push((word_index << 6) | bit);
+            bits &= bits - 1;
+        }
+    }
+    Ok(positions)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

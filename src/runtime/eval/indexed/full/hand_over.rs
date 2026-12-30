@@ -11,6 +11,7 @@ use super::wire_shape::{PayloadShape, WordRole};
 use super::{ExecutableOwner, FullDriverTag, FullExecution, FullStore, FullTag, IR_NONE, IrData};
 use crate::modules::RuntimeOp;
 use crate::syntax::node::AssignOp;
+use smallvec::SmallVec;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const KEEPS: u8 = 1;
@@ -49,9 +50,9 @@ impl FullExecution<'_> {
         sites[instruction as usize].load(Ordering::Relaxed) == HANDS_OVER
     }
 
-    fn find_hand_overs(&self) -> Option<Vec<u32>> {
+    fn find_hand_overs(&self) -> Option<SmallVec<[u32; 16]>> {
         let store = self.store();
-        let mut found = Vec::new();
+        let mut found = SmallVec::new();
         if let ExecutableOwner::Function(function) = ExecutableOwner::from_raw(self.owner).ok()? {
             // A parameter that the whole function names once, where its body
             // can run only once, has no other reader.
@@ -124,7 +125,7 @@ impl FullExecution<'_> {
     /// calls that can hand a slot over must not prepare a call site for a
     /// callee nothing runs: `static_call` also decodes the callee's header and
     /// parameter types, which a large record parameter makes costly.
-    fn static_call_argument_values(&self, call: u32) -> Option<Vec<u32>> {
+    fn static_call_argument_values(&self, call: u32) -> Option<SmallVec<[u32; 8]>> {
         let (tag, payload) = self.instruction_id(call).ok()?;
         let args = match ExprView::decode(self, tag, payload).ok()? {
             ExprView::Call { args, .. }
@@ -133,7 +134,7 @@ impl FullExecution<'_> {
             | ExprView::SelfCall { args, .. } => args,
             _ => return None,
         };
-        let mut values = Vec::new();
+        let mut values = SmallVec::new();
         for argument in args {
             if let CallArgView::Single(value) = argument.ok()? { values.push(value.raw()); }
         }
@@ -185,13 +186,13 @@ impl FullExecution<'_> {
 
     /// The parameter reads the function's body reaches without entering
     /// anything it may run more than once.
-    fn reads_outside_loops(&self, function: usize) -> Option<Vec<(u32, u32)>> {
+    fn reads_outside_loops(&self, function: usize) -> Option<SmallVec<[(u32, u32); 8]>> {
         let store = self.store();
-        let mut walk = SlotWalk { store, slot: u32::MAX, found: 0, pending: Vec::new() };
+        let mut walk = SlotWalk { store, slot: u32::MAX, found: 0, pending: SmallVec::new() };
         let body = store.blocks.get(store.functions[function].body.checked_sub(1)? as usize)?;
         let words = store.extra.get(body.instructions.bounds(store.extra.len())?)?;
         walk.pending.extend(words.get(1..)?.iter().map(|&statement| (WordRole::Stmt, statement as usize)));
-        let mut reads = Vec::new();
+        let mut reads = SmallVec::new();
         while let Some((role, id)) = walk.pending.pop() {
             if matches!(role, WordRole::Pattern | WordRole::Stage) { continue; }
             let tag = *store.tags.get(id)?;
@@ -230,7 +231,7 @@ impl FullTag {
 /// How often the instructions in `range`, with their patterns and stages,
 /// name `slot`.
 fn slot_words(store: &FullStore, range: std::ops::Range<usize>, slot: u32) -> Option<usize> {
-    let mut walk = SlotWalk { store, slot, found: 0, pending: Vec::new() };
+    let mut walk = SlotWalk { store, slot, found: 0, pending: SmallVec::new() };
     for instruction in range {
         walk.row(store.tags[instruction].payload_shape(), store.data[instruction])?;
         while let Some((role, id)) = walk.pending.pop() {
@@ -248,7 +249,7 @@ fn slot_words(store: &FullStore, range: std::ops::Range<usize>, slot: u32) -> Op
 /// `continue`, which would skip the write that refills the slot. One that stays
 /// inside the call is refused too; that only costs a copy.
 fn only_reader_before_write(store: &FullStore, root: u32, slot: u32) -> Option<bool> {
-    let mut walk = SlotWalk { store, slot, found: 0, pending: vec![(WordRole::Expr, root as usize)] };
+    let mut walk = SlotWalk { store, slot, found: 0, pending: smallvec::smallvec![(WordRole::Expr, root as usize)] };
     while let Some((role, id)) = walk.pending.pop() {
         match role {
             WordRole::Pattern => walk.row(store.patterns.get(id)?.payload_shape(), store.pattern_data[id])?,
@@ -285,7 +286,7 @@ fn pattern_is_null(execution: &FullExecution<'_>, pattern: u32) -> Option<bool> 
 }
 
 fn slot_words_in_expression(store: &FullStore, root: u32, slot: u32) -> Option<usize> {
-    let mut walk = SlotWalk { store, slot, found: 0, pending: vec![(WordRole::Expr, root as usize)] };
+    let mut walk = SlotWalk { store, slot, found: 0, pending: smallvec::smallvec![(WordRole::Expr, root as usize)] };
     while let Some((role, id)) = walk.pending.pop() {
         match role {
             WordRole::Pattern => walk.row(store.patterns.get(id)?.payload_shape(), store.pattern_data[id])?,
@@ -480,7 +481,7 @@ struct SlotWalk<'a> {
     store: &'a FullStore,
     slot: u32,
     found: usize,
-    pending: Vec<(WordRole, usize)>,
+    pending: SmallVec<[(WordRole, usize); 32]>,
 }
 
 impl SlotWalk<'_> {

@@ -6,6 +6,17 @@ profile each test and gate uses.
 
 ## Profiles
 
+For Linux allocator qualification only, build `xsh` without default features
+and select `net ssh tools crabc-idle` against the private bitmap Crabc
+sysroot. This uses the system allocator and requires `__crabc_malloc_idle`
+at link time. Each thread sweeps its own pages. The parent does so while
+waiting for the worker, and the worker during long `time.sleep` calls.
+The shipping `allocator-bun` feature takes precedence and uses its own
+idle hook. To compare with the same build without `crabc-idle`, run
+`dev/performance/fixtures/allocator-idle.xsh` with each binary. It reports
+Linux RSS after four bursts and again two seconds later, then the total
+number of strings processed (128000).
+
 | Profile | Use | Settings |
 |---|---|---|
 | `dev` | unit tests and local iteration | no debug info |
@@ -50,7 +61,7 @@ Darwin products link through the system C compiler driver without ICF: Apple's
 TAPI files. Darwin `dist` products are therefore larger than an ICF-capable link
 would produce. Revisit ICF when the pinned LLVM reads the installed SDK.
 
-### Source revision in the version text
+### Source revision and build info
 
 `xsh --version` prints `xsh 0.0.1 (REVISION)` when the build was given
 `XSH_SOURCE_REVISION`, the 40 lowercase hex digits of the commit, and
@@ -61,12 +72,41 @@ no build script reads git and an ordinary `cargo dev build` does not rebuild
 when a commit is made. Cargo rebuilds the `xsh` library, and so every product,
 when either variable changes.
 
+`xsh --build-info` and `xsht --build-info` print the same version line followed
+by the C library the build links. A distribution build linked against the
+pinned Crabc sysroot prints `PROGRAM VERSION (REVISION) crabc COMMIT sysroot
+SHA256`, where `COMMIT` is the pinned Crabc commit and `SHA256` is the digest of
+its sysroot archive; a build that links the target's stock musl prints `libc
+stock-musl`, and one that links the host's C library prints `libc system`. The
+Crabc pair reaches the binary as `XSH_CRABC_COMMIT` (40 lowercase hex digits)
+and `XSH_CRABC_SYSROOT_SHA256` (64 lowercase hex digits), both or neither,
+with the same compile-time validation as `XSH_SOURCE_REVISION`. `cargo dev dist`
+takes the identity from `dev/crabc.lock` when it links the pinned product;
+inside a build container the outer build passes the same variables in. A
+product named by `XSH_CRABC` that is not the pin records no identity.
+
 The release workflow sets `XSH_SOURCE_REVISION` to the tested commit for the
 package job, the same hex as the `release-SHA` tag, so a release asset's
-`--version` names the revision in its tag. `cargo dev dist` passes both
-variables to the container it builds in and reads nothing else. For one
+`--version` names the revision in its tag. `cargo dev dist` passes both source
+identity variables to the container it builds in and reads no other source
+identity. For one
 revision, target and toolchain the added bytes are the same, so builds stay
 byte-identical; two revisions differ in those bytes, and so in the build ID.
+
+### Crabc sysroot receipts
+
+`cargo dev release receipts` writes `crabc-sysroot-receipts.json` beside the
+release artifacts, which the Release workflow publishes with the archives. The
+document is schema 1 with one entry per Linux release target, in target order:
+the pinned Crabc release, commit, archive URL, size and SHA-256 from
+`dev/crabc.lock`; the `libc.a` member count and every member's name, size and
+SHA-256 from the extracted pinned sysroot; the XSH source revision the release
+tag names; and the SHA-256 of each delivered `xsh` and `xsht`, which is the
+digest of the per-product asset and of the archive member of the same name.
+Each delivered binary must carry the revision, Crabc commit and sysroot digest
+as embedded marker text, so the receipt fails when a product was built without
+them. The receipt has no timestamps and its member and target order is fixed,
+so the same inputs produce the same bytes.
 
 ## Historical P0 product sizes
 
@@ -247,7 +287,7 @@ differs from that run as follows.
 
 | Setting | Qualified | Shipped | Covered by the matched run |
 |---|---|---|---|
-| Crabc | `727c97e7d` | [`release-d783a643`](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba), which adds the CRAB-42 fix (`MI_DEFAULT_ARENA_EAGER_COMMIT=0`) | no; Crabc's allocator data-limit test covers the fix |
+| Crabc | `727c97e7d` | [Static archives pinned for each Linux target](../dev/crabc.lock) | no. [Native producer checks](https://github.com/joshuarli/crabc/actions/runs/52543127311) cover the new sysroots separately. |
 | Codegen | Forge `4aafc513`, no LLVM fallback | rustc's LLVM backend, as the musl release | no |
 | Link | Crabc's `owned_rust_link.py` with the Crabc image's mold | `dev/crabc-linker.sh` with mold from `PATH` (the image's mold 3.0.0 in the workflow; local Docker builds mount the host's mold): the same inputs, order and flags | inputs yes; linker build no |
 | C dependencies | the Crabc image's GCC with Crabc headers | the XSH image's clang 23 with Crabc headers | no |
@@ -470,6 +510,7 @@ every target's `dist/` into one checkout of the commit, then run:
 cargo dev release validate
 cargo dev release core
 cargo dev release archive
+cargo dev release receipts
 (cd dist && sha256sum -c SHA256SUMS)
 gh api repos/laputa-systems/xsh/git/refs -f ref=refs/tags/release-<sha> -f sha=<sha>
 gh release create release-<sha> dist/* --prerelease --verify-tag --title release-<sha> --notes '<provenance>'
@@ -508,9 +549,9 @@ failures:
 ### The portable release
 
 A standard x86-64 Linux product needs an x86-64-v3 processor. Some releases also have a
-prerelease `portable-<sha>`, which holds the `xsh` of `release-<sha>` built for every x86-64
-processor, down to a Core 2, and its checksum. It is built by hand from a clean checkout of the
-released commit on an x86-64 Linux host with Docker and `qemu-system-x86_64`:
+prerelease `portable-<sha>`, which holds `xsh` and `xsht` of `release-<sha>` built for every
+x86-64 processor, down to a Core 2, and their checksums. It is built by hand from a clean
+checkout of the released commit on an x86-64 Linux host with Docker and `qemu-system-x86_64`:
 
 ```sh
 cargo dev release portable --tag release-<sha>
@@ -518,9 +559,9 @@ cargo dev release publish-portable --tag release-<sha>
 ```
 
 The first command builds with `XSH_PORTABLE=1` under `target/portable`, runs the release smoke
-checks, boots the binary alone in an emulated Core 2 (`dev/portable_guest.xsh`; `XSH_GUEST_KERNEL`
-names a kernel other than the first `/boot/vmlinuz*`) and writes the two assets to
-`target/portable/assets`. `XSH_PORTABLE` changes only the processor flags of Rust, the rebuilt
+checks, boots both binaries alone in an emulated Core 2 (`dev/portable_guest.xsh`, which also runs
+an `xsht test` there; `XSH_GUEST_KERNEL` names a kernel other than the first `/boot/vmlinuz*`) and
+writes the four assets to `target/portable/assets`. `XSH_PORTABLE` changes only the processor flags of Rust, the rebuilt
 standard library and C, and the Cargo target directory. Run the native suite on the result with
 `XSH_PORTABLE=1 cargo dev release test-runner linux`. The second command publishes the assets, and
 refuses when `release-<sha>` is missing, the checkout is another commit or has changes, or the

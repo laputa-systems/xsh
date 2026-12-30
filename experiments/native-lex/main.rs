@@ -5,6 +5,8 @@ mod generated;
 #[allow(unused)]
 mod generated_cases;
 #[allow(unused)]
+mod generated_cases_hybrid;
+#[allow(unused)]
 mod generated_inventory;
 mod translate;
 
@@ -123,10 +125,10 @@ impl Compiled<generated_inventory::Image> {
     }
 }
 
-fn run_case(
-    Compiled { program, image }: &mut Compiled<generated_cases::Image>,
+fn run_case<I>(
+    Compiled { program, image }: &mut Compiled<I>,
     engine: Engine,
-    case: &Native<generated_cases::Image>,
+    case: &Native<I>,
     number: i64,
     text: &str,
 ) -> Outcome {
@@ -165,16 +167,17 @@ impl Comparison {
 
 fn is_case(name: &str) -> bool { name.starts_with("case_") }
 
-fn compiled_cases() -> impl Iterator<Item = &'static Native<generated_cases::Image>> {
-    generated_cases::NATIVE.iter().filter(|native| is_case(native.name))
+fn compiled_cases<I>(natives: &'static [Native<I>]) -> impl Iterator<Item = &'static Native<I>> {
+    natives.iter().filter(|native| is_case(native.name))
 }
 
 /// Translates the functions of a module that `root` names, with those they call, and says why it refuses a root.
-fn translate_roots(path: &str, source: &str, root: impl Fn(&str) -> bool) -> Result<(String, Vec<String>), String> {
+fn translate_roots_with(path: &str, source: &str, root: impl Fn(&str) -> bool, hybrid: bool) -> Result<(String, Vec<String>), String> {
     let functions = Program::load(path, source)?.read()?;
     let roots: Vec<usize> = functions.iter().filter(|function| root(&function.name)).map(|function| function.index).collect();
     if roots.is_empty() { return Err(format!("{path} has no such function")); }
-    let translation = translate::translate(&functions, &translate::reachable(&functions, &roots))?;
+    let wanted = translate::reachable(&functions, &roots);
+    let translation = if hybrid { translate::translate_hybrid(&functions, &wanted)? } else { translate::translate(&functions, &wanted)? };
     let refusals = translation.refusals.into_iter()
         .filter(|(index, _)| roots.contains(index))
         .map(|(index, construct)| format!("{}: not covered: {construct}", functions[index].name))
@@ -182,7 +185,13 @@ fn translate_roots(path: &str, source: &str, root: impl Fn(&str) -> bool) -> Res
     Ok((translation.code, refusals))
 }
 
-fn translate_cases(path: &str) -> Result<(String, Vec<String>), String> { translate_roots(path, &read(path)?, is_case) }
+fn translate_roots(path: &str, source: &str, root: impl Fn(&str) -> bool) -> Result<(String, Vec<String>), String> {
+    translate_roots_with(path, source, root, false)
+}
+
+fn translate_cases(path: &str, hybrid: bool) -> Result<(String, Vec<String>), String> {
+    translate_roots_with(path, &read(path)?, is_case, hybrid)
+}
 
 fn translate_function(path: &str, function: &str) -> Result<String, String> {
     let (code, refusals) = translate_roots(path, &read(path)?, |name| name == function)?;
@@ -190,15 +199,27 @@ fn translate_function(path: &str, function: &str) -> Result<String, String> {
 }
 
 /// Writes what the executable of a program is built from: its image, its sources and its compiled functions.
-fn package(script: &str, directory: &str) -> Result<(), String> {
+fn package(script: &str, directory: &str, hybrid: bool) -> Result<(), String> {
     let package = xsh::native_program::package(script)?;
     let every: Vec<usize> = (0..package.functions.len()).collect();
-    let translation = translate::translate(&package.functions, &every)?;
+    let translation = if hybrid {
+        translate::translate_hybrid(&package.functions, &every)?
+    } else {
+        translate::translate(&package.functions, &every)?
+    };
+    let groups: Vec<(usize, &[xsh::native_lex::Boundary])> = translation.boundaries.iter()
+        .map(|(caller, boundaries)| (*caller, boundaries.as_slice()))
+        .collect();
+    xsh::native_lex::verify_boundaries(&package.functions, &groups)?;
     for (index, construct) in &translation.refusals {
         println!("interpreted: {}: {construct}", package.functions[*index].name);
     }
     if translation.covered == 0 { return Err(format!("{script}: no function can be compiled")); }
     println!("compiled: {} of {} functions", translation.covered, package.functions.len());
+    if hybrid {
+        let sites: usize = translation.boundaries.iter().map(|(_, boundaries)| boundaries.len()).sum();
+        println!("boundaries: {sites} sites in {} functions", translation.boundaries.len());
+    }
     for (name, bytes) in [("image", &package.image[..]), ("sources", &package.sources), ("compiled.rs", translation.code.as_bytes())] {
         let path = std::path::Path::new(directory).join(name);
         std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -541,10 +562,15 @@ fn check_coverage() -> Result<(), String> {
     Ok(())
 }
 
-fn compare_cases(path: &str, comparison: &mut Comparison) -> Result<(), String> {
-    let mut cases = load(path, generated_cases::Image::new)?;
+fn compare_cases_with<I>(
+    path: &str,
+    natives: &'static [Native<I>],
+    image: fn(&xsh::native_lex::Runtime<'_>) -> Result<I, String>,
+    comparison: &mut Comparison,
+) -> Result<(), String> {
+    let mut cases = load(path, image)?;
     let long = "a".repeat(5000);
-    for case in compiled_cases() {
+    for case in compiled_cases(natives) {
         for number in [-1, 0, 1, 2, 3, 7, i64::MAX] {
             for text in ["", "ab", "a,b,,é", &long] {
                 let input = format!("{}({number}, {:.8?})", case.name, text);
@@ -555,9 +581,17 @@ fn compare_cases(path: &str, comparison: &mut Comparison) -> Result<(), String> 
     Ok(())
 }
 
+fn compare_cases(path: &str, hybrid: bool, comparison: &mut Comparison) -> Result<(), String> {
+    if hybrid {
+        compare_cases_with(path, generated_cases_hybrid::NATIVE, generated_cases_hybrid::Image::new, comparison)
+    } else {
+        compare_cases_with(path, generated_cases::NATIVE, generated_cases::Image::new, comparison)
+    }
+}
+
 /// Stops an endless loop of each engine. Where in the loop the stop lands is a matter of time, so spans are not compared.
 fn compare_interruptions(comparison: &mut Comparison) -> Result<(), String> {
-    let case = compiled_cases().find(|case| case.name == "case_spin").ok_or("no case_spin")?;
+    let case = compiled_cases(generated_cases::NATIVE).find(|case| case.name == "case_spin").ok_or("no case_spin")?;
     for by in [Interruption::Deadline, Interruption::Signal] {
         let stop = |engine| {
             let mut cases = load(CASES, generated_cases::Image::new)?;
@@ -575,12 +609,20 @@ fn compare_interruptions(comparison: &mut Comparison) -> Result<(), String> {
 }
 
 fn compare(paths: &[String]) -> Result<(), String> {
-    let (cases, refusals) = translate_cases(CASES)?;
-    if !refusals.is_empty() { return Err(refusals.join("\n")); }
+    let (cases, refusals) = translate_cases(CASES, false)?;
+    for refusal in &refusals {
+        let name = refusal.split(':').next().unwrap_or("").trim();
+        if !name.starts_with("case_hybrid_") {
+            return Err(format!("the default translation refused {refusal}"));
+        }
+    }
+    let (hybrid_cases, hybrid_refusals) = translate_cases(CASES, true)?;
+    if !hybrid_refusals.is_empty() { return Err(hybrid_refusals.join("\n")); }
     for (name, translated, committed) in [
         ("lex_scalars", translate_function(LEX, "lex_scalars")?, include_str!("generated.rs")),
         ("parse_repository", translate_function(INVENTORY, "parse_repository")?, include_str!("generated_inventory.rs")),
         ("the cases", cases, include_str!("generated_cases.rs")),
+        ("the hybrid cases", hybrid_cases, include_str!("generated_cases_hybrid.rs")),
     ] {
         if translated != committed { return Err(format!("the committed translation of {name} is out of date")); }
     }
@@ -589,11 +631,33 @@ fn compare(paths: &[String]) -> Result<(), String> {
         ("pure f(n: Int) -> List[Int] { [] }", "V::empty_list()"),
         ("pure f(n: Int) -> List[Int] { [n, n, n, n] }", "V::list(vec!["),
         ("pure f(n: Int) -> List[Int] { [n, n + 1, n + 2, n + 3, n + 4] }", "let mut items = Vec::with_capacity(5);"),
+        ("pure f(n: Int) -> List[Int] { [n + i for i in range(n)] }", "let mut items: Vec<i64> = Vec::new();"),
+        ("pure f(n: Int) -> List[Int] { [n + i for i in range(n)] }", "rt.int_list(items)"),
+        ("pure f(n: Int) -> List[Str] { [\"a\" for _ in range(n)] }", "V::list(items)"),
     ] {
         let (code, refusals) = translate_roots("list-emission.xsh", source, |name| name == "f")?;
         if !refusals.is_empty() || !code.contains(expected) {
             return Err(format!("unexpected list emission for {source}: {refusals:?}"));
         }
+    }
+    // A while loop reports its function's logical call site, which the entry and callers pass on.
+    let (call_site_code, refusals) = translate_roots(
+        "call-site.xsh",
+        "pure spin(text: Str) -> Int {\n  var turn = 0\n  while text == \"spin\" { turn += 1 }\n  turn\n}\npure caller(text: Str) -> Int { spin(text) }\npure plain(n: Int) -> Int { n + 1 }\n",
+        |name| name == "caller" || name == "plain",
+    )?;
+    for expected in [
+        "fn xsh_0_spin(rt: &mut Runtime<'_>, image: &Image, call_site: CallSite",
+        "rt.poll_while(call_site, ",
+        "fn xsh_1_caller(rt: &mut Runtime<'_>, image: &Image, call_site: CallSite",
+        "xsh_0_spin(rt, image, call_site.called_at(",
+    ] {
+        if !refusals.is_empty() || !call_site_code.contains(expected) {
+            return Err(format!("unexpected call-site emission, missing {expected:?}: {refusals:?}"));
+        }
+    }
+    if call_site_code.contains("fn xsh_2_plain(rt: &mut Runtime<'_>, image: &Image, call_site") {
+        return Err("a function without a while loop or such a callee was given a call site".into());
     }
     for (source, construct) in REFUSED {
         let (_, refusals) = translate_roots("refused.xsh", source, |name| name == "f")?;
@@ -602,8 +666,42 @@ fn compare(paths: &[String]) -> Result<(), String> {
         }
     }
     check_coverage()?;
+    let functions = Program::load("hybrid.xsh", "pure bad(n: Int) -> Int { n.bit_and(3) }\npure caller(n: Int) -> Int { bad(n) }\n")?.read()?;
+    let roots: Vec<usize> = functions.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
+    let wanted = translate::reachable(&functions, &roots);
+    let direct = translate::translate(&functions, &wanted)?;
+    let bad = functions.iter().find(|function| function.name == "bad").map(|function| function.index).ok_or("no bad")?;
+    if !direct.refusals.iter().any(|(index, construct)| *index == roots[0] && construct.contains("a call to bad, which is not covered")) {
+        return Err(format!("the default translation did not refuse the caller: {:?}", direct.refusals));
+    }
+    let hybrid = translate::translate_hybrid(&functions, &wanted)?;
+    if hybrid.covered != 1 || hybrid.refusals.iter().any(|(index, _)| *index == roots[0])
+        || !hybrid.refusals.iter().any(|(index, _)| *index == bad)
+        || hybrid.boundaries.len() != 1 || hybrid.boundaries[0].0 != roots[0] || hybrid.boundaries[0].1.len() != 1
+        || hybrid.boundaries[0].1[0].target != bad
+    {
+        return Err(format!("unexpected hybrid admission: covered {} boundaries {:?} refusals {:?}", hybrid.covered, hybrid.boundaries.iter().map(|(caller, b)| (*caller, b.len())).collect::<Vec<_>>(), hybrid.refusals));
+    }
+    let groups: Vec<(usize, &[xsh::native_lex::Boundary])> = hybrid.boundaries.iter().map(|(caller, boundaries)| (*caller, boundaries.as_slice())).collect();
+    xsh::native_lex::verify_boundaries(&functions, &groups)?;
+    let captured = Program::load("captured-hybrid.xsh", "var counter = 0\nproc captured() [] -> Int { counter }\nproc caller() [] -> Int { captured() }\n")?.read()?;
+    let captured_roots: Vec<usize> = captured.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
+    let refused = translate::translate_hybrid(&captured, &translate::reachable(&captured, &captured_roots))?;
+    if refused.covered != 0 || !refused.boundaries.is_empty()
+        || !refused.refusals.iter().any(|(index, construct)| *index == captured_roots[0] && construct.contains("it uses the captured variable counter"))
+    {
+        return Err(format!("a captured callee crossed a boundary: covered {} boundaries {:?} refusals {:?}", refused.covered, refused.boundaries.len(), refused.refusals));
+    }
+    let indirect = Program::load("indirect-hybrid.xsh", "pure target(n: Int) -> Int { n }\npure caller(n: Int) -> Int { let f: pure(n: Int) -> Int = target; f(n) }\n")?.read()?;
+    let indirect_roots: Vec<usize> = indirect.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
+    let indirect_refused = translate::translate_hybrid(&indirect, &translate::reachable(&indirect, &indirect_roots))?;
+    if indirect_refused.covered != 0 || !indirect_refused.boundaries.is_empty()
+        || !indirect_refused.refusals.iter().any(|(index, _)| *index == indirect_roots[0])
+    {
+        return Err(format!("an indirect call crossed a boundary: covered {} boundaries {:?} refusals {:?}", indirect_refused.covered, indirect_refused.boundaries.len(), indirect_refused.refusals));
+    }
     let mut comparison = Comparison::default();
-    compare_cases(CASES, &mut comparison)?;
+    compare_cases(CASES, false, &mut comparison)?;
     compare_interruptions(&mut comparison)?;
     let mut inventory = load(INVENTORY, generated_inventory::Image::new)?;
     for document in ["null", "[]", "{}"] {
@@ -666,7 +764,16 @@ fn run(arguments: &[String]) -> Result<(), String> {
             print!("{}", translate_function(module, function)?);
             Ok(())
         }
-        [command, script, directory] if command == "package" => package(script, directory),
+        [command, rest @ ..] if command == "package" => {
+            let (hybrid, rest) = match rest {
+                [flag, tail @ ..] if flag == "--hybrid" => (true, tail),
+                _ => (false, rest),
+            };
+            match rest {
+                [script, directory] => package(script, directory, hybrid),
+                _ => Err("usage: native-lex package [--hybrid] SCRIPT DIRECTORY".into()),
+            }
+        }
         [command, script, rest @ ..] if command == "coverage" => {
             let (mut profile, mut top, mut json) = (None, 25usize, false);
             let mut rest: &[String] = rest;
@@ -696,24 +803,42 @@ fn run(arguments: &[String]) -> Result<(), String> {
             let profile = profile.ok_or("coverage needs --profile FILE from xsht profile --json")?;
             coverage(script, &profile, top, json)
         }
-        [command, module] if command == "translate-cases" => {
-            let (code, refusals) = translate_cases(module)?;
-            print!("{code}");
-            for refusal in refusals { eprintln!("{refusal}"); }
-            Ok(())
+        [command, rest @ ..] if command == "translate-cases" => {
+            let (hybrid, rest) = match rest {
+                [flag, tail @ ..] if flag == "--hybrid" => (true, tail),
+                _ => (false, rest),
+            };
+            match rest {
+                [module] => {
+                    let (code, refusals) = translate_cases(module, hybrid)?;
+                    print!("{code}");
+                    for refusal in refusals { eprintln!("{refusal}"); }
+                    Ok(())
+                }
+                _ => Err("usage: native-lex translate-cases [--hybrid] MODULE".into()),
+            }
         }
-        [command, module] if command == "compare-cases" => {
-            let mut comparison = Comparison::default();
-            compare_cases(module, &mut comparison)?;
-            comparison.finish()
+        [command, rest @ ..] if command == "compare-cases" => {
+            let (hybrid, rest) = match rest {
+                [flag, tail @ ..] if flag == "--hybrid" => (true, tail),
+                _ => (false, rest),
+            };
+            match rest {
+                [module] => {
+                    let mut comparison = Comparison::default();
+                    compare_cases(module, hybrid, &mut comparison)?;
+                    comparison.finish()
+                }
+                _ => Err("usage: native-lex compare-cases [--hybrid] MODULE".into()),
+            }
         }
         [command, paths @ ..] if command == "compare" => compare(paths),
         [command, engine, repeat, paths @ ..] if command == "run" => {
             let repeat = repeat.parse().map_err(|_| format!("not a count: {repeat}"))?;
             measure(Engine::parse(engine)?, repeat, paths)
         }
-        _ => Err("usage: native-lex run ENGINE COUNT FILE.. | compare FILE.. | compare-cases MODULE \
-            | translate MODULE FUNCTION | translate-cases MODULE | package SCRIPT DIRECTORY \
+        _ => Err("usage: native-lex run ENGINE COUNT FILE.. | compare FILE.. | compare-cases [--hybrid] MODULE \
+            | translate MODULE FUNCTION | translate-cases [--hybrid] MODULE | package [--hybrid] SCRIPT DIRECTORY \
             | coverage SCRIPT --profile FILE [--top N] [--json]".into()),
     }
 }

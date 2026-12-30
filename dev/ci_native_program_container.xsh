@@ -77,14 +77,14 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
   if generated.exists(follow_symlinks: false) and fs.stat(generated, follow_symlinks: false)?.kind == "dir" {
     let dest = fp"{published}/regenerated"
     public_dir(dest)
-    for name in ["generated.rs", "generated_inventory.rs", "generated_cases.rs"] {
+    for name in ["generated.rs", "generated_inventory.rs", "generated_cases.rs", "generated_cases_hybrid.rs"] {
       for suffix in ["", ".stderr", ".repeat.stderr"] {
         publish_file(fp"{generated}/{name}{suffix}", fp"{dest}/{name}{suffix}")
       }
@@ -117,6 +117,7 @@ proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path) [f
     {file: "generated.rs", argv: ["translate", "dev/source_metrics.xsh", "lex_scalars"]},
     {file: "generated_inventory.rs", argv: ["translate", "experiments/native-lex/inventory.xsh", "parse_repository"]},
     {file: "generated_cases.rs", argv: ["translate-cases", "experiments/native-lex/cases.xsh"]},
+    {file: "generated_cases_hybrid.rs", argv: ["translate-cases", "--hybrid", "experiments/native-lex/cases.xsh"]},
   ]
   var differs = false
   for task in tasks {
@@ -182,6 +183,10 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     fp"{work}/native-compare.txt".write(differential.stdout)
     fp"{work}/native-compare.stderr".write(differential.stderr)
     guard differential.status == 0 else { fail "native-lex differential inputs disagree" }
+    let hybrid = measure.launch([native.display(), "compare-cases", "--hybrid", "experiments/native-lex/cases.xsh"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
+    fp"{work}/native-compare-hybrid.txt".write(hybrid.stdout)
+    fp"{work}/native-compare-hybrid.stderr".write(hybrid.stderr)
+    guard hybrid.status == 0 else { fail "hybrid native-lex differential inputs disagree" }
     let snapshot = measure.launch([native.display(), "translate", "experiments/native-lex/cases.xsh", "record_argument_snapshot"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
     fp"{work}/record-snapshot-refusal.stderr".write(snapshot.stderr)
     measure.write_json(fp"{work}/record-snapshot-refusal.json", {status: snapshot.status, stdout_sha256: snapshot.stdout.sha256().hex(), stderr_sha256: snapshot.stderr.sha256().hex()})

@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-739"
+  },
+  "title": "A trusted prepared-cache hit still spends ~37 ms in image decode (verifier-only `scheme_schema_*` columns)",
+  "priority": "P2",
+  "state": "open",
+  "problem": "XSH-734 (PR #1810) cut the trusted-hit proof phase from 21.5–23.4 ms to 3.2 ms by binding the proof to the seal's payload digest, and the total trusted-hit preparation from ~56–59 ms to ~40 ms (macOS arm64, verification profile), but the ≤ 10 ms hit-preparation target is not met: ~80% of the remainder is image decode (~31.9 ms), dominated by the verifier-only `scheme_schema_{expectations,instances,definitions,arguments,children}` columns of the entry image. Deferring those columns on trusted entry hits was attempted in #1810 and reverted because they are read at run time on trusted entries (`FullProgram::verified_ground_schemas` → schema contract checks for module callables and schema checks): the tables must be lazily decoded on first use, keyed off the image bytes, instead of decoded eagerly. Where: `src/runtime/eval/indexed/full/program_image.rs` + `decode.rs` (entry image decode), `FullProgram::verified_ground_schemas` and `verify_schemes` consumers of the `scheme_schema_{expectations,instances,definitions,arguments,children}` columns, `src/prepared_cache.rs`, `src/runtime/eval/indexed/full/program_image/proof.rs`.",
+  "recommendation": "Lazy decode of the `scheme_schema_*` columns for trusted hits: keep the bytes (the image is already in memory) and decode each column on first access through a once-cell, or decode them into a compact borrowed form; then the trusted-hit decode drops by ~19 ms. Keep the structural verifier contract intact (the proof already covers the image bytes; lazily decoded tables must be validated the same way before use), the receipt `phases` accounting (decode/structure/proof/full) accurate, and the prepared-cache compatibility rules (old-seal entries self-heal as in #1810).",
+  "done_when": [
+    "On the XSH-734 harness (xts emit-project / emit-mitt trusted hits, same host/profile): hit preparation ≤ 10 ms (decode ≤ ~6 ms), fixed `xsh` warm invocation stays ≤ 20 ms, `xsht profile`/receipt phases accurate, 3,779+ lib tests and the 70 prepared_cache integration tests (hit/miss/disabled equivalence, damaged/foreign refusal, proof promote/trust, oracle checks) pass, no change to interpreted runs' output."
+  ],
+  "scope": [
+    "src/runtime/eval/indexed/full/program_image.rs",
+    "src/prepared_cache.rs",
+    "src/runtime/eval/indexed/full/program_image/proof.rs"
+  ]
+}

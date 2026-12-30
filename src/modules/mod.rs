@@ -11,6 +11,7 @@ pub(crate) mod dns;
 pub(crate) mod elf;
 pub mod fs;
 pub(crate) mod group;
+pub(crate) mod guest_memory;
 pub(crate) mod hash;
 pub mod ini;
 pub mod json;

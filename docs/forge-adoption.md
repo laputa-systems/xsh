@@ -1,8 +1,8 @@
 # Fleet tool adoption: Forge, kache, Crabc
 
-This page is the reference recipe for moving another laputa-systems Rust repository
-onto Forge codegen, kache, and (where it is realistic) Crabc. XSH is the
-reference implementation; the files named here are the ones to copy from.
+Use this recipe to qualify Forge code generation, Kache and Linux Crabc in a
+Rust repository. The examples use Buildlib v0.17.0. XSH's Test workflow
+currently pins v0.16.1, whose setup action already defaults to XSH.
 
 ## 1. Pin the toolchain
 
@@ -18,11 +18,11 @@ components = ["rust-src", "llvm-tools"]
 
 ## 2. Forge (CI)
 
-Lock the Forge release into `.github/tools.lock.json` (the lock needs Python and
-the buildlib module; see buildlib's README):
+Set `BUILDLIB` to the absolute path of the [Buildlib v0.17.0 checkout](https://github.com/laputa-systems/buildlib/tree/e8fc4e6f1d9f1e1f34ced0924faf5b3fbd363660).
+Run its XSH installer from the consumer root to lock the Forge release.
 
 ```sh
-python -m buildlib tools lock forge --tag release-a64817340a324123b77c432f0c6c04350fe098a2 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock forge --tag release-a64817340a324123b77c432f0c6c04350fe098a2 --lock .github/tools.lock.json
 ```
 
 Put every `FORGE_*` build setting in `.github/forge.env` — at least
@@ -54,8 +54,16 @@ Rules that matter:
 - Run `forge <cargo subcommand>` (`build`, `run`, `test`, `bench`, `check`, `doc`,
   `rustc`) instead of `cargo`. A Forge step is the same argv with `forge` in place
   of `cargo`.
-- A job uses Forge or kache, not both. Forge replaces `RUSTC_WRAPPER` caches for the
-  builds it runs.
+- Forge currently owns the compiler wrapper for its builds. Never stack two
+  `RUSTC_WRAPPER` implementations.
+- Every Rust qualification through Forge sets `FORGE_NO_LLVM_FALLBACK=1`. A
+  fallback-capable run does not qualify Forge. The Buildlib-pinned tool install,
+  environment and container own the compiler inputs; do not assemble a second
+  local toolchain path around them.
+- The Forge restore/save cache is a temporary, scoped exception to shared
+  caching. Keep it until FKC delivers Kache shared caching that identifies Forge,
+  codegen, IR and LTO inputs. Do not share or reuse a cache across configurations
+  whose identities differ.
 - Only `master` saves caches (a PR save counts against the repository's 10 GB cache
   budget and evicts master's); PR runs restore master's.
 - For a container build, pass `container: 'true'` on `forge-save` (and restore with
@@ -74,9 +82,14 @@ Rules that matter:
 
 ## 3. Forge (local host)
 
+On Linux musl, use the plugin from the same verified payload. On macOS the
+library suffix is `.dylib`.
+
 ```sh
-python -m buildlib tools install forge --lock .github/tools.lock.json   # prints the bin dir
-forge setup --backend "$(dirname "$(dirname "$(command -v forge)")")/lib/librustc_codegen_forge.dylib"   # .so on Linux
+forge_bin=$(sh "$BUILDLIB/setup/run" tools install forge --lock .github/tools.lock.json)
+export PATH="$forge_bin:$PATH"
+export FORGE_NO_LLVM_FALLBACK=1
+forge setup --backend "$forge_bin/../lib/librustc_codegen_forge.so"
 forge doctor
 ```
 
@@ -108,8 +121,8 @@ CI (for jobs that stay on cargo, i.e. do not run Forge): lock both assets from o
 kache release, select them in `setup`, and wrap the build:
 
 ```sh
-python -m buildlib tools lock kache --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
-python -m buildlib tools lock kache-engine --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock kache --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock kache-engine --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
 ```
 
 ```yaml
@@ -135,14 +148,20 @@ CI example.
 
 ## 5. Crabc
 
-Crabc is a small `no_std` Unix runtime (libc, CRT, compiler helpers). Its support
-today is **Linux AArch64 only**; **Linux x86-64 is in development and not yet
-supported**, and nothing else is a target. XSH is the only consumer: XSH's Linux
-release products link Crabc, while tests, CI, `cargo dev install` and every other
-build stay on stock musl (`XSH_LIBC=musl` is the stock-musl fallback).
+Crabc is a small `no_std` Unix runtime (libc, CRT, compiler helpers). XSH pins
+Linux AArch64 and x86-64 products from the same Crabc release; these are the
+only eligible targets. Other Linux targets use stock musl, and macOS uses its
+native ABI. [The distribution lock](../dev/crabc.lock) gives each target's
+archive URL, size, SHA-256 and producer revision.
 
-What adopting Crabc requires in a repository that wants it (realistic on Linux
-AArch64 static PIE builds today):
+The matched native run qualified both architectures with Crabc `727c97e7d`,
+Forge `4aafc513` and strict no-fallback codegen. The Linux distribution
+build uses LLVM and links Crabc through `dev/crabc-linker.sh`. The matched run
+used Crabc's `owned_rust_link.py` and bundled mold. See the [release comparison](RELENG.md#c-library)
+for the full differences. Do not describe the shipped Rust release as Forge
+qualified. CI and test builds are separate and use strict Forge where configured.
+
+What adopting Crabc requires in a repository that wants it:
 
 - `dev/crabc.lock`: one pinned archive per Linux target (URL, size, SHA-256, Crabc
   commit). Installing it extracts to `$XDG_CACHE_HOME/laputa-tools/crabc/<sha256>`;
@@ -161,10 +180,12 @@ AArch64 static PIE builds today):
   per product, naming only Cargo outputs and Crabc files and containing Crabc's CRT
   objects and `libc.a`, with no `PT_INTERP` or `DT_NEEDED`.
 
-For every other repository — and for x86-64 Linux anywhere — stay on stock musl
-(or the platform libc). Do not wire Crabc until its x86-64 target is supported and
-the repository has the selection, linker/compiler wrappers and trace verification
-above. See XSH's [RELENG](RELENG.md#c-library) for the qualified configuration.
+Require a Crabc pin, target-specific compiler and linker setup, static-link
+trace verification, and the consumer's own runtime gate before adoption. Route
+runtime defects to Crabc and codegen defects to Forge; fix shared producer
+defects there instead of adding consumer workarounds. Keep the release and
+consumer gates distinct. See XSH's [RELENG](RELENG.md#c-library) and the
+[joint guest and runtime gates](roadmap.md#crabc-linked-xsh-on-asterinas).
 
 ## Reference files in XSH
 

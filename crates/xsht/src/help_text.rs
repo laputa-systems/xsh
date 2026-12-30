@@ -386,6 +386,54 @@ worker frame paths are not separated by worker.
 "#,
     },
     HelpSection {
+        title: "Native and hybrid modes",
+        text: r#"
+`--native` and `--hybrid` profile compiled execution instead of the
+interpreter. They cannot be combined with each other or with `--compare`.
+`xsht profile --native|--hybrid` needs an XSH checkout, found from
+`XSH_SOURCE_ROOT`, the `xsht` build directory, or the working directory. It
+builds the `native-lex` translator once in the checkout's target directory,
+packages the script into a private temporary directory (with `--hybrid`, every
+refused direct call becomes a verified interpreted boundary), builds the
+`native-program` executable under the `profiling` profile with frame pointers,
+line tables and symbols kept, and runs it from the working directory.
+
+The program samples its own stack with a helper thread that sends `SIGPROF` to
+the evaluating thread at `XSH_PROFILE_RATE_HZ` (default 100). The signal
+handler captures the interrupted program counter and frame pointers; the
+helper thread unwinds the frame-pointer chain and the executable's symbol
+table resolves each frame to the compiled XSH function index, the function's
+definition span, and runtime helper names. A sample in a runtime helper is
+charged to the compiled function executing at the signal, and each sample adds
+its weight to the inclusive time of every XSH function on the unwound stack.
+A call inside interpreted code through a verified boundary is attributed to
+the interpreted callee. The sampler writes `xsht-native-profile/1` beside the
+run; the report keeps the script's exit status, stdout and stderr.
+
+The `xsht-profile/1` report adds three sections to the interpreted shape:
+`execution` (mode, compiled and interpreted function counts, rate, samples,
+dropped samples, wall time, boundary totals and per-site boundary calls and
+nanoseconds, `XSH_PREPARED_CACHE_RECEIPT` phases when a run wrote them, and
+the program's own phase marks when it keeps them under `XLD_TIMING` — the
+profile runs the program with `XLD_TIMING` pointing at a private file unless
+the caller set it),
+`allocations` (total count, bytes, live and peak live bytes, and per-site
+count, bytes, attributed live and peak bytes) and `cow` (copy-on-write and
+clone events per kind and per site, with copied items and bytes). Sites carry
+`definition_span`, `file` and `line` from the embedded sources, plus `samples`
+and `inclusive_samples`. Allocation and copy-on-write attribution uses the
+compiled function current on the evaluating thread at the event; frees debit
+the freeing thread's current function. Peak live bytes is the largest
+attributed live balance of a function, not process RSS. The sampler reports
+`completeness.mode: "sampling"` and `critical_path_kind: "sample-hot-stack"`.
+`--folded` writes sample stack paths with sampled nanoseconds. A stack is unwound through the
+sampled thread's frame-pointer chain, so caller frames appear only while the program kept frame
+pointers: the `profiling` profile that `xsht profile` builds passes `-C force-frame-pointers=yes`,
+while an x86_64 `verification` build omits them and reports depth-one stacks whose leaf is still
+the compiled function index the program published.
+"#,
+    },
+    HelpSection {
         title: "Sites and time",
         text: r#"
 A site is a function definition and call span, or a host call span. The report
@@ -486,7 +534,14 @@ when there are no unambiguous matches; when either side has zero attributed
 exclusive time; or when unmatched sites have at least 10 percent of either
 side's attributed exclusive time. That 10 percent bound does not depend on the
 threshold. Profiles without `execution_status` stay readable but compare as
-inconclusive.
+inconclusive. Both `attribution` and `sampling` collection modes are accepted,
+so interpreted, native and hybrid reports compare in one schema. A sampling
+report has no hook calibration (`overhead_ns_per_hook` is 0), so its noise
+floor is zero and the threshold alone decides a regression. When a site's name
+differs across modes (a compiled profile keeps the qualified module path), one
+group on each side whose only location is the same definition or call site
+matches by kind, file and location; the row records
+`match_method: "kind-file-location"`.
 
 The `outcome` and exit status are 0 for `clean`, 1 for `regressed` and 3 for
 `inconclusive`; the status is 2 for invalid input or a write error.

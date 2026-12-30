@@ -232,7 +232,8 @@ export proc resolve_image(ctx: context.Context) [fs, process, env, error, io] ->
 ## with dev/gate-namespaces.seccomp.json, which allows the namespace and mount syscalls without CAP_SYS_ADMIN so that
 ## a process can create user namespaces. It adds no capability, leaves /proc masking and read-only paths in place and
 ## grants no device access. Isolated keeps the default profile and removes the network.
-export enum Confinement { Default, Namespaces, Isolated }
+## Cgroups keeps the default profile and mounts the container's own cgroup tree writable.
+export enum Confinement { Default, Namespaces, Isolated, Cgroups }
 
 pure gate_operation(operation: Str) -> Bool {
   operation in ["gate-lane", "gate-full"]
@@ -411,6 +412,7 @@ export pure internal_argv(
     Default => {}
     Namespaces => { argv += ["--security-opt", f"seccomp={ctx.root}/dev/gate-namespaces.seccomp.json"] }
     Isolated => { argv += ["--network", "none"] }
+    Cgroups => { argv += ["--cgroupns", "private", "--security-opt", "writable-cgroups=true"] }
   }
 
   if stress_repeat.trim() != "" {
@@ -465,13 +467,21 @@ proc build_jobs() [env, process, error] -> Result[List[Str], Error] {
 }
 
 ## The container arguments that select a distribution build's C library: the
-## provider, and for Crabc the pinned product mounted read-only.
+## provider, and for Crabc the pinned product mounted read-only with the sysroot
+## identity the build records in its binaries.
 export proc dist_libc_arguments(ctx: context.Context) [fs, process, env, error, io] -> Result[List[Str], Error] {
   let provider = libc.dist_provider(ctx.target)?
   return [] when provider == null
   return ["-e", f"{libc.variable}=musl"] when provider == .Musl
   let product = libc.product_root(ctx.root, ctx.target.triple)?
-  ["-v", f"{product}:{libc.container_root}:ro", "-e", f"{libc.variable}=crabc", "-e", f"{libc.product_variable}={libc.container_root}"]
+  var identity_arguments = []
+  if let identity = libc.sysroot_identity(ctx.root, ctx.target.triple)? {
+    identity_arguments = [
+      "-e", f"{libc.commit_variable}={identity.commit}",
+      "-e", f"{libc.sha256_variable}={identity.sha256}",
+    ]
+  }
+  ["-v", f"{product}:{libc.container_root}:ro", "-e", f"{libc.variable}=crabc", "-e", f"{libc.product_variable}={libc.container_root}", @identity_arguments]
 }
 
 ## The source identity a distribution build was given, as container environment assignments.
