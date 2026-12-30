@@ -153,6 +153,11 @@ const LIBRARIES: &[StdlibLibrary] = &[
         key: "<xsh-library:redact>",
         source: include_str!("../stdlib/redact.xsh"),
     },
+    StdlibLibrary {
+        name: "search",
+        key: "<xsh-library:search>",
+        source: include_str!("../stdlib/search.xsh"),
+    },
 ];
 
 /// The library an import path names, if XSH ships it.
