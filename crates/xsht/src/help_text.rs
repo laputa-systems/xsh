@@ -430,9 +430,18 @@ fallback and unattributed sample counts summed together. Samples with at
 least one unresolved frame are counted separately and may still have known
 leaf attribution. Zero recorded samples or dropped samples make the sampling
 report incomplete. Inconsistent sample counts, rates or unknown XSH function
-indices refuse report generation. Allocation and copy-on-write attribution
-uses the
-compiled function current on the evaluating thread at the event; frees debit
+indices refuse report generation. `provenance` identifies the observed source
+bundle (length-prefixed names and source text, SHA-256), the loaded runtime's
+build revision when known, and the observed executable bytes. Native runs
+select Cargo's reported artifacts, bind the package's complete member hashes
+and translator bytes, and require the sampled runtime's observed embedded
+source digest and build revision to agree. On Linux the process executable's
+actual device and inode must match the measured binary; other hosts do not
+claim that process-level check. Clean Git checkout revisions are verified
+around the builds and run; dirty/exported checkouts report no source revision.
+These are content and build identities, not signatures, CPU qualification or
+proof of isolated benchmark conditions. Allocation and copy-on-write attribution
+uses the compiled function current on the evaluating thread at the event; frees debit
 the freeing thread's current function. Peak live bytes is the largest
 attributed live balance of a function, not process RSS. The sampler reports
 `completeness.mode: "sampling"` and `critical_path_kind: "sample-hot-stack"`.
@@ -531,8 +540,13 @@ both the threshold percentage (default 10) and ten times the larger calibration
 cost times the larger call count. Sampling and hook attribution measure
 different clocks; matched deltas across those collection modes are
 descriptive only, never a clean or regressed comparison. Sampling
-comparisons also require the same sampling rate, consistent sample receipts
-and less than 10 percent of recorded samples without direct leaf attribution.
+comparisons also require the same sampling rate, reconciled samples and
+observed native provenance receipt (including Linux process executable
+identity), and less than 10 percent of recorded samples without direct leaf
+attribution. Old reports without these receipts remain descriptive, not
+clean or regressed. Different source revisions can still match sites; a
+downstream acceptance gate must check the receipt against its expected source
+and runtime identity.
 
 Sites are grouped by kind, name and file. Identical location sets match
 directly. Across offset shifts, sites match only when each report has one
