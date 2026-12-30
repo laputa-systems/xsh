@@ -2394,7 +2394,15 @@ impl Translator<'_> {
             }
             Expr::Pipeline { input, stages, at: span } => self.pipeline(input, stages, *span)?,
             Expr::Comprehension { value, clauses } => {
-                let mut code = String::from("{ let mut items = Vec::new(); ");
+                // A comprehension of Ints builds its numbers directly, as the evaluator's
+                // list builder does: no intermediate list of boxed values, and dense
+                // storage from the shared-list threshold up.
+                let ints = self.ty(expr)? == Ty::List(Box::new(Ty::Int));
+                let mut code = if ints {
+                    String::from("{ let mut items: Vec<i64> = Vec::new(); ")
+                } else {
+                    String::from("{ let mut items = Vec::new(); ")
+                };
                 for clause in clauses {
                     match clause {
                         Clause::For { slot, iter, at: span } => code.push_str(&self.loop_head(*slot, iter, &[], *span)?),
@@ -2402,9 +2410,13 @@ impl Translator<'_> {
                         Clause::If(condition) => { let _ = write!(code, "if {} {{ ", self.read(condition)?); }
                     }
                 }
-                let _ = write!(code, "let item = {}; items.push(item); ", self.value(value, &Ty::Any)?);
+                if ints {
+                    let _ = write!(code, "let item = {}; items.push(item.borrow().int()); ", self.value(value, &Ty::Any)?);
+                } else {
+                    let _ = write!(code, "let item = {}; items.push(item); ", self.value(value, &Ty::Any)?);
+                }
                 for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. } | Clause::ForDiscard { .. }) { "} } " } else { "} " }); }
-                format!("{code}V::list(items) }}")
+                format!("{code}{} }}", if ints { "rt.int_list(items)" } else { "V::list(items)" })
             }
             Expr::Method { receiver, .. } if matches!(self.ty(receiver)?, Ty::Other(known) if known == "Path") => {
                 let Expr::Method { name, args, .. } = expr else { unreachable!("a method") };
@@ -3042,9 +3054,29 @@ impl Translator<'_> {
                 let Ty::Record(fields) = ty else { return refuse("a field of anything but a record") };
                 let (shape, field) = self.field(ty, name)?;
                 let field_ty = fields[field].1.clone();
+                let at = at(span);
+                // A write into a map field changes the field in place: cloning the field
+                // first makes the map shared, so every write copies the whole map.
+                if let ([Step::Index(index)], AssignOp::Set) = (rest, op) {
+                    let found = self.ty(value)?;
+                    match (&field_ty, self.ty(index)?) {
+                        (Ty::Map(key_ty, item), index_ty) if **key_ty == Ty::Str && index_ty == Ty::Str => {
+                            if !fits(&found, item) { return refuse(format!("a store of {found:?} into a map of {item:?}")); }
+                            let key_value = self.value(index, &Ty::Str)?;
+                            let value = self.value(value, &Ty::Any)?;
+                            return Ok(format!("{{ let key_value = {key_value}; let value = {value}; image.shape{shape}.field_text_map_store(&mut {root}, {field}, key_value.text(), value, {at})?; }}"));
+                        }
+                        (Ty::Map(key_ty, item), index_ty) if **key_ty == Ty::Int && index_ty == Ty::Int => {
+                            if !fits(&found, item) { return refuse(format!("a store of {found:?} into a map of {item:?}")); }
+                            let key = self.value(index, &Ty::Int)?;
+                            let value = self.value(value, &Ty::Any)?;
+                            return Ok(format!("{{ let key = {key}; let value = {value}; image.shape{shape}.field_int_map_store(&mut {root}, {field}, key, value, {at})?; }}"));
+                        }
+                        _ => ()
+                    }
+                }
                 let inner = self.temp();
                 let nested = self.path_store(&inner, &field_ty, rest, op, value, span)?;
-                let at = at(span);
                 Ok(format!(
                     "{{ let mut {inner} = image.shape{shape}.field({root}.borrow(), {field}, {at})?.to_owned(); {nested} image.shape{shape}.store(&mut {root}, {field}, {inner}, {at})?; }}"
                 ))
@@ -3165,11 +3197,11 @@ impl Translator<'_> {
                         match value {
                             Expr::List(items) if items.len() == 1 => {
                                 let item = self.value(&items[0], &Ty::Any)?;
-                                format!("{{ let key = {key}; let item = {item}; let mut inner = rt.list_at({root}.borrow(), key, {at})?.to_owned(); rt.list_push(&mut inner, item); rt.list_store(&mut {root}, key, inner, {at})?; }}")
+                                format!("{{ let key = {key}; let item = {item}; rt.list_row_push(&mut {root}, key, item, {at})?; }}")
                             }
                             _ => {
                                 let rhs = self.value(value, &Ty::Any)?;
-                                format!("{{ let key = {key}; let rhs = {rhs}; let mut inner = rt.list_at({root}.borrow(), key, {at})?.to_owned(); rt.list_extend(&mut inner, &rhs); rt.list_store(&mut {root}, key, inner, {at})?; }}")
+                                format!("{{ let key = {key}; let rhs = {rhs}; rt.list_row_extend(&mut {root}, key, &rhs, {at})?; }}")
                             }
                         }
                     }
@@ -3340,11 +3372,11 @@ impl Translator<'_> {
                 match &*item {
                     Ty::List(element) => {
                         if !fits(&found, element) { return refuse(format!("a store of {found:?} into a list of {element:?}")); }
-                        format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; let mut row = rt.list_at(s{slot}.borrow(), outer, {at})?.to_owned(); rt.list_store(&mut row, inner, value, {at})?; rt.list_store(&mut s{slot}, outer, row, {at})?; }}")
+                        format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; rt.list_row_store(&mut s{slot}, outer, inner, value, {at})?; }}")
                     }
                     Ty::Map(key_ty, element) if **key_ty == Ty::Int => {
                         if !fits(&found, element) { return refuse(format!("a store of {found:?} into a map of {element:?}")); }
-                        format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; let mut row = rt.list_at(s{slot}.borrow(), outer, {at})?.to_owned(); rt.int_map_store(&mut row, inner, value); rt.list_store(&mut s{slot}, outer, row, {at})?; }}")
+                        format!("{{ let outer = {outer}; let inner = {inner}; let value = {value}; rt.list_row_map_store(&mut s{slot}, outer, inner, value, {at})?; }}")
                     }
                     other => return refuse(format!("a nested store into a list of {other:?}")),
                 }
