@@ -895,7 +895,10 @@ fn elf_first_load(file: &std::fs::File) -> Option<FirstLoad> {
 #[cfg(target_os = "linux")]
 fn executable_slide_from_maps(maps: &str, executable: &ExecutableFile<'_>, first_load: FirstLoad, page_size: u64) -> Option<u64> {
     let FirstLoad { offset, vaddr } = first_load;
-    let page_mask = page_size.checked_sub(1).filter(|mask| page_size.is_power_of_two())?;
+    if !page_size.is_power_of_two() {
+        return None;
+    }
+    let page_mask = page_size - 1;
     let mapped_offset = offset & !page_mask;
     let aligned_vaddr = vaddr.checked_sub(offset & page_mask)?;
     for line in maps.lines() {
