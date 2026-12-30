@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-735"
+  },
+  "title": "`Str.byte_at` returns `Int?`, costing an option per byte in hot scanners",
+  "priority": "P3",
+  "state": "open",
+  "problem": "XTS round-54 warm-path profile: `text.byte_at(i) ?? -1` allocates nothing but shows up in hot scan loops (XTS's scanner is now inlining ASCII class tests; steady scan is ~22% of transpile-mitt). Every byte read pays an optional result that is immediately defaulted, and a bulk slice scan is not expressible without that per-index optional. Where: `Str.byte_at` in `crates/xsh-registry/src/signature/methods.rs`; lowering in `src/runtime/eval/lowered_run/`. More history: https://github.com/laputa-systems/xsh/blob/7c7137dd1b086b7ac280bb64c00ca0c1fb177fd1/TODO.md (XSH-735).",
+  "recommendation": "Add a non-optional byte accessor for in-range reads (e.g. `Str.byte_at_unchecked`-style checked-by-caller accessor whose contract is the caller's bounds check, or `Str.byte_in_range(i, end)` returning `Int` for `0 <= i < end`), and/or a bulk `Str.find_byte_in(range, class)`/`bytes.find` scan primitive so scanners do not loop per byte through optionals. Keep `Str.byte_at` unchanged. Document the contract in the API docs and add tests for out-of-range behaviour of the new form.",
+  "scope": [
+    "crates/xsh-registry/src/signature/methods.rs",
+    "src/runtime/eval/lowered_run"
+  ]
+}

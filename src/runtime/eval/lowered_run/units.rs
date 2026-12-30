@@ -319,7 +319,7 @@ impl<'a> Units<'a> {
         let modules = unit_image_modules(stored.image()).ok()?.into_iter().map(|key| self.modules.get(key).copied()).collect::<Option<Vec<_>>>()?;
         if !modules.first().is_some_and(|root| std::ptr::eq(*root, module)) { return None; }
         let (digests, layout) = self.image_closure(&modules)?;
-        load_module_image(stored.image(), stored.proof(), self.sources, &digests, &self.shared.owner, &Arc::new(layout), policy)
+        load_module_image(stored.image(), stored.image_digest(), stored.proof(), self.sources, &digests, &self.shared.owner, &Arc::new(layout), policy)
     }
 
     /// The schemas the checked contracts of `module`'s functions name.
@@ -443,7 +443,7 @@ impl<'a> Units<'a> {
         let declarations = checked.declarations;
         let unlinked = CompactRootScope::unit(
             self.exported_schemas(module, checked.contracts),
-            std::rc::Rc::clone(self.index.get_or_init(|| std::rc::Rc::new(DeclarationIndex::new(self.program, declarations)))),
+            std::rc::Rc::clone(self.index.get_or_init(|| std::rc::Rc::new(DeclarationIndex::new(declarations)))),
         );
         let reach = |candidates| unlinked.clone().reachable_linking(
             self.program, &declarations.bodies, self.sources, &[&module.key], Some(&|linked: &FxHashSet<String>| self.closure(module, linked)), candidates,

@@ -1,15 +1,15 @@
 use super::{
     Evaluator, Arc, BTreeMap, CancellationPolicy, ChildWaitOutcome, ControlFlow, Duration, Instant,
-    LoweredValue, NativeArgumentValues, ProcessInvocation, RunError, RuntimeError, RuntimeOp, Span,
+    LoweredValue, NativeArgumentValues, ProcessInvocation, ProcessStatus, RunError, RuntimeError, RuntimeOp, Span,
     SpawnOptions, display_spawn_argv, lowered_command_arg, lowered_duration_arg,
     lowered_int_arg, lowered_int_list_arg, lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
     lowered_process_wait_any_record,
-    lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
-    lowered_bool_arg_or, lowered_path_arg, lowered_path_list_arg, path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
+    lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned,
+    lowered_bool_arg_or, lowered_path_arg, lowered_path_list_arg, path_value_from_pathbuf, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
 };
 use crate::runtime::process::{
     CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
-    cancel_managed, open_child_exit_fd, run_capture_with_limit, spawn_duplex_child, with_cleanup_error,
+    cancel_managed, open_child_exit_fd, poll_managed_with_deadline, run_capture_with_limit, spawn_duplex_child, with_cleanup_error,
 };
 use crate::runtime::confinement::TcpAccess;
 use crate::runtime::credentials::Credentials;
@@ -239,7 +239,7 @@ impl Evaluator {
     }
 
     pub(super) fn eval_lowered_duplex_method(
-        &mut self, handle: &ProcessHandleValue, method: &str, values: Vec<LoweredValue>, span: Span,
+        &mut self, handle: &ProcessHandleValue, method: &str, values: &[LoweredValue], span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let error = |kind, text| ControlFlow::Continue(lowered_process_run_error(
             RunError::new(kind, text).with_span(span),
@@ -407,45 +407,15 @@ impl Evaluator {
         let exit_fds = self.exit_fds(handles.iter().map(|handle| handle.id));
         loop {
             for (index, handle) in handles.iter().enumerate() {
-                let Some(live) = self.process_handles.get_mut(&handle.id) else {
-                    return Ok(ControlFlow::Continue(lowered_process_run_error(
-                        RunError::new("unknown", "process handle is no longer live")
-                            .with_span(span),
-                    )));
-                };
-                match poll_managed(&mut live.child) {
-                    Ok(
-                        ChildWaitOutcome::Exited(status)
-                        | ChildWaitOutcome::Signaled(status),
-                    ) => {
-                        let validation_error = live.child.completion_error(&status);
-                        let pid = live.child.pid;
-                        let group = live.child.process_group();
-                        let _ = live;
-                        self.take_process_handle(&handle.id);
-                        <Self as CancellationPolicy>::process_group_finished(self, group);
-                        self.last_status = Some(status.clone());
-                        if let Some(error) = validation_error {
-                            return Ok(ControlFlow::Continue(lowered_process_run_error(
-                                error.with_span(span),
-                            )));
-                        }
-                        return Ok(ControlFlow::Continue(lowered_result_ok(
-                            lowered_process_wait_any_record(index, pid, status),
-                        )));
+                match self.poll_waited_child(index, handle.id) {
+                    Ok(Some(waited)) => {
+                        return Ok(ControlFlow::Continue(match self.finish_waited_child(waited) {
+                            Ok(record) => lowered_result_ok(record),
+                            Err(error) => lowered_process_run_error(error.with_span(span)),
+                        }));
                     }
-                    Ok(
-                        ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning,
-                    ) => {
-                        if lowered_timeout_elapsed(live.child.deadline) {
-                            live.child.process_group().kill();
-                        }
-                    }
-                    Err(error) => {
-                        return Ok(ControlFlow::Continue(lowered_process_run_error(
-                            error.with_span(span),
-                        )));
-                    }
+                    Ok(None) => {}
+                    Err(error) => return Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span)))),
                 }
             }
 
@@ -478,123 +448,44 @@ impl Evaluator {
         }
         let exit_fds = self.exit_fds(handles.iter().map(|handle| handle.id));
         loop {
-            let mut completed = Vec::new();
-            let mut completed_ids = rustc_hash::FxHashSet::default();
-
-            for (index, handle) in handles.iter().enumerate() {
-                let Some(live) = self.process_handles.get_mut(&handle.id) else {
-                    return Ok(ControlFlow::Continue(lowered_process_run_error(
-                        RunError::new("unknown", "process handle is no longer live")
-                            .with_span(span),
-                    )));
-                };
-                match poll_managed(&mut live.child) {
-                    Ok(
-                        ChildWaitOutcome::Exited(status)
-                        | ChildWaitOutcome::Signaled(status),
-                    ) => {
-                        completed_ids.insert(handle.id);
-                        completed.push((
-                            index,
-                            handle.id,
-                            live.child.pid,
-                            live.child.process_group(),
-                            live.child.completion_error(&status),
-                            status,
-                        ));
+            let mut completed: Vec<WaitedChild> = Vec::new();
+            let mut drain_until = None;
+            loop {
+                let before = completed.len();
+                for (index, handle) in handles.iter().enumerate() {
+                    if completed.iter().any(|waited| waited.id == handle.id) {
+                        continue;
                     }
-                    Ok(
-                        ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning,
-                    ) => {
-                        if lowered_timeout_elapsed(live.child.deadline) {
-                            live.child.process_group().kill();
-                        }
+                    match self.poll_waited_child(index, handle.id) {
+                        Ok(waited) => completed.extend(waited),
+                        Err(error) => return Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span)))),
                     }
-                    Err(error) => {
-                        return Ok(ControlFlow::Continue(lowered_process_run_error(
-                            error.with_span(span),
-                        )));
-                    }
+                }
+                if completed.is_empty() || completed.len() == handles.len() {
+                    break;
+                }
+                let until = *drain_until.get_or_insert_with(|| Instant::now() + Duration::from_millis(1));
+                if Instant::now() >= until {
+                    break;
+                }
+                if completed.len() == before {
+                    std::thread::sleep(Duration::from_micros(250));
                 }
             }
 
             if !completed.is_empty() {
-                let drain_until = Instant::now() + Duration::from_millis(1);
-
-                while completed.len() < handles.len() && Instant::now() < drain_until {
-                    let mut drained = false;
-
-                    for (index, handle) in handles.iter().enumerate() {
-                        if completed_ids.contains(&handle.id) {
-                            continue;
-                        }
-
-                        let Some(live) = self.process_handles.get_mut(&handle.id) else {
-                            return Ok(ControlFlow::Continue(lowered_process_run_error(
-                                RunError::new(
-                                    "unknown",
-                                    "process handle is no longer live",
-                                )
-                                .with_span(span),
-                            )));
-                        };
-                        match poll_managed(&mut live.child) {
-                            Ok(
-                                ChildWaitOutcome::Exited(status)
-                                | ChildWaitOutcome::Signaled(status),
-                            ) => {
-                                completed_ids.insert(handle.id);
-                                completed.push((
-                                    index,
-                                    handle.id,
-                                    live.child.pid,
-                                    live.child.process_group(),
-                                    live.child.completion_error(&status),
-                                    status,
-                                ));
-                                drained = true;
-                            }
-                            Ok(
-                                ChildWaitOutcome::Stopped { .. }
-                                | ChildWaitOutcome::StillRunning,
-                            ) => {
-                                if lowered_timeout_elapsed(live.child.deadline) {
-                                    live.child.process_group().kill();
-                                }
-                            }
-                            Err(error) => {
-                                return Ok(ControlFlow::Continue(
-                                    lowered_process_run_error(error.with_span(span)),
-                                ));
-                            }
-                        }
-                    }
-
-                    if !drained {
-                        std::thread::sleep(Duration::from_micros(250));
-                    }
-                }
-
                 let mut values = Vec::with_capacity(completed.len());
                 let mut first_error = None;
-                for (index, id, pid, group, error, status) in completed {
-                    self.take_process_handle(&id);
-                    <Self as CancellationPolicy>::process_group_finished(self, group);
-                    self.last_status = Some(status.clone());
-                    if let Some(error) = error {
-                        first_error.get_or_insert(error);
+                for waited in completed {
+                    match self.finish_waited_child(waited) {
+                        Ok(record) => values.push(record),
+                        Err(error) => { first_error.get_or_insert(error); }
                     }
-                    values.push(lowered_process_wait_any_record(index, pid, status));
                 }
-
-                if let Some(error) = first_error {
-                    return Ok(ControlFlow::Continue(lowered_process_run_error(
-                        error.with_span(span),
-                    )));
-                }
-                return Ok(ControlFlow::Continue(lowered_result_ok(
-                    LoweredValue::List(values),
-                )));
+                return Ok(ControlFlow::Continue(match first_error {
+                    Some(error) => lowered_process_run_error(error.with_span(span)),
+                    None => lowered_result_ok(LoweredValue::List(values)),
+                }));
             }
 
             self.await_exit_or_stop(exit_fds.as_deref(), None, span)?;
@@ -602,7 +493,48 @@ impl Evaluator {
     }
 }
 
+/// A child of `wait_any`, `wait_ready` or `wait_timeout` that ended by itself or at its deadline.
+struct WaitedChild {
+    index: usize,
+    id: u64,
+    ended: Result<ProcessStatus, RunError>,
+}
+
 impl Evaluator {
+    /// The child behind `id` if it has ended. Its handle stays live until `finish_waited_child`.
+    fn poll_waited_child(&mut self, index: usize, id: u64) -> Result<Option<WaitedChild>, RunError> {
+        let Some(live) = self.process_handles.get_mut(&id) else {
+            return Err(RunError::new("unknown", "process handle is no longer live"));
+        };
+        let ended = match poll_managed_with_deadline(&mut live.child) {
+            Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => Ok(status),
+            Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => return Ok(None),
+            Err(error) if live.child.consumed => Err(error),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(WaitedChild { index, id, ended }))
+    }
+
+    fn finish_waited_child(&mut self, waited: WaitedChild) -> Result<LoweredValue, RunError> {
+        let live = self.take_process_handle(&waited.id).expect("a waited child has a live handle");
+        <Self as CancellationPolicy>::process_group_finished(self, live.child.process_group());
+        match waited.ended {
+            Ok(status) => {
+                self.last_status = Some(status.clone());
+                match live.child.completion_error(&status) {
+                    Some(error) => Err(error),
+                    None => Ok(lowered_process_wait_any_record(waited.index, live.child.pid, status)),
+                }
+            }
+            Err(error) => {
+                if let Some(status) = &error.status {
+                    self.last_status = Some((**status).clone());
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Waits like `await_any_exit`. A signal, a cancellation or a `within` deadline that arrived ends the wait.
     fn await_exit_or_stop(
         &mut self, exit_fds: Option<&[OwnedFd]>, until: Option<Instant>, span: Span,

@@ -35,7 +35,7 @@ pub(super) fn compact_type_check(
     // unchecked value arrives.
     super::super::driver_annotation_requires_validation(kind, checked).then(|| LoweredTypeCheck {
         schema: None,
-        ty: checked.clone(),
+        ty: Arc::new(checked.clone()),
         name,
     })
 }
@@ -316,14 +316,15 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::Path => match name.as_str().as_str() {
-            "display" | "name" | "basename" | "dirname" | "ext" | "normalize" | "parent"
-            | "lines" | "bytes_lines" | "read_text" | "read_bytes" | "exists" | "executable"
-            | "du" | "metadata" | "readlink" | "resolve" | "remove_dir" | "unlink"
-            | "read_lines" | "components" | "bytes" => arg_count == 0,
-            "ext_or" => arg_count == 1,
-            "with_ext" | "strip_prefix" | "relative_to" | "touch_from" | "truncate"
-            | "hardlink" | "write" | "write_new" | "write_atomic" | "starts_with" | "ends_with"
-            | "write_lines" | "glob" | "rglob" => arg_count == 1,
+            "display" | "name" | "name_bytes" | "basename" | "basename_bytes" | "dirname"
+            | "ext" | "ext_bytes" | "normalize" | "parent" | "lines" | "bytes_lines"
+            | "read_text" | "read_bytes" | "exists" | "executable" | "du" | "metadata"
+            | "readlink" | "resolve" | "remove_dir" | "unlink" | "read_lines" | "components"
+            | "bytes" => arg_count == 0,
+            "ext_or" | "ext_bytes_or" => arg_count == 1,
+            "with_ext" | "with_ext_bytes" | "strip_prefix" | "relative_to" | "touch_from"
+            | "truncate" | "hardlink" | "write" | "write_new" | "write_atomic" | "starts_with"
+            | "ends_with" | "write_lines" | "glob" | "rglob" => arg_count == 1,
             "copy" | "rename" | "mkdir" | "remove" => arg_count == 1 || arg_count == 2,
             "touch" => arg_count <= 1,
             _ => false,
@@ -450,7 +451,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return value;
         }
         let check = LoweredTypeCheck {
-            ty: ty.clone(),
+            ty: Arc::new(ty.clone()),
             name: Arc::from(ty.to_string()),
             schema: None,
         };
@@ -470,7 +471,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return self.fatal_uint_key(value, span);
         }
         let check = LoweredTypeCheck {
-            ty: Type::UInt,
+            ty: Arc::new(Type::UInt),
             name: Arc::from("UInt"),
             schema: None,
         };
@@ -492,7 +493,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if self.bodies.checked_control_flow.key_validation_boundaries.get(&span) != Some(&crate::sema::check::GroundKeyValidationBoundary::ProcCompletion) {
             return self.require_uint_key(value, span);
         }
-        let check = LoweredTypeCheck { ty: Type::UInt, name: Arc::from("UInt"), schema: None };
+        let check = LoweredTypeCheck { ty: Arc::new(Type::UInt), name: Arc::from("UInt"), schema: None };
         let checked = push_build_row!(self, expr, BuildExprRow::Require { value, check, span, unknown_fields: crate::syntax::arena::UnknownFields::Preserve });
         let success_slot = slots.reserve("map key");
         let error_slot = slots.reserve("map key error");
@@ -553,7 +554,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if super::super::driver_annotation_requires_validation(kind, annotation) {
             let check = LoweredTypeCheck {
                 schema: None,
-                ty: self.canonicalize_checked_type(annotation.clone()),
+                ty: Arc::new(self.canonicalize_checked_type(annotation.clone())),
                 name: compact_type_expr_name(&self.program.arena, ty),
             };
             Some(push_build_row!(

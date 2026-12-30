@@ -278,9 +278,9 @@ containers and every selected storage check.
 Generic body verification uses an explicit obligation stack and an arena of
 lexical frames linked by parent indices. Child obligations finish before a
 parent continuation can publish later bindings. The existing indexed return
-analysis supplies reachable loop exits, including bare `Unit` exits, even
-when ordinary producer demand is absent. Preparation retains no frontend tree
-for execution and performs no runtime type solving.
+analysis supplies reachable loop exits, including bare `Unit` exits.
+Preparation retains no frontend tree for execution and performs no runtime type
+solving.
 
 Retained method arguments may establish a receiver type through the selected
 registered signature. The verifier reconstructs the receiver from independently
@@ -744,10 +744,9 @@ that shape's symbol owner for later materialization. Open typed callable paramet
 result proofs do not require a caller to supply a concrete function identity.
 
 Closed Result constructor contracts use the existing ground producer proof for
-payloads, including contextual collections and lexical writers. Verification
-derives producer demand from selected operations, constructor facts, and mutable
-storage reads. Its owner indexes and loop analysis share that transient demand.
-Context proofs preserve body values, completing tail-less Unit bodies, and
+payloads, including contextual collections and lexical writers. Every program
+runs that proof. It also proves the arguments of every ground call, whether or not
+anything reads the call's result. Context proofs preserve body values, completing tail-less Unit bodies, and
 return transfers; noncompleting blocks do not acquire a Unit result. Process
 capture proofs share the checker's RunKind result shapes;
 a pipeline takes its capture shape from the head segment.
@@ -1490,7 +1489,7 @@ operation's solved result before they can supply stream item evidence.
 
 Bare `range` checks its bounds and produces items through a live Stream. The
 pipeline Range stage materializes its values. Range and captured Stream-result
-facts activate the existing producer proof for bounds, writers, success values,
+facts use the existing producer proof for bounds, writers, success values,
 and captured errors. Callable declaration kind decides
 whether a call suspends a producer; a Pure function returning a Stream executes
 its body immediately.
@@ -1536,8 +1535,10 @@ derives, except a proof of another executable or proof format, which stays: two
 executables with one ELF build-id and different bytes share entries and would
 otherwise replace it on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
 full verifier on every hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each
-trusted or derived proof with the full verifier's. Off Linux no executable
-digest binds a proof, so every hit keeps the full verifier. A trusted module or
+trusted or derived proof with the full verifier's. Linux and macOS bind a
+proof to the BLAKE3 of the running executable, read from `/proc/self/exe` and
+the executable path and memoized by its stat stamp; on a platform without a
+qualified digest every hit keeps the full verifier. A trusted module or
 unit is still held to its source and its importers: every hit derives the
 contract of each function from the parsed declaration and the program's own
 signature and schemas, both fixed by the image bytes the proof binds, and
@@ -1646,8 +1647,7 @@ row holding the callee's verified signature and the schema expectations of its
 parameters and result, interned in the importer's own pools. The verifier
 types the call, its error flow and its result's schema provenance by that
 contract, and proves the call's arguments against its parameters, exactly as
-it would from the inlined callee's verified header (a link row alone demands
-that producer proof, so a program needs no other trigger for it);
+it would from the inlined callee's verified header;
 installing the importer resolves every link to a direct handle on the unit's
 function after comparing kind, signature and schemas with the unit's verified
 ones, and the identity both programs record for each schema those name. Both

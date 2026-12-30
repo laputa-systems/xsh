@@ -1,0 +1,16 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-710"
+  },
+  "title": "The Millipede arithmetic experiment is still on Lean 4.35.0",
+  "priority": "P4",
+  "state": "open",
+  "problem": "`formal/` is on Lean 4.37.1. The experiment imports `Xsh.Core.Arith` from it but builds with 4.35.0, because the Millipede revision it requires, and Millipede's main branch, are on 4.35.0. A change to `formal/` that needs a newer Lean breaks it, and no CI job builds it. Where: `experiments/millipede-arith/`; the `lean-toolchain` of [laputa-systems/millipede](https://github.com/laputa-systems/millipede).",
+  "recommendation": "Move Millipede to the formal project's Lean first, then update the `rev` and the toolchain here and rebuild `Arith` and `Proof`. If Millipede does not move, retire the experiment.",
+  "scope": [
+    "experiments/millipede-arith"
+  ]
+}

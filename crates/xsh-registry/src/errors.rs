@@ -287,8 +287,9 @@ pub const PROCESS_ERROR_VARIANTS: &[ErrorVariant] = &[
 /// a scheme or method the module does not send, `Write` for a failure on the
 /// destination file, `Io` for a failure on an established connection,
 /// `MalformedHead` and `HeadTooLarge` for a request head that
-/// `net.parse_request_head` refuses, and `Other` for the rest, such as a
-/// request refused before it was sent.
+/// `net.parse_request_head` refuses, `MalformedUrl` for an address that
+/// `net.parse_url` refuses, and `Other` for the rest, such as a request
+/// refused before it was sent.
 pub fn net_error_family() -> ErrorFamily {
     ErrorFamily {
         name: "NetError",
@@ -380,6 +381,10 @@ pub const NET_ERROR_VARIANTS: &[ErrorVariant] = &[
     },
     ErrorVariant {
         name: "HeadTooLarge",
+        facets: &[],
+    },
+    ErrorVariant {
+        name: "MalformedUrl",
         facets: &[],
     },
     ErrorVariant {

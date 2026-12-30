@@ -7,6 +7,39 @@ This is the single plan for this repository: all current and future work, and th
 Finished work is not kept here; Git holds it. The version before the December 23 trim is
 `git show 059e43450:docs/roadmap.md`.
 
+### Continuous qualified evolution
+
+The owner lifted the general feature freeze on 2026-12-27. Stabilization closed
+on 2026-12-25 with the [published release and consumer results](#stabilization-results).
+Stability remains a requirement for every change. Track later defects as ordinary
+tickets and hold affected changes until they pass. Language work can start before
+a downstream project is blocked.
+
+| Change | How it reaches production |
+| --- | --- |
+| Correctness fix | Reproduce the failure, keep a regression test and deliver as soon as the applicable checks pass. |
+| Runtime or compiler optimization | Prove equivalence against the reference, including failures and visible effects. Measure the benefit and check for regressions on real fleet workloads. |
+| Additive API or capability | Exercise the public contract and failure paths in a real consumer. |
+| Compatible language improvement | Review an RFC, define the semantics in the [formal model](../formal/SPEC-PLAN.md), and qualify the implementation against existing programs and representative new uses. |
+| Breaking language change | Also obtain explicit owner approval and test the fleet migration before merging. |
+| Radical change to language semantics | Explore independently in [Lab](https://github.com/joshuarli/lab/blob/master/docs/roadmap.md#breakthrough-research). Require independent qualification before applying the relevant production criteria above. |
+
+Keep the existing correctness, formal, differential, performance, release and
+downstream checks for each change. Test and Lint must pass on the integration
+candidate. Record experimental evidence, qualification, publication and adoption
+separately. A release alone says nothing about which consumers use it.
+
+**Era V priorities.** Bring inferred ownership, compact representations and
+effect analysis together in [native compilation](#campaign-native-compilation).
+For XLD, check which relocation records can reuse storage without losing fields
+or changing evaluation order. Measure allocation and end-to-end cost separately.
+Promote fusion and specialization one proven transformation at a time.
+In parallel, measure incremental preparation across XTS worktrees. Recheck
+source identity, import resolution and invalidation before reusing prepared work.
+Compare against clean preparation on both unchanged and edited sources.
+
+### Language and library proposals
+
 **Owner direction, 2026-12-22: what XSH takes from Blood.** Blood is a young language with
 effect handlers, generational references and a query-based compiler. Approved, in this order:
 
@@ -25,8 +58,9 @@ effect handlers, generational references and a query-based compiler. Approved, i
 **HTML is not a campaign (owner, 2026-12-24).** Typed templates, HTML parsing, selectors and
 reversible templates were considered and not started. A function with typed inputs that returns an
 `f"..."` string is already checked, `template.render` has two users outside tests, and an `Html` type
-found no mistake in Stuff's dashboard for 7% more code. A program that has to parse HTML reopens the
-question.
+found no mistake in Stuff's dashboard for 7% more code. Programs that have to parse HTML came up in
+[#1789](https://github.com/laputa-systems/xsh/issues/1789), so `stdlib.html` parses, reads and writes
+it. Typed and reversible templates still wait for a consumer.
 
 **Library ideas (owner, 2026-12-25).** Approved: a deadline stops a wait for a file lock, decoding can
 refuse unknown fields, and one redaction helper replaces the fleet's copies. Waiting for a consumer:
@@ -34,20 +68,46 @@ structured logging, progress output, a persistent result cache, a binary layout 
 control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
 host effects stays rejected, for the reasons in [XSH-530](DESIGN.md#leave-these-out).
 
-Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
-Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
-and a compiler rewrite. All of it stays within the feature freeze below.
+Consider performance budgets in tests, benchmarks shared with Blood and a
+Blood arm in the authoring comparison. Each needs its own case. Ownership syntax, general macros
+and a compiler rewrite remain out of scope.
 
-**Owner direction, 2026-12-17: stabilization above features.** XSH is the center of the fleet's
+**Record composition (owner, 2026-12-26).** Revisit
+[Blood #7968](https://github.com/anomalyco/blood/issues/7968) in this order.
+These are research questions. Apply the [language gates](#continuous-qualified-evolution) before promotion.
+
+1. **Can the checker prove a field absent?** Today `{...{a: 1}, ...{b: 2}}` fails
+   with `check.spread-hides-field` even though both literals are visible. Start with
+   exact literals. A structural schema gives a lower bound, so a missing name
+   alone proves nothing. Keep negative tests for width conversion and branch
+   joins that hide a conflicting field. Preserve source evaluation order,
+   last-writer precedence and the remainder of a leading inferred spread.
+2. **Can two independently inferred rows compose?** Model absence and disjointness
+   alongside [QuantifiedRows](../formal/Xsh/Calls/QuantifiedRows.lean). Keep
+   disjoint shape union separate from ordered value spread. Try existing syntax
+   on a Buildlib or IaC workflow that carries a revision through building and
+   qualification. Reject deployment before qualification and verify the receipt
+   against the actual artifact. A field alone cannot authenticate its origin.
+   Consider explicit row parameters only for a useful case inference cannot express.
+3. **Which facts survive lowering?** Coordinate with [#1655](https://github.com/laputa-systems/xsh/issues/1655)
+   and XSH-558. Require the verifier to check shape evidence independently.
+   A fixed layout must preserve extra fields or decline the conversion. Compare
+   interpreter and native results, preparation cost, specialization count,
+   code size and runtime on the same consumer.
+4. **Would typed traversal of heterogeneous fields remove enough code?** Try
+   a schema encoder, redaction or an XMCP schema on paper first. Revisit typed
+   SQL projections, aliases and joins only with an xsqlite consumer. Assess
+   these separately before adding compile-time machinery or embedded syntax.
+
+### Stabilization results
+
+XSH is the center of the fleet's
 [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
-and takes its largest share of engineering. A temporary feature freeze holds. The exceptions are
-capabilities that Stuff, Buildlib or Laputa need, deficiencies that any approved fleet migration
-demonstrates, and fixes those consumers find, which proceed immediately. The owner also lifted it on
-2026-12-25 for [native compilation](#campaign-native-compilation), and for nothing else. XSH is to become the
+and takes its largest share of engineering. XSH is to become the
 fleet's sole first-party scripting, automation and orchestration language
 ([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
-the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. The
-[shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
+the Python, TypeScript, Rust, shell and Makefile ports report the deficiencies they find here. The
+[Rust](rust-porting-guide.md), [shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
 [TypeScript](typescript-porting-guide.md) guides say how to port each kind.
 Open tickets by area:
 
@@ -68,8 +128,7 @@ The acceptance tests ran on the published x86-64 files, on a native Linux host:
 | Buildlib `c01da19d` | 543 | 0 | 0 |
 | Laputa `067e119f` | 1,290 | 0 | 7, which need Tailscale's source, a Debian image or Firecracker |
 
-Defects found later are ordinary tickets and don't reopen the phase. The feature freeze above stays
-until the owner lifts it. What happens to each deferred platform issue:
+The following platform issues had separate dispositions at the checkpoint.
 
 | Issue | Disposition |
 | --- | --- |
@@ -81,6 +140,8 @@ until the owner lifts it. What happens to each deferred platform issue:
 | Native Asterinas qualification and Crabc-linked XSH | Stay under **Pending gates**; they qualify other systems, not Linux |
 
 XSH-632 is a missing Linux capability, not a defect. Laputa's service manager needs it.
+
+### Delivery and engineering priorities
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
 development, release and qualification tooling first, then Stuff, Buildlib and usr, while the
@@ -96,13 +157,13 @@ promote only the reviewed, qualified candidate. Do not block unrelated correctne
 gates to switch the compiler. [What is missing](DEVELOPMENT.md#forge-status-and-open-work) before
 `dist` and the Release workflow move.
 
-**Owner order, 2026-12-13.** Fix obvious, reproducible correctness bugs from [TODO](../TODO.md) on
+**Owner order, 2026-12-13.** Fix obvious, reproducible correctness bugs from [work/tickets](../work/tickets) on
 Linux first: disjoint fixes in parallel, a reproduction before the change, and a check of the route
 actually affected. Leave macOS-dependent fixes parked, and do not turn this into a backlog burn-down
 or a language redesign. Land the small [redesign preflight](#performance-redesign-preflight) before
 integrating invasive performance work; then refresh the shipping baseline and start the
 [performance checkpoint](#next-performance-checkpoint). The
-[binary-size work](#reduce-shipping-code-size) waits for stabilization. No new release gate.
+[binary-size work](#reduce-shipping-code-size) remains secondary. No new release gate.
 
 **Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every
 normative rule moves into Lean or into a table in code that a test ties to the implementation, and
@@ -243,20 +304,33 @@ current baseline or the relevant verifier proof before reuse.
   integrated tree (owner, 2026-11-23). Lane branches are never pushed.
 - Fix egregious problems met on the way in their own commit: wrong results,
   route-dependent behavior, or measurement that misreports by more than 10%.
-  File anything else in `TODO.md`.
+  File anything else in `work/tickets/`.
 
 ## Crabc-linked XSH on Asterinas
 
 **Promotion (2026-12-19):** the owner switched the Linux release C library
 to Crabc, and stock musl stays the fallback (`XSH_LIBC=musl`). [Matched run 50409147603](https://github.com/joshuarli/crabc/actions/runs/50409147603)
 tested XSH `2941d0c8`, Crabc `727c97e7d` and Forge `4aafc513` with the
-shipping allocator and no LLVM fallback on native x86-64 and AArch64. Under
-the owner's skip rulings ([crabc #58](https://github.com/joshuarli/crabc/pull/58)),
-both providers had identical outcomes across 17,780 test IDs and no failures
+shipping allocator and strict no-LLVM-fallback codegen on native x86-64 and
+AArch64. The first judgment was NO-GO under the December 18 skip ruling; the
+owner re-judged the same run under the December 19 classes, after which both
+providers had identical outcomes across 17,780 test IDs and no failures
 ([evidence](https://github.com/joshuarli/crabc/blob/main/docs/evidence/xsh-promotion-2941d0c8.md)).
-The release links a Crabc revision with the CRAB-42 fix. RELENG.md lists
-each way the shipped build differs from the qualified one and whether the
-run covers it ([C library](RELENG.md#c-library)).
+This is native qualification, not qualification of the production release's
+exact Crabc archive, codegen or linker. `dev/crabc.lock` pins Crabc release
+`d783a6435c41f0878d7556039c93f2fdb12867ba` for both Linux x86-64 and AArch64;
+the shipped Rust release uses LLVM and links through `dev/crabc-linker.sh`,
+whereas the matched run used Crabc `727c97e7d`, Forge `4aafc513` without LLVM
+fallback, and Crabc's own linker wrapper. Native macOS keeps its native ABI.
+The [adoption recipe](forge-adoption.md) and [release comparison](RELENG.md#c-library)
+list the exact pins and remaining differences.
+
+**P0: maximize fleet dogfooding.** Keep qualified Linux Crabc and strict Forge
+on real consumer workloads, with Buildlib owning the pinned build environment.
+The release-shaped consumer gate and native runtime production gate remain
+first-priority work; route shared runtime defects to Crabc and codegen defects
+to Forge. A green native comparison does not close the guest or exact-production
+artifact gaps below.
 
 Open follow-ups:
 
@@ -576,7 +650,7 @@ Port only what still earns its keep. Every slice starts by deleting, and P0 runs
   - Close the set over Python imports.
   - `unittest discover` patterns count as roots only for the module their tests cover.
 
-  A file outside the set is deleted along with its tests, unless an open item in this roadmap or `TODO.md` names it as its reproduction command.
+  A file outside the set is deleted along with its tests, unless an open item in this roadmap or `work/tickets/` names it as its reproduction command.
 
   A tool that only docs reference (a README or `TESTING.md` command) is deleted when the result it produced is already recorded and no open item needs to rerun it. Otherwise it stays in its slice.
 
@@ -603,7 +677,7 @@ Port only what still earns its keep. Every slice starts by deleting, and P0 runs
   **P7e result (2026-12-14).** The rest of `dev/performance` is XSH. New entries: `focused.xsh` (with `focused_case.xsh`, `focused_driver.xsh`, the container-side driver, and `focused_diagnostics.xsh`), `core_trace.xsh`, `cli/core_bench.xsh` over the benchmark driver now in `core_bench.xsh`, `consolidation_fixtures.xsh` (the XSH port of `bench/consolidation/fixtures.py`, which has since been deleted; the comparative runner uses it), `cli_options.xsh` (the shared argparse-compatible parser), and under `corpus/` the `frozen_witnesses`, `erase_sites`, `apply_spans`, `append_probes` and `compare_tree` entries with `typing/{cohort,validate,view_digest,apply_witness_fixture}.xsh`. `check_views.sh`, `prepare_views.sh` and `inventory.sh` run them with the first `xsh` on `PATH` or `XSH_TOOL`. The Python modules and their unittest files (`check`, `core_bench`, `core_cases`, `core_trace`, `focused`, `fresh_source`, `inference_measurement`, `m1`, `owned_case`, `owned_containers`, `profile_bench`, `resources`, `results`, `workloads`, `test_*` and the corpus tools) are gone; the gate runs native tests for every one (`verification/focused-adapter`, `core-bench`, `corpus-spans`, `corpus-tools`, `erase-sites`, `frozen-witnesses` and the existing analysis cases), and the `python-*` and `core-workloads` cases are removed. Before each file went, Python and XSH ran on the same inputs and agreed (workload registry, 18,012 mutated trace-count cases, 1,503 JSONL files, 935 fake cgroup trees, 1,862 results CLI cases, 1,506 `m1` evaluations, about 100 corpus invocations, 26 focused argument sets). Known differences: values beyond i64, Python tracebacks that become messages, abbreviated options on the `profile_bench` and corpus entries, and Linux-only paths that were not run on the macOS porting host (the full focused driver and `core_trace` against current HEAD, `check_views.sh --frozen` with the accepted digests). Kept: `core_reference.py` and `oracle_mutants/service_oracle.py` (XSH-474). `dev/util-linux/leases.py` and `test_leases.py` now have no caller in `dev/performance`. Gaps: XSH-469 to XSH-473.
   **P8 result (consolidation and stdlib-port, 2026-12-14).** `bench/consolidation/{run,prepare,fixtures,test_harness}.py` and `bench/stdlib-port/{run,parity}.py` are XSH: `dev/performance/consolidation_harness.xsh` and `consolidation_prepare.xsh` behind the entries `consolidation-run.xsh` and `consolidation-prepare.xsh` (fixtures reuse `consolidation_fixtures.xsh`), and `stdlib_port.xsh`, `stdlib_parity.xsh` and `stdlib_run.xsh` behind `stdlib-port-run.xsh` and `stdlib-port-parity.xsh`. `bench/consolidation/python/*` stay Python, since they are the Python arm of the benchmark. The parity checks ran Python and XSH on the same inputs. Fixtures: the manifest was byte-identical for three shapes. Pure functions: 40 of 40 command lines, 600 of 600 orders and 300 of 300 summaries agree. Container: in the pinned image both runners passed 8 parity checks and 16 timing samples, and with timings masked the reports differ only in `resource_scope`. Prepare: 8 command lines against a fake `docker` and fetch gave the same exit codes, JSON and docker calls, except that macOS Python accepts `/tmp` as a destination and XSH refuses it. Stdlib parity: all 25 host workloads gave byte-identical result JSON, as did the six Linux workloads and a fake candidate that differed in output, stderr, files and status. Stdlib timing: the same keys, types and sample orders. Known differences: `cpu_ns`, `max_rss_bytes` and `resource_scope` are null (XSH-476); the XSH runner spawns measured about 2 ms slower; a signalled child reports 128 + N; errors print as `PROGRAM: message`. The Docker Desktop kernel cannot bind-mount `/proc/modules`, so the Linux timing round was exercised only through the fake-docker tests and the effects comparison. Gaps filed: XSH-475 (compile error on `Any == false`), XSH-476, XSH-477 (`Path.resolve` of a missing path) and XSH-478 (`env:` only overlays); XSH-470 already covers sorting floats.
   **P7e result (2026-12-14).** The rest of `dev/performance` is XSH. New entries: `focused.xsh` (with `focused_case.xsh`, `focused_driver.xsh`, the container-side driver, and `focused_diagnostics.xsh`), `core_trace.xsh`, `cli/core_bench.xsh` over the benchmark driver now in `core_bench.xsh`, `consolidation_fixtures.xsh` (the XSH port of `bench/consolidation/fixtures.py`, which stays for the comparative runner), `cli_options.xsh` (the shared argparse-compatible parser), and under `corpus/` the `frozen_witnesses`, `erase_sites`, `apply_spans`, `append_probes` and `compare_tree` entries with `typing/{cohort,validate,view_digest,apply_witness_fixture}.xsh`. `check_views.sh`, `prepare_views.sh` and `inventory.sh` run them with the first `xsh` on `PATH` or `XSH_TOOL`. The Python modules and their unittest files (`check`, `core_bench`, `core_cases`, `core_trace`, `focused`, `fresh_source`, `inference_measurement`, `m1`, `owned_case`, `owned_containers`, `profile_bench`, `resources`, `results`, `workloads`, `test_*` and the corpus tools) are gone; the gate runs native tests for every one (`verification/focused-adapter`, `core-bench`, `corpus-spans`, `corpus-tools`, `erase-sites`, `frozen-witnesses` and the existing analysis cases), and the `python-*` and `core-workloads` cases are removed. Before each file went, Python and XSH ran on the same inputs and agreed (workload registry, 18,012 mutated trace-count cases, 1,503 JSONL files, 935 fake cgroup trees, 1,862 results CLI cases, 1,506 `m1` evaluations, about 100 corpus invocations, 26 focused argument sets). Known differences: values beyond i64, Python tracebacks that become messages, abbreviated options on the `profile_bench` and corpus entries, and Linux-only paths that were not run on the macOS porting host (the full focused driver and `core_trace` against current HEAD, `check_views.sh --frozen` with the accepted digests). Kept: `core_reference.py` and `oracle_mutants/service_oracle.py` (XSH-474). `dev/util-linux/leases.py` and `test_leases.py` now have no caller in `dev/performance`. Gaps: XSH-469 to XSH-473.
-  **P8 codemode result (2026-12-14).** The whole `bench/codemode` harness is XSH: `bench/codemode/codemode` runs `harness_xsh/codemode.xsh` for every command (`luna-report` is `luna_report.xsh`), and `codemode-py`, the `harness/*.py` modules, `harness/test_context.py` and `python_rejudge.py` are gone. The last slice added `trials`, `measure-contexts`, `sessions`, `report`, `taxonomy-draft`, `context` and `feedback-replay`. With a fake `pi` and the real containers, Python and XSH wrote the same prompts, replies, tool ledgers and stdout for `trials`, `sessions`, `measure-contexts` and `context`; `report` and `taxonomy-draft` were byte-identical over those runs, a 32-cell four-condition run with thresholds, and recorded Luna runs rearranged into the pilot layout. `replay.xsh` and `replay_judge.xsh` still pass on the recorded runs. **Every task `fixture.py` stays Python, with `harness/fixtures.py` and `harness_xsh/fixture_host.py` that run them.** The `pre`, `pre2` and `pre3` splits are pinned by preregistrations that name each task's digest, so rewriting a fixture invalidates the registered result. The `dev`, `held` and `session` fixtures are named by digest in the plans and manifests of recorded runs, which the report and the resume check read. `harness/service.mjs` stays because the container fixture service runs it. Gaps are ticketed in `TODO.md`.
+  **P8 codemode result (2026-12-14).** The whole `bench/codemode` harness is XSH: `bench/codemode/codemode` runs `harness_xsh/codemode.xsh` for every command (`luna-report` is `luna_report.xsh`), and `codemode-py`, the `harness/*.py` modules, `harness/test_context.py` and `python_rejudge.py` are gone. The last slice added `trials`, `measure-contexts`, `sessions`, `report`, `taxonomy-draft`, `context` and `feedback-replay`. With a fake `pi` and the real containers, Python and XSH wrote the same prompts, replies, tool ledgers and stdout for `trials`, `sessions`, `measure-contexts` and `context`; `report` and `taxonomy-draft` were byte-identical over those runs, a 32-cell four-condition run with thresholds, and recorded Luna runs rearranged into the pilot layout. `replay.xsh` and `replay_judge.xsh` still pass on the recorded runs. **Every task `fixture.py` stays Python, with `harness/fixtures.py` and `harness_xsh/fixture_host.py` that run them.** The `pre`, `pre2` and `pre3` splits are pinned by preregistrations that name each task's digest, so rewriting a fixture invalidates the registered result. The `dev`, `held` and `session` fixtures are named by digest in the plans and manifests of recorded runs, which the report and the resume check read. `harness/service.mjs` stays because the container fixture service runs it. Gaps are ticketed in `work/tickets/`.
 - **Tests follow their subject.** A Python unit test of Python glue disappears with the glue. Port only the behavior it pinned, as a native test of the replacement.
 - **Merge before translating.** Where several harnesses share helpers (process launching, receipts, result tables in `dev/performance`), port the shared helper once into an XSH module and make the remaining harnesses thin callers. Do not translate each copy.
 - **Reuse existing XSH modules.** `dev/stage.xsh`, `dev/gates.xsh`, `dev/release.xsh` and `dev/bench.xsh` already own staging, gate cases, packaging and benchmarks. Extend them rather than adding parallel modules.
@@ -626,7 +700,7 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 | P9 | Remainder: `tools/`, `scripts/`, `showcase/tests/jq-score.py`, `experiments/`, `dev/campaign`, `dev/reference`, `dev/verify/aeneas/mutate.py`, and `support/kmod` and `tests/kmod` (deleted, XSH-403) | 12 / 1,326 | `scripts/setup-dev` installs `python3`; drop it here. |
 | P10 | Remove the interpreter | — | Remove `cpython` from `.github/tools.lock.json` and the `buildlib/setup` `tools: cpython` inputs, and drop `python3` from `scripts/setup-dev`. Remove the Python notes in `TESTING.md` (native macOS section) and `DEVELOPMENT.md`. Acceptance: `git ls-files '*.py'` lists only the kept files named in this section, and CI, Lint and a Release dispatch pass. |
 
-XSH gaps found while porting (a missing stdlib operation, a checker or lint defect) get fixed in XSH or filed in `TODO.md` with a minimal reproduction. A Python workaround is never an acceptable substitute. Add reusable lessons to the [Python porting guide](python-porting-guide.md).
+XSH gaps found while porting (a missing stdlib operation, a checker or lint defect) get fixed in XSH or filed in `work/tickets/` with a minimal reproduction. A Python workaround is never an acceptable substitute. Add reusable lessons to the [Python porting guide](python-porting-guide.md).
 
 For Node scripts, record reusable lessons in the [TypeScript porting guide](typescript-porting-guide.md).
 
@@ -650,6 +724,37 @@ The [frozen portfolio](TESTING.md#performance-baseline) defines the commands, in
 | Routine self-profiling on the fixed portfolio | Median overhead ≤5%, with each workload reported | Lower overhead with useful attribution |
 
 Publish direct XSH, direct Python, XSH-hosted AWK and the named native AWK separately for the same record aggregation. Keep the original AWK row and its oracle. The ordinary JSON metadata row stays primary. Interpret the small hash case as an overhead control. With one 64 MiB file and fifteen 256 KiB files, the largest indivisible file bounds ideal compute-only speedup at 1.059×. Compare balanced scaling with native and independent-process controls before changing the scheduler.
+
+#### Runtime substrate campaign (2026-12-26)
+
+The lab studies LAB-9/LAB-10/LAB-11 (`joshuarli/lab` docs/research and `xld-perf/`) measured the xld runtime-fixture link in XSH and ranked generic substrate proposals: P0 non-copying aggregate reads and iteration, P1 dense typed arrays, P2 zero-copy byte views, positioned mutable byte builders and in-place integer writes, P3 allocation-free checked scalar reads, P4 symbol interning and borrowed map keys. Linker-specific intrinsics, PGO and interpreter-dispatch tuning are out of scope.
+
+**Landed.** PR #1669, merged to master at `2e7444b0a` (`perf(runtime): share lists built by comprehensions and literals`): lists of 16 or more items from list comprehensions, list literals and record-update replacements are frozen as copy-on-write shared lists at construction, matching existing record and list-element sharing. Paired xld runtime fixture (xld main `ab69a58`, aarch64 closure 1,309 objects / 36,718,024 B, base `d3eddeef4` vs the patch, alternating order, shared arm64 host): execution allocation bytes 47.69 → 15.88 GB (-66.7%), instrumented CPU 60.46 → 49.34 s (-18.4%, emit 26.76 → 18.94 s, -29.2%), user median 53,302 → 46,370 ms (-13.0%), wall median 55,588 → 51,442 ms (-7.5%), execution peak and RSS unchanged, all 12 outputs byte-identical, `compare.xsh` equivalent against mold, preparation unchanged. Added tests: `tests/xsh/shared-list-values.xsh` (threshold, aliasing, containers, observers, par-map, record-update replacement), Rust unit tests for the threshold and copy-on-write detachment, and the allocation ratchet `tests/runtime/collections.rs::comprehension_and_literal_list_reads_do_not_copy_rows` (unpatched master copies the row per read, 4.2 MB over 16 passes at 1024 sections; patched stays flat).
+
+**Landed, byte and path surface.** PR #1686, merged at `65cb98da1` (`feat(path): preserve raw filename bytes in spelling accessors`): `Path.name_bytes()`, `basename_bytes()`, `ext_bytes()`, `ext_bytes_or(fallback)`, `with_ext_bytes(ext)` and `FsEntry.name_bytes` are the raw-byte counterparts of the lossy text spelling views (`name`, `basename`, `ext`, `ext_or`, `with_ext`, `FsEntry.name`), sharing the same path helpers so both families agree on every UTF-8 path; the existing byte argv entry (`proc main(...argv: List[Bytes])`, `args: List[Bytes]`), `Path.parse_bytes`/`bytes` and byte-preserving path methods already cover xld's `pack-non-utf8` cases. `RuntimeOp::PathName`/`PathExt`/`PathWithExt` are reused, so no formal coverage or runtime-op change was needed. Tests: `tests/xsh/byte-paths.xsh` (non-UTF-8 spellings, text parity, separator/NUL rejection, generic and record bodies, `FsEntry.name_bytes`) plus Rust helper tests and the regenerated API surface fixture.
+
+**Landed, P0b iteration borrowing.** PR #1688, merged at `197d3da62` (`perf(runtime): borrow shared lists during list iteration`): `for` loops and list comprehensions iterate a shared list by index (`LoweredListItems::Owned(IntoIter)` / `Shared { items, position }`) instead of cloning it once through `lowered_list_items`; the pipeline/collect callers keep the owned vector. A 500,000-element comprehension list's `for` and comprehension walk now allocate and peak exactly like `len` alone: loop peak 32,783,804 → 16,784,924 B, allocation 32,791,596 → 16,791,540 B (debug build); on lab's 1,000,000-element probe `for` peak 65.56 → 33.56 MB. On the paired xld runtime fixture the win is small — execution allocation bytes 15.88 → 15.79 GB (-0.56%), timing within noise — because #1669 had already removed the row copies; its value is removing the 2× loop peak and providing the borrow-only iteration base that dense storage relies on. Ratchet: `tests/runtime/collections.rs::for_and_comprehension_iteration_borrow_shared_lists`.
+
+**Landed, P3 optional integer reads and method arguments.** PR #1689, merged at `863b874e7` (`feat(bytes): add allocation-free optional integer reads`): `bytes.read_le(data, width, offset = default)`, `bytes.read_be(...)` and `bytes.read_signed(data, offset, width, endian)` return `Int?` with the same width/endian/sign rules as `unpack_le`/`unpack_be`/`unpack_signed`, which now wrap shared helpers so the two families cannot disagree; failures return null. On the reduced kernel a `bytes.read_le` read is constant at 0 B / 0 allocations per read (15,996 B / 212 allocations at every N from 1000 to 4000, the fixed cost of the loop harness) while `bytes.unpack_le` costs 32 B / 1 allocation per read. Ratchet: `tests/runtime/collections.rs::optional_byte_reads_allocate_within_a_constant_of_an_empty_loop`. PR #1690, merged at `f59d274f3` (`perf(runtime): keep small method argument lists inline`): method dispatch accumulates arguments in one `MethodArgs = SmallVec<[LoweredValue; 4]>` (`MethodArgState` keeps it inside the boxed `MethodArgTail` so `FrameContinuation` stays ≤ 112 B and `FrameWork` ≤ 152 B); calls with up to four arguments allocate nothing (two-argument `data.slice(1, length: 4)` 64 B / 1 allocation → 0 / 0, one-argument `data.slice(1)` 32 B / 1 → 0 / 0), larger arities spill. Ratchet: `tests/runtime/collections.rs::method_call_arguments_allocate_within_a_constant_of_an_empty_loop`. `bytes.slice` already returns a borrowed byte view (0 B for bracket slices; the method-call form only paid the argument vector removed here).
+
+**Landed, P2 in-place copy-on-write byte writes.** PR #1691, merged at `12107b5fc` (`feat(bytes): add in-place copy-on-write byte writes`): `bytes.with_le(data, value, width, offset = default)`, `bytes.with_be(...)` and `bytes.with_bytes(data, offset, patch)` return `Bytes?` equal to `pack_*` + splice, null on invalid width/value/offset or a field past the end. `Bytes` values are `Arc<[u8]>`, so the write uses `Arc::make_mut`: an unshared buffer is patched in place and a shared one is cloned once, preserving value semantics; `BytesView` receivers are copied first. The indexed hand-over pass recognizes `slot = bytes.with_*(slot, ...) ?? slot` statements whose only reader is the owner and hands the slot value to the call, restoring it on a null failure in both the inline and frame routes (`tests/xsh/byte-with-writes.xsh` compares default and `XSH_INTERNAL_TEST_FORCE_FRAMES=1` runs). Allocation ratchet, 1 KiB buffer, N=500 vs 1500 (debug): in-place update 0.05 B and 0.001 allocations per iteration versus 2,884 B and 13 allocations for the `bytes.concat([data[0..at], bytes.pack_le(...), data[at+4..]])` rebuild — the pattern xld's relocation application uses. Registration: `RuntimeOp::BytesWithLe/Be/BytesWithBytes`, `formal/coverage.json` owner set, regenerated `formal/Xsh/IR/Raw/Exported*.lean` and `standard-api-surface.jsonl`; ratchet `tests/runtime/collections.rs::in_place_byte_writes_allocate_within_a_constant_of_an_empty_loop`.
+
+**Landed, P1 dense scalar lists.** PR #1693, merged at `96ab6516f` (`perf(runtime): store scalar list literals in dense storage`): `LoweredValue::DenseList(DenseList { Ints(Arc<Vec<i64>>), OptInts(Arc<DenseOptInts { values, present: Vec<u64> }>) })` at 8 B per `Int` and 8.125 B per `Int?` with a presence bitmap and threshold 16; `LoweredListBuilder` builds dense from comprehensions and list literals, degrades to an ordinary list on non-scalar/splice, reads are borrow-only (index, get/len/first/last, slice, equality, membership, iteration through P0b's `LoweredListItems::Dense`, JSON encode, pipeline flat_map, type checks, require schema, argument lists), and writes copy-on-write through `Arc::make_mut` (push/extend, element assignment, compound paths). The prepared image aliases dense lists to `List` for now (one materialization on a warm hit; round-trip covered by `dense_lists_encode_through_the_plain_list_image_alias` and the native prepared-cache test), with the tagged encoding and malformed rejection filed as XSH-717. Measured on master `12107b5fc` + the patch (macOS aarch64 verification profile, `xsht runtime-stats`): 1M `Int` list peak 33.57 → 8.40 MB (4.00×), allocation 33.57 → 8.40 MB (3.99×); 1M `Int?` 3.94× peak and allocation; 10k × 40 `Int?` rows peak 24.55 → 8.79 MB (2.79×), allocation 1.53×; `sum`/`for` over 1M 7.8× lower. Tests: `tests/xsh/dense-list-values.xsh` (aliasing/writes, equality and JSON round trip, require and patterns, slices/negative index/nested rows, prepared-cache cold miss → warm hit), the Rust ratchet `tests/runtime/collections.rs::scalar_list_comprehensions_use_dense_storage` over `tests/fixtures/runtime/dense-list-scalar-scaling.xsh` (asserts <10 B per element peak+allocation for the 1M lists and <32 B per cell peak for rows), the wildcard audit arms, `LoweredValue` size assertion (32 B), and full `cargo test -p xsh --lib` (3735 passed) and `xsht check` (2408 files). Next: `UInt`/`Float`/`Bool` dense variants, XSH-717's tagged image encoding, and P4 symbol interning and borrowed map keys.
+
+**Landed, dense scalar list images (XSH-717).** `LoweredValue::DenseList` is a tagged prepared-image value (`FullValueTag::DenseList = 20` with a `DenseListPayload`: kind word, element width in bytes, element count, elements, and for an optional list the presence bitmap word count and bitmap words), and prepared constants carry tags 15/16 with the same shape. Decode and the structural pass (`verify_dense_value`) refuse a width other than eight bytes, a kind other than 0/1, or a bitmap that is not `ceil(n/64)` words; `lower_prepared_literal` builds a `List` constant literal of 16 or more `Int`/`Int?` values dense through `lowered_constant_list`, while other lists and images written before the change (the plain `List` alias) still decode as `List`. Measured in `dense_constant_image_values_decode_into_the_dense_buffer` (20,000 cells, counting allocator): a 20,000-`Int` constant encodes to 160,009 B dense against 180,005 B plain (-11.1%) and decodes into 160,040 B against 720,040 B (4.5x less), and 500 x 40 `Int?` rows (one third null) encode to 170,505 B against 129,169 B (+32.0%, a plain list spends one byte on a null) and decode into 212,040 B against 678,472 B (3.2x less). Tests: `dense_lists_encode_as_tagged_dense_image_values`, `dense_image_values_refuse_a_foreign_width`, `dense_image_values_refuse_a_short_presence_bitmap`, `dense_list_constants_round_trip_through_the_prepared_constant_codec`, `dense_list_constants_refuse_a_foreign_width_or_short_presence_words`, `dense_value_rows_relate_their_presence_words_to_the_element_count`, `a_constant_list_is_dense_at_the_threshold_regardless_of_length`, `prepared_literal_list_constants_are_dense_at_the_threshold`, `dense_constant_image_values_decode_into_the_dense_buffer`, the native `test_dense_list_prepared_cache_round_trip` (a `const MAYBE: List[Int?]` added), regenerated `formal/Xsh/IR/Raw/Schema.lean` and `formal/coverage.json` (`formal/scripts/check-inventory.xsh` ok), and `cargo test -p xsh --lib` (3765 passed). Next: `UInt`/`Float`/`Bool` dense variants, and P4 symbol interning and borrowed map keys.
+
+**Landed, optional fallback inline expressions.** PR #1696 (`perf(runtime): inline optional fallback matches in expressions`): `value ?? fallback` on an optional lowers to the two-arm `null`/present match that the inline expression proof rejected, so `Ok(bytes.read_le(data, 8, at) ?? 0)` inside a Result-returning proc ran on frames and copied the `Bytes` receiver on every call; the proof and inline evaluator now admit the optional-fallback match (with arm-selection coverage). XLD field-reader shape, 4096-byte receiver, 5000 calls: `read_le(..) ?? 0` 13,666,793 B / 35,208 allocations (2733 B/call) → 587,425 B / 15,201 (117 B/call), below `unpack_le(..) ?? 0` at 747,057 B / 20,191; outputs identical. Ratchet: `tests/runtime/collections.rs::result_proc_optional_byte_reads_do_not_copy_the_receiver` over `tests/fixtures/runtime/optional-fallback-proc-read.xsh`, plus leaf-classification and forced-frames equivalence cases. `bytes.with_bytes` hand-over is in place for a direct proc-loop assignment, a proc match arm, a proc parameter and a helper proc that returns `bytes.with_bytes(data, ...) ?? data` (the parameter fallback hands the receiver over; helper fixture `byte-with-helper-scaling.xsh` ratchet `byte_writes_through_a_helper_proc_allocate_within_a_constant_of_an_empty_loop`). A top-level driver match arm and a `let`-then-`??` relay still copy the buffer (~4113 B/iter on a 4096-byte buffer); they stay open as follow-ups.
+
+**Landed, `for index, item in list` without enumerate records.** `for index, item in source` is sugar for `for {index: i, value: v} in source |> enumerate()`, and the `enumerate` stage built an `Arc<BTreeMap>` `{index, value}` record per item: the loop that XLD's indexed-write repro measured cost 974 B / 6.02 allocations per iteration, none of it the indexed write itself (dense list element writes allocate nothing). The frame driver now binds such a loop's index and value targets directly: when the loop target destructures exactly `index` and `value` and the pipeline's last stage is `enumerate`, the stage is dropped and the loop counts the index into the target slots itself (`IndexedSerialPipeline` pipeline helper `indexed_for_enumerate_input`, `FrameWork::ForPipeline` `PipelineLoopBinding::Counted`). Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`): XLD `dev/perf-frame-repro.xsh indexed-write 20000` 974.4 B / 6.02 allocations per iteration → 38.9 B / 0.04; a bare `for index, length in lengths` over a 300-item list 973.4 B / 6.01 → 37.9 B / 0.03; over `range(300)` 944.5 B / 6.05 → 9.0 B / 0.07. Outputs unchanged; `tests/xsh/for-index.xsh` (10 tests), XLD `tests/xsh/substrate_semantics_test.xsh` (5 tests). Ratchet: `tests/runtime/collections.rs::for_index_loops_allocate_within_a_constant_of_plain_loops` over `tests/fixtures/runtime/for-index-scaling.xsh` (indexed loop within 128 B / 0.25 allocations per item of a plain loop, and > 256 B / 1 allocation per item below a destructured `enumerate` record). Remaining: the loop body still runs on frames because the proof does not admit the `ForRecord` statement, so the counted loop keeps the 37.9 B / 0.03 per-item frame cost of a `for` over a pipeline.
+
+
+**Landed, enum values on the immediate driver.** The checker's proof kept `Type::Tag` out of `holds_plain_data`, so an enum-typed `let` or `if` expression was never admitted to the in-place driver and the whole loop body fell to frames; each enum value also boxed a `LoweredTagValue` and allocated an `Arc<str>` variant name per construction. Four changes: (1) `holds_plain_data` / `holds_scoped_value` consult the declared variant layouts (`declared_pattern_variants`, now populated for every declared tag variant, not only those a pattern binds) so an enum whose every declared variant holds plain data counts as plain data; (2) `ExprTag` joins the in-place class, with `ImmediateNode::Tag` (proof format 2) decoded, verified and evaluated by the driver, and `eval_indexed_expr` evaluating `ExprViewKind::Tag` in place; (3) a single-value block whose `StmtValue` the checker conservatively marked as transferring a resource is admitted when the value's type is plain data (`gives_single_value`, `single_value_block_tail`, cached per statement), so `if i % 2 == 0 { A } else { B }` is an immediate `let`; (4) `LoweredValue::Tag` holds `Arc<LoweredTagValue>`, sharing the value on clone instead of deep-copying the box. Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`, per iteration, 20,000 or 2,000 iterations): XLD `dev/perf-frame-repro.xsh` `enum-match-bool` 2,369.1 B / 11.01 allocations → 169.0 B / 3.01; `enum-match-payload` 193.2 B / 3.01 → 137.3 B / 2.01; `match-or-inline` 153.1 B / 3.01 → 169.1 B / 3.01; a loop binding `let e = if i % 2 == 0 { A } else { B }` and comparing it 2,216.5 B / 10.01 → 168.0 B / 3.00 (13.2× bytes, 3.3× allocations); either shape through a pure match helper 2,368.0 B / 11.00 → 168.0 B / 3.00 (14.1×). Outputs identical; `tests/xsh/enum-value-expressions.xsh` (3 tests) and XLD `tests/xsh/substrate_semantics_test.xsh` pass. Ratchet: `tests/runtime/collections.rs::enum_value_expressions_stay_on_the_immediate_driver` over `tests/fixtures/runtime/enum-value-scaling.xsh` (within 256 B / 4 allocations per iteration of the integer control). Follow-up on the same lane (the next entry) admits lazy `and`/`or` in place, which also removes the `match e { A => x == 1 or x == 2, B => false }` frame cost. A fieldless enum variant is now interned (one shared `Arc<LoweredTagValue>` per variant name, `unit_tag_value`): after the leaf-call fast path above, `enum-match-bool` and `enum-match-or` cost 1.1 B / 0.01 allocations per iteration and `match-or-inline` 0.6 B / 0.01 (a payload variant still allocates its tag, 65.3 B / 1.01 for `enum-match-payload`).
+
+**Landed, lazy `and`/`or` expressions in place.** A lazy boolean in an expression value position (`let hit = if x == 1 or x == 2 { 1 } else { 0 }`, a match arm value such as XLD's `match e { A => x == 1 or x == 2, B => false }`) could not join the in-place expression tree: the proof forced every `ExprBinary` `and`/`or` to the `Scheduled` class with an unmarked height, so any enclosing `Operands` instruction lost its in-place mark and the whole loop ran on frames. `and`/`or` now keep the `ExprBinary` `Operands` class and carry a normal height, so an expression tree containing them is marked in place when its operands are; the in-place evaluator and the inline tree evaluator short-circuit them with the frame route's coverage outcomes (both operand outcomes pre-counted, each evaluated operand's decision recorded). The statement-operand path still uses the driver's lazy rows unchanged. Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`, per iteration): XLD `dev/perf-frame-repro.xsh enum-match-or` 2,009.2 B / 6.01 allocations → 169.1 B / 3.01, `match-or-inline` 153.1 B / 3.01 → 96.6 B / 2.01; `let hit = if x == 1 or x == 2 { 1 } else { 0 }` in a loop 160 B / 2.00 → 0 B / 0; a helper whose match arm is an `or` called per iteration 2,981.3 B / 12.00 → 168.0 B / 3.00 (17.7×). Outputs identical; `tests/xsh/coverage-decisions.xsh` (11 tests, including a new in-place vs `--force-frames` report parity test for lazy booleans) and related coverage/boolean/in-place error parity tests pass. Ratchet: `tests/runtime/collections.rs::lazy_boolean_expressions_stay_on_the_in_place_driver` over `tests/fixtures/runtime/lazy-boolean-scaling.xsh`.
+
+**Landed, leaf calls on the fast expression path.** `try_eval_fast_expr` treated a call to a leaf function as a frame operation (`InlineExpr::runs_on_frames`), so an operand that was a leaf call — an `if` condition such as `if f(i)` where `f` has an early return or an `if`/`match` body — returned pending and pushed a boxed continuation (~72 B and one allocation per call) even though `eval_inline_child` already had the direct `eval_leaf_operand` path for a leaf call inside an expression tree. `try_eval_fast_expr` now takes that path under the same gates as the frame route's `leaf_row` (no active leaf, no coverage, no scheme callables, fast path ready). Measured with `xsht runtime-stats` on macOS aarch64 (dev profile, `XSH_PREPARED_CACHE=off`, per iteration, XLD `dev/perf-frame-repro.xsh`): `early-return` 73.1 B / 1.01 allocations -> 1.1 B / 0.01; `enum-match-bool` 169.0 / 3.01 -> 97.0 / 2.01; `enum-match-or` 169.1 / 3.01 -> 97.1 / 2.01; `enum-match-payload` 137.3 / 2.01 -> 65.3 / 1.01; `binary-control`, `push-int` and `map-insert` unchanged. `tests/xsh/coverage-decisions.xsh` (11 tests, including the in-place vs `--force-frames` report parity test) and `tests/xsh/{boolean-guards,in-place-error-parity,enum-value-expressions,lazy-boolean-expressions,for-index}.xsh` pass; `cargo test -p xsh --lib` passes. Remaining on this lane: a helper call inside a match arm (`match e { A => g(x), B => false }`) still runs on frames at 2,008.9 B / 6.01 allocations per iteration, because a direct pure call in an expression value position stays `Scheduled` (no in-place height, so the enclosing value block and match are unmarked and the row is `Frames`).
+
+Reduced-kernel baselines on the current tree, `xsht runtime-stats`, 78,053 symbols, 311,448 relocations, 5,716 loaded sections (6,827,608 B) and 241,766 loaded relocations: parse symbols 129.7 MB / 1.95M allocations, parse relocations 361.7 MB / 6.10M, emit load 279.6 MB / 4.74M, emit relocation 477.5 MB / 6.63M; a single `bytes.unpack_le` read allocates 32 B (88 B through a helper, 176 B through a helper returning `Result`) on the verification build while `bytes.read_le` returns `Int?` at 0 B, and method calls with up to four arguments no longer allocate their argument vector. Data generator and kernels: `lab/xld-perf/repro/`.
 
 #### December 4 planning winddown
 
@@ -702,7 +807,7 @@ Start only after the [Linux allocator cutover](#bun-derived-allocator-experiment
 Refresh the shipping baseline on the replacement allocator, then run the
 [redesign preflight](#performance-redesign-preflight) before integrating invasive
 changes. Keep shipping settings speed-optimized; the
-[binary-size work](#reduce-shipping-code-size) waits for stabilization.
+[binary-size work](#reduce-shipping-code-size) remains secondary.
 
 1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. [Dynamic import resolution](#dynamic-import-cache-identity) is now revalidated before reuse; re-attribute preparation on that tree first, since lookup now replays candidate searches and rereads regular sources. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
 2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
@@ -720,7 +825,7 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 **Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, also in
 Laputa, and XSH-639 holds what is left to remove. The
-rest of this section is side work for after stabilization, not part of the next
+rest of this section is separate from the next
 performance checkpoint. It has no size target.
 
 **Done on 2026-12-26: folding and unwind tables.** Safe folding saves 0.41 MB of x86-64 `xsh`, and leaving out
@@ -1495,7 +1600,7 @@ Use the proof and host-boundary requirements in the kept plan and formal README.
 
 ### Reference
 
-[Formal README](../formal/README.md), [formal implementation](../formal/IMPL.md), [inventory](../formal/coverage.json), and [ticket backlog](../TODO.md).
+[Formal README](../formal/README.md), [formal implementation](../formal/IMPL.md), [inventory](../formal/coverage.json), and [ticket backlog](../work/tickets).
 
 ## Campaign: internal functional cores
 
@@ -1657,14 +1762,13 @@ ordinary XSH libraries over narrow host operations.
 Compile XSH ahead of time into specialized native code, so that expressive
 XSH runs close to handwritten loops and fleet policy and algorithms can stay in
 XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
-as a major architectural research priority. It starts after the
-[stabilization phase](#status) meets its acceptance. The [baseline](#baseline) measures
+as a major architectural research priority. The [baseline](#baseline) measures
 how much time native code could remove from real programs. How much of that a compiler
-would reach is measured for [two functions](#native-lex). On 2026-12-25 the owner lifted the feature
-freeze for this campaign and approved its basis: translate verified IR to Rust and compile that with
+would reach is measured for [two functions](#native-lex). On 2026-12-25 the owner approved
+translating verified IR to Rust and compiling it with
 Forge when a program is built or released. The interpreter gets no compiler: no JIT, and no embedded
 Cranelift or LLVM. [The first native program](#the-first-native-program) is the current step.
-[XSH in XSH](#xsh-in-xsh) stays parked.
+[Replacing the production frontend](#xsh-in-xsh) has separate prerequisites.
 
 XSH already has most of a compiler frontend: parser, checker (types, effects,
 inference, overload resolution) and a verified indexed IR with layouts,
@@ -1706,7 +1810,7 @@ and fast-path exceptions, which native inlining solves more generally. XSH-191's
 1.25× helper-to-inline target stands, but meet it with reusable work. The
 interpreter stays fast; it no longer has to reach near-native speed by itself.
 
-When stabilization work touches the relevant code, record what the effect
+When work touches the relevant code, record what the effect
 system does not express. An empty effect bound does not imply purity: `print`
 and `eprint` stay observable without an effect. Note failure, divergence,
 allocation, output, cancellation, resource release and mutation in internal
@@ -2420,7 +2524,9 @@ become the successor to ish; retiring ish needs a separate decision.
 
 An XSH frontend (lexer, parser, checker and lowering) written in XSH, compiled by
 XSH's own native backend. The owner wants the idea kept but not started until nearly
-everything it stands on has matured (2026-12-22). No work is authorized here.
+everything it stands on has matured (2026-12-22). These prerequisites apply to
+production replacement. [Lab self-hosting research](https://github.com/joshuarli/lab/blob/master/docs/roadmap.md#breakthrough-research)
+continues independently.
 
 The appeal is a demanding consumer with strong oracles, and a language that carries its
 own implementation. Rust would keep the runtime, the Lean definitions would stay

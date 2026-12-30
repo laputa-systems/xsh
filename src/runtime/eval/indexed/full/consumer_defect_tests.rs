@@ -1108,6 +1108,78 @@ fn a_driver_local_is_written_only_inside_its_declaring_block() {
     assert_eq!(refusal(&forged), "driver local is written outside its declaring block");
 }
 
+#[test]
+fn every_block_of_a_driver_step_keeps_its_locals() {
+    let program = checked_program(
+        "driver-loop-scope.xsh",
+        "for a in [1] {\n  var outer = \"a\"\n  for b in [2] {\n    var inner = \"b\"\n    inner = \"c\"\n    print $inner\n  }\n  outer = \"d\"\n  print $outer\n}\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let words = |tag: FullTag| program.store.tags.iter().enumerate().filter(|&(_, &found)| found == tag)
+        .map(|(instruction, _)| program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap().start).collect::<Vec<_>>();
+    let lets = words(FullTag::StmtLet).into_iter().map(|word| program.store.extra[word]).collect::<BTreeSet<_>>();
+    let assigns = words(FullTag::StmtAssign);
+    assert_eq!((lets.len(), assigns.len()), (2, 2));
+    let (outer, inner) = (*lets.first().unwrap(), *lets.last().unwrap());
+    let site = assigns.into_iter().find(|&word| program.store.extra[word] == outer).unwrap();
+    let mut forged = program.clone();
+    forged.store.in_place.take();
+    forged.store.extra[site] = inner;
+    assert_eq!(refusal(&forged), "driver local is written outside its declaring block");
+}
+
+#[test]
+fn a_path_literal_argument_fits_its_parameter_whether_or_not_the_result_is_read() {
+    let mut accepted = Vec::new();
+    for (name, source) in [
+        ("read-result.xsh", "pure kept(file: RelPath) -> RelPath { file }\nassert kept(p\"relative\") == p\"other\"\n"),
+        ("unread-binding.xsh", "pure kept(file: RelPath) -> RelPath { file }\nlet unread = kept(p\"relative\")\nassert args.len() == 0\n"),
+        ("no-operation.xsh", "pure kept(file: RelPath) -> RelPath { file }\nlet unread = kept(p\"relative\")\n"),
+        ("statement.xsh", "proc shown(file: RelPath) { print $file }\nshown(p\"relative\")\n"),
+        ("beside-an-operation.xsh", "proc shown(file: RelPath) { print $file }\nshown(p\"relative\")\nassert args.len() == 0\n"),
+        ("rest.xsh", "proc shown(...files: List[RelPath]) { print ${files.len()} }\nshown(p\"relative\")\n"),
+        ("inside-body.xsh", "proc shown(file: RelPath) { print $file }\nproc outer() { shown(p\"relative\") }\nouter()\n"),
+        ("inside-self-call.xsh", "proc shown(count: Int, file: RelPath) { print $file; shown(count, p\"relative\") }\n"),
+    ] {
+        let program = checked_program(name, source);
+        FullVerifier::verify(&program).unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        let literal = (0..program.store.tags.len()).filter(|&instruction| program.store.tags[instruction] == FullTag::ExprPath)
+            .map(|instruction| program.store.payload(program.store.data[instruction].range()).unwrap()[0])
+            .map(|bytes| program.store.bytes[super::super::IrBytesId::from_raw(bytes).unwrap().index()])
+            .find(|range| program.store.byte_data[range.start as usize..].starts_with(b"relative")).unwrap();
+        let mut forged = program.clone();
+        forged.store.byte_data[literal.start as usize] = b'/';
+        if FullVerifier::verify(&forged).is_ok() { accepted.push(name); }
+    }
+    assert!(accepted.is_empty(), "forged arguments pass: {accepted:?}");
+}
+
+#[test]
+#[ignore = "XSH-313: a writer whose type the verifier does not derive still passes"]
+fn a_plain_slot_fact_never_describes_a_handle() {
+    let program = checked_program("plain-handle-slots.xsh", "type Held = {child: ProcessHandle}\nproc opened() -> Result[ProcessHandle] { return spawn run true }\n\
+        proc listed() -> Result[List[ProcessHandle]] { return [opened()?] }\n\
+        proc held(flag: Bool, many: List[ProcessHandle], row: Held, named: Map[ProcessHandle]) -> Str {\n  let word = \"a\"\n  for n in [1, 2] {\n    if flag {\n\
+              let spawned = spawn run true ?\n      let returned = opened()?\n      let indexed = many[0]\n      let field = row.child\n\
+              let chosen = if n == 1 { many[1] } else { row.child }\n      let matched = match n { 1 => many[1], else => row.child }\n\
+              let looked = named.get(\"a\")\n      let tried = try { opened()? }\n      let copy = spawned\n      for child in listed()? { let same = child }\n\
+              let rows = [{child: many[0]}]\n    }\n  }\n  word\n}\n");
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let owner = function_index(&program, "held");
+    let facts = program.store.functions[owner].slot_type_facts.bounds(program.store.slot_type_facts.len()).unwrap();
+    let type_of = |fact: usize| TypeId::from_raw(program.store.slot_type_facts[fact]).map(|ty| program.store.semantic.to_type(ty).unwrap());
+    let word = facts.clone().find(|&fact| type_of(fact) == Some(Type::Str)).unwrap();
+    let handles = facts.clone().filter(|&fact| type_of(fact).is_some_and(|ty| format!("{ty:?}").contains("ProcessHandle"))).collect::<Vec<_>>();
+    let accepted = handles.iter().filter(|&&fact| {
+        let mut forged = program.clone();
+        forged.store.in_place.take();
+        forged.store.slot_type_facts[fact] = program.store.slot_type_facts[word];
+        FullVerifier::verify(&forged).is_ok()
+    }).map(|&fact| (fact - facts.start, type_of(fact))).collect::<Vec<_>>();
+    assert!(accepted.is_empty() && handles.len() >= 12, "{} handle slots, accepted as text: {accepted:?}", handles.len());
+}
+
 const TESTED_READ_AS_OPTIONAL: &str = "type Port = Int range 1..=65535\n\
 pure port() -> Port { 80 }\n\
 pure returned(v: Any) -> Int? { if v is Int { v } else { null } }\n\
@@ -1666,5 +1738,141 @@ fn an_optional_value_reaches_only_an_optional_union_that_holds_its_type() {
             FullVerifier::verify(&with_other_union_member(&program, &Type::Int, &Type::Bool)).unwrap();
         }
         assert_eq!(refusal(&with_other_union_member(&program, &Type::Str, &Type::Bool)), refused, "{name}");
+    }
+}
+
+const NODES: &str = "type Inner = {name: Str?, tag: Str?}\n\
+type Node = {kind: Union[Int, Str], size: Union[Int, Str], seen: Union[Int, Str]?, last: Union[Int, Str]?, inner: Inner?, outer: Inner?, note: Str?}\n\
+let one: Node = {kind: 3, size: 1, seen: \"a\", last: 1, inner: {name: \"b\", tag: \"c\"}, outer: null, note: \"b\"}\n\
+let nodes = [one, {kind: \"a\", size: 1, seen: null, last: null, inner: null, outer: null, note: null}]\n";
+
+/// The program with each comparison with `null` negated in its own copy.
+fn null_tests_negated(program: &FullProgram) -> Vec<FullProgram> {
+    use crate::syntax::node::BinaryOp;
+    let mut base = program.clone();
+    let mut operation = |wanted| base.store.binary_ops.iter().position(|operation| *operation == wanted).unwrap_or_else(|| {
+        base.store.binary_ops.push(wanted);
+        base.store.binary_ops.len() - 1
+    }) as u32;
+    let (equal, not_equal) = (operation(BinaryOp::Eq), operation(BinaryOp::Ne));
+    (0..base.store.tags.len()).filter(|&site| base.store.tags[site] == FullTag::ExprBinary).filter_map(|site| {
+        let word = first_word(&base, site);
+        let operation = base.store.extra[word];
+        if base.store.tags[base.store.extra[word + 2] as usize] != FullTag::ExprNull || operation != equal && operation != not_equal { return None; }
+        let mut negated = base.clone();
+        negated.store.extra[word] = equal + not_equal - operation;
+        Some(negated)
+    }).collect()
+}
+
+/// The program with one read of the field `from` turned into a read of the
+/// field `to`, once for each read.
+fn field_reads_changed(program: &FullProgram, from: &str, to: &str) -> Vec<FullProgram> {
+    let (from, to) = (owned_field_symbol(program, from), owned_field_symbol(program, to));
+    (0..program.store.tags.len()).filter(|&site| program.store.tags[site] == FullTag::ExprField)
+        .map(|site| first_word(program, site) + 1).filter(|&word| program.store.extra[word] == from)
+        .map(|word| {
+            let mut changed = program.clone();
+            changed.store.extra[word] = to;
+            changed
+        }).collect()
+}
+
+const NO_METHOD: &str = "ground method has no registered parameter contract";
+const NO_NULL_TEST: &str = "checked optional field receiver has no non-null branch proof";
+const NO_INPUT_TYPE: &str = "checked value input has no producer contract";
+
+fn refusals(forged: &[FullProgram]) -> Vec<String> {
+    forged.iter().map(refusal).collect()
+}
+
+#[test]
+fn a_type_test_in_a_block_of_a_top_level_statement_proves_only_the_reads_it_holds_for() {
+    for (name, statement, from, to, reads) in [
+        ("pipeline", "print ${nodes |> any { |n| n.kind is Str and n.kind.starts_with(\"a\") }}\n", "kind", "size", 2),
+        ("comprehension", "print ${[1 for n in nodes if n.kind is Str and n.kind.starts_with(\"a\")].len()}\n", "kind", "size", 2),
+        ("null test", "print ${nodes |> any { |n| n.seen != null and n.seen is Str and n.seen.starts_with(\"a\") }}\n", "seen", "last", 3),
+    ] {
+        let program = checked_program("tested-block-read.xsh", &format!("{NODES}{statement}"));
+        FullVerifier::verify(&program).unwrap();
+        assert_eq!(refusal(&answers_swapped(&program, 0..program.store.tags.len())), NO_METHOD, "{name}");
+        assert_eq!(refusals(&null_tests_negated(&program)), vec![NO_METHOD; reads - 2], "{name}");
+        assert_eq!(refusals(&field_reads_changed(&program, from, to)), vec![NO_METHOD; reads], "{name}");
+    }
+}
+
+#[test]
+fn a_type_test_in_a_block_of_a_top_level_statement_does_not_prove_a_read_after_a_write() {
+    let program = checked_program("tested-block-var.xsh", &format!("{NODES}print ${{nodes |> any {{ |n|\n  var kind = n.kind\n  let size = n.size\n  if kind is Str {{\n    let found = kind.starts_with(\"a\")\n    kind = size\n    found\n  }} else {{ false }}\n}}}}\n"));
+    FullVerifier::verify(&program).unwrap();
+    let write = only(&program, FullTag::StmtAssign) as u32;
+    let position = program.store.blocks.iter().filter(|block| block.flags & BLOCK_STATEMENTS != 0)
+        .filter_map(|block| block.instructions.bounds(program.store.extra.len()))
+        .find_map(|words| (words.start + 1..words.end).find(|&at| program.store.extra[at] == write)).expect("the block writes the var");
+    let mut moved = program.clone();
+    moved.store.extra.swap(position - 1, position);
+    assert_eq!(refusal(&moved), NO_METHOD);
+}
+
+#[test]
+fn a_type_test_and_a_null_test_prove_one_member_of_a_nullable_union_together() {
+    for (name, body, type_refusal, null_refusals, field_refusals) in [
+        ("local", "let v = n.seen\n if v == null { return false }\n if v is Int { return false }\n v.starts_with(\"a\")",
+            NO_METHOD, vec![], vec![]),
+        ("field", "n.seen != null and n.seen is Str and n.seen.starts_with(\"a\")",
+            NO_METHOD, vec![NO_METHOD], vec![NO_METHOD, NO_NULL_TEST, NO_METHOD]),
+        ("argument", "if n.seen == null { return false }\n if n.seen is Int { return false }\n same(n.seen)",
+            "ground producer value disagrees with its checked contract", vec![NO_NULL_TEST],
+            vec![NO_NULL_TEST, NO_NULL_TEST, "ground producer value disagrees with its checked contract"]),
+    ] {
+        let program = checked_program("nullable-union-read.xsh", &format!("{NODES}pure same(v: Str) -> Bool {{ v == \"a\" }}\npure f(n: Node) -> Bool {{ let _ = n.last\n {body} }}\nprint ${{same(\"a\") and f(one)}}\n"));
+        FullVerifier::verify(&program).unwrap();
+        let instructions = program.store.function_instruction_range(function_index(&program, "f")).unwrap();
+        assert_eq!(refusal(&answers_swapped(&program, instructions)), type_refusal, "{name}");
+        assert_eq!(refusals(&null_tests_negated(&program)), null_refusals, "{name}");
+        if name != "local" { assert_eq!(refusals(&field_reads_changed(&program, "seen", "last")), field_refusals, "{name}"); }
+    }
+}
+
+#[test]
+fn null_tests_of_two_levels_in_a_block_of_a_top_level_statement_prove_the_read_together() {
+    for (name, statement) in [
+        ("pipeline", "print ${nodes |> any { |n| n.inner != null and n.inner.name != null and n.inner.name.starts_with(\"b\") }}\n"),
+        ("comprehension", "print ${[1 for n in nodes if n.inner != null and n.inner.name != null and n.inner.name.starts_with(\"b\")].len()}\n"),
+        ("branches", "print ${nodes |> any { |n| if n.inner != null { if n.inner.name != null { n.inner.name.starts_with(\"b\") } else { false } } else { false } }}\n"),
+    ] {
+        let program = checked_program("two-null-tests.xsh", &format!("{NODES}{statement}"));
+        FullVerifier::verify(&program).unwrap();
+        assert_eq!(refusals(&null_tests_negated(&program)), [NO_INPUT_TYPE, NO_NULL_TEST], "{name}");
+        assert_eq!(refusals(&field_reads_changed(&program, "inner", "outer")), [NO_INPUT_TYPE, NO_NULL_TEST, NO_INPUT_TYPE], "{name}");
+        assert_eq!(refusals(&field_reads_changed(&program, "name", "tag")), [NO_NULL_TEST, NO_NULL_TEST], "{name}");
+    }
+}
+
+#[test]
+fn a_null_test_in_generic_code_proves_only_the_reads_of_the_value_it_tests() {
+    for (name, body) in [
+        ("local", "let n = nodes[1]\n n.note != null and n.note != \"a\""),
+        ("method", "let n = nodes[1]\n n.note != null and n.note.starts_with(\"b\")"),
+        ("pipeline", "nodes |> any { |n| n.note != null and n.note != \"a\" }"),
+        ("comprehension", "[n.note != null and n.note != \"a\" for n in nodes].len() == 1"),
+    ] {
+        let program = checked_program("generic-null-test.xsh", &format!("{NODES}pure f(nodes) {{ let other = nodes[0]\n let _ = other.note\n {body} }}\nprint ${{f(nodes)}}\n"));
+        FullVerifier::verify(&program).unwrap();
+        let not_equal = program.store.binary_ops.iter().position(|operation| *operation == crate::syntax::node::BinaryOp::Ne).unwrap() as u32;
+        let mut negated = program.clone();
+        let test = (0..program.store.tags.len()).find(|&site| program.store.tags[site] == FullTag::ExprBinary && program.store.extra[first_word(&program, site)] == not_equal)
+            .expect("the body tests for null first");
+        negated.store.binary_ops.push(crate::syntax::node::BinaryOp::Eq);
+        negated.store.extra[first_word(&program, test)] = program.store.binary_ops.len() as u32;
+        assert_eq!(refusal(&negated), "guard-local body fact has no dominating non-null source proof", "{name}");
+
+        let note = owned_field_symbol(&program, "note");
+        let slots = (0..program.store.tags.len()).filter(|&site| program.store.tags[site] == FullTag::ExprField && program.store.extra[first_word(&program, site) + 1] == note)
+            .map(|site| first_word(&program, program.store.extra[first_word(&program, site)] as usize)).collect::<Vec<_>>();
+        let [other, _, read] = slots[..] else { panic!("{name}: {slots:?}") };
+        let mut elsewhere = program.clone();
+        elsewhere.store.extra[read] = program.store.extra[other];
+        assert_eq!(refusal(&elsewhere), "generic body expression disagrees with its checked type", "{name}");
     }
 }

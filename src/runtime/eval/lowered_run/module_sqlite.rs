@@ -29,11 +29,22 @@ fn parameters(value: Option<&LoweredValue>, span: Span) -> Result<Vec<Value>, Ru
         None => Ok(Vec::new()),
         Some(LoweredValue::List(values)) => Ok(values.iter().cloned().map(LoweredValue::into_value).collect()),
         Some(LoweredValue::SharedList(values)) => Ok(values.iter().cloned().map(LoweredValue::into_value).collect()),
+        Some(LoweredValue::DenseList(values)) => Ok(values.to_values().into_iter().map(LoweredValue::into_value).collect()),
         _ => Err(RuntimeError::new("type-error", "sqlite parameters must be a list").with_span(span)),
     }
 }
 
 impl Evaluator {
+    /// Runs a sqlite connection operation for compiled code.
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn native_sqlite_call(
+        &mut self, op: RuntimeOp, values: Vec<Option<LoweredValue>>, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        match self.eval_lowered_sqlite_call(op, NativeArgumentValues::new(values), span)? {
+            ControlFlow::Continue(value) | ControlFlow::Break(value) => Ok(value),
+        }
+    }
+
     pub(super) fn eval_lowered_sqlite_open(
         &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {

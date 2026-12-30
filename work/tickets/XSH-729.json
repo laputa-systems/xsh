@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-729"
+  },
+  "title": "The XSH TLS client stack inside a Crabc-linked compiled closure is unproven",
+  "priority": "P3",
+  "state": "open",
+  "problem": "xnet's adapter-convergence plan (owner steering 3f223f0b) wants the ~19.45 MiB C/OpenSSL adapter to disappear into an XSH runtime transport module inside a `<=2 MiB` compiled binary. XSH's TLS is Rust (`rustls-graviola`) on the normal `std`/XSH runtime today, and nothing shows that stack can link in a Crabc/no_std compiled closure or fit the size gate. This is a feasibility question, not an accepted design. Where: `crates/xsh-net/src/tls_stream.rs` and `laputa-rustls-graviola`; `dev/libc.xsh` (`XSH_LIBC=crabc`); `experiments/native-lex` closure work. More history: https://github.com/laputa-systems/xsh/blob/7c7137dd1b086b7ac280bb64c00ca0c1fb177fd1/TODO.md (XSH-729).",
+  "recommendation": "After closure-driven specialization lands (reachable-code trimming of the compiled runtime), measure a minimal TLS-client closure compiled to a static x86-64 musl Crabc binary: does `rustls-graviola` build without std against `crabc-rs`-provided primitives, what is the size, and what throughput does a ping-pong reach? Hold the adapter removal until that measurement exists; keep the C adapter meanwhile.",
+  "done_when": [
+    "A recorded measurement of a Crabc-linked static binary with the XSH TLS client stack (size breakdown, handshake and echo throughput, no OpenSSL) or a stated blocker showing why it cannot fit; the direct/relay parity gates (101%/100%, 96.99% DERP) unchanged by any change."
+  ],
+  "scope": [
+    "crates/xsh-net/src/tls_stream.rs",
+    "dev/libc.xsh",
+    "experiments/native-lex"
+  ]
+}

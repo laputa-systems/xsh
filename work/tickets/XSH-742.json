@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-742"
+  },
+  "title": "Releases lack a machine-readable Crabc sysroot receipt and in-binary sysroot identity",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xvmm's `PROVENANCE/sysroot` design (and Crabc's promotion evidence) needs, for each Linux target: the Crabc commit, the Crabc release URL, the sysroot archive size and SHA-256, a machine-readable `libc.a` member list (`{member, size, sha256}` and count) as a release asset, and the binary's own identification of the XSH commit + Crabc commit + sysroot digest. Today a release has the tag, archives, `SHA256SUMS` and `dev/crabc.lock` (URL/size/sha256/Crabc commit), and the binary reports `XSH_SOURCE_REVISION` via `--version`; the member receipts exist only in the dry-run evidence and the binary carries no Crabc/sysroot identity. Where: `dev/release.xsh` (`validate_artifacts`, `package_archives`), `.github/workflows/release.yml` (Linux dist build and `gh release create \"$RELEASE_TAG\" dist/*`), build-info emission in `build.rs`/`src`. More history: https://github.com/laputa-systems/xsh/blob/7c7137dd1b086b7ac280bb64c00ca0c1fb177fd1/TODO.md (XSH-742).",
+  "recommendation": "(CoS-approved B-expanded, 2026-12-29) add `crabc-sysroot-receipts.json` to `dist/` so the existing `gh release create dist/*` uploads it as a release asset: per target, `{ target, crabc_release, crabc_commit, archive_url, archive_size, archive_sha256, libc_members: [{member, size, sha256}], libc_member_count, xsh_source_revision, xsh_binary_sha256 }`; emit a minimal build-info marker in the Crabc-linked binary naming the XSH commit, Crabc commit and sysroot digest (e.g. a `.note`/embedded string read by a small `xsh` subcommand or `--version --sysroot`); no correctness gates changed. Then hand xvmm the bundle: tag, commit, asset URLs/SHA-256/sizes, `dev/crabc.lock` lines, receipts, and the static-PIE/RELRO/non-exec-stack checks run on the delivered binaries for its own replay.",
+  "done_when": [
+    "a release published after the change carries `crabc-sysroot-receipts.json` with member counts matching the linker receipts (1,729 members x86_64 / 1,731 aarch64 at Crabc 68c0a7d5) and `SHA256SUMS` still valid; `xsh --version` and the build-info marker report the XSH commit, Crabc commit and sysroot digest from the delivered binary; xvmm confirms the bundle is sufficient to design its `PROVENANCE/sysroot` witness set."
+  ],
+  "scope": [
+    "dev/release.xsh",
+    ".github/workflows/release.yml"
+  ]
+}

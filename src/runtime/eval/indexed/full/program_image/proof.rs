@@ -15,7 +15,7 @@ use crate::runtime::eval::indexed::full::in_place::{
 
 /// The format of the proof section beside a stored image. A proof of
 /// another format is ignored and the hit runs the full verifier.
-pub(in crate::runtime::eval::indexed::full) const PROOF_FORMAT_VERSION: u32 = 1;
+pub(in crate::runtime::eval::indexed::full) const PROOF_FORMAT_VERSION: u32 = 2;
 
 const PROOF_MAGIC: &[u8; 8] = b"XSHPRF01";
 
@@ -68,21 +68,23 @@ image_enums! {
         Str(value) = 16,
         Param(slot) = 17,
         Binary { op, left, right, span } = 18,
+        Tag { type_name, name, wire, fields } = 19,
     }
 }
 
 /// What a proof section binds besides its tables: the executable that
-/// derived it and the exact image bytes it proves. The image's kind says how
-/// both name their sources.
+/// derived it and the exact image bytes it proves, by their BLAKE3. The
+/// caller reads that digest from the image file's seal, so a hit hashes its
+/// image once. The image's kind says how both name their sources.
 pub(in crate::runtime::eval::indexed::full) struct ProofBinding<'a> {
     pub(in crate::runtime::eval::indexed::full) executable: &'a [u8],
-    pub(in crate::runtime::eval::indexed::full) image: &'a [u8],
+    pub(in crate::runtime::eval::indexed::full) image_digest: [u8; 32],
     pub(in crate::runtime::eval::indexed::full) kind: ImageKind<'a>,
 }
 
 fn put_binding(binding: &ProofBinding<'_>, output: &mut ImageWriter) -> ImageResult<()> {
     output.raw(binding.executable)?;
-    output.bytes.extend_from_slice(blake3::hash(binding.image).as_bytes());
+    output.bytes.extend_from_slice(&binding.image_digest);
     Ok(())
 }
 
@@ -134,19 +136,12 @@ pub(in crate::runtime::eval::indexed::full) fn decode_proof(bytes: &[u8], progra
     if input.raw()? != binding.executable {
         return malformed("proof was derived by another executable");
     }
-    if input.array::<32>()? != *blake3::hash(binding.image).as_bytes() {
+    if input.array::<32>()? != binding.image_digest {
         return malformed("proof belongs to another image");
-    }
-    let table = Vec::<String>::take(&mut input)?;
-    if !table.is_sorted_by(|left, right| left < right) {
-        return malformed("proof symbol table is not strictly ordered by spelling");
     }
     let symbols = program.symbol_owner();
     let _current = symbols.enter();
-    input.symbols = Some(table.iter().map(|text| {
-        let name = symbols.intern(text);
-        if name.is_preloaded() { malformed(format!("proof symbol `{text}` is a preloaded spelling")) } else { Ok(name) }
-    }).collect::<ImageResult<Vec<_>>>()?);
+    input.symbols = Some(super::take_symbol_table(&mut input, symbols)?);
     let in_place = Vec::<bool>::take(&mut input)?;
     let immediate = ImmediateRows::take(&mut input)?;
     input.finish()?;
@@ -171,11 +166,11 @@ fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) 
 /// source; a trusted proof is of the same image bytes, whose source digests
 /// were matched, so that comparison has already passed.
 pub(in crate::runtime::eval) fn load_entry_image(
-    image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
+    image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
 ) -> Option<(VerifiedProgram, ImageRunState, ImageProof)> {
     let decode = || image_phase(ImagePhase::Decode, || decode_image(image, Arc::clone(sources), digests));
     let (program, state) = decode().ok()?;
-    let (program, outcome) = verify_decoded(program, ImageKind::Entry, image, proof, policy, || decode().map(|(program, _)| program))?;
+    let (program, outcome) = verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program))?;
     let driver = || program.program().verify_script_driver(state.signature_cli.as_ref(), entry);
     match (&outcome, policy) {
         (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
@@ -189,11 +184,11 @@ pub(in crate::runtime::eval) fn load_entry_image(
 /// `symbols` and verifies it as `policy` allows. Its links are not installed:
 /// each must still be held to the contract of the function it reaches.
 pub(in crate::runtime::eval) fn load_module_image(
-    image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, symbols: &SymbolOwner,
+    image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, symbols: &SymbolOwner,
     layout: &Arc<ModuleImageLayout>, policy: ProofPolicy<'_>,
 ) -> Option<(FullProgram, ImageProof)> {
     let decode = || decode_module_image(image, Arc::clone(sources), digests, symbols.clone(), layout);
-    let (program, outcome) = verify_decoded(decode().ok()?, ImageKind::Module(layout), image, proof, policy, decode)?;
+    let (program, outcome) = verify_decoded(decode().ok()?, ImageKind::Module(layout), image_digest, proof, policy, decode)?;
     Some((program.into_program(), outcome))
 }
 
@@ -201,13 +196,13 @@ pub(in crate::runtime::eval) fn load_module_image(
 /// structural verifier and `proof`, the proof section stored beside it, or
 /// with the full verifier, deriving a proof section to store.
 fn verify_decoded(
-    program: FullProgram, kind: ImageKind<'_>, image: &[u8], proof: Option<&[u8]>, policy: ProofPolicy<'_>,
+    program: FullProgram, kind: ImageKind<'_>, image_digest: [u8; 32], proof: Option<&[u8]>, policy: ProofPolicy<'_>,
     decode_again: impl FnOnce() -> ImageResult<FullProgram>,
 ) -> Option<(VerifiedProgram, ImageProof)> {
     let ProofPolicy::Trust { executable, oracle } = policy else {
         return Some((FullVerifier::verify_image(program, kind).ok()?, ImageProof::Absent));
     };
-    let binding = ProofBinding { executable, image, kind };
+    let binding = ProofBinding { executable, image_digest, kind };
     let (program, refused) = match proof {
         None => (program, false),
         Some(persisted) => {

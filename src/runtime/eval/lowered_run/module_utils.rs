@@ -3,7 +3,6 @@ use super::{
     NativeArgumentValues, RuntimeError, RuntimeOp, Span, TraceKind, TracePayload,
     lowered_value_from_runtime_any, utils_cache_key,
 };
-use crate::runtime::eval::lower::take_shared;
 use crate::runtime::eval::type_view::{CallableContractView, ContractPath, RetainedValueContract, ValueView, value_matches_type_with_contract_paths};
 use crate::runtime::value::Value;
 use crate::sema::types::Type;
@@ -81,7 +80,8 @@ pub(super) fn own_cross_program_record_keys(value: &mut LoweredValue) {
     if let LoweredValue::RecordVec(fields) = value
         && fields.iter().any(|(name, _)| !name.is_preloaded())
     {
-        let entries = take_shared(std::mem::take(fields)).into_iter().map(|(name, mut item)| {
+        let entries = fields.iter().map(|(name, item)| {
+            let mut item = item.clone();
             own_cross_program_record_keys(&mut item);
             (name.as_str().into_arc(), item)
         }).collect();
@@ -307,7 +307,7 @@ impl Evaluator {
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Stream(stream) => for item in &mut stream.items { self.retain_runtime_callable_owners(owner, &mut item.value, span)?; },
-            LoweredValue::Tag(tag) => for value in &mut tag.fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::Tag(tag) => for value in &mut Arc::make_mut(tag).fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::ResultOk(value) => self.retain_forwarded_callable_owners(owner, value, span)?,
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.retain_runtime_callable_owners(owner, value, span)?,
             _ => {}
@@ -618,7 +618,7 @@ impl Evaluator {
                 LoweredValue::Record(Arc::new(fields))
             }
             (LoweredValue::RecordVec(fields), Type::Record(types)) => {
-                let mut fields = (*fields).clone();
+                let mut fields: Vec<(crate::symbol::Name, LoweredValue)> = fields.iter().cloned().collect();
                 for (name, value) in &mut fields {
                     if let Some(ty) = types.get(name) {
                         path.push(SchemaComponent::Field(*name));
@@ -626,7 +626,7 @@ impl Evaluator {
                         path.pop();
                     }
                 }
-                LoweredValue::RecordVec(Arc::new(fields))
+                LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(fields))
             }
             (LoweredValue::List(values), Type::List(ty)) => {
                 path.push(SchemaComponent::Item);

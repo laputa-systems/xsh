@@ -335,12 +335,12 @@ enum EntryOutput {
     Diagnostics(Vec<Diagnostic>),
 }
 
-struct CheckWorkspace {
-    sources: Arc<SourceMap>,
-    program: Arc<xsh::frontend::syntax::arena::ArenaProgram>,
-    session: CheckSession,
-    units: Option<SharedUnits>,
-    entries: rustc_hash::FxHashMap<String, loader::LoadedArenaEntry>,
+pub(crate) struct CheckWorkspace {
+    pub(crate) sources: Arc<SourceMap>,
+    pub(crate) program: Arc<xsh::frontend::syntax::arena::ArenaProgram>,
+    pub(crate) session: CheckSession,
+    pub(crate) units: Option<SharedUnits>,
+    pub(crate) entries: rustc_hash::FxHashMap<String, loader::LoadedArenaEntry>,
 }
 
 fn canonical_path(path: &std::path::Path) -> PathBuf {
@@ -533,6 +533,10 @@ fn load_check_workspace(files: &[std::path::PathBuf]) -> Option<CheckWorkspace> 
             module_roots: config.module_roots(),
         });
     }
+    load_workspace_inputs(inputs)
+}
+
+pub(crate) fn load_workspace_inputs(inputs: Vec<loader::ArenaEntryInput>) -> Option<CheckWorkspace> {
     if inputs.is_empty() {
         return None;
     }

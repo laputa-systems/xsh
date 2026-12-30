@@ -27,15 +27,17 @@ export proc capture(
     return Err(error.failure("btop source metadata must be nonnegative and rates must be positive"))
   }
 
+  let process_source = sys_proc.collect(root, page_size_bytes)
+  let cpu_source = sys_cpu.collect(root)
   Ok({
     source_id: source_id,
     at_ns: at_ns,
     page_size_bytes: page_size_bytes,
     clock_ticks_per_second: clock_ticks_per_second,
-    cpu: sys_cpu.collect(root),
+    cpu: cpu_source,
     memory: sys_mem.collect(root),
     network: sys_net.collect(root),
-    processes: sys_proc.collect(root, page_size_bytes),
+    processes: process_source,
     telemetry: if cached_telemetry == null { monitor.collect_monitor_sources(root) } else { cached_telemetry ?? monitor.collect_monitor_sources(root) },
     storage: disks.collect(
       root,

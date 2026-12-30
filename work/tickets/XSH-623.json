@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-623"
+  },
+  "title": "The speed of Lean 4.37.1 against 4.35.0 is not measured",
+  "priority": "P1",
+  "state": "open",
+  "problem": "`formal/` and `dev/verify/aeneas/` are on Lean 4.37.1 (#1630). The owner asked for the move for faster proofs and CI, and no comparison on one machine exists: an attempt at a 4 GiB limit with four Lean threads was killed for memory in the 4.35.0 cold build. `formal/scripts/check-fresh.xsh` has not run on 4.37.1. Where: `formal/`, `formal/scripts/check-fresh.xsh`.",
+  "recommendation": "Build a checkout of `ba7e3f2ce` (4.35.0) and one of the current tree alternately, at least five pairs, with the same thread count and at least 6 GiB. Compare CPU time per pair for a cold build, a build with nothing to do, and `audit-axioms.sh`. Run `check-fresh.xsh` once.",
+  "done_when": [
+    "A commit gives cold and warm proof build times for both versions on the same machine, losses included, and `check-fresh.xsh` passes on 4.37.1."
+  ],
+  "scope": [
+    "formal"
+  ]
+}

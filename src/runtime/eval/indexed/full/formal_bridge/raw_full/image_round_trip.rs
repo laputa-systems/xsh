@@ -177,6 +177,10 @@ fn program_image_round_trip_rederives_immediate_loop_bodies() {
     });
 }
 
+fn image_digest(image: &[u8]) -> [u8; 32] {
+    *blake3::hash(image).as_bytes()
+}
+
 const DAMAGED_IMAGE_SAMPLES: usize = 150;
 
 #[test]
@@ -186,15 +190,15 @@ fn damaged_program_images_decode_without_panicking() {
         let LoadedEntry { sources, source_id, .. } = load_entry(AWK_SCRIPT);
         let sources = Arc::new(sources);
         let digests = source_digests(&sources);
-        assert!(load_entry_image(&image, None, &sources, &digests, source_id, ProofPolicy::Full).is_some());
+        assert!(load_entry_image(&image, image_digest(&image), None, &sources, &digests, source_id, ProofPolicy::Full).is_some());
         let stride = image.len().div_ceil(DAMAGED_IMAGE_SAMPLES);
         for position in (0..image.len()).step_by(stride) {
             for mask in [0x01, 0x80] {
                 let mut damaged = image.clone();
                 damaged[position] ^= mask;
-                let _ = load_entry_image(&damaged, None, &sources, &digests, source_id, ProofPolicy::Full);
+                let _ = load_entry_image(&damaged, image_digest(&damaged), None, &sources, &digests, source_id, ProofPolicy::Full);
             }
-            assert!(load_entry_image(&image[..position], None, &sources, &digests, source_id, ProofPolicy::Full).is_none());
+            assert!(load_entry_image(&image[..position], image_digest(&image[..position]), None, &sources, &digests, source_id, ProofPolicy::Full).is_none());
         }
     });
 }
@@ -207,6 +211,7 @@ struct ProofFixture {
     script: &'static str,
     args: &'static [&'static str],
     image: Vec<u8>,
+    image_digest: [u8; 32],
     sources: Arc<SourceMap>,
     digests: SourceDigests,
     source_id: SourceId,
@@ -228,15 +233,16 @@ fn proof_fixture_of(script: &'static str, args: &'static [&'static str]) -> Proo
     drop(arena);
     let sources = Arc::new(sources);
     let digests = source_digests(&sources);
-    let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, None, &sources, &digests, source_id, trusting(&PROOF_EXECUTABLE, true)) else {
+    let digest = image_digest(&image);
+    let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, digest, None, &sources, &digests, source_id, trusting(&PROOF_EXECUTABLE, true)) else {
         panic!("a first hit derives the proof of its image");
     };
-    ProofFixture { script, args, image, sources, digests, source_id, module_roots, proof }
+    ProofFixture { script, args, image, image_digest: digest, sources, digests, source_id, module_roots, proof }
 }
 
 impl ProofFixture {
     fn load(&self, proof: &[u8], executable: &[u8], oracle: bool) -> (VerifiedProgram, ImageRunState, ImageProof) {
-        load_entry_image(&self.image, Some(proof), &self.sources, &self.digests, self.source_id, trusting(executable, oracle)).expect("the image itself verifies")
+        load_entry_image(&self.image, self.image_digest, Some(proof), &self.sources, &self.digests, self.source_id, trusting(executable, oracle)).expect("the image itself verifies")
     }
 
     fn run(&self, program: VerifiedProgram, state: ImageRunState) -> crate::runtime::eval::EvalOutput {
@@ -247,7 +253,7 @@ impl ProofFixture {
 
     fn tables(&self) -> (FullProgram, Vec<bool>, ImmediateRows) {
         let (program, _) = decode_image(&self.image, Arc::clone(&self.sources), &self.digests).unwrap();
-        let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image: &self.image, kind: ImageKind::Entry }).unwrap();
+        let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image_digest: self.image_digest, kind: ImageKind::Entry }).unwrap();
         (program, in_place, immediate)
     }
 }
@@ -265,7 +271,7 @@ fn only_a_hit_that_trusts_its_proof_leaves_the_entry_source_unparsed() {
         ] {
             let before = derived();
             let policy = trusting(&executable, oracle);
-            assert!(load_entry_image(&fixture.image, proof.map(Vec::as_slice), &fixture.sources, &fixture.digests, fixture.source_id, policy).is_some(), "{label}");
+            assert!(load_entry_image(&fixture.image, fixture.image_digest, proof.map(Vec::as_slice), &fixture.sources, &fixture.digests, fixture.source_id, policy).is_some(), "{label}");
             assert_eq!(derived() - before, drivers, "{label}");
         }
     });
@@ -283,9 +289,9 @@ fn a_first_hit_derives_the_proof_a_later_hit_trusts() {
         assert_eq!(trusted.stdout, expected.stdout);
         assert_eq!(trusted.stderr, expected.stderr);
         assert_eq!(trusted.stdout, b"1\n");
-        let (_, _, forced) = load_entry_image(&fixture.image, Some(&fixture.proof), &fixture.sources, &fixture.digests, fixture.source_id, ProofPolicy::Full).unwrap();
+        let (_, _, forced) = load_entry_image(&fixture.image, fixture.image_digest, Some(&fixture.proof), &fixture.sources, &fixture.digests, fixture.source_id, ProofPolicy::Full).unwrap();
         assert_eq!(forced, ImageProof::Absent, "a forced full verification neither trusts nor derives a proof");
-        let Some((_, _, ImageProof::Derived(again))) = load_entry_image(&fixture.image, None, &fixture.sources, &fixture.digests, fixture.source_id, trusting(&PROOF_EXECUTABLE, false)) else {
+        let Some((_, _, ImageProof::Derived(again))) = load_entry_image(&fixture.image, fixture.image_digest, None, &fixture.sources, &fixture.digests, fixture.source_id, trusting(&PROOF_EXECUTABLE, false)) else {
             panic!("a second derivation derives a proof");
         };
         assert!(again == fixture.proof, "two derivations of one image encode the same proof");
@@ -383,7 +389,7 @@ fn a_proof_naming_anything_outside_the_program_is_refused() {
     super::super::super::tests::run_with_large_stack(|| {
         let fixture = proof_fixture_of(PROOF_TABLES_SCRIPT, &[]);
         let (program, in_place, immediate) = fixture.tables();
-        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image, kind: ImageKind::Entry };
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image_digest: fixture.image_digest, kind: ImageKind::Entry };
         assert!(encode_tables(&in_place, &immediate, &program, &binding).unwrap() == fixture.proof, "decoded tables encode the proof again");
         let (tags, pool) = (program.store.tags.len() as u32, program.store.string_bytes.len() as u32);
         for (label, forge) in PROOF_FORGERIES {
@@ -403,7 +409,7 @@ fn an_in_bounds_forged_proof_is_caught_by_the_oracle_and_can_only_misroute_or_pa
     super::super::super::tests::run_with_large_stack(|| {
         let fixture = proof_fixture();
         let (program, in_place, immediate) = fixture.tables();
-        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image, kind: ImageKind::Entry };
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image_digest: fixture.image_digest, kind: ImageKind::Entry };
         for (case, marks) in [vec![false; in_place.len()], vec![true; in_place.len()]].into_iter().enumerate() {
             let mut table = immediate.clone();
             let named = table.statements.iter().enumerate().filter(|(_, statement)| **statement != IR_NONE).map(|(row, _)| row).collect::<Vec<_>>();
@@ -1227,4 +1233,101 @@ fn honest_images_with_large_regexes_install() {
             assert_eq!(forged_entry_run(&[("entry.xsh", script)], None, &[], |_, _| {}, printed).as_deref(), Some("4\n"), "{script}");
         }
     });
+}
+
+struct VerdictRandom(u64);
+
+impl VerdictRandom {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % limit as u64) as usize
+    }
+}
+
+fn forge_section(section: &mut [u8], random: &mut VerdictRandom) {
+    let words = section.len() / 4;
+    let at = random.below(section.len());
+    match random.below(if words < 2 { 2 } else { 6 }) {
+        0 => section[at] ^= 1 << random.below(8),
+        1 => section[at] = section[at].wrapping_add([1, 255][random.below(2)]),
+        choice => {
+            let (left, right) = (random.below(words) * 4, random.below(words) * 4);
+            let words = if choice == 5 { (section.len() - left.max(right)).min(16) } else { 4 };
+            let copied = section[left..left + words].to_vec();
+            if choice == 2 { section.copy_within(right..right + words, left); }
+            section[right..right + words].copy_from_slice(&copied);
+        }
+    }
+}
+
+fn image_verdict(image: &[u8], sources: &Arc<SourceMap>, digests: &SourceDigests) -> String {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match decode_image(image, Arc::clone(sources), digests) {
+        Err(_) => "undecodable".to_owned(),
+        Ok((program, _)) => match FullVerifier::verify_image(program, ImageKind::Entry) {
+            Ok(_) => "accepted".to_owned(),
+            Err(error) => format!("refused: {}", error.message.replace('\n', " ")),
+        },
+    }));
+    outcome.unwrap_or_else(|panic| format!("panicked: {}", panic.downcast_ref::<String>().map_or_else(|| panic.downcast_ref::<&str>().copied().unwrap_or(""), String::as_str)))
+}
+
+fn program_verdicts(path: &str, forgeries: usize) -> String {
+    use std::fmt::Write as _;
+    use std::hash::{Hash as _, Hasher as _};
+    let Ok((image, sources)) = std::panic::catch_unwind(|| {
+        let entry = prepare_checked(path, &[]);
+        (encode_checked(&entry), Arc::clone(&entry.evaluator.indexed_program.as_ref().unwrap().sources))
+    }) else {
+        return format!("{path}\tnot prepared\n");
+    };
+    let digests = source_digests(&sources);
+    let mut lines = format!("{path}\tstored\t{}\n", image_verdict(&image.bytes, &sources, &digests));
+    let mut start = image.bytes.len() - image.sizes.iter().map(|(_, size)| size).sum::<usize>();
+    for &(name, size) in &image.sizes {
+        let section = start..start + size;
+        start = section.end;
+        let mut hasher = rustc_hash::FxHasher::default();
+        image.bytes[section.clone()].hash(&mut hasher);
+        let hash = hasher.finish();
+        if name == "source digests" || size <= 4 { continue; }
+        let mut random = VerdictRandom(hash);
+        for index in 0..forgeries {
+            let mut forged = image.bytes.clone();
+            forge_section(&mut forged[section.clone()], &mut random);
+            if forged != image.bytes {
+                writeln!(lines, "{path}\t{name}\t{hash:016x}\t{index}\t{}", image_verdict(&forged, &sources, &digests)).unwrap();
+            }
+        }
+    }
+    lines
+}
+
+/// Two revisions whose verifiers refuse the same programs write the same file.
+#[test]
+#[ignore = "writes a verdict for each forged image to XSH_VERDICTS"]
+fn write_forged_image_verdicts() {
+    let output = std::env::var("XSH_VERDICTS").expect("XSH_VERDICTS names the output file");
+    let forgeries = std::env::var("XSH_VERDICT_FORGERIES").map_or(8, |count| count.parse().unwrap());
+    let mut paths = std::env::var("XSH_VERDICT_PROGRAMS").map_or_else(
+        |_| std::fs::read_dir("tests/xsh").unwrap().map(|entry| entry.unwrap().path().to_str().unwrap().to_owned()).filter(|path| path.ends_with(".xsh")).collect::<Vec<_>>(),
+        |list| list.split(':').map(str::to_owned).collect(),
+    );
+    paths.sort();
+    std::panic::set_hook(Box::new(|_| {}));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let verdicts = paths.iter().map(|_| std::sync::Mutex::new(String::new())).collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, usize::from).min(12) {
+            std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(scope, || {
+                while let Some(index) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).filter(|&index| index < paths.len()) {
+                    *verdicts[index].lock().unwrap() = program_verdicts(&paths[index], forgeries);
+                }
+            }).unwrap();
+        }
+    });
+    drop(std::panic::take_hook());
+    std::fs::write(output, verdicts.into_iter().map(|lines| lines.into_inner().unwrap()).collect::<String>()).unwrap();
 }

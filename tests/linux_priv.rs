@@ -84,36 +84,42 @@ fn with_loop_image<F: FnOnce(&Path, &Path)>(size_mb: u64, f: F) {
         _root: root,
     };
 
-    let free = Command::new("losetup")
-        .arg("-f")
-        .output()
-        .expect("losetup -f");
-    if !free.status.success() {
-        eprintln!("skipped: no free loop device in the pinned Linux runner");
-        return;
-    }
-    let device = PathBuf::from(
-        String::from_utf8(free.stdout)
-            .expect("loop device path is utf8")
-            .trim(),
-    );
     assert!(image.is_file(), "missing backing image: {}", image.display());
-    assert!(device.exists(), "missing free loop device: {}", device.display());
-    eprintln!("loop fixture: {} backed by {}", device.display(), image.display());
-    let out = Command::new("losetup")
-        .arg(&device)
-        .arg(&image)
-        .output()
-        .expect("losetup attach");
-    if !out.status.success() && lacks_capability(&out) {
-        eprintln!("skipped: CAP_SYS_ADMIN is required to attach a loop device");
-        return;
-    }
-    assert!(
-        out.status.success(),
-        "losetup attach failed: {}",
-        String::from_utf8_lossy(&out.stderr),
-    );
+    // Another test can take the free device before this one does.
+    let mut tries = 0;
+    let device = loop {
+        let free = Command::new("losetup")
+            .arg("-f")
+            .output()
+            .expect("losetup -f");
+        if !free.status.success() {
+            eprintln!("skipped: no free loop device in the pinned Linux runner");
+            return;
+        }
+        let device = PathBuf::from(
+            String::from_utf8(free.stdout)
+                .expect("loop device path is utf8")
+                .trim(),
+        );
+        assert!(device.exists(), "missing free loop device: {}", device.display());
+        eprintln!("loop fixture: {} backed by {}", device.display(), image.display());
+        let out = Command::new("losetup")
+            .arg(&device)
+            .arg(&image)
+            .output()
+            .expect("losetup attach");
+        if out.status.success() {
+            break device;
+        }
+        if lacks_capability(&out) {
+            eprintln!("skipped: CAP_SYS_ADMIN is required to attach a loop device");
+            return;
+        }
+        tries += 1;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(tries < 20 && stderr.contains("busy"), "losetup attach failed: {stderr}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
 
     f(&device, &image);
 }
@@ -446,6 +452,189 @@ let missing_root = Path({})
     root.close().expect("remove failure test root");
     assert!(!target.exists(), "failure test root was not removed");
 }
+
+// Real ext4 images on loop devices, and an fstab that exists only in the child's
+// mount namespace. The script rewrites that fstab for each case.
+#[test]
+#[ignore = "requires root; run by the privileged test stage"]
+fn linux_priv_every_fstab_line_is_mounted_or_named() {
+    if !is_root() {
+        eprintln!("skipped: loop devices and mounts require root and CAP_SYS_ADMIN");
+        return;
+    }
+    with_loop_image(8, |first, _| {
+        with_loop_image(8, |second, _| {
+            // A label is looked for on every disk of the machine, so it has to be this test's own.
+            let label = format!("xsh {}", std::process::id());
+            for (device, label) in [(first, label.as_str()), (second, "xsh-second")] {
+                let made = Command::new("mke2fs")
+                    .args(["-q", "-F", "-t", "ext4", "-L", label])
+                    .arg(device)
+                    .output()
+                    .expect("run mke2fs");
+                assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+            }
+            let root = tempfile::Builder::new()
+                .prefix("xsh-linux-priv-fstab-")
+                .tempdir()
+                .expect("create fstab test root");
+            let fstab = root.path().join("fstab");
+            std::fs::write(&fstab, "").expect("write fstab fixture");
+            let source = FSTAB_CASES
+                .replace("@FIRST@", &xsh_string_literal(first.to_str().unwrap()))
+                .replace("@SECOND@", &xsh_string_literal(second.to_str().unwrap()))
+                .replace("@LABEL@", &xsh_string_literal(&label))
+                .replace("@WORK@", &xsh_string_literal(root.path().to_str().unwrap()));
+            let output = match run_script_in_private_mount_namespace(&source, root.path(), Some(&fstab)) {
+                Ok(output) => output,
+                Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                    eprintln!("skipped: CAP_SYS_ADMIN is required to create a private mount namespace");
+                    return;
+                }
+                Err(error) => panic!("start fstab test: {error}"),
+            };
+            assert!(
+                output.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), "every line checked\n");
+        });
+    });
+}
+
+const FSTAB_CASES: &str = r#"
+let first = @FIRST@
+let second = @SECOND@
+let label = @LABEL@
+let spec = "LABEL=" + label.replace(" ", with: "\\040")
+let work = Path(@WORK@)
+let one = fp"{work}/one"
+let two = fp"{work}/zwei é"
+let place = f"{work}/zwei\\040é"
+
+proc mounts() -> Result[Map[Str], Error] {
+  var found: Map[Str] = {}
+  for line in p"/proc/self/mounts".read_text()?.lines() {
+    let fields = line.split(" ")
+    let shown = f"{fields[0]} {fields[3]}"
+    if fields[1] == one.display() { found["one"] = shown }
+    if fields[1] == place { found["two"] = shown }
+  }
+  Ok(found)
+}
+
+type Boot = {mounts: Map[Str], error: Str, missing: Bool}
+
+# The mounts and the error that TEXT leads to. Nothing stays mounted.
+proc booted(text: Str) -> Result[Boot, Error] {
+  fp"{work}/fstab".write(text)
+  let result = linux.mount_all()
+  let left = mounts()?
+  if "one" in left { linux.umount(one) }
+  if "two" in left { linux.umount(two) }
+  if let Err(problem) = result {
+    return Ok(Boot(mounts: left, error: problem.message, missing: problem is NotFound))
+  }
+  Ok(Boot(mounts: left, error: "", missing: false))
+}
+
+proc main() {
+  one.mkdir()
+  two.mkdir()
+  for option in ["defaults", "nofail", "auto", "_netdev", "exec", "suid", "dev", "async", "atime", "comment=x", "x-systemd.automount", "ro,rw", "users,suid,dev,exec"] {
+    let {mounts, error, ..} = booted(f"{first} {one} ext4 {option} 0 2\n")?
+    let shown = mounts.get("one") ?? ""
+    test.ok(error == "" and shown == f"{first} rw,relatime", f"{option}: {error} {shown}")?
+  }
+  test.eq(booted(f"{first} {one} ext4 user,exec,ro 0 2\n")?.mounts["one"], f"{first} ro,nosuid,nodev,relatime")?
+
+  # A tag names one device. Names can hold spaces and letters outside ASCII.
+  let named = booted(f"{spec} {one} auto defaults 0 2\nUUID={linux.blkid(Path(second))?.uuid.upper()} {place} ext4 nofail 0 2\n")?
+  test.eq(named.error, "")?
+  test.ok(named.mounts["one"].starts_with(first) and named.mounts["two"].starts_with(second))?
+
+  # A line that fails is named, and the next one is mounted.
+  let rest = f"{second} {place} ext4 defaults 0 2\n"
+  let gone = booted(f"LABEL=xsh-gone {one} ext4 defaults 0 2\n" + rest)?
+  test.eq(gone.error, f"{one} (LABEL=xsh-gone): there is no such device")?
+  test.ok(gone.missing and "two" in gone.mounts)?
+  test.eq(booted(f"LABEL=xsh-gone {one} ext4 nofail 0 2\n" + rest)?.error, "")?
+  let broken = booted(f"{first} {one} iso9660 nofail 0 2\n{first} {work}/none ext4 defaults 0 2\n{first} {one}\n" + rest)?
+  test.eq([line.split(": ")[0] for line in broken.error.lines()], ["line 3 of /etc/fstab has fewer than four fields", f"{one} ({first})", f"{work}/none ({first})"])?
+  test.ok(! broken.missing and "two" in broken.mounts)?
+
+  # What is mounted already stays as it is.
+  fp"{work}/fstab".write(f"{first} {one} ext4 defaults 0 2\n/dev/xsh-root / ext4 defaults 0 1\n{one} {place} none bind,ro 0 0\n")
+  linux.mount_all()
+  let once = p"/proc/self/mounts".read_text()?
+  linux.mount_all()
+  test.eq(p"/proc/self/mounts".read_text()?, once)?
+  test.eq(mounts()?["two"], f"{first} ro,relatime")?
+  linux.umount(two)
+  linux.umount(one)
+
+  # A bind keeps what its source forbids, and adds what its own line forbids.
+  let binds = [
+    {option: "bind", flags: "rw,nosuid,relatime"},
+    {option: "bind,nodev", flags: "rw,nosuid,nodev,relatime"},
+    {option: "bind,suid,noexec", flags: "rw,noexec,relatime"},
+  ]
+  for {option, flags} in binds {
+    fp"{work}/fstab".write(f"{first} {one} ext4 nosuid 0 2\n{one} {place} none {option} 0 0\n")
+    linux.mount_all()
+    test.eq(mounts()?["two"], f"{first} {flags}")?
+    linux.umount(two)
+    linux.umount(one)
+  }
+
+  # The outer disk comes late, or stands below the inner one in the file. The inner one is not left hidden below it.
+  let inner = fp"{one}/photos"
+  linux.mount(bytes.from_text(first), one, fstype: "ext4")
+  inner.mkdir()
+  linux.umount(one)
+  inner.mkdir()
+  linux.mount(bytes.from_text(second), two, fstype: "ext4")
+  fp"{two}/mark".write("")
+  linux.umount(two)
+  let disk = fp"{work}/disk"
+  let outer = f"{disk} {one} ext4 defaults 0 2\n"
+  let photos = f"{second} {inner} ext4 defaults 0 2\n"
+  for text in [outer + photos, photos + outer] {
+    fp"{work}/fstab".write(text)
+    test.ok(linux.mount_all() is Err(_))?
+    disk.symlink(to: Path(first))
+    linux.mount_all()
+    test.ok(fp"{inner}/mark".exists()?, f"a disk is hidden: {text}")?
+    let stack = p"/proc/self/mounts".read_text()?
+    linux.mount_all()
+    test.eq(p"/proc/self/mounts".read_text()?, stack)?
+    for place in [inner, one, inner] { linux.umount(place) }
+    disk.remove()
+  }
+
+  # Lines that share a mount point are mounted once each, and a directory can be bound to itself.
+  fp"{work}/fstab".write(f"{first} {one} ext4 defaults 0 2\n{second} {one} ext4 defaults 0 2\n{place} {place} none bind,ro 0 0\n{place} {one} none bind 0 0\ntmpfs {one} tmpfs defaults 0 0\n")
+  linux.mount_all()
+  test.ok(" ro," in mounts()?["two"])?
+  let shared = p"/proc/self/mounts".read_text()?
+  linux.mount_all()
+  test.eq(p"/proc/self/mounts".read_text()?, shared)?
+  linux.umount(two)
+  for _ in [1, 2, 3, 4] { linux.umount(one) }
+
+  # Two devices with one label: neither is a guess worth making.
+  run mke2fs -q -F -t ext4 -L $label $second
+  let twins = booted(f"{spec} {one} ext4 defaults 0 2\n")?
+  test.ok(twins.mounts.is_empty() and first in twins.error and second in twins.error, twins.error)?
+
+  # A block device has no length of its own, and is recognized all the same.
+  linux.mkswap(Path(second))
+  test.eq(linux.blkid(Path(second))?.type, "swap")?
+  print "every line checked"
+}
+"#;
 
 // Character-device creation is limited to a private temporary directory in
 // the pinned container; TempDir removes the node on success and on panic.
@@ -944,7 +1133,9 @@ impl Drop for LoopGuard {
                 let Some((device, status)) = line.split_once(':') else {
                     continue;
                 };
-                if status.split_whitespace().last() == Some(backing.as_ref()) {
+                // util-linux puts the file in parentheses, BusyBox doesn't.
+                let file = status.split_whitespace().last().unwrap_or_default();
+                if file.trim_matches(['(', ')']) == backing {
                     let _ = Command::new("losetup").arg("-d").arg(device).output();
                 }
             }

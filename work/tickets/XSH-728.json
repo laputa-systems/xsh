@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-728"
+  },
+  "title": "Readiness waits cannot poll a UDP socket or a file beside a TLS connection",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xnet's adapter (a single-threaded `poll()` loop over UDP fds plus a TLS socket; xnet `docs/n5-n6-plan.md` §5, case N6-B-UNIT-003) cannot be written in XSH: `net.wait_ready` admits only `TcpConnection` (`net.connect`), `TcpListener` and `Http2Connection`, so a `UdpSocket` from `net.udp_bind` cannot be waited on together with the TLS `TcpConnection`. There is no readiness op for a `File` either. The TLS side is already a nonblocking state machine (`TlsStream` steps `WantRead`/`WantWrite`, partial `send_some`), and `net.connect`/`tls_connect` are deadline-sliced nonblocking loops, so the missing part is the fused readiness surface. Where: `net.wait_ready` in `crates/xsh-registry/src/signature/modules.rs` and `net_wait_ready` in `src/runtime/eval/lowered_run/module_net_socket.rs`; `UdpSocket` in `src/modules/net_socket.rs`; `TlsStream` in `crates/xsh-net/src/tls_stream.rs`. More history: https://github.com/laputa-systems/xsh/blob/7c7137dd1b086b7ac280bb64c00ca0c1fb177fd1/TODO.md (XSH-728).",
+  "recommendation": "Extend `net.wait_ready` to admit `UdpSocket`s (readable/writable positions in its result) and add a general readiness wait for files/fd holders (or an `io.wait_ready` over `List[File]` plus sockets), reusing the existing `wait_any_ready` fd poll; return the datagram source address with the UDP readiness position if xnet needs it without an extra `recv_from`.",
+  "done_when": [
+    "A program polls one UDP socket and one TLS `TcpConnection` (and a file) in a single `net.wait_ready` call: a datagram arrives, the TLS socket has decrypted bytes, and the file is readable, each reported by position; a timeout returns the empty result; the existing TcpConnection/TcpListener/Http2Connection cases are unchanged; a dataplane ping-pong between two XSH processes runs in one loop."
+  ],
+  "scope": [
+    "crates/xsh-registry/src/signature/modules.rs",
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "src/modules/net_socket.rs",
+    "crates/xsh-net/src/tls_stream.rs"
+  ]
+}

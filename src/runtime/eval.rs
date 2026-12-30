@@ -50,6 +50,9 @@ use xsh_root::Root;
 #[path = "profile.rs"]
 pub mod profile;
 use profile::{ProfileState, SiteKey, SiteKind};
+#[cfg(feature = "native-lex")]
+#[path = "native_profile.rs"]
+pub(crate) mod native_profile;
 
 mod body_contract;
 pub use body_contract::{CheckedBodyContract, CheckedBodyContractError, checked_body_contracts};
@@ -1070,7 +1073,6 @@ struct SchemeGuardBuildFacts {
 
 #[derive(Clone, Debug, Default)]
 struct BuildScratch {
-    producer_demand: Option<ProducerDemand>,
     prepared_schemas: Vec<(Type, Arc<require::PreparedSchema>)>,
     prepared_constants: FxHashMap<crate::syntax::arena::ExprId, PreparedConstantValue>,
     expressions: Vec<BuildExprRow>,
@@ -1153,173 +1155,6 @@ enum CheckedExprPurpose {
     },
     ProducerContext,
     CapturedErrorContract,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum ProducerDemand {
-    #[default]
-    Absent,
-    Needed,
-}
-
-impl ProducerDemand {
-    fn for_scheme_body(facts: &crate::sema::schemes::SchemeBodyFacts) -> Self {
-        if facts.scheme().kind() == CallableKind::Stream || !facts.registered_calls().is_empty() || !facts.noncompleting_expressions().is_empty() {
-            Self::Needed
-        } else { Self::Absent }
-    }
-
-    fn for_declarations(
-        program: &crate::syntax::arena::ArenaProgram,
-        declarations: &crate::sema::check::CompactDeclOutput,
-    ) -> Self {
-        if declarations.scheme_bodies.values().any(|facts| Self::for_scheme_body(facts) == Self::Needed)
-            || Self::checked_result_constructors(program, declarations).next().is_some()
-            || Self::native_producer_calls(program, declarations).next().is_some()
-            || Self::erased_callable_calls(program, declarations).next().is_some()
-            || Self::typed_callable_calls(program, declarations).next().is_some()
-            || Self::instantiated_calls(program, declarations).next().is_some()
-            || Self::condition_operations(program, declarations).next().is_some()
-            || Self::body_producer_operations(program, declarations).next().is_some()
-            || Self::environment_path_operations(program, declarations).next().is_some()
-            || Self::process_operations(program, declarations).next().is_some()
-        {
-            Self::Needed
-        } else {
-            Self::Absent
-        }
-    }
-
-    fn body_producer_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
-            let expression = program.arena.expr(*expression);
-            (stream_return_item(ty).is_some()
-                || matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Capture(_) | crate::syntax::arena::ArenaExprKind::Retry { .. })
-                || (matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Collect { .. }) && ty.has_unsigned_constraint())).then_some(expression.span)
-        })
-    }
-
-    fn environment_path_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(id, ty)| {
-            if ty != &Type::EnvPathList { return None; }
-            let expression = program.arena.expr(*id);
-            let path_view = match expression.kind {
-                crate::syntax::arena::ArenaExprKind::EnvPathList => true,
-                crate::syntax::arena::ArenaExprKind::Field { base, name } => name == "PATH"
-                    && matches!(program.arena.expr(base).kind, crate::syntax::arena::ArenaExprKind::Ident(name) if name == "env"),
-                _ => false,
-            };
-            path_view.then_some(expression.span)
-        })
-    }
-
-    fn process_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Spawn(_) | crate::syntax::arena::ArenaExprKind::Wait(_)).then_some(expression.span)
-        })
-    }
-
-    fn native_producer_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        use crate::syntax::arena::ArenaExprKind;
-        declarations.bodies.api_calls.iter().filter_map(move |(expression, call)| {
-            let expression = program.arena.expr(*expression);
-            if crate::modules::signature::native_call_requires_producer_proof(call.receiver, call.sig) {
-                return Some(expression.span);
-            }
-            if call.receiver.is_some()
-                && matches!(call.sig.binding, crate::modules::signature::ImplBinding::Native)
-                && let ArenaExprKind::Call { callee, .. } = expression.kind
-                && let ArenaExprKind::Field { base, .. } = program.arena.expr(callee).kind
-                && matches!(program.arena.expr(base).kind, ArenaExprKind::Collect { .. } | ArenaExprKind::Index { .. })
-            {
-                return Some(expression.span);
-            }
-            None
-        })
-    }
-
-    fn erased_callable_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = expression.kind else { return None };
-            let crate::syntax::arena::ArenaExprKind::Field { base, name } = program.arena.expr(callee).kind else { return None };
-            (name.as_str().as_str() == "call" && matches!(declarations.bodies.expr_types.get(&base), Some(Type::Function(_)))).then_some(expression.span)
-        })
-    }
-
-    fn typed_callable_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = expression.kind else { return None };
-            matches!(declarations.bodies.expr_types.get(&callee), Some(Type::Callable(_))).then_some(expression.span)
-        })
-    }
-
-    fn instantiated_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.call_instantiations.keys().filter_map(move |site| {
-            use crate::{sema::schemes::InstantiationRole as Role, syntax::arena::ArenaExprKind as E};
-            let expression = program.arena.expr(site.source);
-            match (site.role, expression.kind) {
-                (Role::Call, E::Call { .. }) | (Role::Value, E::Field { .. }) => true,
-                (Role::Value, E::Ident(_)) => declarations.bodies.resolved_bindings.expressions.contains_key(&site.source),
-                _ => false,
-            }.then_some(expression.span)
-        })
-    }
-
-    fn condition_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        use crate::syntax::arena::{ArenaExprKind as E, ArenaStmtKind as S, StmtId};
-        let statements = (0..program.arena.stmt_tags.len()).filter_map(move |index| {
-            let statement = program.arena.stmt(StmtId::from_index(index));
-            matches!(statement.kind, S::If { .. } | S::While { .. } | S::Match { .. } | S::Assert { .. }).then_some(statement.span)
-        });
-        statements.chain(declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            matches!(expression.kind, E::If { .. } | E::Match { .. } | E::PatternTest { .. }
-                | E::ListComp { .. } | E::MapComp { .. }
-                | E::Pipeline { .. } | E::StructuredPipeline { .. }).then_some(expression.span)
-        }))
-    }
-
-    fn checked_result_constructors<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
-            if !matches!(ty, Type::Result(_, _)) || ty.contains_typed_callable()
-                || ty.contains_inference() || ty.contains_recovery()
-            {
-                return None;
-            }
-            let span = program.arena.expr(*expression).span;
-            declarations.bodies.checked_control_flow.result_constructors.contains_key(&span).then_some(span)
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -2019,7 +1854,7 @@ struct LoweredTopLevelBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct LoweredTypeCheck {
     schema: Option<Arc<require::PreparedSchema>>,
-    ty: Type,
+    ty: Arc<Type>,
     name: Arc<str>,
 }
 
@@ -2634,6 +2469,243 @@ impl PreparedCallable {
     fn applications(&self) -> Option<&indexed::full::PreparedInvocationBindings> { match &self.state { PreparedCallableState::Instance(bindings) => Some(bindings), PreparedCallableState::SchemeValue(_) => None } }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DenseOptInts {
+    values: Vec<i64>,
+    present: Vec<u64>,
+}
+
+impl DenseOptInts {
+    fn len(&self) -> usize { self.values.len() }
+    fn is_present(&self, index: usize) -> bool {
+        self.present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+    }
+    fn set_present(&mut self, index: usize, present: bool) {
+        if self.present.len() <= index / 64 { self.present.resize(index / 64 + 1, 0); }
+        let mask = 1u64 << (index % 64);
+        if present { self.present[index / 64] |= mask; } else { self.present[index / 64] &= !mask; }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum DenseList {
+    Ints(Arc<Vec<i64>>),
+    OptInts(Arc<DenseOptInts>),
+}
+
+impl DenseList {
+    fn len(&self) -> usize {
+        match self { Self::Ints(values) => values.len(), Self::OptInts(values) => values.len() }
+    }
+
+    fn has_null(&self) -> bool {
+        match self {
+            Self::Ints(_) => false,
+            Self::OptInts(values) => (0..values.len()).any(|index| !values.is_present(index)),
+        }
+    }
+
+    /// Whether any element is an integer rather than null. A dense list of
+    /// only nulls fits any `List[T?]`, not just `List[Int?]`.
+    fn has_int(&self) -> bool {
+        match self {
+            Self::Ints(values) => !values.is_empty(),
+            Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<LoweredValue> {
+        match self {
+            Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),
+            Self::OptInts(values) => {
+                if index >= values.len() { return None; }
+                Some(if values.is_present(index) { LoweredValue::Int(values.values[index]) } else { LoweredValue::Null })
+            }
+        }
+    }
+
+    fn to_values(&self) -> Vec<LoweredValue> {
+        (0..self.len()).map(|index| self.get(index).expect("dense list index in range")).collect()
+    }
+
+    fn from_list_items(items: Vec<LoweredValue>) -> Result<Self, Vec<LoweredValue>> {
+        if items
+            .iter()
+            .any(|item| !matches!(item, LoweredValue::Int(_) | LoweredValue::Null))
+        {
+            return Err(items);
+        }
+        let mut ints = Vec::with_capacity(items.len());
+        let mut any_null = false;
+        for item in &items {
+            match item {
+                LoweredValue::Int(value) => ints.push(*value),
+                LoweredValue::Null => { any_null = true; ints.push(0); }
+                _ => return Err(items),
+            }
+        }
+        if any_null {
+            let mut present = vec![0u64; items.len().div_ceil(64)];
+            for (index, item) in items.iter().enumerate() {
+                if matches!(item, LoweredValue::Int(_)) { present[index / 64] |= 1u64 << (index % 64); }
+            }
+            Ok(Self::OptInts(Arc::new(DenseOptInts { values: ints, present })))
+        } else {
+            Ok(Self::Ints(Arc::new(ints)))
+        }
+    }
+
+    fn shares_backing(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ints(left), Self::Ints(right)) => Arc::ptr_eq(left, right),
+            (Self::OptInts(left), Self::OptInts(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+
+    fn retained_bytes(&self) -> u64 {
+        match self {
+            Self::Ints(values) => (values.len() * std::mem::size_of::<i64>()) as u64,
+            Self::OptInts(values) => (values.values.len() * std::mem::size_of::<i64>() + values.present.len() * 8) as u64,
+        }
+    }
+
+    fn slice(&self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Ints(values) => Self::Ints(Arc::new(values[start..end].to_vec())),
+            Self::OptInts(values) => {
+                let mut present = vec![0u64; (end - start).div_ceil(64)];
+                for index in start..end {
+                    if values.is_present(index) { present[(index - start) / 64] |= 1u64 << ((index - start) % 64); }
+                }
+                Self::OptInts(Arc::new(DenseOptInts { values: values.values[start..end].to_vec(), present }))
+            }
+        }
+    }
+
+    fn push_scalar(&mut self, value: LoweredValue) -> Result<(), LoweredValue> {
+        match self {
+            Self::Ints(_) => match value {
+                LoweredValue::Int(number) => {
+                    if let Self::Ints(values) = self { Arc::make_mut(values).push(number); }
+                    Ok(())
+                }
+                LoweredValue::Null => {
+                    let old = std::mem::replace(self, Self::Ints(Arc::new(Vec::new())));
+                    let Self::Ints(values) = old else { unreachable!("dense ints") };
+                    let mut raw = match Arc::try_unwrap(values) { Ok(raw) => raw, Err(values) => (*values).clone() };
+                    let mut present = vec![0u64; (raw.len() + 1).div_ceil(64)];
+                    for index in 0..raw.len() { present[index / 64] |= 1u64 << (index % 64); }
+                    raw.push(0);
+                    *self = Self::OptInts(Arc::new(DenseOptInts { values: raw, present }));
+                    Ok(())
+                }
+                other => Err(other),
+            },
+            Self::OptInts(values) => match value {
+                LoweredValue::Int(number) => {
+                    let values = Arc::make_mut(values);
+                    let index = values.values.len();
+                    values.values.push(number);
+                    values.set_present(index, true);
+                    Ok(())
+                }
+                LoweredValue::Null => {
+                    let values = Arc::make_mut(values);
+                    let index = values.values.len();
+                    values.values.push(0);
+                    values.set_present(index, false);
+                    Ok(())
+                }
+                other => Err(other),
+            },
+        }
+    }
+
+    fn assign(&mut self, index: usize, value: &LoweredValue) -> Result<(), ()> {
+        match self {
+            Self::Ints(values) => match value {
+                LoweredValue::Int(new) => { Arc::make_mut(values)[index] = *new; Ok(()) }
+                _ => Err(()),
+            },
+            Self::OptInts(values) => {
+                let new = match value {
+                    LoweredValue::Int(new) => Some(*new),
+                    LoweredValue::Null => None,
+                    _ => return Err(()),
+                };
+                let values = Arc::make_mut(values);
+                if let Some(new) = new { values.values[index] = new; }
+                values.set_present(index, new.is_some());
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Record fields in `Name` order or insertion order, held in one allocation.
+pub(in crate::runtime::eval) type RecordFields = Arc<[(Name, LoweredValue)]>;
+
+// Empty containers share one allocation per thread: every holder of an empty
+// container sees no entries, and copy-on-write keeps them isolated if one is
+// later mutated, so no holder can observe the sharing.
+thread_local! {
+    static EMPTY_SHARED_LIST: Arc<Vec<LoweredValue>> = Arc::new(Vec::new());
+    static EMPTY_RECORD_FIELDS: RecordFields = Arc::from(Vec::<(Name, LoweredValue)>::new());
+    static EMPTY_MAP: Arc<BTreeMap<MapKey, LoweredValue>> = Arc::new(BTreeMap::new());
+}
+
+pub(in crate::runtime::eval) fn empty_shared_list() -> Arc<Vec<LoweredValue>> {
+    EMPTY_SHARED_LIST.with(Arc::clone)
+}
+
+pub(in crate::runtime::eval) fn empty_record_fields() -> RecordFields {
+    EMPTY_RECORD_FIELDS.with(Arc::clone)
+}
+
+pub(in crate::runtime::eval) fn empty_map() -> Arc<BTreeMap<MapKey, LoweredValue>> {
+    EMPTY_MAP.with(Arc::clone)
+}
+
+/// An owned field sequence while a record is being assembled. Small records
+/// stay on the stack until the single shared allocation is created.
+pub(in crate::runtime::eval) const RECORD_FIELD_BUFFER_INLINE: usize = 16;
+pub(in crate::runtime::eval) type RecordFieldBuffer = SmallVec<[(Name, LoweredValue); 16]>;
+
+/// Enum payload fields: up to three fields live in the tag's own allocation.
+pub(in crate::runtime::eval) type LoweredTagFields = SmallVec<[LoweredValue; 3]>;
+
+/// Moves an owned field sequence into one shared slice allocation.
+pub(in crate::runtime::eval) fn record_fields_from_iter<I>(fields: I) -> RecordFields
+where
+    I: IntoIterator<Item = (Name, LoweredValue)>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let mut source = fields.into_iter();
+    let len = source.len();
+    if len == 0 {
+        return empty_record_fields();
+    }
+    let mut target = Arc::<[(Name, LoweredValue)]>::new_uninit_slice(len);
+    {
+        let slice = Arc::get_mut(&mut target).expect("new Arc has no aliases");
+        for slot in slice.iter_mut() {
+            let Some(value) = source.next() else {
+                panic!("record field iterator ended before its declared length");
+            };
+            slot.write(value);
+        }
+    }
+    assert!(source.next().is_none(), "record field iterator exceeded its declared length");
+    // SAFETY: structure(none): reads no prepared IR; every slot was initialized above, so the whole slice is initialized.
+    unsafe { target.assume_init() }
+}
+
+#[inline]
+pub(in crate::runtime::eval) fn record_fields_from_vec(fields: Vec<(Name, LoweredValue)>) -> RecordFields {
+    record_fields_from_iter(fields)
+}
+
 #[derive(Clone, Debug)]
 enum LoweredValue {
     // This private marker survives argument binding only until callee entry.
@@ -2673,7 +2745,7 @@ enum LoweredValue {
     // value is still shared (`Arc::make_mut`), which is what keeps value
     // semantics. `List`/`SharedList` already work this way.
     Record(Arc<BTreeMap<Arc<str>, LoweredValue>>),
-    RecordVec(Arc<Vec<(Name, LoweredValue)>>),
+    RecordVec(RecordFields),
     Stats {
         blanks: i64,
         code: i64,
@@ -2683,13 +2755,16 @@ enum LoweredValue {
     Module(Arc<BTreeMap<Arc<str>, LoweredValue>>),
     List(Vec<LoweredValue>),
     SharedList(Arc<Vec<LoweredValue>>),
+    DenseList(DenseList),
     Map(Arc<BTreeMap<MapKey, LoweredValue>>),
     Set(Arc<BTreeSet<MapKey>>),
-    Tag(Box<LoweredTagValue>),
+    Tag(Arc<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
     UnavailableBinding,
 }
+
+type MethodArgs = SmallVec<[LoweredValue; 4]>;
 
 fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>) -> u64 {
     fn arc<T: ?Sized>(value: &Arc<T>, seen: &mut rustc_hash::FxHashSet<usize>) -> bool {
@@ -2710,11 +2785,12 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
         LoweredValue::Path(p) => p.bytes.capacity() as u64,
         LoweredValue::List(v) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::SharedList(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::DenseList(v) => v.retained_bytes(),
         LoweredValue::Record(v) | LoweredValue::Module(v) if arc(v, seen) => v.iter().map(|(k, v)| (std::mem::size_of::<(Arc<str>, LoweredValue)>() as u64) + if arc(k, seen) { k.len() as u64 } else { 0 } + retained_bytes(v, seen)).sum(),
-        LoweredValue::RecordVec(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::RecordVec(v) if arc(v, seen) => (v.len() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::Map(v) if arc(v, seen) => v.iter().map(|(k, v)| std::mem::size_of::<(MapKey, LoweredValue)>() as u64 + key(k, seen) + retained_bytes(v, seen)).sum(),
         LoweredValue::Set(v) if arc(v, seen) => v.iter().map(|k| std::mem::size_of::<MapKey>() as u64 + key(k, seen)).sum(),
-        LoweredValue::Tag(v) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::Tag(v) if arc(v, seen) => std::mem::size_of::<LoweredTagValue>() as u64 + (if v.fields.spilled() { v.fields.capacity() * std::mem::size_of::<LoweredValue>() } else { 0 }) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::ResultOk(v) => std::mem::size_of::<LoweredValue>() as u64 + retained_bytes(v, seen),
         _ => 0,
     }
@@ -2724,8 +2800,94 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
 struct LoweredTagValue {
     type_name: Name,
     name: Arc<str>,
-    fields: Vec<LoweredValue>,
+    fields: LoweredTagFields,
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+}
+
+const UNIT_TAG_SLOTS: usize = 1024;
+const UNIT_TAG_PROBES: usize = 16;
+
+struct UnitTagEntry {
+    type_name: Name,
+    name: Arc<str>,
+    wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    value: Arc<LoweredTagValue>,
+}
+
+thread_local! {
+    static UNIT_TAGS: std::cell::RefCell<[Option<UnitTagEntry>; UNIT_TAG_SLOTS]> =
+        const { std::cell::RefCell::new([const { None }; UNIT_TAG_SLOTS]) };
+}
+
+fn unit_tag_slot(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> usize {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ u64::from(type_name.symbol().raw());
+    for byte in name.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if let Some(wire) = wire {
+        hash ^= Arc::as_ptr(wire) as usize as u64;
+    }
+    (hash as usize) & (UNIT_TAG_SLOTS - 1)
+}
+
+/// An enum value without fields. A fieldless variant carries only its type
+/// and name, so one shared value serves every construction of it: building
+/// one is a reference count bump instead of allocating the tag and its name.
+pub(in crate::runtime::eval) fn unit_tag_value(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> LoweredValue {
+    let start = unit_tag_slot(type_name, wire, name);
+    let matches = |entry: &UnitTagEntry| {
+        entry.type_name == type_name
+            && entry.name.as_ref() == name
+            && match (&entry.wire, wire) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+    };
+    let interned = UNIT_TAGS.with_borrow(|cache| {
+        for offset in 0..UNIT_TAG_PROBES {
+            let slot = (start + offset) & (UNIT_TAG_SLOTS - 1);
+            if let Some(entry) = &cache[slot] && matches(entry) {
+                return Some(Arc::clone(&entry.value));
+            }
+        }
+        None
+    });
+    if let Some(value) = interned {
+        return LoweredValue::Tag(value);
+    }
+    let value = Arc::new(LoweredTagValue {
+        type_name,
+        name: Arc::from(name),
+        fields: LoweredTagFields::new(),
+        wire: wire.cloned(),
+    });
+    // Keep the first entry a probe window encounters: cached tags stay cached,
+    // and a full window leaves this rare tag uncached rather than evicting one.
+    UNIT_TAGS.with_borrow_mut(|cache| {
+        for offset in 0..UNIT_TAG_PROBES {
+            let slot = (start + offset) & (UNIT_TAG_SLOTS - 1);
+            if cache[slot].is_none() {
+                cache[slot] = Some(UnitTagEntry {
+                    type_name,
+                    name: Arc::clone(&value.name),
+                    wire: wire.cloned(),
+                    value: Arc::clone(&value),
+                });
+                break;
+            }
+        }
+    });
+    LoweredValue::Tag(value)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2827,7 +2989,7 @@ pub(in crate::runtime::eval) fn lowered_inline_stats_to_record_map(
 }
 
 pub(in crate::runtime::eval) fn lowered_record_vec_or_stats(
-    record: Vec<(Name, LoweredValue)>,
+    record: RecordFields,
 ) -> LoweredValue {
     if let Some(stats) = lowered_stats_from_record_vec(&record) {
         if stats.blobs.is_empty() {
@@ -2839,7 +3001,7 @@ pub(in crate::runtime::eval) fn lowered_record_vec_or_stats(
         }
         return LoweredValue::StatsBlob(Box::new(stats));
     }
-    LoweredValue::RecordVec(Arc::new(record))
+    LoweredValue::RecordVec(record)
 }
 
 fn lowered_stats_from_record_vec(record: &[(Name, LoweredValue)]) -> Option<LoweredStatsValue> {
@@ -2889,15 +3051,17 @@ fn lowered_record_vec_get_mut(
 }
 
 pub(in crate::runtime::eval) fn lowered_record_vec_insert(
-    record: &mut Vec<(Name, LoweredValue)>,
+    record: &mut RecordFields,
     field: Name,
     value: LoweredValue,
 ) {
-    if let Some(slot) = lowered_record_vec_get_mut(record, field) {
-        *slot = value;
+    if let Some(index) = record.iter().position(|(name, _)| *name == field) {
+        Arc::make_mut(record)[index].1 = value;
     } else {
-        record.push((field, value));
-        record.sort_unstable_by_key(|left| left.0);
+        let mut fields: Vec<(Name, LoweredValue)> = record.iter().cloned().collect();
+        fields.push((field, value));
+        fields.sort_unstable_by_key(|left| left.0);
+        *record = record_fields_from_vec(fields);
     }
 }
 
@@ -3147,6 +3311,23 @@ pub(in crate::runtime::eval) fn lowered_values_semantically_equal(
             }
             true
         }
+        (LoweredValue::DenseList(left), LoweredValue::DenseList(right)) => left == right,
+        (LoweredValue::DenseList(left), right @ (LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
+            let left = left.to_values();
+            match right {
+                LoweredValue::List(right) => lowered_semantic_slice_eq(&left, right),
+                LoweredValue::SharedList(right) => lowered_semantic_slice_eq(&left, right),
+                _ => false,
+            }
+        }
+        (left @ (LoweredValue::List(_) | LoweredValue::SharedList(_)), LoweredValue::DenseList(right)) => {
+            let right_values = right.to_values();
+            match left {
+                LoweredValue::List(left) => lowered_semantic_slice_eq(left, &right_values),
+                LoweredValue::SharedList(left) => lowered_semantic_slice_eq(left, &right_values),
+                _ => false,
+            }
+        }
         (LoweredValue::List(left), LoweredValue::List(right)) => {
             lowered_semantic_slice_eq(left, right)
         }
@@ -3300,7 +3481,30 @@ mod semantic_float_equality_tests {
     }
 }
 
-const SHARED_LIST_FACT_CACHE: usize = 16;
+/// The slot of an allocation address in a fixed-size cache. The address is
+/// scattered with the splitmix64 finalizer, so page-aligned allocations, whose
+/// low bits are all zero, spread over the whole table instead of colliding in
+/// its first slot.
+pub(super) fn allocation_slot(address: usize, slots: usize) -> usize {
+    let mut mixed = address as u64;
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    mixed ^= mixed >> 33;
+    mixed as usize % slots
+}
+
+#[cfg(test)]
+#[test]
+fn allocation_slot_spreads_page_aligned_addresses() {
+    let slots = 256;
+    let mapped: std::collections::BTreeSet<usize> =
+        (0..slots).map(|page| allocation_slot((page + 1) * 0x1000, slots)).collect();
+    assert!(mapped.len() > slots / 2, "page-aligned addresses collide in {} of {slots} slots", slots - mapped.len());
+}
+
+const SHARED_LIST_FACT_CACHE: usize = 64;
 const SHARED_LIST_FACT_MIN_LEN: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -3353,7 +3557,7 @@ fn shared_list_is_context_plain(items: &Arc<Vec<LoweredValue>>) -> bool {
 
 fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow(|cache| cache[entry].as_ref()
         .filter(|known| std::ptr::eq(known.items.as_ptr(), address))
         .map_or_else(SharedListFacts::default, |known| known.facts))
@@ -3363,7 +3567,7 @@ fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
 /// entry exists, so a memoized identity always names the contents it proved.
 fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListFacts) {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow_mut(|cache| {
         match &mut cache[entry] {
             Some(known) if std::ptr::eq(known.items.as_ptr(), address) => {
@@ -3375,7 +3579,88 @@ fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListF
     });
 }
 
-const LIST_EXTENSION_CACHE: usize = 16;
+/// Drops every weak cache entry that names the list at `address`, except the
+/// accepted type, which [`make_mut_shared_list`] hands back to its caller.
+fn forget_shared_list_caches(address: *const Vec<LoweredValue>) {
+    SHARED_LIST_FACTS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|known| std::ptr::eq(known.items.as_ptr(), address)) {
+                *slot = None;
+            }
+        }
+    });
+    LIST_EXTENSIONS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|entry| {
+                std::ptr::eq(entry.source.as_ptr(), address)
+                    || std::ptr::eq(entry.target.as_ptr(), address)
+            }) {
+                *slot = None;
+            }
+        }
+    });
+}
+
+/// What the caches proved about a shared list before a write, so the write can
+/// put back what its changed items still support.
+struct SharedListEvidence {
+    facts: SharedListFacts,
+    accepted: Option<Type>,
+}
+
+/// A mutable view of `items` for a write. A cache weak reference would make
+/// `Arc::make_mut` move the list to a new address, and the next fact or type
+/// check would then walk the whole list again. When the caller is the only
+/// strong owner, nothing else names the old contents, so the cache entries
+/// are dropped and the write stays in place; the returned evidence lets the
+/// caller re-establish them from the changed items. A list another strong
+/// holder still references copies on write.
+fn make_mut_shared_list(items: &mut Arc<Vec<LoweredValue>>) -> (&mut Vec<LoweredValue>, SharedListEvidence) {
+    let evidence = take_shared_list_evidence(items);
+    let strong = std::sync::Arc::strong_count(items);
+    if strong == 1 && std::sync::Arc::weak_count(items) > 0 {
+        forget_shared_list_caches(Arc::as_ptr(items));
+    }
+    let list = Arc::make_mut(items);
+    #[cfg(feature = "native-lex")]
+    if strong > 1 {
+        crate::runtime::eval::native_profile::record_cow(
+            crate::runtime::eval::native_profile::CowKind::ListCopyOnWrite,
+            list.len(),
+            list.len() * std::mem::size_of::<LoweredValue>(),
+        );
+    }
+    (list, evidence)
+}
+
+fn take_shared_list_evidence(items: &Arc<Vec<LoweredValue>>) -> SharedListEvidence {
+    let facts = known_shared_list_facts(items);
+    let accepted = (std::sync::Arc::strong_count(items) == 1)
+        .then(|| crate::runtime::eval::lowered_run::release_accepted(Arc::as_ptr(items) as usize))
+        .flatten();
+    SharedListEvidence { facts, accepted }
+}
+
+/// Puts back the facts and accepted type of a shared list after one item
+/// changed in place, when the changed item still supports them.
+fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: SharedListEvidence, index: usize) {
+    let Some(item) = items.get(index) else { return; };
+    let inert = evidence.facts.inert && item.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && item.is_plain_data(true);
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted
+        && matches!(&ty, Type::List(item_ty) if crate::runtime::eval::lowered_run::lowered_value_fits(item, item_ty))
+    {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
+    }
+}
+
+const LIST_EXTENSION_CACHE: usize = 64;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
 struct ListExtension {
@@ -3395,33 +3680,88 @@ thread_local! {
 /// only examine the appended items. Both weak entries pin their addresses, and
 /// a list with a weak reference is moved by every write, so a recorded pair
 /// always names the old contents and a list that begins with them.
+///
+/// A list whose only strong reference is the slot being extended is owned by
+/// this write alone: cache weak entries cannot observe the old contents, so
+/// the append stays in place through [`make_mut_shared_list`].
 fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<LoweredValue>) {
-    if std::sync::Arc::weak_count(items) == 0 {
-        Arc::make_mut(items).append(suffix);
-        return;
+    let evidence = take_shared_list_evidence(items);
+    let inert = evidence.facts.inert && suffix.iter().all(LoweredValue::is_inert);
+    let context_plain = inert || evidence.facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
+    if std::sync::Arc::strong_count(items) == 1 {
+        if std::sync::Arc::weak_count(items) > 0 {
+            forget_shared_list_caches(Arc::as_ptr(items));
+        }
+        if std::sync::Arc::weak_count(items) == 0 {
+            let accepted_fits = matches!(
+                &evidence.accepted,
+                Some(Type::List(item_ty)) if suffix.iter().all(|value| crate::runtime::eval::lowered_run::lowered_value_fits(value, item_ty))
+            );
+            Arc::make_mut(items).append(suffix);
+            if context_plain {
+                remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+            }
+            if let Some(ty) = evidence.accepted && accepted_fits {
+                crate::runtime::eval::lowered_run::remember_accepted(
+                    crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+                    &ty,
+                );
+            }
+            return;
+        }
     }
-    let facts = known_shared_list_facts(items);
-    let inert = facts.inert && suffix.iter().all(LoweredValue::is_inert);
-    let context_plain = inert || facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
     let source = Arc::downgrade(items);
     let prefix = items.len();
-    Arc::make_mut(items).append(suffix);
+    if std::sync::Arc::strong_count(items) == 1 {
+        // Cache weak entries still name the list, but this write is its only strong owner:
+        // `Arc::make_mut` moves the vector into a new `Arc` without copying its buffer,
+        // which invalidates those entries, and the append then grows that buffer in place.
+        Arc::make_mut(items).append(suffix);
+    } else {
+        // Another strong holder shares the list: copy it into one allocation with the
+        // suffix appended instead of an exact-length clone and a grow.
+        let mut copy = Vec::with_capacity(prefix + suffix.len());
+        copy.extend_from_slice(items);
+        copy.append(suffix);
+        *items = Arc::new(copy);
+        #[cfg(feature = "native-lex")]
+        {
+            let len = items.len();
+            crate::runtime::eval::native_profile::record_cow(
+                crate::runtime::eval::native_profile::CowKind::ListAppendCopyOnWrite,
+                len,
+                len * std::mem::size_of::<LoweredValue>(),
+            );
+        }
+    }
     if context_plain {
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
     }
     let target = Arc::downgrade(items);
-    let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
+    let entry = allocation_slot(Arc::as_ptr(items) as usize, LIST_EXTENSION_CACHE);
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
 }
 
 /// Replace one item of a shared list, keeping what is known of the others.
+/// Like [`append_shared_list`], a sole owner writes in place; a genuinely
+/// shared list copies on write.
 fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
-    let facts = known_shared_list_facts(items);
-    let inert = facts.inert && value.is_inert();
-    let context_plain = inert || facts.context_plain && value.is_plain_data(true);
-    Arc::make_mut(items)[index] = value;
+    let (list, evidence) = make_mut_shared_list(items);
+    let inert = evidence.facts.inert && value.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && value.is_plain_data(true);
+    let accepted_fits = matches!(
+        &evidence.accepted,
+        Some(Type::List(item_ty)) if crate::runtime::eval::lowered_run::lowered_value_fits(&value, item_ty)
+    );
+    list[index] = value;
     if context_plain {
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted && accepted_fits {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
     }
 }
 
@@ -3437,6 +3777,59 @@ fn a_replaced_item_keeps_only_the_facts_it_shares() {
     assert!(facts.context_plain && !facts.inert);
     replace_shared_list_item(&mut items, 1, LoweredValue::Int(3));
     assert!(!known_shared_list_facts(&items).inert);
+}
+
+#[cfg(test)]
+#[test]
+fn a_sole_owner_writes_a_pinned_list_in_place_and_a_shared_one_copies() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list");
+    let address = Arc::as_ptr(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(2);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner writes in place");
+    assert_eq!(Arc::weak_count(&items), 0, "the write dropped the stale cache entry");
+    assert_eq!(items[0], LoweredValue::Int(2));
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list again");
+
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(3));
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner replaces in place");
+    assert!(known_shared_list_facts(&items).inert);
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(4)]);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner appends in place");
+    assert_eq!(items.len(), SHARED_LIST_FACT_MIN_LEN + 1);
+    assert!(known_shared_list_facts(&items).inert);
+
+    let snapshot = Arc::clone(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(5);
+    assert_ne!(Arc::as_ptr(&items), Arc::as_ptr(&snapshot), "a shared list copies on write");
+    assert_eq!(snapshot[0], LoweredValue::Int(3));
+    assert_eq!(items[0], LoweredValue::Int(5));
+}
+
+#[cfg(test)]
+#[test]
+fn appending_to_a_sole_owner_pinned_by_a_cache_weak_moves_the_vector_not_its_buffer() {
+    let mut data = Vec::with_capacity(SHARED_LIST_FACT_MIN_LEN + 4);
+    data.extend((0..SHARED_LIST_FACT_MIN_LEN as i64).map(LoweredValue::Int));
+    let mut items = Arc::new(data);
+    // A weak entry that no cache cleanup reaches, like an argument slot's accepted record.
+    let pinned = Arc::downgrade(&items);
+    let buffer = items.as_ptr();
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(9)]);
+    assert_ne!(Arc::as_ptr(&items), pinned.as_ptr(), "the write moves the list off the pinned address");
+    assert!(pinned.upgrade().is_none(), "the stale weak entry can no longer reach the list");
+    assert_eq!(items.as_ptr(), buffer, "a sole strong owner keeps the vector's buffer");
+    assert_eq!(items[SHARED_LIST_FACT_MIN_LEN], LoweredValue::Int(9));
+
+    let sibling = Arc::clone(&items);
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(10)]);
+    assert_ne!(items.as_ptr(), buffer, "another strong holder makes the append copy the buffer");
+    assert_eq!(sibling.len(), SHARED_LIST_FACT_MIN_LEN + 1, "the sibling keeps the old length");
+    assert_eq!(items.len(), SHARED_LIST_FACT_MIN_LEN + 2);
 }
 
 #[cfg(test)]
@@ -3463,7 +3856,7 @@ fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();
@@ -3480,7 +3873,7 @@ fn shared_list_accepted_prefix(items: &Arc<Vec<LoweredValue>>, mut accepted: imp
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();
@@ -3511,6 +3904,7 @@ impl LoweredValue {
             Self::List(items) => items.iter().all(|value| value.is_plain_data(allow_views)),
             Self::SharedList(items) if allow_views => shared_list_is_context_plain(items),
             Self::SharedList(items) => shared_list_is_inert(items),
+            Self::DenseList(_) => true,
             Self::Tag(tag) => tag.fields.iter().all(|value| value.is_plain_data(allow_views)),
             Self::ResultOk(value) => value.is_plain_data(allow_views),
             Self::StrView(_) | Self::BytesView(_) if allow_views => true,
@@ -3527,7 +3921,7 @@ impl LoweredValue {
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
             LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
-            LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
+            LoweredValue::Tag(tag) => for value in &mut Arc::make_mut(tag).fields { visit(value); },
             LoweredValue::ResultOk(value) => visit(value),
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
             _ => {}
@@ -3549,6 +3943,7 @@ impl LoweredValue {
         match self.materialize_list() {
             Self::List(items) => Some(items),
             Self::SharedList(items) => Some(lower::take_shared(items)),
+            Self::DenseList(items) => Some(items.to_values()),
             _ => None,
         }
     }
@@ -3594,9 +3989,9 @@ impl LoweredValue {
                     .collect(),
             )),
             Self::RecordVec(value) => Value::Record(RecordMap::from_name_values(
-                crate::runtime::eval::lower::take_shared(value)
-                    .into_iter()
-                    .map(|(key, value)| (key, value.into_value()))
+                value
+                    .iter()
+                    .map(|(key, value)| (*key, value.clone().into_value()))
                     .collect(),
             )),
             Self::Stats {
@@ -3621,6 +4016,9 @@ impl LoweredValue {
                     .map(LoweredValue::into_value)
                     .collect(),
             ),
+            Self::DenseList(value) => Value::List(
+                value.to_values().into_iter().map(LoweredValue::into_value).collect(),
+            ),
             Self::Map(value) => {
                 let mut map = BTreeMap::new();
                 for (key, value) in value.iter() {
@@ -3631,11 +4029,12 @@ impl LoweredValue {
             Self::Set(value) => Value::Set(crate::runtime::eval::lower::take_shared(value)),
             Self::Tag(value) => Value::Tag {
                 type_name: value.type_name,
-                wire: value.wire,
-                name: value.name,
+                wire: value.wire.clone(),
+                name: value.name.clone(),
                 fields: value
                     .fields
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(LoweredValue::into_value)
                     .collect(),
             },
@@ -3739,11 +4138,16 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "usage",
     "display",
     "name",
+    "name_bytes",
     "basename",
+    "basename_bytes",
     "dirname",
     "ext",
+    "ext_bytes",
     "ext_or",
+    "ext_bytes_or",
     "with_ext",
+    "with_ext_bytes",
     "normalize",
     "parent",
     "strip_prefix",
@@ -5435,6 +5839,7 @@ impl Evaluator {
     /// Whether the evaluator has been asked to shut down and has no time left
     /// for more items; loops check this between iterations. A non-forced
     /// shutdown still allows deferred cleanup to run to completion.
+    #[inline]
     pub(super) fn shutting_down(&self) -> bool {
         self.signal_state.shutdown_complete
             && (self.signal_state.shutdown_force || self.cleanup_depth == 0 && !self.signal_state.outcome_decided)
@@ -5473,8 +5878,14 @@ impl Evaluator {
 
     #[inline]
     pub(super) fn shutdown_abort(&self, span: Span) -> Result<(), RuntimeError> {
+        self.shutdown_abort_at(|| span)
+    }
+
+    /// `shutdown_abort` with its span built only when the shutdown is reported.
+    #[inline(always)]
+    pub(super) fn shutdown_abort_at(&self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
         if self.shutting_down() {
-            return Err(self.shutdown_abort_error(span));
+            return Err(self.shutdown_abort_error(span()));
         }
         Ok(())
     }
@@ -5524,6 +5935,7 @@ impl Evaluator {
     }
 
     #[cfg(feature = "native-tests")]
+    #[inline]
     fn test_cancel_request(&self) -> TestCancelRequest {
         match self
             .test_cancellation
@@ -5539,6 +5951,7 @@ impl Evaluator {
     }
 
     #[cfg(not(feature = "native-tests"))]
+    #[inline]
     fn test_cancel_request(&self) -> TestCancelRequest {
         TestCancelRequest::None
     }
@@ -5547,6 +5960,7 @@ impl Evaluator {
     /// children the way an unhooked SIGTERM does and raises one `canceled`
     /// error, which unwinds through ordinary cleanup; a forced request aborts
     /// without cleanup.
+    #[cold]
     fn deliver_test_cancel(
         &mut self,
         request: TestCancelRequest,
@@ -5626,6 +6040,7 @@ impl Evaluator {
 
     /// A cancellation checkpoint for `within`: fails with the error that
     /// unwinds to the scope whose deadline has passed.
+    #[cold]
     pub(super) fn check_within_deadline(&mut self, span: Span) -> Result<(), RuntimeError> {
         let Some(index) = self.due_within_deadline() else {
             return Ok(());
@@ -5717,6 +6132,7 @@ impl Evaluator {
     /// Whether the stage this worker belongs to was given up and the worker
     /// has not yet failed for it. The failure is raised once, so the cleanup
     /// it starts runs to its end.
+    #[inline]
     fn stage_abandonment_pending(&self) -> bool {
         !self.stage_abandon_delivered
             && self
@@ -5748,46 +6164,125 @@ impl Evaluator {
             && signal_snapshot().primary.is_none()
     }
 
+    /// A normal checkpoint has no pending interruption. Keep the common
+    /// prefix small so a compiled loop can inline it without the signal hook
+    /// and shutdown machinery. The order and the single signal snapshot are
+    /// shared with the interpreter, including at a native back edge.
+    #[inline(always)]
     pub(super) fn service_pending_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal_at(|| span)
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// Whether every local condition a checkpoint tests is quiet and stays quiet
+    /// until some in-thread code that can change them runs. It leaves out the
+    /// process-wide signal snapshot, which a native loop loads at every back edge.
+    /// Stage abandonment and test cancellation can be raised from another thread,
+    /// so a set-up worker or test is never called quiet here.
+    #[inline(always)]
+    pub(super) fn checkpoint_local_quiet(&self) -> bool {
+        let stage_quiet = self.stage_abandon_delivered || self.stage_abandoned.is_none();
+        #[cfg(feature = "native-tests")]
+        let cancel_quiet = self.test_cancellation.is_none();
+        #[cfg(not(feature = "native-tests"))]
+        let cancel_quiet = true;
+        stage_quiet
+            & self.within_deadlines.is_empty()
+            & self.process_handles.is_empty()
+            & cancel_quiet
+            & !self.signal_state.shutdown_complete
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// The exact checkpoint sequence: stage abandonment, deadlines, children, test
+    /// cancellation, signal snapshot and shutdown, in that order, with the span built
+    /// only when one is delivered.
+    #[cold]
+    #[inline(never)]
+    fn service_interruption(&mut self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal_at(&span)?;
+        self.shutdown_abort_at(span)
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// The checkpoint sequence with its location as its three parts.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn service_interruption_at(&mut self, file: u32, start: u32, end: u32) -> Result<(), RuntimeError> {
+        self.service_interruption(|| Span::new(SourceId::new(file as usize), start as usize, end as usize))
+    }
+
+    #[cfg(feature = "native-lex")]
+    /// The checkpoint sequence for a while loop, whose span is its function's logical
+    /// call site, borrowed so a quiet checkpoint does not copy it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn service_interruption_while(
+        &mut self,
+        call_span: &Option<Span>,
+        file: u32,
+        start: u32,
+        end: u32,
+    ) -> Result<(), RuntimeError> {
+        self.service_interruption(|| {
+            call_span.unwrap_or_else(|| Span::new(SourceId::new(file as usize), start as usize, end as usize))
+        })
+    }
+
+    /// `service_pending_signal` with its span built only when an interruption is delivered.
+    #[inline(always)]
+    pub(super) fn service_pending_signal_at(&mut self, span: impl Fn() -> Span) -> Result<(), RuntimeError> {
         if self.stage_abandonment_pending() {
-            self.stage_abandon_delivered = true;
-            self.stage_stop_observed = true;
-            return Err(RuntimeError::new(
-                "canceled",
-                "the parallel stage that started this worker was stopped",
-            )
-            .with_span(span));
+            return Err(self.deliver_stage_abandonment(span()));
         }
-        self.check_within_deadline(span)?;
+        if !self.within_deadlines.is_empty() {
+            self.check_within_deadline(span())?;
+        }
+        if !self.process_handles.is_empty() {
+            self.drive_checkpoint_input();
+        }
+        let test_cancel = self.test_cancel_request();
+        if test_cancel != TestCancelRequest::None {
+            return self.deliver_test_cancel(test_cancel, span());
+        }
+        let snapshot = signal_snapshot();
+        let Some(primary_number) = snapshot.primary else {
+            return Ok(());
+        };
+        self.service_recorded_signal(primary_number, snapshot.escalation, span())
+    }
+
+    #[cold]
+    fn deliver_stage_abandonment(&mut self, span: Span) -> RuntimeError {
+        self.stage_abandon_delivered = true;
+        self.stage_stop_observed = true;
+        RuntimeError::new(
+            "canceled",
+            "the parallel stage that started this worker was stopped",
+        )
+        .with_span(span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drive_checkpoint_input(&mut self) {
         for live in self.process_handles.values_mut() {
             // Delivery failures remain owned by the handle and surface through
             // its wait or cleanup result, alongside other process I/O failures.
             let _ = crate::runtime::process::drive_managed_input(&mut live.child);
         }
-        let test_cancel = self.test_cancel_request();
-        if test_cancel != TestCancelRequest::None {
-            return self.deliver_test_cancel(test_cancel, span);
-        }
-        let snapshot = signal_snapshot();
-        // The entrypoint captures INT and TERM even when this script has no
-        // signal hooks, so the idle fast path must preserve pending shutdown.
-        if self.signal_hooks.is_empty()
-            && self.process_handles.is_empty()
-            && self.live_process_streams == 0
-            && self.net_jobs.is_empty()
-            && self.network_wait_depth == 0
-            && !self.signal_state.hook_running
-            && !self.signal_state.hook_started
-            && !self.signal_state.shutdown_complete
-            && snapshot.primary.is_none()
-        {
-            return Ok(());
-        }
-        let Some(primary_number) = snapshot.primary else {
-            return Ok(());
-        };
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn service_recorded_signal(
+        &mut self,
+        primary_number: i32,
+        escalation: Option<i32>,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
         let primary = hook_signal_from_number(primary_number);
-        if let Some(escalation_number) = snapshot.escalation {
+        if let Some(escalation_number) = escalation {
             self.service_signal_escalation(&primary, escalation_number, span);
             return Ok(());
         }
@@ -6695,6 +7190,7 @@ impl Evaluator {
             CliLowering::SelectedEntry => self.prepare_signature_cli(program, &declarations)?,
             CliLowering::EveryEntry => None,
         };
+        let scope = scope.clone().with_unbound_modules(program, &declarations.bodies, &declarations);
         let selected_scope = match (signature_cli.as_mut(), cli_lowering) {
             (Some(cli), _) => {
                 let selected = self.select_signature_cli_command(cli);
@@ -6704,7 +7200,7 @@ impl Evaluator {
             (None, CliLowering::SelectedEntry) => Some(scope.clone().reachable_from_root(program, &declarations.bodies, &self.sources)),
             (None, CliLowering::EveryEntry) => None,
         };
-        let scope = selected_scope.as_ref().unwrap_or(scope);
+        let scope = selected_scope.as_ref().unwrap_or(&scope);
         let build = |scope: &lower::CompactRootScope<'_>| FullBuilder::build_compact_with_scope(
             program,
             &declarations,
@@ -9854,23 +10350,33 @@ fn path_component_bytes(path: &PathValue) -> &[u8] {
     &path.bytes[component_start..end]
 }
 
+pub(super) fn path_name_bytes(path: &PathValue) -> Vec<u8> {
+    pathbuf_from_path_value(path)
+        .file_name()
+        .map(|name| name.as_bytes().to_vec())
+        .unwrap_or_default()
+}
+
+pub(super) fn path_basename_bytes(path: &PathValue) -> Vec<u8> {
+    if !path.bytes.is_empty() && path.bytes.iter().all(|byte| *byte == b'/') {
+        b"/".to_vec()
+    } else {
+        path_component_bytes(path).to_vec()
+    }
+}
+
+pub(super) fn path_extension_bytes(path: &PathValue) -> Option<Vec<u8>> {
+    pathbuf_from_path_value(path)
+        .extension()
+        .map(|extension| extension.as_bytes().to_vec())
+}
+
 pub(super) fn path_text_field(path: &PathValue, name: &str) -> Result<String, RuntimeError> {
-    let pathbuf = pathbuf_from_path_value(path);
     Ok(match name {
-        "name" => pathbuf
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        "basename" => {
-            if path.bytes.iter().all(|byte| *byte == b'/') && !path.bytes.is_empty() {
-                "/".to_string()
-            } else {
-                String::from_utf8_lossy(path_component_bytes(path)).into_owned()
-            }
-        }
-        "ext" => pathbuf
-            .extension()
-            .map(|extension| extension.to_string_lossy().into_owned())
+        "name" => String::from_utf8_lossy(&path_name_bytes(path)).into_owned(),
+        "basename" => String::from_utf8_lossy(&path_basename_bytes(path)).into_owned(),
+        "ext" => path_extension_bytes(path)
+            .map(|extension| String::from_utf8_lossy(&extension).into_owned())
             .unwrap_or_default(),
         _ => unreachable!("path text field"),
     })
@@ -9903,25 +10409,34 @@ pub(super) fn path_posix_dirname(path: &PathValue) -> Result<PathValue, RuntimeE
     }
 }
 
-pub(super) fn path_posix_extension(path: &PathValue) -> Option<String> {
+pub(super) fn path_posix_extension_bytes(path: &PathValue) -> Option<Vec<u8>> {
     let name = path_component_bytes(path);
     if name.len() < 2 {
         return None;
     }
     let dot = name[1..].iter().rposition(|byte| *byte == b'.')? + 1;
-    Some(String::from_utf8_lossy(&name[dot + 1..]).into_owned())
+    Some(name[dot + 1..].to_vec())
 }
 
-pub(super) fn path_with_ext(path: &PathValue, ext: &str) -> Result<PathValue, RuntimeError> {
-    if ext.contains('/') || ext.contains('\0') {
+pub(super) fn path_posix_extension(path: &PathValue) -> Option<String> {
+    path_posix_extension_bytes(path)
+        .map(|extension| String::from_utf8_lossy(&extension).into_owned())
+}
+
+pub(super) fn path_with_ext_bytes(path: &PathValue, ext: &[u8]) -> Result<PathValue, RuntimeError> {
+    if ext.contains(&b'/') || ext.contains(&0) {
         return Err(RuntimeError::new(
             "path-extension",
             "path extensions cannot contain '/' or NUL",
         ));
     }
     let mut pathbuf = pathbuf_from_path_value(path);
-    pathbuf.set_extension(ext);
+    pathbuf.set_extension(OsStr::from_bytes(ext));
     path_value_from_pathbuf(pathbuf)
+}
+
+pub(super) fn path_with_ext(path: &PathValue, ext: &str) -> Result<PathValue, RuntimeError> {
+    path_with_ext_bytes(path, ext.as_bytes())
 }
 
 fn initial_env() -> BTreeMap<Vec<u8>, Vec<u8>> {
@@ -10965,7 +11480,11 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
         // Measure allocation traffic on the thread that executes the script;
         // both calls are inert unless allocation counting is enabled.
         crate::mem_track::begin_stage();
+        #[cfg(feature = "native-lex")]
+        native_profile::bind_thread();
         let result = f();
+        #[cfg(feature = "native-lex")]
+        native_profile::unbind_thread();
         crate::mem_track::record_eval_traffic(crate::mem_track::end_stage());
         result
     };
@@ -10981,6 +11500,11 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// signal the caller had.
 pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
     let parent_death_signal = inherited_parent_death_signal();
+    // Probe before the script's worker runs: the signal relay's behavior
+    // depends on whether pending signals are process-wide (a Linux kernel) or
+    // thread-private (XNU).
+    #[cfg(target_os = "macos")]
+    let _ = crate::runtime::process::pending_signals_are_shared();
     let work = std::sync::Mutex::new(Some(f));
     let progress = crate::runtime::process::WorkerProgress::for_this_thread();
     let execute = || {
@@ -11091,7 +11615,15 @@ mod compact_build_diagnostic_tests {
 
 #[cfg(test)]
 mod path_with_extension_tests {
-    use super::{PathValue, path_with_ext};
+    use super::{
+        PathValue, path_basename_bytes, path_extension_bytes, path_name_bytes,
+        path_posix_extension, path_posix_extension_bytes, path_text_field, path_with_ext,
+        path_with_ext_bytes,
+    };
+
+    fn path(bytes: &[u8]) -> PathValue {
+        PathValue::new(bytes.to_vec()).unwrap()
+    }
 
     #[test]
     fn extension_separators_and_nul_are_rejected_and_empty_removes() {
@@ -11100,6 +11632,64 @@ mod path_with_extension_tests {
         assert_eq!(path_with_ext(&path, "a\0b").unwrap_err().kind, "path-extension");
         assert_eq!(path_with_ext(&path, "").unwrap().bytes, b"dir/file");
         assert_eq!(path_with_ext(&path, "bin").unwrap().bytes, b"dir/file.bin");
+        assert_eq!(path_with_ext_bytes(&path, b"/../..").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext_bytes(&path, b"a\0b").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext_bytes(&path, b"").unwrap().bytes, b"dir/file");
+        assert_eq!(path_with_ext_bytes(&path, b"bin").unwrap().bytes, b"dir/file.bin");
+        assert_eq!(path_with_ext_bytes(&path, b"t\xffr").unwrap().bytes, b"dir/file.t\xffr");
+    }
+
+    #[test]
+    fn byte_helpers_preserve_raw_components_and_agree_with_text_fields() {
+        let raw = path(b"dir/name\xff.tar\xfe");
+        assert_eq!(path_name_bytes(&raw), b"name\xff.tar\xfe");
+        assert_eq!(path_basename_bytes(&raw), b"name\xff.tar\xfe");
+        assert_eq!(path_extension_bytes(&raw), Some(b"tar\xfe".to_vec()));
+        assert_eq!(path_posix_extension_bytes(&raw), Some(b"tar\xfe".to_vec()));
+        assert_eq!(
+            path_with_ext_bytes(&raw, b"gz").unwrap().bytes,
+            b"dir/name\xff.gz"
+        );
+
+        for bytes in [
+            &b"foo"[..],
+            b"foo.",
+            b".hidden",
+            b"a.tar.gz",
+            b"/",
+            b"//",
+            b"dir/",
+            b"dir//file",
+            b"",
+        ] {
+            let path = self::path(bytes);
+            assert_eq!(
+                path_text_field(&path, "name").unwrap(),
+                String::from_utf8_lossy(&path_name_bytes(&path)),
+                "name {bytes:?}"
+            );
+            assert_eq!(
+                path_text_field(&path, "basename").unwrap(),
+                String::from_utf8_lossy(&path_basename_bytes(&path)),
+                "basename {bytes:?}"
+            );
+            assert_eq!(
+                path_text_field(&path, "ext").unwrap(),
+                path_extension_bytes(&path)
+                    .map(|ext| String::from_utf8_lossy(&ext).into_owned())
+                    .unwrap_or_default(),
+                "ext {bytes:?}"
+            );
+            assert_eq!(
+                path_posix_extension(&path),
+                path_posix_extension_bytes(&path)
+                    .map(|ext| String::from_utf8_lossy(&ext).into_owned()),
+                "ext_or {bytes:?}"
+            );
+            let with_ext = path_with_ext(&path, "x").unwrap().bytes;
+            let with_bytes = path_with_ext_bytes(&path, b"x").unwrap().bytes;
+            assert_eq!(with_ext, with_bytes, "with_ext {bytes:?}");
+        }
     }
 }
 
@@ -11830,6 +12420,85 @@ mod capture_transfer_tests {
 }
 
 #[cfg(test)]
+mod interruption_checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn abandonment_precedes_due_deadline_at_the_checkpoint_span() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 11, 19);
+            let deadline = evaluator.open_within_deadline(Duration::ZERO, span);
+            evaluator.stage_abandoned = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+
+            let error = evaluator.stage_checkpoint(span).expect_err("stage abandonment wins");
+            assert_eq!(error.kind, "canceled");
+            assert_eq!(error.message, "the parallel stage that started this worker was stopped");
+            assert_eq!(error.span, Some(span));
+            assert!(evaluator.stage_abandon_delivered);
+            assert!(evaluator.stage_stop_observed);
+            assert!(!evaluator.within_deadlines[0].delivered);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("deadline is still due");
+            assert_eq!(error.kind, "within-deadline");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+        });
+    }
+
+    #[cfg(feature = "native-tests")]
+    #[test]
+    fn deadline_precedes_test_cancel_and_force_aborts_cleanup() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 21, 27);
+            let cancellation = TestCancellation::default();
+            cancellation.cancel();
+            evaluator.test_cancellation = Some(cancellation.clone());
+            let deadline = evaluator.open_within_deadline(Duration::ZERO, span);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("deadline wins");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            assert!(!evaluator.signal_state.test_cancel_delivered);
+            evaluator.close_within_deadline(deadline);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("test cancellation remains pending");
+            assert_eq!(error.kind, "canceled");
+            assert_eq!(error.message, "the test harness canceled this test");
+            assert_eq!(error.span, Some(span));
+
+            evaluator.cleanup_depth = 1;
+            cancellation.force();
+            let error = evaluator.stage_checkpoint(span).expect_err("forced cancellation ends cleanup");
+            let abort = error.abort.expect("forced shutdown abort");
+            assert_eq!(abort.status, 3);
+            assert!(abort.force && abort.shutdown);
+            assert_eq!(error.span, Some(span));
+        });
+    }
+
+    #[test]
+    fn recorded_signal_retains_shutdown_status_and_allows_normal_cleanup() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 31, 39);
+            // Exercise the post-snapshot handler without changing process-wide
+            // signal atomics while other Rust tests may be running.
+            evaluator.service_recorded_signal(libc::SIGTERM, None, span)
+                .expect("unhooked primary sets shutdown state");
+            let error = evaluator.shutdown_abort(span).expect_err("ordinary work stops");
+            let abort = error.abort.expect("shutdown abort");
+            assert_eq!(abort.status, 3);
+            assert!(!abort.force && abort.shutdown);
+            assert_eq!(error.span, Some(span));
+            evaluator.cleanup_depth = 1;
+            evaluator.shutdown_abort(span).expect("ordinary cleanup continues");
+        });
+    }
+}
+
+#[cfg(test)]
 mod coverage_trace_aggregation_tests {
     use super::*;
 
@@ -11906,5 +12575,16 @@ assert total > 0\n";
                 .sum();
             assert_eq!(label_hits, 300);
         });
+    }
+}
+
+#[cfg(test)]
+mod lowered_value_layout_tests {
+    use super::{DenseList, LoweredValue};
+
+    #[test]
+    fn dense_lists_keep_lowered_values_at_thirty_two_bytes() {
+        assert_eq!(std::mem::size_of::<LoweredValue>(), 32);
+        assert!(std::mem::size_of::<DenseList>() <= std::mem::size_of::<LoweredValue>());
     }
 }

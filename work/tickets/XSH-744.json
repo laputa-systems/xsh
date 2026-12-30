@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-744"
+  },
+  "title": "native-lex refuses an index into a computed temporary (`(opt ?? [])[index]`)",
+  "priority": "P3",
+  "state": "open",
+  "problem": "`element()` reads an element only from a place (borrowed in place) or a field of a runtime value; `Expr::Index`/`Expr::FromEnd` on a non-place base such as the coalesce temporary `(sorted ?? [])` is refused as \"an index into a value that nothing holds\" (observed on xld `src/resolve/unresolved.xsh.references`, XLD 5997daa; sound to refuse, fail-closed, but a coverage gap). Where: `experiments/native-lex/translate.rs` (`element()`).",
+  "recommendation": "materialize a computed index base into a local (`let base = {value}; base[index]`) and read the element from that place as indexed places are read today (or add an owned-element accessor in the runtime); improve the refusal text to name a computed index base.",
+  "done_when": [
+    "the `(opt ?? [])[index]` pattern compiles (compare-cases default and `--hybrid` show no new differences), outputs match the interpreter, and the refusal message for genuinely uncomputable bases names the reason."
+  ],
+  "scope": [
+    "experiments/native-lex/translate.rs"
+  ]
+}

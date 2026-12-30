@@ -1,6 +1,6 @@
-use crate::sema::check::{BindingKind, CompactBodyFacts};
+use crate::sema::check::{BindingId, BindingKind, CompactBodyFacts, CompactDeclOutput};
 use crate::sema::types::Type;
-use crate::source::SourceMap;
+use crate::source::{SourceMap, Span};
 use crate::symbol::Name;
 use crate::syntax::arena::{
     ArenaCallArgKind, ArenaChild, ArenaCommand, ArenaExprKind, ArenaProgram, ArenaRecordFieldKind,
@@ -554,4 +554,115 @@ fn namespace_escapes(
             ArenaChild::TypeExpr(ty) => arena.for_each_type_expr_child(ty, push),
         }
     }
+}
+
+/// The modules whose bindings no function reaches as a value: every read of
+/// a binding to one is the base of a qualified function call or record
+/// constructor the checker resolves without the module value, so functions
+/// need no capture of it. A binding read anywhere else keeps its module's
+/// key out of the set, since skipping the binding stops lowering there.
+pub(super) fn unbound_modules(
+    program: &ArenaProgram,
+    bodies: &CompactBodyFacts,
+    declarations: &CompactDeclOutput,
+    scope: &CompactRootScope<'_>,
+) -> FxHashSet<String> {
+    let arena = &program.arena;
+    let bindings = &bodies.resolved_bindings;
+    let module_names = program.modules.iter()
+        .map(|module| (module.key.as_str(), module.name))
+        .collect::<FxHashMap<_, _>>();
+    let module_binding = |expression: ExprId| -> Option<BindingId> {
+        let binding = *bindings.expressions.get(&expression)?;
+        let declaration = bindings.declarations.get(&binding)?;
+        (declaration.global && matches!(declaration.kind, BindingKind::Module(_))).then_some(binding)
+    };
+    let mut safe_expressions = FxHashSet::<ExprId>::default();
+    let mut safe_spans = FxHashMap::<Span, BindingId>::default();
+    let mut pending = Vec::new();
+    for statement in arena.stmt_ids(scope.root_statements)
+        .chain(scope.modules.iter().flat_map(|module| program.module_statements(module)))
+    {
+        pending.push(ArenaChild::Stmt(statement));
+    }
+    let mut visited = FxHashSet::default();
+    while let Some(child) = pending.pop() {
+        if !visited.insert(child) { continue; }
+        let mut push = |child| pending.push(child);
+        match child {
+            ArenaChild::Stmt(statement) => {
+                if matches!(arena.stmt_kind(statement), ArenaStmtKind::Sugar { .. }) {
+                    arena.for_each_stmt_child(statement, SugarView::Source, &mut push);
+                }
+                arena.for_each_stmt_child(statement, SugarView::Core, push);
+            }
+            ArenaChild::Expr(expression) => {
+                if let ArenaExprKind::Call { callee, .. } = arena.expr_kind(expression)
+                    && let ArenaExprKind::Field { base, .. } = arena.expr_kind(callee)
+                    && matches!(arena.expr_kind(base), ArenaExprKind::Ident(_))
+                    && let Some(binding) = module_binding(base)
+                    && let Some(declaration) = bindings.declarations.get(&binding)
+                    && let BindingKind::Module(key) = &declaration.kind
+                {
+                    let resolves_statically = !declarations.static_callable_aliases.contains_key(&arena.expr_span(callee))
+                        && !bodies.typed_callable_calls.contains_key(&expression)
+                        && !bodies.scheme_callable_calls.contains_key(&crate::sema::schemes::InstantiationSite::call(expression))
+                        && !bodies.error_constructors.contains_key(&expression);
+                    let qualified_call = bodies.selected_function_calls.get(&expression)
+                        .is_some_and(|target| module_names.get(key.as_str().as_ref() as &str).is_some_and(|name| target.namespace == Some(*name)));
+                    let record_construction = bodies.resolved_type_expressions.instantiations.contains_key(&expression)
+                        && bodies.record_constructor_fields.contains_key(&expression)
+                        && bodies.expr_types.get(&expression).is_some_and(|ty| matches!(ty.unvalidated(), Type::Record(_)));
+                    if resolves_statically && (qualified_call || record_construction) {
+                        safe_expressions.insert(base);
+                        safe_spans.insert(arena.expr_span(base), binding);
+                    }
+                }
+                arena.for_each_expr_child(expression, push);
+            }
+            ArenaChild::Block(block) => arena.for_each_block_child(block, push),
+            ArenaChild::Pattern(pattern) => arena.for_each_pattern_child(pattern, push),
+            ArenaChild::BindingTarget(target) => arena.for_each_binding_target_child(target, push),
+            ArenaChild::AssignTarget(target) => arena.for_each_assign_target_child(target, push),
+            ArenaChild::TypeExpr(ty) => arena.for_each_type_expr_child(ty, push),
+        }
+    }
+    let module_bindings = bindings.declarations.iter()
+        .filter_map(|(&id, declaration)| {
+            (declaration.global && matches!(declaration.kind, BindingKind::Module(_))).then_some((id, declaration))
+        })
+        .collect::<Vec<_>>();
+    let mut candidates = FxHashSet::default();
+    for &(_, declaration) in &module_bindings {
+        let BindingKind::Module(key) = &declaration.kind else { unreachable!() };
+        if module_names.contains_key(key.as_str().as_ref() as &str) { candidates.insert(key.as_str().to_string()); }
+    }
+    let mut unsafe_keys = FxHashSet::default();
+    let module_key = |binding: BindingId| -> Option<String> {
+        let declaration = bindings.declarations.get(&binding)?;
+        if !declaration.global { return None; }
+        match declaration.kind {
+            BindingKind::Module(key) => Some(key.as_str().to_string()),
+            _ => None,
+        }
+    };
+    let mut mark = |binding: BindingId| {
+        if let Some(key) = module_key(binding) { unsafe_keys.insert(key); }
+    };
+    for (&expression, &binding) in &bindings.expressions {
+        if safe_spans.get(&arena.expr_span(expression)) != Some(&binding) || !safe_expressions.contains(&expression) {
+            mark(binding);
+        }
+    }
+    for (&(span, _), &binding) in &bindings.value_sites {
+        if safe_spans.get(&span) != Some(&binding) { mark(binding); }
+    }
+    for &binding in bindings.tails.values() {
+        mark(binding);
+    }
+    for &binding in bodies.module_tail_types.keys() {
+        mark(binding);
+    }
+    candidates.retain(|key| !unsafe_keys.contains(key));
+    candidates
 }

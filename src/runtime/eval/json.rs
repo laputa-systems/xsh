@@ -34,7 +34,7 @@ impl crate::modules::codec::DecodeValue for LoweredValue {
             if let Some(names) = names {
                 let mut fields = names.into_iter().zip(fields.into_values()).collect::<Vec<_>>();
                 fields.sort_by_key(|(name, _)| *name);
-                return Self::RecordVec(Arc::new(fields));
+                return Self::RecordVec(super::record_fields_from_vec(fields));
             }
         }
         Self::Record(Arc::new(fields))
@@ -94,7 +94,7 @@ impl crate::modules::codec::json_fast::FastRecords for LoweredValue {
         };
         let mut named = shapes.recent[index].names.iter().zip(entries.drain(start..)).map(|(name, (_, value))| (*name, value)).collect::<Vec<_>>();
         named.sort_by_key(|(name, _)| *name);
-        Some(Self::RecordVec(Arc::new(named)))
+        Some(Self::RecordVec(super::record_fields_from_vec(named)))
     }
 }
 
@@ -105,6 +105,7 @@ enum CodecInput<'a> {
     Key(MapKeyRef<'a>),
     Path(&'a crate::runtime::value::PathValue),
     Integer(i64),
+    NullLiteral,
     EmptyObject,
     LoweredMap(&'a BTreeMap<MapKey, LoweredValue>),
 }
@@ -130,6 +131,7 @@ enum CodecSequence<'a> {
     Paths(std::slice::Iter<'a, crate::runtime::value::PathValue>),
     Runtime(std::slice::Iter<'a, Value>),
     Lowered(std::slice::Iter<'a, LoweredValue>),
+    Dense { items: &'a super::DenseList, next: usize },
     Set(std::collections::btree_set::Iter<'a, MapKey>),
 }
 
@@ -197,6 +199,7 @@ fn project<'a>(value: CodecInput<'a>) -> CodecNode<'a> {
     match value {
         CodecInput::LoweredMap(value) => CodecNode::Map(CodecMap::Lowered(value)),
         CodecInput::Integer(value) => CodecNode::Int(value),
+        CodecInput::NullLiteral => CodecNode::Null,
         CodecInput::EmptyObject => CodecNode::Object(CodecFields::Empty),
         CodecInput::Key(key) => CodecNode::Key(key),
         CodecInput::Path(path) => CodecNode::Unsupported(CodecInput::Path(path)),
@@ -234,6 +237,7 @@ fn project<'a>(value: CodecInput<'a>) -> CodecNode<'a> {
             LoweredValue::EnvPathList(paths) => CodecNode::Sequence(CodecSequence::Paths(paths.entries().iter())),
             LoweredValue::List(items) => CodecNode::Sequence(CodecSequence::Lowered(items.iter())),
             LoweredValue::SharedList(items) => CodecNode::Sequence(CodecSequence::Lowered(items.iter())),
+            LoweredValue::DenseList(items) => CodecNode::Sequence(CodecSequence::Dense { items, next: 0 }),
             LoweredValue::Set(items) => CodecNode::Sequence(CodecSequence::Set(items.iter())),
             LoweredValue::Map(fields) => CodecNode::Map(CodecMap::Lowered(fields)),
             LoweredValue::Record(fields) => CodecNode::Object(CodecFields::LoweredRecord(fields.iter())),
@@ -311,9 +315,11 @@ pub(super) fn encode_lowered(value: &LoweredValue, options: &Encoding, span: Spa
 }
 
 pub(super) fn encode_lowered_lines_for_write(values: &LoweredValue, options: &Encoding, span: Span) -> Result<String, RuntimeError> {
+    let dense;
     let items = match values {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
+        LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
         other => return Err(RuntimeError::new("type-error", format!("expected List, found {}", ValueView::Lowered(other).type_name())).with_span(span)),
     };
     let output = crate::modules::codec::sequence::encode_all(
@@ -389,6 +395,14 @@ impl SeqEmitter for Items<'_> {
             CodecSequence::Paths(items) => items.next().map(CodecInput::Path),
             CodecSequence::Runtime(items) => items.next().map(CodecInput::Runtime),
             CodecSequence::Lowered(items) => items.next().map(CodecInput::Lowered),
+            CodecSequence::Dense { items, next } => items.get(*next).map(|value| {
+                *next += 1;
+                match value {
+                    LoweredValue::Int(number) => CodecInput::Integer(number),
+                    LoweredValue::Null => CodecInput::NullLiteral,
+                    _ => unreachable!("dense list holds Int or null"),
+                }
+            }),
             CodecSequence::Set(items) => items.next().map(|v| CodecInput::Key(v.as_ref())),
         };
         self.current = value.map(|value| BorrowedValue { value, order: None, pretty: self.pretty, format: self.format });
@@ -440,7 +454,7 @@ fn incompatible(value: CodecInput<'_>, format: Format) -> String {
         CodecInput::Lowered(value) => ValueView::Lowered(value),
         CodecInput::Key(key) => ValueView::Key(key),
         CodecInput::Path(path) => ValueView::Path(&path.bytes),
-        CodecInput::Integer(_) | CodecInput::EmptyObject | CodecInput::LoweredMap(_) => unreachable!("synthetic codec nodes are representable"),
+        CodecInput::Integer(_) | CodecInput::NullLiteral | CodecInput::EmptyObject | CodecInput::LoweredMap(_) => unreachable!("synthetic codec nodes are representable"),
     };
     unsupported_type(view.type_name(), format)
 }
@@ -508,7 +522,7 @@ mod tests {
         let before = program.dynamic_stats();
         let direct = crate::modules::codec::decode_json_into::<LoweredValue>(r#"{"direct_program_key_7q":7}"#, span()).unwrap();
         let LoweredValue::RecordVec(fields) = direct else { panic!("program-owned field remains compact") };
-        assert!(matches!(fields.as_slice(), [(field, LoweredValue::Int(7))] if *field == name));
+        assert!(matches!(&fields[..], [(field, LoweredValue::Int(7))] if *field == name));
         for (format, text) in [
             (Format::Json, r#"{"direct_bad_key_7q":1,"direct_bad_key_7q":2}"#),
             (Format::Json, "9223372036854775808"),
@@ -766,7 +780,7 @@ mod tests {
                                 })
                                 .collect::<Vec<_>>()
                         });
-                        let value = LoweredValue::RecordVec(Arc::new(fields));
+                        let value = LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(fields));
                         let expected = format!(
                             "{{{}}}",
                             (0..FIELD_COUNT)
@@ -883,10 +897,10 @@ mod tests {
                 fields: Vec::new(),
                 wire: Some(Arc::clone(&mapping)),
             };
-            let lowered = LoweredValue::Tag(Box::new(LoweredTagValue {
+            let lowered = LoweredValue::Tag(Arc::new(LoweredTagValue {
                 type_name,
                 name: Arc::from("Missing"),
-                fields: Vec::new(),
+                fields: crate::runtime::eval::LoweredTagFields::new(),
                 wire: Some(mapping),
             }));
             for result in [encode_runtime(&runtime, false, span()), encode_lowered(&lowered, &Encoding::default(), span())] {
@@ -899,10 +913,10 @@ mod tests {
                 fields: Vec::new(),
                 wire: None,
             };
-            let malformed_lowered = LoweredValue::Tag(Box::new(LoweredTagValue {
+            let malformed_lowered = LoweredValue::Tag(Arc::new(LoweredTagValue {
                 type_name,
                 name: Arc::from("Missing"),
-                fields: vec![LoweredValue::Int(1)],
+                fields: smallvec::smallvec![LoweredValue::Int(1)],
                 wire: Some(Arc::new(crate::sema::wire_enums::WireEnumMapping {
                     type_name,
                     variants: BTreeMap::new(),

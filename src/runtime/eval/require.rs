@@ -300,10 +300,10 @@ impl PreparedSchema {
                         .iter()
                         .find(|(_, wire)| wire.as_ref() == text)
                     {
-                        return Ok(LoweredValue::Tag(Box::new(LoweredTagValue {
+                        return Ok(LoweredValue::Tag(Arc::new(LoweredTagValue {
                             type_name: mapping.type_name,
                             name: Arc::from(variant.as_str().as_str()),
-                            fields: Vec::new(),
+                            fields: crate::runtime::eval::LoweredTagFields::new(),
                             wire: Some(mapping.clone()),
                         })));
                     }
@@ -384,9 +384,9 @@ impl PreparedSchema {
                         filesystem_entry_fields(&entry).unwrap_or(LoweredValue::FsEntry(entry))
                     }
                     LoweredValue::Stats { blanks, code, comments } if policy != UnknownFields::Preserve =>
-                        LoweredValue::RecordVec(Arc::new(super::lowered_inline_stats_to_record_vec(blanks, code, comments))),
+                        LoweredValue::RecordVec(super::record_fields_from_vec(super::lowered_inline_stats_to_record_vec(blanks, code, comments))),
                     LoweredValue::StatsBlob(stats) if policy != UnknownFields::Preserve =>
-                        LoweredValue::RecordVec(Arc::new(stats.to_record_vec())),
+                        LoweredValue::RecordVec(super::record_fields_from_vec(stats.to_record_vec())),
                     value => value,
                 };
                 let has_fields = matches!(value, LoweredValue::Record(_) | LoweredValue::RecordVec(_))
@@ -435,7 +435,9 @@ impl PreparedSchema {
                                         );
                                     }
                                     LoweredValue::RecordVec(values) => {
-                                        Arc::make_mut(values).push((*field, LoweredValue::Null));
+                                        let mut fields: Vec<(Name, LoweredValue)> = values.iter().cloned().collect();
+                                        fields.push((*field, LoweredValue::Null));
+                                        *values = super::record_fields_from_vec(fields);
                                     }
                                     LoweredValue::Stats {
                                         blanks,
@@ -446,12 +448,12 @@ impl PreparedSchema {
                                             *blanks, *code, *comments,
                                         );
                                         values.push((*field, LoweredValue::Null));
-                                        value = LoweredValue::RecordVec(Arc::new(values));
+                                        value = LoweredValue::RecordVec(super::record_fields_from_vec(values));
                                     }
                                     LoweredValue::StatsBlob(stats) => {
                                         let mut values = stats.to_record_vec();
                                         values.push((*field, LoweredValue::Null));
-                                        value = LoweredValue::RecordVec(Arc::new(values));
+                                        value = LoweredValue::RecordVec(super::record_fields_from_vec(values));
                                     }
                                     _ => unreachable!("record representations were checked"),
                                 }
@@ -485,7 +487,7 @@ impl PreparedSchema {
                             converted;
                     }
                 }
-                if policy == UnknownFields::Strip { Ok(LoweredValue::RecordVec(Arc::new(projected))) } else { Ok(value) }
+                if policy == UnknownFields::Strip { Ok(LoweredValue::RecordVec(super::record_fields_from_vec(projected))) } else { Ok(value) }
             }
             Self::List(schema) => {
                 if !lexical && policy == UnknownFields::Preserve
@@ -498,6 +500,7 @@ impl PreparedSchema {
                     LoweredValue::EnvPathList(paths) => paths.entries().iter().cloned().map(LoweredValue::Path).collect(),
                     LoweredValue::List(items) => items,
                     LoweredValue::SharedList(items) => super::lower::take_shared(items),
+                    LoweredValue::DenseList(items) => items.to_values(),
                     value => {
                         return Err(failure(format!(
                             "expected List, found {}",
@@ -583,9 +586,9 @@ impl PreparedSchema {
                         Err(shared) => shared.iter().map(|(name, value)| (Arc::clone(name).into(), value.clone())).collect(),
                     },
                     LoweredValue::RecordVec(items) if *key_type == Type::Str => {
-                        super::lower::take_shared(items)
-                            .into_iter()
-                            .map(|(name, value)| (name.as_str().into_arc().into(), value))
+                        items
+                            .iter()
+                            .map(|(name, value)| (name.as_str().into_arc().into(), value.clone()))
                             .collect()
                     }
                     value => {
@@ -615,6 +618,7 @@ impl PreparedSchema {
             Self::Optional(schema) => matches!(value, LoweredValue::Null) || schema.accepts_unchanged(value),
             Self::List(schema) => match value {
                 LoweredValue::SharedList(items) => items.iter().all(|item| schema.accepts_unchanged(item)),
+                LoweredValue::DenseList(items) => items.to_values().iter().all(|item| schema.accepts_unchanged(item)),
                 _ => false,
             },
             Self::Map(key_type, schema) => match value {
@@ -698,13 +702,13 @@ fn filesystem_entry_fields(entry: &crate::runtime::value::FsEntryValue) -> Optio
     let mut fields = Vec::new();
     for name in [
         "accessed", "blocks_512", "executable", "ext", "gid", "group_executable", "kind",
-        "mode", "modified", "name", "other_executable", "owner_executable", "path", "setgid",
+        "mode", "modified", "name", "name_bytes", "other_executable", "owner_executable", "path", "setgid",
         "setuid", "size", "sticky", "uid", "world_writable",
     ] {
         let Some(Ok(value)) = entry.field_value(name) else { continue; };
         fields.push((Name::intern(name), super::lowered_ops::lowered_value_from_runtime_any(&value)?));
     }
-    Some(LoweredValue::RecordVec(Arc::new(fields)))
+    Some(LoweredValue::RecordVec(super::record_fields_from_vec(fields)))
 }
 
 pub(super) fn decode_lexical(evaluator: &Evaluator, format: crate::modules::codec::Format, text: &str, check: &LoweredTypeCheck, span: Span) -> Result<LoweredValue, RuntimeError> {
@@ -730,7 +734,7 @@ pub(super) fn check_prepared_requirement(
 fn check_requirement(
     evaluator: &Evaluator, value: LoweredValue, check: &LoweredTypeCheck, span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    if matches!((&value, &check.ty), (LoweredValue::Module(_), Type::Module(_))) {
+    if matches!((&value, check.ty.as_ref()), (LoweredValue::Module(_), Type::Module(_))) {
         let schema = match check.schema.as_deref() { Some(PreparedSchema::Module(schema)) => Some(schema), _ => None };
         require_module_value(evaluator, value, &check.ty, schema, "$", span)
     } else if let Some(schema) = check.schema.as_deref() {
@@ -843,7 +847,7 @@ mod tests {
                 crate::sema::types::ModuleExportType::Value { ty: Type::List(Box::new(Type::Int)), optional: false },
             )]));
             let ty = Type::Module(crate::sema::types::Composite::new(contract));
-            let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile(&ty, &PreparedWireEnums::default())), ty, name: Arc::from("Plugin") };
+            let check = LoweredTypeCheck { schema: Some(PreparedSchema::compile(&ty, &PreparedWireEnums::default())), ty: Arc::new(ty), name: Arc::from("Plugin") };
             let LoweredValue::ResultOk(result) = require_value(&evaluator, LoweredValue::Module(Arc::clone(&module)), &check, span) else { panic!("module satisfies its contract") };
             let LoweredValue::Module(actual) = *result else { panic!("contract retains the module") };
             assert!(Arc::ptr_eq(&module, &actual));
@@ -851,12 +855,12 @@ mod tests {
             assert!(Arc::ptr_eq(&list, actual_list));
             let field = Name::intern("plugin");
             let wrapper = Name::intern("wrapper");
-            let inner = Type::Record(BTreeMap::from([(field, check.ty.clone())]).into());
+            let inner = Type::Record(BTreeMap::from([(field, check.ty.as_ref().clone())]).into());
             let outer = Type::Record(BTreeMap::from([(wrapper, inner)]).into());
             let schema = PreparedSchema::compile(&outer, &PreparedWireEnums::default());
-            let inner = Arc::new(vec![(field, LoweredValue::Module(Arc::clone(&module)))]);
-            let wrapped = Arc::new(vec![(wrapper, LoweredValue::RecordVec(Arc::clone(&inner)))]);
-            let LoweredValue::RecordVec(fields) = schema.decode(&evaluator, LoweredValue::RecordVec(Arc::clone(&wrapped)), "$", span).expect("nested module satisfies its contract") else { panic!("contract retains the record") };
+            let inner = crate::runtime::eval::record_fields_from_vec(vec![(field, LoweredValue::Module(Arc::clone(&module)))]);
+            let wrapped = crate::runtime::eval::record_fields_from_vec(vec![(wrapper, LoweredValue::RecordVec(inner.clone()))]);
+            let LoweredValue::RecordVec(fields) = schema.decode(&evaluator, LoweredValue::RecordVec(wrapped.clone()), "$", span).expect("nested module satisfies its contract") else { panic!("contract retains the record") };
             assert!(Arc::ptr_eq(&wrapped, &fields));
             let LoweredValue::RecordVec(nested_record) = &fields[0].1 else { panic!("contract retains the inner record") };
             assert!(Arc::ptr_eq(&inner, nested_record));
@@ -902,13 +906,13 @@ mod tests {
                 assert!(rejected.message.contains("blanks: unexpected field blanks"), "{}", rejected.message);
                 let stripped = PreparedSchema::compile_boundary(&subset, &enums, UnknownFields::Strip)
                     .decode(&evaluator, raw.clone(), "$", span).unwrap();
-                assert_eq!(stripped, LoweredValue::RecordVec(Arc::new(vec![(code, LoweredValue::Int(2))])));
+                assert_eq!(stripped, LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(code, LoweredValue::Int(2))])));
                 let exact = PreparedSchema::compile_boundary(&complete, &enums, UnknownFields::Reject)
                     .decode(&evaluator, raw.clone(), "$", span).unwrap();
                 assert_eq!(exact, original);
                 let empty_projection = PreparedSchema::compile_boundary(&empty, &enums, UnknownFields::Strip)
                     .decode(&evaluator, raw.clone(), "$", span).unwrap();
-                assert_eq!(empty_projection, LoweredValue::RecordVec(Arc::new(Vec::new())));
+                assert_eq!(empty_projection, LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(Vec::new())));
                 let rejected_empty = PreparedSchema::compile_boundary(&empty, &enums, UnknownFields::Reject)
                     .decode(&evaluator, raw.clone(), "$", span).unwrap_err();
                 assert!(rejected_empty.message.contains("blanks: unexpected field blanks"), "{}", rejected_empty.message);
@@ -947,13 +951,13 @@ mod tests {
             let (index, label) = (Name::intern("index"), Name::intern("label"));
             let target = Type::List(Box::new(Type::Record(BTreeMap::from([(index, Type::Int), (label, Type::Str)]).into())));
             let schema = PreparedSchema::compile(&target, &PreparedWireEnums::default());
-            let row = |position: i64, text: &str| LoweredValue::RecordVec(Arc::new(vec![(index, LoweredValue::Int(position)), (label, LoweredValue::Str(text.into()))]));
+            let row = |position: i64, text: &str| LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(index, LoweredValue::Int(position)), (label, LoweredValue::Str(text.into()))]));
             let good = LoweredValue::List(vec![row(0, "a"), row(1, "b")]);
             assert_eq!(schema.decode(&evaluator, good.clone(), "$", span).unwrap(), good);
-            let bad = LoweredValue::List(vec![row(0, "a"), LoweredValue::RecordVec(Arc::new(vec![(index, LoweredValue::Str("x".into())), (label, LoweredValue::Str("b".into()))]))]);
+            let bad = LoweredValue::List(vec![row(0, "a"), LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(index, LoweredValue::Str("x".into())), (label, LoweredValue::Str("b".into()))]))]);
             let error = schema.decode(&evaluator, bad, "$", span).unwrap_err();
             assert_eq!(error.message, "schema check failed at $[1].index: expected Int, found Str");
-            let short = LoweredValue::List(vec![LoweredValue::RecordVec(Arc::new(vec![(label, LoweredValue::Str("a".into()))]))]);
+            let short = LoweredValue::List(vec![LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![(label, LoweredValue::Str("a".into()))]))]);
             let error = schema.decode(&evaluator, short, "$", span).unwrap_err();
             assert_eq!(error.message, "schema check failed at $[0]: missing required field index");
         });

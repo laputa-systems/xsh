@@ -352,19 +352,6 @@ macro_rules! with_unix_call_rows {
                     $span,
                 )?;
                 let stderr_log = optional_log_path($values.get(3).cloned(), $span)?;
-                let opened = open_child_log(&$this.host_path(&log), $span).and_then(|stdout| {
-                    let stderr = match &stderr_log {
-                        Some(path) => open_child_log(&$this.host_path(path), $span)?,
-                        None => stdout.try_clone().map_err(|error| {
-                            RuntimeError::host("unix-spawn-log", &error).with_span($span)
-                        })?,
-                    };
-                    Ok((stdout, stderr))
-                });
-                let (stdout, stderr) = match opened {
-                    Ok(files) => files,
-                    Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
-                };
                 let notify = lowered_bool_arg_or(
                     $values.get(2).cloned(),
                     false,
@@ -372,13 +359,17 @@ macro_rules! with_unix_call_rows {
                     $span,
                 )?;
                 let invocation = $this.invocation_from_command_plan(&plan, $span)?;
-                match unix_module::spawn_process_group_with_stdio_native(
-                    &invocation,
-                    stdout,
-                    stderr,
-                    notify,
-                    $span,
-                ) {
+                let open_logs = || {
+                    let stdout = open_child_log(&$this.host_path(&log), $span)?;
+                    let stderr = match &stderr_log {
+                        Some(path) => open_child_log(&$this.host_path(path), $span)?,
+                        None => stdout.try_clone().map_err(|error| {
+                            RuntimeError::host("unix-spawn-log", &error).with_span($span)
+                        })?,
+                    };
+                    Ok((stdout, stderr))
+                };
+                match unix_module::spawn_process_group_with_stdio_native(&invocation, open_logs, notify, $span) {
                     Ok(child) => Ok(spawned_child_record(child)),
                     Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
                 }

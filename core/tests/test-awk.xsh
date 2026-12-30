@@ -835,3 +835,8 @@ test test_awk_classes_are_c_locale_and_bytes_above_0x7f_have_no_case { |ctx|
   assert awk_utf8(ctx, "BEGIN { IGNORECASE = 1 } /\u{c9}/", input)? == b""
   assert awk_utf8(ctx, "BEGIN { IGNORECASE = 1 } /a/", input)? == b"A\n"
 }
+
+test test_awk_match_reports_the_leftmost_match { |ctx|
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { match("baab", /(b|a+)(ab|.)/); print RSTART, RLENGTH }"""
+  assert output == "1 2\n"
+}

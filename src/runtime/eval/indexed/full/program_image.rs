@@ -257,6 +257,7 @@ impl RawFullProgram {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            shared_strings: super::SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
             native: std::sync::OnceLock::new(),
         }
@@ -434,6 +435,39 @@ impl<'a> ImageReader<'a> {
         Ok(head)
     }
 
+    /// Takes `len` bytes from the image, refusing a length past its end.
+    fn take_bytes(&mut self, len: usize) -> ImageResult<&'a [u8]> {
+        if len > self.input.len() {
+            return malformed("image ends early");
+        }
+        let (head, rest) = self.input.split_at(len);
+        self.input = rest;
+        Ok(head)
+    }
+
+    /// Decodes a vector of a plain scalar type whose image bytes are its
+    /// in-memory little-endian representation, in one copy.
+    #[cfg(target_endian = "little")]
+    fn take_plain_vec<T: PlainWord>(&mut self, len: usize) -> ImageResult<Vec<T>> {
+        let Some(bytes) = len.checked_mul(size_of::<T>()) else {
+            return malformed("a pool is longer than the rest of the image");
+        };
+        crate::runtime::process::preparation_checkpoint();
+        let head = self.take_bytes(bytes)?;
+        let mut values = Vec::<T>::with_capacity(len);
+        // SAFETY: structure(none): this reads only the image's `head` bytes,
+        // already checked to hold `len * size_of::<T>()` initialized bytes.
+        // `T` is one of the plain scalar word types (`u32`, `u64`, `i64`),
+        // whose little-endian image bytes are their memory and every bit
+        // pattern of which is a valid value, and `values` has room for `len`
+        // values, so the copy initializes all of them.
+        unsafe {
+            std::ptr::copy_nonoverlapping(head.as_ptr(), values.as_mut_ptr().cast::<u8>(), bytes);
+            values.set_len(len);
+        }
+        Ok(values)
+    }
+
     fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> ImageResult<T>) -> ImageResult<T> {
         if self.depth >= 64 {
             return malformed("image values nest too deeply");
@@ -449,9 +483,34 @@ impl<'a> ImageReader<'a> {
     }
 }
 
+/// Little-endian scalar types whose image bytes are their memory and whose
+/// every bit pattern is a valid value. While the trait is private to this
+/// module, only the implementations below reach the bulk vector read.
+#[cfg(target_endian = "little")]
+trait PlainWord: Copy + 'static {}
+#[cfg(target_endian = "little")]
+impl PlainWord for u32 {}
+#[cfg(target_endian = "little")]
+impl PlainWord for u64 {}
+#[cfg(target_endian = "little")]
+impl PlainWord for i64 {}
+
 pub(super) trait ImageCodec: Sized {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()>;
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self>;
+    /// Decodes the `len` elements of a vector after its length word. Plain
+    /// scalar columns override the element-by-element default with one bulk
+    /// read of their fixed-width encoding.
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        let mut values = Vec::with_capacity(len.min(input.input.len() / size_of::<Self>().max(1)));
+        for index in 0..len {
+            if index & 4095 == 4095 {
+                crate::runtime::process::preparation_checkpoint();
+            }
+            values.push(Self::take(input)?);
+        }
+        Ok(values)
+    }
 }
 
 impl ImageCodec for u8 {
@@ -462,6 +521,11 @@ impl ImageCodec for u8 {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         input.u8()
+    }
+
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        crate::runtime::process::preparation_checkpoint();
+        Ok(input.take_bytes(len)?.to_vec())
     }
 }
 
@@ -474,6 +538,11 @@ impl ImageCodec for u32 {
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         input.u32()
     }
+
+    #[cfg(target_endian = "little")]
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        input.take_plain_vec(len)
+    }
 }
 
 impl ImageCodec for u64 {
@@ -485,6 +554,11 @@ impl ImageCodec for u64 {
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         input.u64()
     }
+
+    #[cfg(target_endian = "little")]
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        input.take_plain_vec(len)
+    }
 }
 
 impl ImageCodec for i64 {
@@ -495,6 +569,11 @@ impl ImageCodec for i64 {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         Ok(i64::from_le_bytes(input.array()?))
+    }
+
+    #[cfg(target_endian = "little")]
+    fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
+        input.take_plain_vec(len)
     }
 }
 
@@ -581,14 +660,7 @@ impl<T: ImageCodec> ImageCodec for Vec<T> {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let len = input.len()?;
-        let mut values = Vec::with_capacity(len.min(input.input.len() / size_of::<T>().max(1)));
-        for index in 0..len {
-            if index & 4095 == 4095 {
-                crate::runtime::process::preparation_checkpoint();
-            }
-            values.push(T::take(input)?);
-        }
-        Ok(values)
+        T::take_vec(input, len)
     }
 }
 
@@ -619,6 +691,28 @@ impl<T: ImageCodec> ImageCodec for crate::sema::types::Composite<T> {
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         Ok(Self::new(T::take(input)?))
+    }
+}
+
+impl<A: smallvec::Array> ImageCodec for smallvec::SmallVec<A>
+where
+    A::Item: ImageCodec,
+{
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        output.len(self.len())?;
+        self.iter().try_for_each(|value| value.put(output))
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        let len = input.len()?;
+        let mut values = Self::new();
+        for index in 0..len {
+            if index & 4095 == 4095 {
+                crate::runtime::process::preparation_checkpoint();
+            }
+            values.push(A::Item::take(input)?);
+        }
+        Ok(values)
     }
 }
 
@@ -868,7 +962,7 @@ macro_rules! image_unit_enums {
 }
 
 image_unit_enums! {
-    FullValueTag { Null, Unit, Int, Float, Duration, Bool, Str, Bytes, Regex, Path, Record, RecordVec, Stats, StatsBlob, Module, List, Map, Tag, ResultOk, Set }
+    FullValueTag { Null, Unit, Int, Float, Duration, Bool, Str, Bytes, Regex, Path, Record, RecordVec, Stats, StatsBlob, Module, List, Map, Tag, ResultOk, Set, DenseList }
     FullStageTag {
         TextLines, JsonLines, Where, WhereBlock, Map, MapBlock, FlatMap, FlatMapBlock, BytesChunks, BatchCount, BatchMaxArgv,
         BatchMaxBytes, BatchLimits, Shuffle, Fold, ReduceBy, ReduceByConfigured, ParMap, ParMapBlock, ParMapFlatMapReduceBy, Tee,
@@ -1315,6 +1409,19 @@ impl ImageCodec for RegexValue {
     }
 }
 
+fn put_dense_width(output: &mut ImageWriter) -> ImageResult<()> {
+    output.u32(super::DENSE_LIST_WIDTH_BYTES);
+    Ok(())
+}
+
+fn take_dense_width(input: &mut ImageReader<'_>) -> ImageResult<()> {
+    let width = input.u32()?;
+    if width != super::DENSE_LIST_WIDTH_BYTES {
+        return malformed(format!("dense list width is {width} bytes where eight is required"));
+    }
+    Ok(())
+}
+
 impl ImageCodec for LoweredValue {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         match self {
@@ -1375,6 +1482,17 @@ impl ImageCodec for LoweredValue {
                 output.u8(14);
                 value.put(output)?;
             }
+            LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(values)) => {
+                output.u8(15);
+                put_dense_width(output)?;
+                values.put(output)?;
+            }
+            LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(values)) => {
+                output.u8(16);
+                put_dense_width(output)?;
+                values.values.put(output)?;
+                values.present.put(output)?;
+            }
             _ => return unsupported("prepared constant holds a runtime value"),
         }
         Ok(())
@@ -1397,9 +1515,75 @@ impl ImageCodec for LoweredValue {
             12 => LoweredValue::Record(ImageCodec::take(input)?),
             13 => LoweredValue::Map(ImageCodec::take(input)?),
             14 => LoweredValue::Tag(ImageCodec::take(input)?),
+            15 => {
+                take_dense_width(input)?;
+                LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(Arc::new(ImageCodec::take(input)?)))
+            }
+            16 => {
+                take_dense_width(input)?;
+                let values: Vec<i64> = ImageCodec::take(input)?;
+                let present: Vec<u64> = ImageCodec::take(input)?;
+                if present.len() != values.len().div_ceil(64) {
+                    return malformed(format!(
+                        "dense optional list has {} presence words for {} elements",
+                        present.len(),
+                        values.len()
+                    ));
+                }
+                LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(Arc::new(
+                    crate::runtime::eval::DenseOptInts { values, present },
+                )))
+            }
             _ => return malformed("prepared constant tag is invalid"),
         }))
     }
+}
+
+#[test]
+fn dense_list_constants_round_trip_through_the_prepared_constant_codec() {
+    use crate::runtime::eval::{DenseList, DenseOptInts};
+    let ints = LoweredValue::DenseList(DenseList::Ints(Arc::new((0..20).map(i64::from).collect())));
+    let opt = LoweredValue::DenseList(DenseList::OptInts(Arc::new(DenseOptInts {
+        values: (0..20).map(i64::from).collect(),
+        present: vec![0b10101],
+    })));
+    for (value, tag) in [(ints, 15u8), (opt, 16u8)] {
+        let mut output = ImageWriter::default();
+        value.put(&mut output).unwrap();
+        assert_eq!(output.bytes[0], tag);
+        let mut input = ImageReader::new(&output.bytes);
+        let decoded = LoweredValue::take(&mut input).unwrap();
+        input.finish().unwrap();
+        assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &value));
+    }
+}
+
+#[test]
+fn dense_list_constants_refuse_a_foreign_width_or_short_presence_words() {
+    let mut wrong_width = ImageWriter::default();
+    wrong_width.u8(15);
+    wrong_width.u32(4);
+    vec![7i64].put(&mut wrong_width).unwrap();
+    let error = LoweredValue::take(&mut ImageReader::new(&wrong_width.bytes)).unwrap_err();
+    assert!(format!("{error:?}").contains("dense list width"), "{error:?}");
+
+    let mut short = ImageWriter::default();
+    short.u8(16);
+    short.u32(8);
+    vec![0i64; 65].put(&mut short).unwrap();
+    vec![0u64; 1].put(&mut short).unwrap();
+    let error = LoweredValue::take(&mut ImageReader::new(&short.bytes)).unwrap_err();
+    assert!(format!("{error:?}").contains("presence words"), "{error:?}");
+
+    let mut valid = ImageWriter::default();
+    valid.u8(16);
+    valid.u32(8);
+    vec![0i64; 65].put(&mut valid).unwrap();
+    vec![0u64; 2].put(&mut valid).unwrap();
+    let mut input = ImageReader::new(&valid.bytes);
+    let decoded = LoweredValue::take(&mut input).unwrap();
+    input.finish().unwrap();
+    assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(_))));
 }
 
 impl ImageCodec for PreparedConstantOrigin<TypeId> {
@@ -2242,7 +2426,7 @@ pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG08";
 const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD07";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
-pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
+pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(Vec<usize>, Vec<shapes::SemanticSymbol>)> {
     let extra = shapes::extra_symbol_positions(rows).map_err(ImageError::Malformed)?;
     let semantic = shapes::semantic_symbol_positions(&rows.semantic.tables).map_err(ImageError::Malformed)?;
     Ok((extra, semantic))
@@ -2524,6 +2708,29 @@ fn check_source_digests(input: &mut ImageReader<'_>, digests: &SourceDigests) ->
     Ok(())
 }
 
+/// Decodes a sorted symbol table by interning each borrowed spelling, without
+/// allocating an owned copy of every string.
+fn take_symbol_table<'a>(input: &mut ImageReader<'a>, symbols: &SymbolOwner) -> ImageResult<Vec<Name>> {
+    let count = input.len()?;
+    let mut texts = Vec::<&'a str>::with_capacity(count.min(input.input.len() / 4));
+    for _ in 0..count {
+        let text = std::str::from_utf8(input.raw()?).or_else(|_| malformed("text is not UTF-8"))?;
+        if texts.last().is_some_and(|previous| *previous >= text) {
+            return malformed("image symbol table is not strictly ordered by spelling");
+        }
+        texts.push(text);
+    }
+    let mut names = Vec::with_capacity(texts.len());
+    for text in texts {
+        let name = symbols.intern(text);
+        if name.is_preloaded() {
+            return malformed(format!("image symbol `{text}` is a preloaded spelling"));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
 fn decode_program<T>(
     bytes: &[u8],
     sources: Arc<SourceMap>,
@@ -2539,14 +2746,7 @@ fn decode_program<T>(
         return malformed("image magic differs");
     }
     check_source_digests(&mut input, digests)?;
-    let table = Vec::<String>::take(&mut input)?;
-    if !table.is_sorted_by(|left, right| left < right) {
-        return malformed("image symbol table is not strictly ordered by spelling");
-    }
-    let names = table.iter().map(|text| {
-        let name = symbols.intern(text);
-        if name.is_preloaded() { malformed(format!("image symbol `{text}` is a preloaded spelling")) } else { Ok(name) }
-    }).collect::<ImageResult<Vec<_>>>()?;
+    let names = take_symbol_table(&mut input, &symbols)?;
     input.symbols = Some(names);
     let _current = symbols.enter();
     let function_definition_spans = ImageCodec::take(&mut input)?;

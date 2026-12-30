@@ -70,6 +70,7 @@ fn alpn_arg(value: Option<&LoweredValue>, operation: &str, span: Span) -> Result
     };
     protocols.iter().map(|protocol| match protocol {
         LoweredValue::Str(name) if (1..=255).contains(&name.len()) => Ok(name.as_bytes().to_vec()),
+        LoweredValue::StrView(view) if (1..=255).contains(&view.as_str().len()) => Ok(view.as_str().as_bytes().to_vec()),
         _ => Err(mismatch("alpn names must have 1 to 255 bytes")),
     }).collect()
 }
@@ -108,6 +109,7 @@ impl Evaluator {
             RuntimeOp::NetTcpSend => self.net_tcp_send(&values, span)?,
             RuntimeOp::NetTcpSendSome => self.net_tcp_send_some(&values, span)?,
             RuntimeOp::NetWaitReady => self.net_wait_ready(&values, span)?,
+            RuntimeOp::NetWaitAny => self.net_wait_any(&values, span)?,
             RuntimeOp::NetTcpShutdown => self.net_tcp_shutdown(&values, span)?,
             RuntimeOp::NetTcpTlsAccept => self.net_tcp_tls_accept(&values, span)?,
             RuntimeOp::NetTcpTlsConnect => self.net_tcp_tls_connect(&values, span)?,
@@ -441,6 +443,128 @@ impl Evaluator {
         ])))))
     }
 
+    fn net_wait_any(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+        const OPERATION: &str = "net.wait_any";
+        let lists = |position: usize| match values.get(position) {
+            None => Ok(&[][..]),
+            Some(LoweredValue::List(sockets)) => Ok(sockets.as_slice()),
+            Some(LoweredValue::SharedList(sockets)) => Ok(sockets.as_slice()),
+            Some(_) => Err(RuntimeError::new("type-error", "net.wait_any expected lists of sockets or files").with_span(span)),
+        };
+        let mut udp_reads = Vec::new();
+        for socket in lists(0)? {
+            let Some(index) = self.socket_index(Some(socket)) else {
+                return Ok(self.unusable_socket(Some(socket), OPERATION, span));
+            };
+            udp_reads.push(index);
+        }
+        let mut udp_writes = Vec::new();
+        for socket in lists(1)? {
+            let Some(index) = self.socket_index(Some(socket)) else {
+                return Ok(self.unusable_socket(Some(socket), OPERATION, span));
+            };
+            udp_writes.push(index);
+        }
+        let mut connections = Vec::new();
+        let mut counts = [0, 0];
+        for (position, readiness) in [(2, Readiness::Read), (3, Readiness::Write)] {
+            for socket in lists(position)? {
+                let Some(index) = self.socket_index(Some(socket)) else {
+                    return Ok(self.unusable_socket(Some(socket), OPERATION, span));
+                };
+                connections.push((index, readiness));
+                counts[position - 2] += 1;
+            }
+        }
+        let mut listeners = Vec::new();
+        for socket in lists(4)? {
+            let Some(listener) = shared_listener(Some(socket)) else {
+                return Ok(closed(OPERATION, span));
+            };
+            listeners.push(listener);
+        }
+        let mut files = Vec::new();
+        for file in lists(5)? {
+            let Some(index) = self.file_index(Some(file)) else {
+                return Ok(self.unusable_file(Some(file), OPERATION, span));
+            };
+            files.push(index);
+        }
+        let deadline = deadline(values.get(6), OPERATION, span)?;
+        let total = connections.len() + listeners.len() + files.len() + udp_reads.len() + udp_writes.len();
+        let waited = self.wait_socket(deadline, span, |evaluator, slice| {
+            // `send_some` may have left TLS records queued, and the peer may need
+            // them before it sends anything, so the wait goes on with them.
+            let mut ready = Vec::with_capacity(total);
+            let mut queued = Vec::with_capacity(connections.len());
+            for (index, readiness) in &connections {
+                let connection = evaluator.connection(*index)?;
+                let flushed = connection.flush();
+                ready.push(flushed.is_err() || matches!(readiness, Readiness::Read) && connection.has_unread());
+                queued.push(matches!(flushed, Ok(false)));
+            }
+            ready.resize(total, false);
+            // Copied for one slice at a time: a copy keeps the port open on macOS.
+            let ports = listeners.iter().map(|listener| listener.socket()).collect::<io::Result<Vec<_>>>()?;
+            let mut waits = Vec::with_capacity(total);
+            for ((index, readiness), queued) in connections.iter().zip(&queued) {
+                let NetSocket::TcpConnection(connection) = evaluator.socket(*index)? else {
+                    return Err(ErrorKind::NotConnected.into());
+                };
+                let events = if *queued { readiness.flags() | Readiness::Write.flags() } else { readiness.flags() };
+                waits.push((connection.socket().as_fd(), events));
+            }
+            waits.extend(ports.iter().map(|port| (port.as_fd(), Readiness::Read.flags())));
+            for &index in &files {
+                let Some(super::super::HostCapability::File(file)) = evaluator.host_capabilities.get(&index).map(|entry| &entry.value) else {
+                    return Err(ErrorKind::NotConnected.into());
+                };
+                waits.push((file.as_fd(), Readiness::Read.flags()));
+            }
+            for (index, readiness) in udp_reads.iter().map(|&index| (index, Readiness::Read)).chain(udp_writes.iter().map(|&index| (index, Readiness::Write))) {
+                let NetSocket::Udp(socket) = evaluator.socket(index)? else {
+                    return Err(ErrorKind::NotConnected.into());
+                };
+                waits.push((socket.as_fd(), readiness.flags()));
+            }
+            let limit = if ready.contains(&true) { Duration::ZERO } else { slice };
+            let events = net_socket::wait_any_ready(&waits, limit)?;
+            if listeners.iter().any(|listener| !listener.is_open()) {
+                return Err(ErrorKind::NotConnected.into());
+            }
+            queued.resize(total, false);
+            for ((ready, queued), mut events) in ready.iter_mut().zip(queued).zip(events) {
+                if queued {
+                    events.remove(Readiness::Write.flags());
+                }
+                *ready |= !events.is_empty();
+            }
+            Ok(ready.contains(&true).then_some(ready))
+        })?;
+        let ready = match waited {
+            Waited::Ready(ready) => ready,
+            Waited::TimedOut => vec![false; total],
+            Waited::Failed(_) if listeners.iter().any(|listener| !listener.is_open()) => return Ok(closed(OPERATION, span)),
+            Waited::Failed(error) => return Ok(failed(OPERATION, SocketFailure::Io, error, span)),
+        };
+        let (tls_readable, rest) = ready.split_at(counts[0]);
+        let (tls_writable, rest) = rest.split_at(counts[1]);
+        let (listening, rest) = rest.split_at(listeners.len());
+        let (files_ready, rest) = rest.split_at(files.len());
+        let (udp_readable, udp_writable) = rest.split_at(udp_reads.len());
+        let positions = |ready: &[bool]| {
+            LoweredValue::List(ready.iter().enumerate().filter(|(_, ready)| **ready).map(|(position, _)| LoweredValue::Int(position as i64)).collect())
+        };
+        Ok(lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
+            (Arc::from("udp_readable"), positions(udp_readable)),
+            (Arc::from("udp_writable"), positions(udp_writable)),
+            (Arc::from("readable"), positions(tls_readable)),
+            (Arc::from("writable"), positions(tls_writable)),
+            (Arc::from("listeners"), positions(listening)),
+            (Arc::from("files"), positions(files_ready)),
+        ])))))
+    }
+
     fn net_tcp_shutdown(&mut self, values: &NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
         let how = match values.get(1) {
             None => Shutdown::Write,
@@ -763,6 +887,29 @@ impl Evaluator {
                 operation, SocketFailure::Closed, "the socket belongs to the worker or script that opened it", span,
             ),
             _ => closed(operation, span),
+        }
+    }
+
+    /// The slot of a file this evaluator still holds open.
+    fn file_index(&self, value: Option<&LoweredValue>) -> Option<usize> {
+        let Some(LoweredValue::FsFile(handle)) = value else {
+            return None;
+        };
+        if !Arc::ptr_eq(&handle.owner, &self.resource_owner) {
+            return None;
+        }
+        let index = usize::try_from(handle.id.checked_sub(1)?).ok()?;
+        matches!(self.host_capabilities.get(&index).map(|entry| &entry.value), Some(super::super::HostCapability::File(_))).then_some(index)
+    }
+
+    /// Reports a file this evaluator cannot use: one it closed, or one that
+    /// another evaluator opened, as a `par-map` worker sees a captured handle.
+    fn unusable_file(&self, value: Option<&LoweredValue>, operation: &str, span: Span) -> LoweredValue {
+        match value {
+            Some(LoweredValue::FsFile(handle)) if !Arc::ptr_eq(&handle.owner, &self.resource_owner) => failed(
+                operation, SocketFailure::Closed, "the file belongs to the worker or script that opened it", span,
+            ),
+            _ => failed(operation, SocketFailure::Closed, "the file is closed", span),
         }
     }
 

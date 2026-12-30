@@ -50,11 +50,22 @@ proc files_and_processes() [fs, process, env, error, io] {
   run /xsh --startup
 }
 
+proc xsht_check() [fs, process, io, error] {
+  let work = p"/tmp/xsht-guest"
+  fp"{work}/tests".mkdir()
+  fp"{work}/tests/guest_test.xsh".write("test guest_one { |ctx|\n  assert 1 + 1 == 2\n  assert hash.sha256(b\"abc\").hex() == \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"\n}\n")
+  cd (work) {
+    let ran = run.capture --text --timeout=2m /xsht test
+    assert ran.status.ok and "1 passed" in ran.stdout, ran.stdout + ran.stderr
+  }
+}
+
 proc check() [fs, process, env, net, error, io] {
   let flags = p"/proc/cpuinfo".read_text()?.fields().to_set()
   assert "sse4_1" in flags and "ssse3" in flags
   assert "sse4_2" not in flags and "avx" not in flags and "popcnt" not in flags, "the guest is not a Core 2"
   files_and_processes()
+  xsht_check()
 
   expect_missing("HMAC", try { let _ = crypto.hmac_sha256(b"key", b"message")? })
   expect_missing("HTTPS", try { let _ = net.request({method: "GET", url: "https://127.0.0.1/"})? })

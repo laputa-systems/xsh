@@ -10,6 +10,33 @@ pure default_processes() -> List[fixture.ProcessFixture] {
   [{pid: 42, start_ticks: 1000, cpu_ticks: 10, rss_pages: 16384, uid: 1000}]
 }
 
+test test_btop_lifetime_cpu_withholds_impossible_young_process_values {
+  let bundle = fs.tempdir()?
+  defer bundle.close()
+  fixture.write_b3_frame(bundle, "frame", 0, [
+    {pid: 42, start_ticks: 1000, cpu_ticks: 21, rss_pages: 1, uid: 1000},
+  ])
+  bundle.write(p"frame/proc/uptime", "10.10 1.00\n")
+  let current = capture(bundle, p"frame", "young", 1000000000)?
+  let impossible = model.step(current, null).processes[0].cpu_average_percent
+  assert impossible.state == .Unavailable and impossible.value == null
+  fixture.write_b3_frame(bundle, "frame", 0, [
+    {pid: 42, start_ticks: 1000, cpu_ticks: 10, rss_pages: 1, uid: 1000},
+  ])
+  bundle.write(p"frame/proc/uptime", "10.10 1.00\n")
+  let possible = capture(bundle, p"frame", "young", 2000000000)?
+  let measured = model.step(possible, null).processes[0].cpu_average_percent
+  assert measured.state == .Observed
+  assert (measured.value ?? 0.0) > 99.0 and (measured.value ?? 0.0) < 101.0
+  bundle.write(p"frame/proc/uptime", "10.00 1.00\n")
+  let early = capture(bundle, p"frame", "young", 3000000000)?
+  assert model.step(early, null).processes[0].cpu_average_percent.state == .Invalid
+  bundle.write(p"frame/proc/uptime", "10.10 1.00\n")
+  bundle.write(p"frame/proc/stat", "cpu 100 0 50 850 0 0 0 0 0 0\n")
+  let no_cores = capture(bundle, p"frame", "young", 4000000000)?
+  assert model.step(no_cores, null).processes[0].cpu_average_percent.state == .Unavailable
+}
+
 proc capture(root: FsRoot, prefix: RelPath, source_id: Str, at_ns: Int) [fs, error] -> Result[model.Observation, Error] {
   let frame_root = root.open_root(prefix)?
   defer frame_root.close()

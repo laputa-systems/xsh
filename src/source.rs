@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 pub struct SourceId(u32);
 
 impl SourceId {
+    #[inline]
     pub const fn new(raw: usize) -> Self {
         assert!(raw <= u32::MAX as usize);
         Self(raw as u32)
@@ -24,6 +25,7 @@ pub struct Span {
 }
 
 impl Span {
+    #[inline]
     pub const fn new(source_id: SourceId, start: usize, end: usize) -> Self {
         assert!(start <= u32::MAX as usize);
         assert!(end >= start);

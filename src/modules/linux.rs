@@ -46,11 +46,13 @@ const XFS_LABEL_OFFSET: usize = 0x6c;
 #[cfg(any(target_os = "linux", test))]
 const BTRFS_SUPER_OFFSET: u64 = 64 * 1024;
 #[cfg(any(target_os = "linux", test))]
-const BTRFS_SUPER_SIZE: usize = 0x200;
+const BTRFS_SUPER_SIZE: usize = 0x400;
 #[cfg(any(target_os = "linux", test))]
 const BTRFS_FSID_OFFSET: usize = 0x20;
 #[cfg(any(target_os = "linux", test))]
 const BTRFS_MAGIC_OFFSET: usize = 0x40;
+#[cfg(any(target_os = "linux", test))]
+const BTRFS_LABEL_OFFSET: usize = 0x12b;
 #[cfg(any(target_os = "linux", test))]
 const ISO9660_PVD_OFFSET: u64 = 16 * 2048;
 #[cfg(any(target_os = "linux", test))]
@@ -165,6 +167,8 @@ use unsupported as imp;
 mod block_control;
 mod capabilities;
 mod ipc;
+#[cfg(target_os = "linux")]
+pub(crate) mod kvm;
 pub(crate) use ipc::{posix_message_queue_messages, posix_semaphore_value, system_v_semaphore_element};
 pub(crate) use capabilities::{call as prim_call, handles as is_prim};
 mod namespace;

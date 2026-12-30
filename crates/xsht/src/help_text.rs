@@ -313,6 +313,57 @@ exit with 2.
     },
 ];
 
+pub(crate) const SURFACE: &[HelpSection] = &[
+    HelpSection {
+        title: "Output",
+        text: r#"
+`xsht surface --format jsonl FILE...` writes one JSON object per input file on
+stdout, in the order given; `--root DIR` discovers `*.xsh` files under DIR as
+`xsht check` does and prints rows in sorted path order. `jsonl` is the only
+format and the default. Fields:
+
+- `file`: the input path as given or discovered.
+- `status`: `ok`, `parse_error` or `check_error`.
+- `diagnostics`: each diagnostic's `code` and `severity`, matching
+`xsht check --format json`; a diagnostic without a code uses
+`diagnostic.uncoded`. A file that cannot be read yields `parse_error` with code
+`io.read-error`.
+- `imports`: direct resolved import source paths. `deps`: their transitive
+closure, direct imports included, without the file itself. Paths are relative
+to the working directory when below it. Embedded standard-library modules are
+not file paths and are omitted.
+- `api`: sorted canonical `xsht api` ids used by the file, each with `id`,
+`kind` and `count`. Module calls, methods, records, enums, error families and
+language references use the catalog ids. A module call emits
+`module.MODULE.FUNCTION` and `module.MODULE`; a method call emits
+`method.RECEIVER.METHOD` from the checker's receiver type. When that type is
+unavailable, a method id is emitted only when exactly one receiver defines the
+method name.
+- `language`: sorted language construct tags (`language.control.if`,
+`language.expr.pipe`, `language.decl.record`, and so on) with kind `construct`,
+and effect tags (`language.effect.fs`) with kind `effect`.
+- `effects`: capability families written in effect clauses or required by
+resolved API calls and command forms.
+- `type_forms`: type forms referenced by annotations, declarations and checked
+expression types (`record`, `enum`, `error`, `Result`, `Optional`, `List`,
+`Map`, `Set`, `Str`, `Int`, and so on).
+
+A parsed file whose check fails still yields the syntactic surface. A parse
+failure yields diagnostics and whatever syntactic surface the recovered arena
+still exposes; a file that could not be read yields an empty surface.
+`repo` is not derived and is omitted.
+"#,
+    },
+    HelpSection {
+        title: "Exit status",
+        text: r#"
+0 emits a row for every input file, including files with parse or check
+errors. 2 reports bad arguments, configuration or discovery failures on
+stderr.
+"#,
+    },
+];
+
 pub(crate) const PROFILE: &[HelpSection] = &[
     HelpSection {
         title: "Script mode",
@@ -332,6 +383,54 @@ aggregate stack, not a causal critical path: JSON keeps the `critical_path`
 array and sets `critical_path_kind: "dominant-aggregate-stack"`. At a parallel
 stage the walk ends at the worker with the largest start delay plus wall time;
 worker frame paths are not separated by worker.
+"#,
+    },
+    HelpSection {
+        title: "Native and hybrid modes",
+        text: r#"
+`--native` and `--hybrid` profile compiled execution instead of the
+interpreter. They cannot be combined with each other or with `--compare`.
+`xsht profile --native|--hybrid` needs an XSH checkout, found from
+`XSH_SOURCE_ROOT`, the `xsht` build directory, or the working directory. It
+builds the `native-lex` translator once in the checkout's target directory,
+packages the script into a private temporary directory (with `--hybrid`, every
+refused direct call becomes a verified interpreted boundary), builds the
+`native-program` executable under the `profiling` profile with frame pointers,
+line tables and symbols kept, and runs it from the working directory.
+
+The program samples its own stack with a helper thread that sends `SIGPROF` to
+the evaluating thread at `XSH_PROFILE_RATE_HZ` (default 100). The signal
+handler captures the interrupted program counter and frame pointers; the
+helper thread unwinds the frame-pointer chain and the executable's symbol
+table resolves each frame to the compiled XSH function index, the function's
+definition span, and runtime helper names. A sample in a runtime helper is
+charged to the compiled function executing at the signal, and each sample adds
+its weight to the inclusive time of every XSH function on the unwound stack.
+A call inside interpreted code through a verified boundary is attributed to
+the interpreted callee. The sampler writes `xsht-native-profile/1` beside the
+run; the report keeps the script's exit status, stdout and stderr.
+
+The `xsht-profile/1` report adds three sections to the interpreted shape:
+`execution` (mode, compiled and interpreted function counts, rate, samples,
+dropped samples, wall time, boundary totals and per-site boundary calls and
+nanoseconds, `XSH_PREPARED_CACHE_RECEIPT` phases when a run wrote them, and
+the program's own phase marks when it keeps them under `XLD_TIMING` — the
+profile runs the program with `XLD_TIMING` pointing at a private file unless
+the caller set it),
+`allocations` (total count, bytes, live and peak live bytes, and per-site
+count, bytes, attributed live and peak bytes) and `cow` (copy-on-write and
+clone events per kind and per site, with copied items and bytes). Sites carry
+`definition_span`, `file` and `line` from the embedded sources, plus `samples`
+and `inclusive_samples`. Allocation and copy-on-write attribution uses the
+compiled function current on the evaluating thread at the event; frees debit
+the freeing thread's current function. Peak live bytes is the largest
+attributed live balance of a function, not process RSS. The sampler reports
+`completeness.mode: "sampling"` and `critical_path_kind: "sample-hot-stack"`.
+`--folded` writes sample stack paths with sampled nanoseconds. A stack is unwound through the
+sampled thread's frame-pointer chain, so caller frames appear only while the program kept frame
+pointers: the `profiling` profile that `xsht profile` builds passes `-C force-frame-pointers=yes`,
+while an x86_64 `verification` build omits them and reports depth-one stacks whose leaf is still
+the compiled function index the program published.
 "#,
     },
     HelpSection {
@@ -435,7 +534,14 @@ when there are no unambiguous matches; when either side has zero attributed
 exclusive time; or when unmatched sites have at least 10 percent of either
 side's attributed exclusive time. That 10 percent bound does not depend on the
 threshold. Profiles without `execution_status` stay readable but compare as
-inconclusive.
+inconclusive. Both `attribution` and `sampling` collection modes are accepted,
+so interpreted, native and hybrid reports compare in one schema. A sampling
+report has no hook calibration (`overhead_ns_per_hook` is 0), so its noise
+floor is zero and the threshold alone decides a regression. When a site's name
+differs across modes (a compiled profile keeps the qualified module path), one
+group on each side whose only location is the same definition or call site
+matches by kind, file and location; the row records
+`match_method: "kind-file-location"`.
 
 The `outcome` and exit status are 0 for `clean`, 1 for `regressed` and 3 for
 `inconclusive`; the status is 2 for invalid input or a write error.
@@ -678,7 +784,7 @@ exist.
 retired switches, are errors. `true` turns on a rule that is off by default
 and `false` turns off one that is on. Off by default:
 `prefer-inferred-pure-returns`, `prefer-inferred-proc-returns`, `prefer-set`,
-`prefer-text-pattern`. On by default: `prefer-inferred-private-effects`,
+`prefer-text-pattern`, `enum-test-chain`. On by default: `prefer-inferred-private-effects`,
 `prefer-env-string`, `prefer-item-shorthand`, `prefer-tempdir-scope`.
 - `[lint] runless-except`: commands that `xsht lint --runless` permits.
 - `[lint.RULE] exclude`: globs where one rule does not apply; RULE must be a

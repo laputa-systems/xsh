@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-723"
+  },
+  "title": "IPv6 addresses have no helper beside linux.set_ipv4_address",
+  "priority": "P3",
+  "state": "open",
+  "problem": "`linux.set_ipv4_address(interface, address, netmask)` configures IPv4 only. `linux.netlink_route_request` already accepts RTM_NEWADDR (20) and returns the kernel errno, so a script can add an IPv6 address today, but there is no parity helper and no typed parse of the ifaddrmsg payload. Where: `linux` module in `crates/xsh-registry/src/signature/modules.rs`; `set_ipv4_address` in `src/modules/linux/real/net.rs`.",
+  "recommendation": "Add `linux.set_ipv6_address(interface, address, prefix_len)` mirroring the IPv4 helper (or write it in XSH over `netlink_route_request`), handle EEXIST as the IPv4 helper does, and add the unsupported-target stub.",
+  "done_when": [
+    "On a veth pair an IPv6 address added by the helper appears in `linux.network_dump` with the requested prefix, and a duplicate add answers as the IPv4 helper answers for an existing address."
+  ],
+  "scope": [
+    "crates/xsh-registry/src/signature/modules.rs",
+    "src/modules/linux/real/net.rs"
+  ]
+}

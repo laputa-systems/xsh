@@ -14,12 +14,13 @@ use rustix::fs::{
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock, Mutex};
 use xsh_registry::errors::ErrorFacet;
 
 static K_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("path"));
 static K_NAME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name"));
+static K_NAME_BYTES: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name_bytes"));
 static K_EXT: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("ext"));
 static K_KIND: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("kind"));
 static K_SIZE: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("size"));
@@ -57,6 +58,7 @@ static FS_ENTRY_SHAPE: LazyLock<RecordShape> = LazyLock::new(|| {
         K_MODE.clone(),
         K_MODIFIED.clone(),
         K_NAME.clone(),
+        K_NAME_BYTES.clone(),
         K_OTHER_EXECUTABLE.clone(),
         K_OWNER_EXECUTABLE.clone(),
         K_PATH.clone(),
@@ -3353,23 +3355,64 @@ pub(crate) fn truncate_checked(
     }
 }
 
-pub(crate) struct SharedMapping {
+/// The mapped pages of a live shared mapping.
+pub(crate) struct MappingMemory {
     address: usize,
     length: usize,
-    key: LiveMapKey,
+    /// The mapped file, or None for a device, which cannot be truncated.
+    key: Option<LiveMapKey>,
     live: bool,
+    /// The vCPU whose run page this is.
+    #[cfg(target_os = "linux")]
+    vcpu: Option<crate::modules::linux::kvm::Vcpu>,
+}
+
+impl MappingMemory {
+    fn bytes(&self) -> *mut u8 {
+        self.address as *mut u8
+    }
+
+    /// Unmaps the pages and releases their live-map entry once.
+    pub(crate) fn unmap(&mut self, span: Span) -> Result<(), RuntimeError> {
+        if !self.live {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        drop(self.vcpu.take());
+        // SAFETY: address and length are the ones returned by mmap and are
+        // unmapped once, after which `live` is cleared.
+        match unsafe { rustix::mm::munmap(self.address as *mut c_void, self.length) } {
+            Ok(()) => {
+                self.live = false;
+                if let Some(key) = self.key {
+                    unregister_live_map(key, self.length as u64);
+                }
+                Ok(())
+            }
+            Err(error) => Err(RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span)),
+        }
+    }
+}
+
+pub(crate) struct SharedMapping {
+    id: crate::modules::guest_memory::MappingId,
+    memory: Option<MappingMemory>,
 }
 
 impl SharedMapping {
+    fn memory(&self) -> &MappingMemory {
+        self.memory.as_ref().expect("a live shared mapping owns its memory")
+    }
+
     fn bytes(&self) -> *mut u8 {
-        self.address as *mut u8
+        self.memory().bytes()
     }
 
     fn range(&self, offset: u64, length: u64, span: Span) -> Result<(usize, usize), RuntimeError> {
         let Some(end) = offset.checked_add(length) else {
             return Err(map_error("offset and length overflow the map range", span));
         };
-        if end > self.length as u64 {
+        if end > self.memory().length as u64 {
             return Err(map_error("range exceeds the mapped length", span));
         }
         let start = usize::try_from(offset).map_err(|_| map_error("offset exceeds the map range", span))?;
@@ -3378,7 +3421,41 @@ impl SharedMapping {
     }
 
     pub(crate) fn len(&self) -> u64 {
-        self.length as u64
+        self.memory().length as u64
+    }
+
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> crate::modules::guest_memory::MappingId {
+        self.id
+    }
+
+    /// Registers a range as guest memory for one slot. The mapping then stays
+    /// mapped until that slot's registration ends.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn register(
+        &self, vm: std::os::fd::RawFd, slot: &crate::modules::linux::kvm::Slot, offset: u64, span: Span,
+    ) -> Result<(), RuntimeError> {
+        let memory = self.memory();
+        if memory.vcpu.is_some() {
+            return Err(map_error("the run page of a vCPU cannot be guest memory", span));
+        }
+        let (start, length) = self.range(offset, slot.length, span)?;
+        // SAFETY: the range is mapped now; the registration recorded below
+        // keeps it mapped until the kernel slot ends.
+        unsafe { crate::modules::linux::kvm::set_memory(vm, slot, memory.address + start) }
+            .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
+        if length > 0 {
+            crate::modules::guest_memory::register_slot(vm, slot.number, self.id, offset, length as u64);
+        } else {
+            crate::modules::guest_memory::drop_slot(vm, slot.number);
+        }
+        Ok(())
+    }
+
+    /// The vCPU whose run page this is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn vcpu(&self, span: Span) -> Result<&crate::modules::linux::kvm::Vcpu, RuntimeError> {
+        self.memory().vcpu.as_ref().ok_or_else(|| map_error("the map is not the run page of a vCPU", span))
     }
 
     pub(crate) fn read_bytes(&self, offset: u64, length: u64, span: Span) -> Result<Vec<u8>, RuntimeError> {
@@ -3403,6 +3480,43 @@ impl SharedMapping {
                 std::ptr::copy(data.as_ptr(), self.bytes().add(start), count);
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn load_u16(&self, offset: u64, order: MemoryOrder, span: Span) -> Result<u16, RuntimeError> {
+        let ordering = order.load_ordering().ok_or_else(|| {
+            map_error("load_u16 requires Relaxed, Acquire or SeqCst memory order", span)
+        })?;
+        if offset % 2 != 0 {
+            return Err(map_error("load_u16 offset must be aligned to 2 bytes", span));
+        }
+        let (start, _) = self.range(offset, 2, span)?;
+        // SAFETY: the mapping is live and 2-byte aligned at `start`; the checked
+        // range guarantees the halfword lies within the mapping.
+        let halfword = unsafe { AtomicU16::from_ptr(self.bytes().add(start).cast::<u16>()) };
+        Ok(halfword.load(ordering))
+    }
+
+    pub(crate) fn store_u16(
+        &self,
+        offset: u64,
+        value: u64,
+        order: MemoryOrder,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        let ordering = order.store_ordering().ok_or_else(|| {
+            map_error("store_u16 requires Relaxed, Release or SeqCst memory order", span)
+        })?;
+        let halfword = u16::try_from(value)
+            .map_err(|_| map_error("store_u16 value must fit in 16 bits", span))?;
+        if offset % 2 != 0 {
+            return Err(map_error("store_u16 offset must be aligned to 2 bytes", span));
+        }
+        let (start, _) = self.range(offset, 2, span)?;
+        // SAFETY: the mapping is live and 2-byte aligned at `start`; the checked
+        // range guarantees the halfword lies within the mapping.
+        let target = unsafe { AtomicU16::from_ptr(self.bytes().add(start).cast::<u16>()) };
+        target.store(halfword, ordering);
         Ok(())
     }
 
@@ -3443,27 +3557,32 @@ impl SharedMapping {
         Ok(())
     }
 
-    fn release(&mut self, span: Span) -> Result<(), RuntimeError> {
-        if !self.live {
+    /// Unmaps the mapping. Fails while a KVM guest-memory slot names it; the
+    /// mapping and the handle stay live until every slot ends.
+    pub(crate) fn close(&mut self, span: Span) -> Result<(), RuntimeError> {
+        let Some(memory) = self.memory.as_mut() else {
+            return Ok(());
+        };
+        if !memory.live {
             return Ok(());
         }
-        // SAFETY: address and length are the ones returned by mmap and are
-        // unmapped once, after which `live` is cleared.
-        match unsafe { rustix::mm::munmap(self.address as *mut c_void, self.length) } {
-            Ok(()) => {
-                self.live = false;
-                unregister_live_map(self.key, self.length as u64);
-                Ok(())
-            }
-            Err(error) => Err(RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span)),
+        if crate::modules::guest_memory::is_pinned(self.id) {
+            return Err(map_error("the mapping holds guest memory registered by a KVM slot", span));
         }
+        memory.unmap(span)
     }
 }
 
 impl Drop for SharedMapping {
     fn drop(&mut self) {
-        if self.live {
-            let _ = self.release(Span::new(crate::source::SourceId::new(0), 0, 0));
+        let Some(memory) = self.memory.take() else {
+            return;
+        };
+        if !memory.live {
+            return;
+        }
+        if let Some(mut memory) = crate::modules::guest_memory::defer_if_pinned(self.id, memory) {
+            let _ = memory.unmap(Span::new(crate::source::SourceId::new(0), 0, 0));
         }
     }
 }
@@ -3523,16 +3642,37 @@ pub(crate) fn map_shared(
     };
     live.entry(key).or_default().push(length);
     Ok(SharedMapping {
-        address: address as usize,
-        length: len,
-        key,
-        live: true,
+        id: crate::modules::guest_memory::new_mapping_id(),
+        memory: Some(MappingMemory {
+            address: address as usize,
+            length: len,
+            key: Some(key),
+            live: true,
+            #[cfg(target_os = "linux")]
+            vcpu: None,
+        }),
     })
 }
 
-pub(crate) fn close_map(mapping: SharedMapping, span: Span) -> Result<(), RuntimeError> {
-    let mut mapping = mapping;
-    mapping.release(span)
+/// Maps the run page of a vCPU.
+#[cfg(target_os = "linux")]
+pub(crate) fn map_vcpu(kvm: std::os::fd::RawFd, vcpu: std::os::fd::RawFd, span: Span) -> Result<SharedMapping, RuntimeError> {
+    let page = crate::modules::linux::kvm::map_run_page(kvm, vcpu)
+        .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
+    Ok(SharedMapping {
+        id: crate::modules::guest_memory::new_mapping_id(),
+        memory: Some(MappingMemory {
+            address: page.address,
+            length: page.length,
+            key: None,
+            live: true,
+            vcpu: Some(page.vcpu),
+        }),
+    })
+}
+
+pub(crate) fn close_map(mut mapping: SharedMapping, span: Span) -> Result<(), RuntimeError> {
+    mapping.close(span)
 }
 
 fn range_extents(offset: i64, length: i64, span: Span) -> Result<(i64, i64), RuntimeError> {
@@ -4137,6 +4277,11 @@ pub(crate) fn fs_entry_record(
                     .map(|name| Arc::<str>::from(name.to_string_lossy().as_ref()))
                     .unwrap_or_else(|| "".into()),
             ),
+            Value::Bytes(
+                path.file_name()
+                    .map(|name| name.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
             Value::Bool(mode_other_executable(mode)),
             Value::Bool(mode_owner_executable(mode)),
             Value::Path(crate::runtime::value::PathValue::new(path_bytes(path))?),
@@ -4202,6 +4347,129 @@ mod tests {
 
     fn test_span() -> Span {
         Span::new(SourceId::new(0), 0, 0)
+    }
+
+    #[test]
+    fn shared_map_u16_round_trips_across_mappings_and_orders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data");
+        std::fs::write(&path, vec![0u8; 16]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let other = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let first = super::map_shared(&file, 16, test_span()).unwrap();
+        let second = super::map_shared(&other, 16, test_span()).unwrap();
+        first
+            .store_u16(0, 0x1234, super::MemoryOrder::Relaxed, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u16(0, super::MemoryOrder::Relaxed, test_span()).unwrap(),
+            0x1234
+        );
+        assert_eq!(first.read_bytes(0, 2, test_span()).unwrap(), 0x1234u16.to_ne_bytes());
+        second
+            .store_u16(2, u64::from(u16::MAX), super::MemoryOrder::Release, test_span())
+            .unwrap();
+        assert_eq!(
+            first.load_u16(2, super::MemoryOrder::Acquire, test_span()).unwrap(),
+            u16::MAX
+        );
+        first
+            .store_u16(14, 7, super::MemoryOrder::SeqCst, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u16(14, super::MemoryOrder::SeqCst, test_span()).unwrap(),
+            7
+        );
+        first
+            .store_u32(4, 0x1122_3344, super::MemoryOrder::Release, test_span())
+            .unwrap();
+        assert_eq!(
+            second.load_u32(4, super::MemoryOrder::Acquire, test_span()).unwrap(),
+            0x1122_3344
+        );
+        assert_eq!(
+            first.read_bytes(4, 4, test_span()).unwrap(),
+            0x1122_3344u32.to_ne_bytes()
+        );
+        assert_eq!(
+            first.read_bytes(2, 2, test_span()).unwrap(),
+            u16::MAX.to_ne_bytes()
+        );
+    }
+
+    #[test]
+    fn shared_map_u16_refuses_misaligned_out_of_range_value_and_orders() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("data");
+        std::fs::write(&path, vec![0xABu8; 16]).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mapping = super::map_shared(&file, 16, test_span()).unwrap();
+        let before = mapping.read_bytes(0, 16, test_span()).unwrap();
+        let span = test_span();
+        let error = mapping.load_u16(1, super::MemoryOrder::SeqCst, span).unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "load_u16 offset must be aligned to 2 bytes");
+        let error = mapping
+            .store_u16(1, 0x0102, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "store_u16 offset must be aligned to 2 bytes");
+        for offset in [16u64, 18] {
+            let error = mapping.load_u16(offset, super::MemoryOrder::SeqCst, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(error.message, "range exceeds the mapped length");
+            let error = mapping
+                .store_u16(offset, 1, super::MemoryOrder::SeqCst, span)
+                .unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(error.message, "range exceeds the mapped length");
+        }
+        let error = mapping
+            .store_u16(0, 65_536, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.kind, "fs-map");
+        assert_eq!(error.message, "store_u16 value must fit in 16 bits");
+        for order in [super::MemoryOrder::Release, super::MemoryOrder::AcqRel] {
+            let error = mapping.load_u16(0, order, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(
+                error.message,
+                "load_u16 requires Relaxed, Acquire or SeqCst memory order"
+            );
+        }
+        for order in [super::MemoryOrder::Acquire, super::MemoryOrder::AcqRel] {
+            let error = mapping.store_u16(0, 1, order, span).unwrap_err();
+            assert_eq!(error.kind, "fs-map");
+            assert_eq!(
+                error.message,
+                "store_u16 requires Relaxed, Release or SeqCst memory order"
+            );
+        }
+        let error = mapping.load_u32(2, super::MemoryOrder::SeqCst, span).unwrap_err();
+        assert_eq!(error.message, "load_u32 offset must be aligned to 4 bytes");
+        let error = mapping
+            .store_u32(2, 1, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.message, "store_u32 offset must be aligned to 4 bytes");
+        let error = mapping
+            .store_u32(0, 1 << 32, super::MemoryOrder::SeqCst, span)
+            .unwrap_err();
+        assert_eq!(error.message, "store_u32 value must fit in 32 bits");
+        for order in [super::MemoryOrder::Release, super::MemoryOrder::AcqRel] {
+            let error = mapping.load_u32(0, order, span).unwrap_err();
+            assert_eq!(
+                error.message,
+                "load_u32 requires Relaxed, Acquire or SeqCst memory order"
+            );
+        }
+        assert_eq!(mapping.read_bytes(0, 16, span).unwrap(), before);
+        mapping
+            .store_u16(14, 0x0102, super::MemoryOrder::Relaxed, span)
+            .unwrap();
+        assert_eq!(
+            mapping.load_u16(14, super::MemoryOrder::Relaxed, span).unwrap(),
+            0x0102
+        );
     }
 
     #[test]

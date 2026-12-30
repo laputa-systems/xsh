@@ -14,7 +14,7 @@ the topic owner below. For capability or architecture work, apply the
 userspace growth remove machinery rather than duplicate its responsibilities.
 
 For Ubuntu bootstrap and default verification, see [Development](docs/DEVELOPMENT.md).
-Start with the [shell](docs/shell-porting-guide.md), [Python](docs/python-porting-guide.md) or
+Start with the [Rust](docs/rust-porting-guide.md), [shell](docs/shell-porting-guide.md), [Python](docs/python-porting-guide.md) or
 [TypeScript and JavaScript](docs/typescript-porting-guide.md) porting guide
 and add any reusable lessons from your port.
 
@@ -30,10 +30,10 @@ and add any reusable lessons from your port.
 - Run Linux verification with `cargo dev test linux` through `Dockerfile.test`; see [Testing](docs/TESTING.md) for manual commands and profiles.
 - Native XSH tests own language behavior; Rust tests cover host boundaries the native harness cannot express.
 - Process tests use verification or release binaries; reserve release for final and performance checks.
-- Bug fixes and features merge on green Test and Lint. Do not hold them for performance gates or benchmarks; measure only when the change's purpose is performance, and file a suspected regression in TODO.md.
+- Bug fixes and features merge on green Test and Lint. Do not hold them for performance gates or benchmarks; measure only when the change's purpose is performance, and file a suspected regression in `work/tickets/`.
 - Publish a release from a green commit without waiting for hosted runners when they are busy: [Publish a release](docs/RELENG.md#publish-a-release).
 - Do not open a PR for each small change. Every PR runs the full hosted suite, and those queued runs delay every other change and the releases. Collect finished small changes on one integration branch, keep one commit for each, and open one PR for the batch. A change gets its own PR only when it is large, needs the owner's decision, or repairs a red master. When a batch includes a change that already has a PR, cancel that PR's runs and let the batch close it.
-- Keep master green. A PR whose own tests fail stays out of a batch and gets a comment naming the failure; it does not hold the other PRs. A test that fails intermittently on master gets a TODO.md entry with its failure and an owner the same day, rather than blocking merges.
+- Keep master green. A PR whose own tests fail stays out of a batch and gets a comment naming the failure; it does not hold the other PRs. A test that fails intermittently on master gets a ticket with its failure and an owner the same day, rather than blocking merges.
 - Run one full native suite at a time; bound ad-hoc probes and clean up owned processes.
 - Linux verification uses the pinned container and target flags.
 - Edit generated-doc sources before `make docs`.
@@ -63,5 +63,5 @@ and add any reusable lessons from your port.
 | formal models and proof coverage | [Formal verification](formal/README.md) |
 | all current and future work; Status is the resume point | [Roadmap](docs/roadmap.md) |
 | performance baseline, inference evidence | [Testing](docs/TESTING.md#performance-baseline), [inference evidence](docs/PERFORMANCE-INFERENCE.md) |
-| open work and design drafts | [TODO](TODO.md) |
+| open work and design drafts | [work/tickets](work/tickets) |
 | generated documentation sources | [Templates](docs/templates/), [generation commands](docs/TESTING.md) |

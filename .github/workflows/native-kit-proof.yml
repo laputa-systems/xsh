@@ -1,0 +1,165 @@
+# Source-only qualification on a reviewed, explicitly armed draft branch.
+# No pull_request, schedule, release, or default-branch trigger.
+name: Native kit proof
+on:
+  push:
+    branches:
+      - research/prebuilt-native-kit-1686b0f6
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-kit-proof
+  cancel-in-progress: false
+
+env:
+  KIT_HOST: ${{ github.workspace }}/native-kit-proof
+  KIT_PROOF: ${{ github.workspace }}/proof-checkout/experiments/native-kit
+  KIT_SOURCE: ${{ github.workspace }}/baseline
+  KIT_BUILDLIB: ${{ github.workspace }}/buildlib
+
+jobs:
+  producer:
+    if: github.repository == 'laputa-systems/xsh' && contains(github.event.head_commit.message, '[native-kit-proof]')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    outputs:
+      archive_sha256: ${{ steps.produce.outputs.archive_sha256 }}
+      archive_size: ${{ steps.produce.outputs.archive_size }}
+      manifest_sha256: ${{ steps.produce.outputs.manifest_sha256 }}
+      envelope_sha256: ${{ steps.produce.outputs.envelope_sha256 }}
+      artifact_url: ${{ steps.upload.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: proof-checkout
+          persist-credentials: false
+          sparse-checkout: experiments/native-kit
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 1686b0f62c31e0207204fd186e3462ca664cea28
+          path: baseline
+          lfs: true
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15befa75a744f5b6f6e3b48de2b0691a8894096
+          path: buildlib
+          persist-credentials: false
+          sparse-checkout: src/buildlib/xsh
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: forge
+          lock: baseline/.github/tools.lock.json
+      - name: Procure exact inputs and freeze host envelope
+        run: bash "$KIT_PROOF/host-proof.sh" prepare
+      - name: Build runtime once and capture generated Rust invocation
+        id: produce
+        run: bash "$KIT_PROOF/host-proof.sh" produce
+      - name: Upload immutable same-run kit transport
+        id: upload
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-kit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/handoff
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Preserve producer diagnostics and restore checkout ownership
+        if: always()
+        run: |
+          mkdir -p "$KIT_HOST/receipts"
+          if test -d "$KIT_HOST/producer/work"; then
+            sudo find "$KIT_HOST/producer/work" -maxdepth 1 -type f -exec cp '{}' "$KIT_HOST/receipts/" \;
+            if sudo test -f "$KIT_HOST/producer/work/kit/manifest.json"; then
+              sudo cp "$KIT_HOST/producer/work/kit/manifest.json" "$KIT_HOST/receipts/kit-manifest.json"
+            fi
+          fi
+          sudo chown -R "$(id -u):$(id -g)" baseline "$KIT_HOST/receipts"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-kit-producer-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/receipts
+          if-no-files-found: warn
+          retention-days: 7
+
+  consumer:
+    needs: producer
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: proof-checkout
+          persist-credentials: false
+          sparse-checkout: experiments/native-kit
+      # Only immutable input locks and Dockerfile are checked out on this host.
+      # No source or checkout is mounted in either consumer container.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 1686b0f62c31e0207204fd186e3462ca664cea28
+          path: baseline
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /dev/images.lock
+            /dev/crabc.lock
+            /dev/bootstrap/xsh-runtime.lock
+            /.github/tools.lock.json
+            /Dockerfile.test
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15befa75a744f5b6f6e3b48de2b0691a8894096
+          path: buildlib
+          persist-credentials: false
+          sparse-checkout: src/buildlib/xsh
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: forge
+          lock: baseline/.github/tools.lock.json
+      - name: Independently procure and verify exact inputs before isolation
+        run: bash "$KIT_PROOF/host-proof.sh" prepare
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: native-kit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/handoff
+      - name: Run offline extraction and direct generated-only compile
+        env:
+          KIT_SHA: ${{ needs.producer.outputs.archive_sha256 }}
+          KIT_SIZE: ${{ needs.producer.outputs.archive_size }}
+          KIT_MANIFEST_SHA: ${{ needs.producer.outputs.manifest_sha256 }}
+          KIT_ENVELOPE: ${{ needs.producer.outputs.envelope_sha256 }}
+          KIT_URL: ${{ needs.producer.outputs.artifact_url }}
+        run: bash "$KIT_PROOF/host-proof.sh" consume
+      - name: Preserve consumer diagnostics
+        if: always()
+        run: |
+          mkdir -p "$KIT_HOST/receipts"
+          if test -d "$KIT_HOST/consumer"; then
+            sudo find "$KIT_HOST/consumer" -type f \
+              \( -name '*.stdout' -o -name '*.stderr' -o -name '*.status' -o -name 'package.log' \
+              -o -name 'elf.txt' -o -name 'link-trace.txt' -o -name 'replay-argv.json' \) \
+              -exec cp --parents '{}' "$KIT_HOST/receipts/" \;
+          fi
+          if test -d "$KIT_HOST/extract"; then
+            sudo find "$KIT_HOST/extract" -maxdepth 1 -type f -name 'corrupt.*' \
+              ! -name '*.tar.xz' -exec cp '{}' "$KIT_HOST/receipts/" \;
+          fi
+          sudo chown -R "$(id -u):$(id -g)" "$KIT_HOST/receipts"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-kit-consumer-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/receipts
+          if-no-files-found: warn
+          retention-days: 7

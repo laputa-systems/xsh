@@ -672,11 +672,19 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             _ => None,
         };
         if let Some((base, name, guarded_result)) = receiver {
+            let module_call = self.expression_binding(base)
+                .and_then(|binding| self.bodies.resolved_bindings.declarations.get(&binding))
+                .is_some_and(|declaration| declaration.global && matches!(declaration.kind, super::BindingKind::Module(_)))
+                && self.bodies.selected_function_calls.get(&id).is_some_and(|target| target.namespace.is_some())
+                && !self.bodies.typed_callable_calls.contains_key(&id)
+                && !self.bodies.scheme_callable_calls.contains_key(&crate::sema::schemes::InstantiationSite::call(id))
+                && !self.declarations.static_callable_aliases.contains_key(&self.program.arena.expr_span(callee));
             let namespace = !guarded_result && (self
                 .resolved_compact_error_family_key(base)
                 .and_then(|key| compact_error_family_info(self.declarations, key))
                 .is_some()
                 || matches!(self.checked_expr_type(base), Some(Type::ErrorFamily(_)))
+                || module_call
                 || matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(_) if self.source_slot(base, slots).is_none() && matches!(self.checked_expr_type(base), Some(Type::Module(_))))
                 || matches!(self.program.arena.expr_kind(base), ArenaExprKind::Ident(_) if self.source_slot(base, slots).is_none()
                     && self.bodies.selected_function_calls.get(&id).and_then(|target| Some(QualifiedName::new(target.namespace?, target.name)))

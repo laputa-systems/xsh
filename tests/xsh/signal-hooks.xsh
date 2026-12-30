@@ -21,6 +21,37 @@ print "after"
   assert stdout.read_text()? == "after\n"
 }
 
+test test_signal_action_set_by_a_hook_applies_to_a_signal_sent_to_itself { |ctx|
+  let root = test.temp_dir(ctx, name: "signal-self-action")?
+  let script = fp"{root}/child.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  for signal in ["INT", "TERM", "USR1"] {
+    for action in ["default", "ignore"] {
+      script.write(f"""on {signal} [process, error] {{
+  process.set_signal_action("{signal}", "{action}")?
+  print "hook"
+  process.kill(process.current_pid()?, signal: "{signal}")?
+  print "ignored"
+  exit 7
+}}
+
+process.kill(process.current_pid()?, signal: "{signal}")?
+print "after"
+""")
+      let child = process.run(process.command_argv(ctx.xsh_bin, [f"{ctx.xsh_bin}", f"{script}"], root, {}, b"", stdout, stderr))?
+      if action == "default" {
+        assert child.signal_number()? == process.signal(signal)?.number
+        assert stdout.read_text()? == "hook\n"
+      } else {
+        assert child.exit_code()? == 7
+        assert stdout.read_text()? == "hook\nignored\n"
+      }
+      assert stderr.read_text()? == ""
+    }
+  }
+}
+
 test test_signal_hook_exit_sets_the_script_status { |ctx|
   let output = test.expect(
     ctx,
@@ -549,18 +580,20 @@ proc main() [process, error, io, time] {
 }
 
 # A shell without job control starts a background command that ignores INT and
-# QUIT, so the forwarded signal ends the shell and leaves its child. The child
-# keeps the captured output open, so a survivor also delays this test.
+# QUIT, so the forwarded signal ends the shell and leaves its child. `run_xsh`
+# waits until the captured output closes, so the child gives up its share of it:
+# a survivor is then seen here and does not end on its own first.
 test test_an_interrupted_command_leaves_no_child_that_ignores_the_signal { |ctx|
   let root = test.temp_dir(ctx, name: "interrupted-command")?
   let pid_file = fp"{root}/pid"
-  let command = r"""run sh -c r"sleep 5 & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal)"""
+  let command = r"""run sh -c r"sleep 60 >/dev/null 2>&1 & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal)"""
+  let piped = r"""run sh -c r"sleep 60 2>/dev/null & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal) | run cat"""
   let cases = [
     {signal: "INT", hooked: false},
     {signal: "INT", hooked: true},
     {signal: "QUIT", hooked: true},
   ]
-  for form in [command, f"{command} | run cat"] {
+  for form in [command, piped] {
     for item in cases {
       for round in range(3) {
         let label = f"{item.signal} hooked={item.hooked} round {round}: {form}"
@@ -569,7 +602,13 @@ test test_an_interrupted_command_leaves_no_child_that_ignores_the_signal { |ctx|
         let ran = test.run_xsh(ctx, source: f"{values}{hook}{form}\n")?
         assert ran.status != 0, label
         let child = pid_file.read_text()?.trim() as Int
-        let survived = (process.list()? |> where .pid == child and .status != "Z" |> count()) > 0
+        # The kernel lists a killed process as running for a moment more.
+        var survived = true
+        for _ in range(200) {
+          survived = (process.list()? |> where .pid == child and .status != "Z" |> count()) > 0
+          break unless survived
+          time.sleep(10ms)
+        }
         if survived { let _ = process.kill(child, signal: "KILL") }
         assert ! survived, label
       }

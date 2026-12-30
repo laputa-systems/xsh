@@ -2,6 +2,7 @@ use super::{
     in_place, IrVerifyError, FullStore, BLOCK_SEQUENCE_KIND_MASK, schema, BLOCK_LIST, IrData,
     FullVerifier, FullProgram, IR_NONE, IrFunctionId, driver_owner_index, BLOCK_STATEMENTS,
     BLOCK_FUNCTION_BODY, ImmediateRows, InstructionMarks, Arc, PreparedFieldSpellings,
+    FullValueTag, DENSE_LIST_WIDTH_BYTES,
 };
 use super::program_image::ImageKind;
 use super::wire_shape::{PayloadShape, WordRole};
@@ -225,6 +226,33 @@ impl<'a> PayloadWalk<'a> {
     }
 }
 
+/// The width and presence-bitmap length of a tagged dense list payload. The
+/// shape walk bounds the payload and its repetition counts; this relates the
+/// bitmap's word count to the element count it describes.
+fn verify_dense_value(store: &FullStore, data: IrData, tag: FullValueTag) -> Result<(), IrVerifyError> {
+    if tag != FullValueTag::DenseList {
+        return Ok(());
+    }
+    let start = data.lhs as usize;
+    let kind = store.extra[start];
+    let width = store.extra[start + 1];
+    if width != DENSE_LIST_WIDTH_BYTES {
+        return Err(IrVerifyError::new(format!(
+            "dense list width is {width} bytes where eight is required"
+        )));
+    }
+    if kind == 1 {
+        let len = store.extra[start + 2] as usize;
+        let words = store.extra[start + 3 + 2 * len] as usize;
+        if words != len.div_ceil(64) {
+            return Err(IrVerifyError::new(format!(
+                "dense optional list has {words} presence words for {len} elements"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl FullVerifier {
     /// Establishes every `StructuralInvariant` of `program` in time linear
     /// in its tables. A program that passes cannot make an unchecked read of
@@ -282,6 +310,8 @@ impl FullVerifier {
         }
         for (index, (tag, data)) in store.values.iter().zip(&store.value_data).enumerate() {
             walk.row(tag.payload_shape(), *data, || format!("value {index} {tag:?}"))?;
+            verify_dense_value(store, *data, *tag)
+                .map_err(|error| IrVerifyError::new(format!("value {index} {tag:?}: {}", error.message)))?;
         }
         for (index, step) in store.driver_steps.iter().enumerate() {
             walk.row(step.tag.payload_shape(), step.data, || format!("driver step {index} {:?}", step.tag))?;
@@ -481,6 +511,13 @@ impl ProofBounds<'_> {
                 }
                 N::Binary { left, right, .. } => {
                     take_child(*left, None)?.max(take_child(*right, None)?)
+                }
+                N::Tag { fields, .. } => {
+                    let mut height = 0u16;
+                    for field in fields {
+                        height = height.max(take_child(*field, None)?);
+                    }
+                    height
                 }
                 N::IntListIndex { slot, index: idx, .. } => {
                     self.slot(*slot)?;
@@ -690,6 +727,8 @@ impl FullVerifier {
             ImageKind::Entry => Self::verify_entry(&program),
             ImageKind::Module(_) => Self::verify(&program),
         })?;
+        let mut program = program;
+        program.preinitialize_tables();
         Ok(VerifiedProgram(program))
     }
 
@@ -722,7 +761,11 @@ impl FullVerifier {
             store.in_place.set(marks).map_err(|_| refuse_proof("found a proof already installed"))
         });
         match installed {
-            Ok(()) => Ok(VerifiedProgram(program)),
+            Ok(()) => {
+                let mut program = program;
+                program.preinitialize_tables();
+                Ok(VerifiedProgram(program))
+            }
             Err(error) => Err((program, error)),
         }
     }
@@ -1010,5 +1053,25 @@ assert kind == "many"
                 }
             }
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn dense_value_rows_relate_their_presence_words_to_the_element_count() {
+        use super::super::FullStore;
+        use super::{verify_dense_value, FullValueTag};
+        let mut store = FullStore::default();
+        store.extra = vec![0, 8, 1, 7, 0];
+        let ints = IrData { lhs: 0, rhs: 5 };
+        assert!(verify_dense_value(&store, ints, FullValueTag::DenseList).is_ok());
+        store.extra[1] = 4;
+        assert!(verify_dense_value(&store, ints, FullValueTag::DenseList).is_err());
+        let mut store = FullStore::default();
+        store.extra = vec![1, 8, 65];
+        store.extra.extend(std::iter::repeat_n(0u32, 130));
+        store.extra.extend([2u32, 1, 0, 0, 0]);
+        let opt = IrData { lhs: 0, rhs: store.extra.len() as u32 };
+        assert!(verify_dense_value(&store, opt, FullValueTag::DenseList).is_ok());
+        store.extra[133] = 1;
+        assert!(verify_dense_value(&store, opt, FullValueTag::DenseList).is_err());
     }
 }

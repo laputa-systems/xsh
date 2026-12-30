@@ -85,8 +85,9 @@ export proc native_dist(
   }
   let selected_environment = if let product = crabc_product {
     let host_linker = env.get_or(libc.linker_variable(ctx.target)?, "")?.trim()
+    let identity = libc.sysroot_identity(ctx.root, ctx.target.triple)?
     libc.crabc_environment(ctx.target, environment, product.display(), ctx.root.display(),
-      if host_linker == "" { "cc" } else { host_linker })?
+      if host_linker == "" { "cc" } else { host_linker }, identity)?
   } else {
     environment
   }

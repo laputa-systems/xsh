@@ -12,7 +12,7 @@ use rustix::process::Pid;
 use rustix::termios;
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 
 pub(crate) fn handles(op: RuntimeOp) -> bool {
     matches!(
@@ -149,12 +149,30 @@ fn open_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     if args.bool_or(2, true)? {
         flags |= OFlags::NONBLOCK;
     }
+    let mut macos_direct = false;
     for name in args.strs(3)? {
+        if cfg!(target_os = "macos") && name == "direct" {
+            macos_direct = true;
+            continue;
+        }
         flags |= open_flag(&name, span)?;
     }
     let shown = path.display().to_string();
     match rustix::fs::open(&path, flags, Mode::empty()) {
-        Ok(fd) => ok(Value::Int(i64::from(fd.into_raw_fd()))),
+        Ok(fd) => {
+            if macos_direct {
+                let raw = fd.as_raw_fd();
+                // SAFETY: the descriptor was just opened by this call.
+                let result = unsafe { libc::fcntl(raw, 48, 1) };
+                if result != 0 {
+                    let error = io::Error::last_os_error();
+                    drop(fd);
+                    return Err(name_error(&shown, host_error("unix-open-fd", error, span)));
+                }
+                super::mark_direct_fd(raw);
+            }
+            ok(Value::Int(i64::from(i64::from(fd.into_raw_fd()))))
+        }
         Err(error) => Err(name_error(&shown, host_error("unix-open-fd", error, span))),
     }
 }
@@ -186,6 +204,10 @@ fn open_flag(name: &str, span: Span) -> Result<rustix::fs::OFlags, RuntimeError>
 
 fn status_names(flags: rustix::fs::OFlags, span: Span) -> Vec<Value> {
     let mut names = vec![];
+    #[cfg(target_os = "macos")]
+    {
+        let _ = &flags;
+    }
     for name in ["direct", "noatime", "nofollow", "directory", "dsync", "sync", "append", "nonblock", "noctty"] {
         if let Ok(flag) = open_flag(name, span)
             && flags.contains(flag)
@@ -197,13 +219,23 @@ fn status_names(flags: rustix::fs::OFlags, span: Span) -> Vec<Value> {
 }
 
 fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
-    let fd = borrow(fd_arg(args, 0, 0)?);
+    let raw = fd_arg(args, 0, 0)?;
+    let fd = borrow(raw);
     let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
     let stat = rustix::fs::fstat(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
     let mode = flags & rustix::fs::OFlags::ACCMODE;
+    let flag_names = status_names(flags, args.span());
+    #[cfg(target_os = "macos")]
+    let flag_names = {
+        let mut names = flag_names;
+        if super::is_direct(raw) && !names.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "direct")) {
+            names.push(Value::Str("direct".into()));
+        }
+        names
+    };
     ok(Value::Record(RecordMap::from([
         (key("access"), Value::Str(if mode == rustix::fs::OFlags::WRONLY { "write" } else if mode == rustix::fs::OFlags::RDWR { "read_write" } else { "read" }.into())),
-        (key("flags"), Value::List(status_names(flags, args.span()))),
+        (key("flags"), Value::List(flag_names)),
         (key("kind"), Value::Str(crate::modules::fs::file_kind(u32::from(stat.st_mode)).into())),
         (key("dev"), Value::Int(stat.st_dev as i64)),
         (key("ino"), Value::Int(stat.st_ino as i64)),
@@ -217,12 +249,44 @@ fn fd_stat(args: &Args<'_>) -> Result<Value, RuntimeError> {
 }
 
 fn set_fd_flags(args: &Args<'_>) -> Result<Value, RuntimeError> {
-    let fd = borrow(fd_arg(args, 0, 0)?);
+    let raw = fd_arg(args, 0, 0)?;
+    let fd = borrow(raw);
     let mut flags = rustix::fs::OFlags::empty();
+    let mut macos_direct: Option<bool> = None;
     for name in args.strs(1)? {
+        if cfg!(target_os = "macos") && name == "direct" {
+            macos_direct = Some(true);
+            continue;
+        }
         flags |= open_flag(&name, args.span())?;
     }
     rustix::fs::fcntl_setfl(fd, flags).map_err(|e| host_error("unix-set-fd-flags", e, args.span()))?;
+    if cfg!(target_os = "macos") {
+        // F_NOCACHE is macOS's direct-IO switch; only a file or device accepts it. A pipe
+        // answers EBADF, so the call is made only when the caller named `direct` or a
+        // previously set marker has to be cleared, and clearing tolerates that refusal.
+        let requested = macos_direct;
+        let clear_marker = requested.is_none() && super::is_direct(raw);
+        if let Some(on) = requested {
+            // SAFETY: the descriptor is borrowed open for the call.
+            let result = unsafe { libc::fcntl(raw, 48, i32::from(on)) };
+            if result != 0 {
+                let error = io::Error::last_os_error();
+                if on || error.raw_os_error() != Some(libc::EBADF) {
+                    return Err(host_error("unix-set-fd-flags", error, args.span()));
+                }
+            }
+            if on {
+                super::mark_direct_fd(raw);
+            } else {
+                super::clear_direct_fd(raw);
+            }
+        } else if clear_marker {
+            // SAFETY: the descriptor is borrowed open for the call.
+            let _ = unsafe { libc::fcntl(raw, 48, 0) };
+            super::clear_direct_fd(raw);
+        }
+    }
     ok(Value::Unit)
 }
 
@@ -234,6 +298,8 @@ fn close_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     if fd <= libc::STDERR_FILENO {
         return Err(invalid("refusing to close a standard stream", span));
     }
+    #[cfg(target_os = "macos")]
+    super::clear_direct_fd(fd);
     // The kernel reports EBADF for a number that is not open; close(2) itself
     // has no failure rustix would surface.
     rustix::io::fcntl_getfd(borrow(fd))
@@ -877,7 +943,7 @@ mod fd_status_tests {
             assert!(matches!(cleared.get("flags"), Some(Value::List(flags)) if !flags.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "nonblock"))));
             assert!(set(fd, &["unknown"]).is_err());
             assert!(set(fd, &["read"]).is_err());
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
             assert!(set(fd, &["direct"]).is_err());
         }
     }

@@ -1,0 +1,19 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-741"
+  },
+  "title": "Large hybrid native-program runs: attribute and cut the XSH-side share of the ~1.2 GB RSS on the complete link",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Owner steering (2026-12-29): memory efficiency and scaling come first; the ~1.2 GB peak RSS of the complete XSH hybrid link (vs mold's 8–11 MB) is the headline weakness and is to be targeted before linker parallelism. XLD's per-phase VmRSS/VmHWM breakdown (x86_64 musl, xld main 10ad892; before XLD's own `394cd78` −13% round): enter 74 MB (XSH runtime + argv + module load — the XSH baseline), load +109, select +320, prepass +10, gc +98, icf +143, merge +15, resolve +104, dynamic +50, layout +23, relocate +58, pack +17, emit +158 (HWM 1,177,664 KB). ~1.1 GB is xld's own data; the XSH side has no attribution of allocations, COW events or peak live memory on that run, so XSH-side retention (runtime keeps, list/map growth, record/string construction, prepared-image memory, COW clone paths) and scaling across input sizes are unknown. Where: `src/runtime/` (prepared image decode and per-function preparation, `eval.rs` container/COW paths, `modules/bytes.rs`), `src/runtime/native_profile.rs` + `native_profile/sampler.rs` (XSH-738); xld workload-1 bundles in `.work/tmp/xld-link-hooks/`; xld main 895fadb+ (hybrid binaries `/home/josh/icf-opt/bin/xld-icf-opt2` x86_64, `.work/tmp/fleet-link/w1-aarch64/bin/xld-hybrid-aarch64` aarch64). More history: https://github.com/laputa-systems/xsh/blob/7c7137dd1b086b7ac280bb64c00ca0c1fb177fd1/TODO.md (XSH-741).",
+  "recommendation": "Run the full XSH hybrid link (the xld hybrid product, direct-exec via `python3 os.execv` with `~/fleet-link/w1/musl/argv-flat-resolved.txt`, never a shell argv loop) under `XSH_NATIVE_PROFILE` / `xsht profile --hybrid` (#1820/#1821) and rank allocations, COW events and peak live bytes by function/site and by phase, including the XSH-side phases before xld's first timing point; measure scaling at 1×/2×/4× objects to find superlinear growth; fix what the profile names generically (no xld-specific paths). Also the two profiler caveats XLD reported: (1) on static-PIE binaries `stacks[].frames` are `unknown:<pc>` because the load-bias lookup does not apply the PIE slide from `/proc/self/maps` (leaf is fine via the published index); (2) depth-1 stacks where the verification profile lacks frame pointers. Keep a memory regression gate.",
+  "done_when": [
+    "a recorded attribution report (top functions/sites by bytes allocated, live at peak, COW events; phase peaks; scaling curve 1×/2×/4×) checked into the PR body or `docs/`; the XSH-side fixes land with outputs byte-identical and peak RSS on the large hybrid workload not regressing (gate: peak RSS, plus the existing perf ratchets and the XTS parser bench); the PIE-slide frame fix with a test; no xld repository edits."
+  ],
+  "scope": [
+    "src/runtime"
+  ]
+}

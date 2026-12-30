@@ -352,6 +352,9 @@ pub struct LintOptions {
     /// Opt in to `lint.prefer-text-pattern`, which has no fix: it notes
     /// where text is taken apart by position.
     pub prefer_text_pattern: bool,
+    /// Opt in to `lint.enum-test-chain`, which has no fix: it notes an
+    /// enum value tested by two or more separate pattern tests in a row.
+    pub enum_test_chain: bool,
     /// The immutable baseline checked facts shared by lint rules in a workspace.
     /// When absent, the linter does not synthesize this result for fact-based rules.
     pub checked_output: Option<std::sync::Arc<xsh::frontend::check::CheckOutput>>,
@@ -487,6 +490,7 @@ impl Default for LintOptions {
             annotation_policy_writes_returns: false,
             prefer_set: false,
             prefer_text_pattern: false,
+            enum_test_chain: false,
             checked_output: None,
             return_proof: None,
             runless: false,

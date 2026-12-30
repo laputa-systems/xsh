@@ -82,7 +82,9 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::PathDisplay,
                 ),
                 method("name", Vec::new(), Type::Str, Value, RuntimeOp::PathName),
+                method("name_bytes", Vec::new(), Type::Bytes, Value, RuntimeOp::PathName),
                 method("basename", Vec::new(), Type::Str, Value, RuntimeOp::PathName),
+                method("basename_bytes", Vec::new(), Type::Bytes, Value, RuntimeOp::PathName),
                 method(
                     "dirname",
                     Vec::new(),
@@ -91,10 +93,18 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::PathParent,
                 ),
                 method("ext", Vec::new(), Type::Str, Value, RuntimeOp::PathExt),
+                method("ext_bytes", Vec::new(), Type::Bytes, Value, RuntimeOp::PathExt),
                 method(
                     "ext_or",
                     vec![param("fallback", Type::Str)],
                     Type::Str,
+                    Value,
+                    RuntimeOp::PathExt,
+                ),
+                method(
+                    "ext_bytes_or",
+                    vec![param("fallback", Type::Bytes)],
+                    Type::Bytes,
                     Value,
                     RuntimeOp::PathExt,
                 ),
@@ -144,6 +154,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                 method(
                     "with_ext",
                     vec![param("ext", Type::Str)],
+                    Type::Path,
+                    Value,
+                    RuntimeOp::PathWithExt,
+                ),
+                method(
+                    "with_ext_bytes",
+                    vec![param("ext", Type::Bytes)],
                     Type::Path,
                     Value,
                     RuntimeOp::PathWithExt,
@@ -1666,6 +1683,16 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     RuntimeOp::FsMapWriteAt,
                 ),
                 method(
+                    "load_u16",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::UInt),
+                    Effectful,
+                    RuntimeOp::FsMapLoadU16,
+                ),
+                method(
                     "load_u32",
                     vec![
                         param("offset", Type::UInt),
@@ -1674,6 +1701,17 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     result(Type::UInt),
                     Effectful,
                     RuntimeOp::FsMapLoadU32,
+                ),
+                method(
+                    "store_u16",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("value", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapStoreU16,
                 ),
                 method(
                     "store_u32",

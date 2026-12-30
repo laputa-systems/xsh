@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-750"
+  },
+  "title": "Hunting-and-pecking SAE has no caller",
+  "priority": "P4",
+  "state": "open",
+  "problem": "sae_p256_start keeps the older hunting-and-pecking password element beside hash-to-element. The Laputa supplicant uses only hash-to-element.",
+  "done_when": [
+    "Laputa needs it for a named access point and tests it, or the path and its argument are removed."
+  ],
+  "scope": [
+    "src/modules/crypto/sae.rs",
+    "src/modules/crypto.rs",
+    "crates/xsh-registry/src/signature/modules.rs"
+  ]
+}

@@ -526,14 +526,18 @@ fn observe_phase_time<T>(duration: Option<PhaseDurationSlot<'_>>, operation: imp
     observe_phase_time_with_clock(duration, PhaseClockReading::now, operation)
 }
 
-fn observe_phase_time_with_clock<T>(duration: Option<PhaseDurationSlot<'_>>, mut clock: impl FnMut() -> PhaseClockReading, operation: impl FnOnce() -> T) -> T {
-    match duration {
-        Some(duration) => {
+fn observe_phase_time_with_clock<T>(mut duration: Option<PhaseDurationSlot<'_>>, mut clock: impl FnMut() -> PhaseClockReading, operation: impl FnOnce() -> T) -> T {
+    match duration.as_mut() {
+        Some(slot) => {
             let start = clock();
+            let traffic_before = slot.traffic.as_ref().map(|_| crate::mem_track::snapshot());
             let result = operation();
             let elapsed = start.elapsed(clock());
-            *duration.wall_ns.get_or_insert(0) += elapsed.wall_ns;
-            *duration.cpu_ns.get_or_insert(0) += elapsed.cpu_ns;
+            *slot.wall_ns.get_or_insert(0) += elapsed.wall_ns;
+            *slot.cpu_ns.get_or_insert(0) += elapsed.cpu_ns;
+            if let (Some(before), Some(traffic)) = (traffic_before, slot.traffic.as_deref_mut()) {
+                traffic.record(&before, &crate::mem_track::snapshot());
+            }
             result
         }
         None => operation(),
@@ -663,7 +667,10 @@ fn prepare_entry_source(
         }));
     }
     let (module_roots, unread_config) = observe_phase_time(
-        phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+        phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+            |times| &mut times.project_parse_load_exclusive,
+            |allocation| &mut allocation.project_parse_load_exclusive,
+        )),
         || crate::project::runnable_project_module_roots(Path::new(&options.script)),
     ).map_err(|message| RunAttempt::Output(ScriptOutput {
         status: 2,
@@ -723,7 +730,10 @@ fn prepare_entry_source(
         receipt::entry_lookup(lookup);
         let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
         let (sources, parsed, scope) = observe_phase_time(
-            phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
+            phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+                |times| &mut times.project_parse_load_exclusive,
+                |allocation| &mut allocation.project_parse_load_exclusive,
+            )),
             || load_entry_for_run(operand, entry_source.clone(), module_roots.clone(), requested, probes.as_mut()),
         );
         if !parsed.diagnostics.is_empty() {
@@ -782,7 +792,10 @@ fn prepare_parsed_entry(
     let arena = Arc::new(arena);
     let sources = Arc::new(sources);
     let mut check = observe_phase_time(
-        phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.check_solve_fact_build_exclusive)),
+        phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+            |times| &mut times.check_solve_fact_build_exclusive,
+            |allocation| &mut allocation.check_solve_fact_build_exclusive,
+        )),
         || Checker::check_arena_with_sources_options_and_type_program(
             &arena,
             &sources,
@@ -823,12 +836,18 @@ fn prepare_parsed_entry(
     }
     let (plan, signature_cli) = arena.symbol_owner().with_current(|| {
         let declarations = observe_phase_time(
-            phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.declaration_publication_exclusive)),
+            phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
+                |times| &mut times.declaration_publication_exclusive,
+                |allocation| &mut allocation.declaration_publication_exclusive,
+            )),
             || Checker::compact_declarations(&arena, check),
         );
         let signature_cli = !declarations.cli_entries.is_empty();
         let plan = observe_phase_time(
-            phase_times.map(|times| times.slot(|times| &mut times.lower_verify_install_exclusive)),
+            phase_times.map(|times| times.slot_with_traffic(
+                |times| &mut times.lower_verify_install_exclusive,
+                |allocation| &mut allocation.lower_verify_install_exclusive,
+            )),
             || if cli_lowering == CliLowering::SelectedEntry {
                 evaluator.prepare_checked_compact_indexed_for_run(&arena, source_id, declarations)
             } else {
@@ -886,7 +905,7 @@ fn prepared_from_cache(
         Unread::Refused => Lookup::Rejected,
     };
     let policy = cache.proof_policy();
-    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), source_id, policy);
+    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.image_digest(), stored.proof(), sources, entry.digests(), source_id, policy);
     let (stored, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
         Ok(stored) => {
             let loaded = load(&stored).ok_or(Lookup::Rejected)?;

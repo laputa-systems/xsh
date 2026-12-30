@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-313"
+  },
+  "title": "A forged slot type fact hides a handle from the block scope that would release it",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Every program now runs the ground producer proof, and the proof covers the arguments of every ground call. What is left concerns a `let` in a nested driver block. A driver admits such a `let` without a block scope when the slot's type fact is plain data, and `declare_slot` then records the enclosing scope. `verify_slot_writer` refuses a plain fact whose writer has a known scoped type, but accepts one whose writer type it does not derive, such as `let returned = opened()?` with `opened` returning `Result[ProcessHandle]`. A handle in that slot is then released with the enclosing scope and not with its block. The ignored test `a_plain_slot_fact_never_describes_a_handle` in `full/consumer_defect_tests.rs` forges these facts and fails. Only the owner of the 0700 cache directory can write such an image. Where: `verify_slot_writer` and `slot_value_type` in `src/runtime/eval/indexed/full.rs`; `verify_callable_facts` and `verify_slot_writer` in `full/verify_schemes/producers.rs`; `declare_slot` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`.",
+  "recommendation": "Do not refuse every plain slot with an underived writer: 805 checked programs have 29,833 of them (lists, binaries, comprehensions, value blocks). Proving each such slot with `ProducerProof::binding_slot` against its fact makes the ignored test pass, but it refuses 273 of 812 checked programs, most with `ground producer writer has no authenticated transfer contract`, because the producer proof types no source for some loops and patterns. Derive the writer's type there instead (`statement_binding_type`, `pattern_binding_type`, `comprehension_binding_type`, `declared_type` of a `let` value), refuse a type that `holds_scoped_value`, and first count the honest writers that still have no type.",
+  "scope": [
+    "src/runtime/eval/indexed/full.rs",
+    "src/runtime/eval/lowered_run/indexed_run/explicit_run.rs"
+  ]
+}

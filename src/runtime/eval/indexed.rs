@@ -3,6 +3,7 @@ use std::num::NonZeroU32;
 
 pub(super) mod full;
 mod semantic;
+mod semantic_match;
 
 const IR_NONE: u32 = u32::MAX;
 
