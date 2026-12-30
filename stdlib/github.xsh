@@ -83,17 +83,28 @@ export proc client(api_url: Str, token: Str?) -> Result[Client, Error] {
   Ok(Client(api_url: base, token: token, attempts: ATTEMPTS))
 }
 
+## The host selected by the client, including a nondefault port.
+export proc host(client: Client) -> Str {
+  if client.api_url == API_URL { "github.com" } else { split_url(client.api_url).authority.lower() }
+}
+
 ## Select an API and matching environment credential.
 export proc default_client() -> Result[Client, Error] {
   let configured_host = (env.get("GH_HOST") ?? "").lower()
   let host = if configured_host == "" { "github.com" } else { configured_host }
   let base = if host == "github.com" { API_URL } else { "https://" + host + "/api/v3" }
-  let override = env.get("GITHUB_API_URL") ?? ""
-  if override != "" and host != "github.com" and override != base {
+  var override = env.get("GITHUB_API_URL") ?? ""
+  while override.ends_with("/") { override = override.byte_slice(0, override.byte_len() - 1) }
+  if override != "" and configured_host != "" and override != base {
     return Err(GithubError.Permanent("GITHUB_API_URL conflicts with GH_HOST"))
   }
   let url = if override == "" { base } else { override }
-  let token = if url == API_URL { env.get("GH_TOKEN") ?? env.get("GITHUB_TOKEN") ?? "" } else { env.get("GH_ENTERPRISE_TOKEN") ?? env.get("GITHUB_ENTERPRISE_TOKEN") ?? "" }
+  let names = if url == API_URL { ["GH_TOKEN", "GITHUB_TOKEN"] } else { ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] }
+  var token = ""
+  for name in names {
+    let value = env.get(name) ?? ""
+    if value != "" { token = value; break }
+  }
   client(url, if token == "" { null } else { token })
 }
 
@@ -104,6 +115,11 @@ export pure response_ok(response: Response) -> Bool {
 
 proc send(connection: Client, method: Str, route: Str, body: Str?, extra: List[Header]) -> Result[Response, Error] {
   let _ = client(connection.api_url, connection.token)?
+  for header in extra {
+    if header.name.trim().lower() in ["host", "authorization", "proxy-authorization"] {
+      return Err(GithubError.Permanent("GitHub host and authorization headers are controlled by the client"))
+    }
+  }
   if route.starts_with("//") or "://" in route or "#" in route {
     return Err(GithubError.Permanent("GitHub route must be relative"))
   }

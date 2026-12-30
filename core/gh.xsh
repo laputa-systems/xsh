@@ -6,42 +6,44 @@ use core.lib.gnu
 
 error GhError = Usage : Usage | Unsupported : Usage
 
-type Options = {route: Str, paginate: Bool, include: Bool, headers: List[github.Header], query: Str?}
+type Options = {route: Str, paginate: Bool, hostname: Str?, headers: List[github.Header], query: Str?}
 
 proc parse_api(argv: List[Str]) -> Result[Options, Error] {
   var route = ""
   var paginate = false
-  var include = false
+  var hostname: Str? = null
   var headers: List[github.Header] = []
   var query: Str? = null
   var index = 0
   while index < argv.len() {
     let arg = argv[index]
-    if arg in ["--paginate"] { paginate = true } else if arg in ["--include", "-i"] { include = true } else if arg in ["--method", "-X", "--hostname", "-H", "--header", "--jq", "-q"] {
+    if arg in ["--paginate"] { paginate = true } else if arg in ["--include", "-i"] { return Err(GhError.Unsupported("--include is not supported")) } else if arg in ["--method", "-X", "--hostname", "-H", "--header", "--jq", "-q"] {
       index += 1
       if index >= argv.len() { return Err(GhError.Usage(f"{arg} requires a value")) }
       let value = argv[index]
       if arg in ["--method", "-X"] {
         if value != "GET" { return Err(GhError.Unsupported("only GET is supported")) }
       } else if arg == "--hostname" {
-        if value != (env.get("GH_HOST") ?? "github.com") { return Err(GhError.Unsupported("--hostname must match GH_HOST")) }
+        hostname = value
       } else if arg in ["-H", "--header"] {
         let colon = value.find(":")
         if colon == null or colon == 0 { return Err(GhError.Usage("invalid header")) }
         let name = value.byte_slice(0, colon).trim()
         if name.lower() == "authorization" { return Err(GhError.Unsupported("use the host credential environment variable")) }
         headers = headers.push(github.Header(name: name, value: value.byte_slice(colon + 1).trim()))
-      } else { query = value }
+      } else {
+        if !(value in [".login", ".default_branch", ".status", ".id"]) { return Err(GhError.Unsupported("unsupported --jq expression")) }
+        query = value
+      }
     } else if arg.starts_with("-") { return Err(GhError.Unsupported(f"unsupported option: {arg}")) } else if route == "" { route = arg } else { return Err(GhError.Usage("expected one API endpoint")) }
     index += 1
   }
   if route == "" { return Err(GhError.Usage("expected an API endpoint")) }
-  Ok(Options(route: route, paginate: paginate, include: include, headers: headers, query: query))
+  Ok(Options(route: route, paginate: paginate, hostname: hostname, headers: headers, query: query))
 }
 
 proc render_body(body: Str, query: Str?) -> Result[Str, Error] {
   if query == null { return Ok(body) }
-  if !(query in [".login", ".default_branch", ".status", ".id"]) { return Err(GhError.Unsupported("unsupported --jq expression")) }
   let value = json.decode(body)?
   let table = value.require(Map[Any])?
   let field = table.get(query.byte_slice(1)) ?? null
@@ -54,13 +56,9 @@ proc render_body(body: Str, query: Str?) -> Result[Str, Error] {
 proc api(argv: List[Str]) -> Result[Unit, Error] {
   let opts = parse_api(argv)?
   let client = github.default_client()?
+  if opts.hostname != null and opts.hostname.lower() != github.host(client) { return Err(GhError.Unsupported("--hostname must match the selected API host")) }
   let responses = if opts.paginate { github.pages(client, opts.route, headers: opts.headers)? } else { [github.call(client, "GET", opts.route, null, headers: opts.headers)?] }
   for response in responses {
-    if opts.include {
-      gnu.write_text(f"HTTP/1.1 {response.status}\r\n")
-      for key in response.headers.keys() { gnu.write_text(f"{key}: {response.headers.get(key) ?? ""}\r\n") }
-      gnu.write_text("\r\n")
-    }
     gnu.write_text(render_body(response.body, opts.query)?)
   }
   Ok(())
@@ -87,7 +85,7 @@ proc repo_view(argv: List[Str]) -> Result[Unit, Error] {
 
 proc main(...argv: List[Str]) -> Result[Unit, Error] {
   if argv == ["--help"] or argv == ["-h"] {
-    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--include] [--jq EXPR] ENDPOINT\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n")
+    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--jq EXPR] ENDPOINT\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n")
     return Ok(())
   }
   if argv.len() >= 1 and argv[0] == "api" { return api(argv[1..]) }

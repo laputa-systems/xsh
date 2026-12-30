@@ -12,6 +12,62 @@ test test_gh_client_sends_only_explicit_credential_and_headers { |ctx|
   assert "Authorization: Bearer dummy-secret" in response.body
   assert "X-Test: yes" in response.body
 }
+
+test test_gh_configuration_matches_explicit_host_and_uses_nonempty_credential {
+  env ({GH_HOST: "github.com", GITHUB_API_URL: "https://example.com/api/v3", GH_TOKEN: "dummy-public", GITHUB_TOKEN: "dummy-secondary", GH_ENTERPRISE_TOKEN: "dummy-enterprise", GITHUB_ENTERPRISE_TOKEN: "dummy-enterprise-secondary"}) {
+    assert github.default_client() is Err(_)
+  }
+  env ({GH_HOST: "github.com", GITHUB_API_URL: "https://api.github.com///", GH_TOKEN: "", GITHUB_TOKEN: "dummy-secondary", GH_ENTERPRISE_TOKEN: "dummy-enterprise", GITHUB_ENTERPRISE_TOKEN: "dummy-enterprise-secondary"}) {
+    let public = github.default_client()?
+    assert public.api_url == "https://api.github.com"
+    assert public.token == "dummy-secondary"
+    assert github.host(public) == "github.com"
+  }
+  env ({GH_HOST: "forge.example", GITHUB_API_URL: "https://forge.example/api/v3/", GH_TOKEN: "dummy-public", GITHUB_TOKEN: "dummy-secondary", GH_ENTERPRISE_TOKEN: "", GITHUB_ENTERPRISE_TOKEN: "dummy-enterprise-secondary"}) {
+    let enterprise = github.default_client()?
+    assert enterprise.token == "dummy-enterprise-secondary"
+  }
+}
+
+test test_gh_uses_secondary_enterprise_credential_for_override { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip("requires perl for HTTP fixture"); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let base = fixture.base
+  env ({GH_HOST: "", GITHUB_API_URL: base, GH_TOKEN: "dummy-public", GITHUB_TOKEN: "dummy-public-secondary", GH_ENTERPRISE_TOKEN: "", GITHUB_ENTERPRISE_TOKEN: "dummy-enterprise-secondary"}) {
+    let response = github.get(github.default_client()?, "echo")?
+    assert "Authorization: Bearer dummy-enterprise-secondary" in response.body
+    assert "dummy-public" not in response.body
+  }
+}
+
+test test_gh_rejects_authority_and_auth_headers_before_network { |ctx|
+  let fixture = github_fixture(ctx)?
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let client = github.client(fixture.base, "dummy-secret")?
+  for name in ["Host", "hOSt", " Host ", "Authorization", "authorization", "Proxy-Authorization"] {
+    assert github.call(client, "GET", "echo", null, headers: [github.Header(name: name, value: "dummy")]) is Err(_)
+  }
+  assert !fixture.log.exists()?
+}
+
+test test_gh_cli_checks_hostname_and_unsupported_options_before_network { |ctx|
+  let fixture = github_fixture(ctx)?
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let base = fixture.base
+  let host = base.byte_slice("http://".byte_len())
+  let applet = fp"{ctx.core_dir}/gh.xsh"
+  let mismatch = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $applet -- api --hostname wrong.example echo
+  assert !mismatch.status.exited_with(0)
+  let include = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $applet -- api --include echo
+  assert !include.status.exited_with(0)
+  let query = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $applet -- api --jq ".unsupported[]" echo
+  assert !query.status.exited_with(0)
+  assert !fixture.log.exists()?
+  let matched = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $applet -- api --hostname $host echo
+  assert matched.status.exited_with(0), matched.stderr
+  assert "GET /echo" in fixture.log.read_text()?
+}
 test test_gh_client_rejects_external_destinations_and_redirects { |ctx|
   assert github.client("http://example.com", "dummy-secret") is Err(_)
   assert github.client("https://user@example.com", "dummy-secret") is Err(_)
@@ -28,12 +84,12 @@ test test_gh_cli_get_and_unsupported_method { |ctx|
   guard let fixture = server else { test.skip("requires perl for HTTP fixture"); return }
   defer fixture.handle.cancel(kill_after: 100ms)
   let base = fixture.base
-  let response = run.capture --text GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- api --method GET -H "X-Test: yes" echo
+  let response = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- api --method GET -H "X-Test: yes" echo
   assert response.status.exited_with(0), response.stderr
   assert "GET /echo" in response.stdout
   assert "Authorization: Bearer dummy-secret" in response.stdout
   assert "X-Test: yes" in response.stdout
-  let unsupported = run.capture --text GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- api -X POST echo
+  let unsupported = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- api -X POST echo
   assert !unsupported.status.exited_with(0)
   assert "dummy-secret" not in unsupported.stderr
 }
@@ -115,7 +171,7 @@ test test_gh_repo_view_projects_requested_fields { |ctx|
   let fixture = github_fixture(ctx)?
   defer fixture.handle.cancel(kill_after: 100ms)
   let base = fixture.base
-  let result = run.capture --text GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- repo view acme/tool --json defaultBranchRef,nameWithOwner
+  let result = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- repo view acme/tool --json defaultBranchRef,nameWithOwner
   assert result.status.exited_with(0), result.stderr
   let value = (json.decode(result.stdout)?).require(Map[Any])?
   let branch = (value.get("defaultBranchRef") ?? null).require(Map[Any])?
