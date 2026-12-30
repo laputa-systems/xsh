@@ -2,7 +2,16 @@
 ##! calls in the selected families are counted, including child processes.
 use lib.workload
 
-const CALLS = ["execve", "openat", "close", "read", "write", "writev"]
+enum Call: Str {
+  Execve = "execve",
+  Openat = "openat",
+  Close = "close",
+  Read = "read",
+  Write = "write",
+  Writev = "writev",
+}
+
+const CALLS: List[Call] = [.Execve, .Openat, .Close, .Read, .Write, .Writev]
 
 ## Successful calls, including zeroes omitted by the tracer.
 export type Counts = {execve: Int, openat: Int, close: Int, read: Int, write: Int, writev: Int}
@@ -20,23 +29,35 @@ export pure counts(data: Bytes) -> Result[Counts, Error] {
   guard lines[1] == "--------- ----------------" and lines[-2] == lines[1] else {
     fail "invalid syscall summary separators"
   }
-  var calls: Map[Int] = {}
+  var calls = Counts(execve: 0, openat: 0, close: 0, read: 0, write: 0, writev: 0)
+  var seen: List[Call] = []
   var total = 0
   for line in lines[2..lines.len() - 2] {
     let fields = line.fields()
-    guard fields.len() == 2 and fields[1] in CALLS and fields[1] not in calls else {
-      fail "invalid syscall summary"
-    }
+    guard fields.len() == 2 else { fail "invalid syscall summary" }
+    let named = [call for call in CALLS if f"{call}" == fields[1] and call not in seen]
+    guard named.len() == 1 else { fail "invalid syscall summary" }
     let count = fields[0].parse_int() ?? 0
     guard count > 0 and count <= 9223372036854775807 - total else { fail "invalid syscall count" }
-    calls[fields[1]] = count
+    calls = counted(calls, named[0], count)
+    seen += named
     total += count
   }
-  guard "execve" in calls and lines[-1].fields() == [f"{total}", "total"] else {
+  guard calls.execve > 0 and lines[-1].fields() == [f"{total}", "total"] else {
     fail "incomplete syscall summary"
   }
-  Counts(execve: calls["execve"], openat: calls.get("openat") ?? 0, close: calls.get("close") ?? 0,
-         read: calls.get("read") ?? 0, write: calls.get("write") ?? 0, writev: calls.get("writev") ?? 0)
+  calls
+}
+
+pure counted(calls: Counts, call: Call, count: Int) -> Counts {
+  match call {
+    Execve => {...calls, execve: count},
+    Openat => {...calls, openat: count},
+    Close => {...calls, close: count},
+    Read => {...calls, read: count},
+    Write => {...calls, write: count},
+    Writev => {...calls, writev: count},
+  }
 }
 
 ## Start an owned test command by absolute path with empty input, discarded
@@ -51,7 +72,7 @@ export proc owned(argv: List[Str], limit: Duration) [fs, process, env, time, err
     let report = fp"{root}/summary"
     let work = fp"{root}/work"
     work.mkdir()
-    let selected = CALLS.join(",")
+    let selected = [f"{call}" for call in CALLS].join(",")
     let command = process.command_argv(tracer, [
       "strace", "--kill-on-exit", "-f", "-qq", "-c", "-U", "calls,name",
       "-e", f"trace={selected}", "-e", "status=successful", "-o", "../summary", "--", @argv,

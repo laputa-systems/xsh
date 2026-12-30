@@ -50,6 +50,8 @@ test test_workload_trace_summary_contract {
   assert workload_trace.counts(bytes.from_text(padded))? == counts
   assert workload_trace.counts(bytes.from_text(" " + padded)) is Err(_)
   assert counts.execve == 1 and counts.write == 2 and counts.close == 0
+  let families = [@header, "1 execve", "2 openat", "3 close", "4 read", "5 write", "6 writev", border, "21 total"]
+  assert workload_trace.counts(bytes.from_text(families.join("\n")))? == workload_trace.Counts(execve: 1, openat: 2, close: 3, read: 4, write: 5, writev: 6)
   for rows in [
     [@header, "1 execve"],
     [@header, "1 execve", @footer],
