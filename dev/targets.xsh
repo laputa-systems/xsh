@@ -11,6 +11,9 @@ export const programs = ["xsh", "xsht"]
 ## Targets whose products make up a release, in the order release metadata lists them.
 export const release_triples = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
 
+## The release targets that link the Crabc sysroot and publish its receipt.
+export const crabc_release_triples = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
+
 ## Cargo features used by release-like distribution builds. The shipped
 ## `xsh` never enables native-test seams; `xsht` is the only product that
 ## needs them and is built in a separate invocation.

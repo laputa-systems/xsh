@@ -5,6 +5,13 @@ use targets
 
 const tag = "release-fixture"
 
+const receipt_revision = "0123456789abcdef0123456789abcdef01234567"
+const receipt_tag = "release-0123456789abcdef0123456789abcdef01234567"
+const receipt_arm_commit = "1111111111111111111111111111111111111111"
+const receipt_x86_commit = "2222222222222222222222222222222222222222"
+const receipt_arm_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const receipt_x86_sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
 const darwin_cargo = """set -eu
 test "$*" = "dev test macos --ci --target aarch64-apple-darwin"
 test "$(cd "$TMPDIR" && pwd -P)" = "$TMPDIR"
@@ -280,4 +287,147 @@ test test_darwin_runner_fails_when_coreutils_still_lack_gtimeout { |ctx|
   }
 
   assert ! fp"{root}/ran".exists()?
+}
+
+type ReceiptMember = {member: Str, size: Int, sha256: Str}
+
+type ReceiptTarget = {
+  target: Str,
+  crabc_release: Str,
+  crabc_commit: Str,
+  archive_url: Str,
+  archive_size: Int,
+  archive_sha256: Str,
+  libc_member_count: Int,
+  libc_members: List[ReceiptMember],
+  xsh_source_revision: Str,
+  xsh_binary_sha256: Str,
+  xsht_binary_sha256: Str,
+}
+
+type ReceiptDocument = {schema_version: Int, targets: List[ReceiptTarget]}
+
+type ReceiptFixture = {repo: Path, dist: Path, cache: Path}
+
+# Writes a minimal extracted Crabc product for `sha256` whose `libc.a` holds `members`.
+proc fake_crabc_product(cache: Path, sha256: Str, members: List[fixtures.ArMember]) [fs, error] {
+  let product = fp"{cache}/laputa-tools/crabc/{sha256}"
+  fp"{product}/sysroot/usr/lib/libc.a".parent().mkdir()
+  fp"{product}/sysroot/usr/lib/libc.a".write(fixtures.ar_archive(members))
+  for relative in ["sysroot/share/crabc/manifest.json", "sysroot/usr/include/stdio.h", "sysroot/usr/lib/rcrt1.o",
+                   "sysroot/usr/lib/crti.o", "sysroot/usr/lib/crtn.o", "sysroot/usr/lib/libcrabc-builtins.a",
+                   "unwind/libcrabc-unwind.a"] {
+    fp"{product}/{relative}".parent().mkdir()
+    fp"{product}/{relative}".write("{}\n")
+  }
+}
+
+proc receipt_fixture(ctx: TestContext, name: Str) [fs, error] -> Result[ReceiptFixture, Error] {
+  let root = test.temp_dir(ctx, name:)?
+  let repo = fp"{root}/repo"
+  let dist = fp"{repo}/dist"
+  let cache = fp"{root}/cache"
+  dist.mkdir()
+  fp"{repo}/dev".mkdir()
+  fp"{repo}/dev/crabc.lock".write(
+    f"aarch64-unknown-linux-musl https://github.com/joshuarli/crabc/releases/download/release-{receipt_arm_commit}/crabc-static-aarch64-unknown-linux-musl.tar.xz 11 {receipt_arm_sha256} {receipt_arm_commit}\n" +
+    f"x86_64-unknown-linux-musl https://github.com/joshuarli/crabc/releases/download/release-{receipt_x86_commit}/crabc-static-x86_64-unknown-linux-musl.tar.xz 12 {receipt_x86_sha256} {receipt_x86_commit}\n",
+  )
+  {repo: repo, dist: dist, cache: cache}
+}
+
+test test_release_receipts_record_both_linux_crabc_sysroots_deterministically { |ctx|
+  let fixture = receipt_fixture(ctx, "release-receipts")?
+  fake_crabc_product(fixture.cache, receipt_arm_sha256, [
+    {name: "z-arm.o", body: "arm-last"},
+    {name: "a-very-long-arm-member.o", body: "arm-first"},
+    {name: "a-arm.o", body: "arm-mid"},
+  ])
+  fake_crabc_product(fixture.cache, receipt_x86_sha256, [
+    {name: "z-x86.o", body: "x86-last"},
+    {name: "a-very-long-x86-member.o", body: "x86-first"},
+  ])
+  for entry in [
+    {suffix: "aarch64-linux-musl", commit: receipt_arm_commit, sha256: receipt_arm_sha256},
+    {suffix: "x86_64-linux-musl", commit: receipt_x86_commit, sha256: receipt_x86_sha256},
+  ] {
+    let marker = f"{receipt_revision} crabc {entry.commit} sysroot {entry.sha256}"
+    fp"{fixture.dist}/xsh-{receipt_tag}-{entry.suffix}".write(f"xsh {marker}\n")
+    fp"{fixture.dist}/xsht-{receipt_tag}-{entry.suffix}".write(f"xsht {marker}\n")
+  }
+
+  let release_ctx = fixtures.linux_context(fixture.repo)?
+  env ({XDG_CACHE_HOME: fixture.cache.display(), XSH_CRABC: "", XSH_CRABC_COMMIT: "", XSH_CRABC_SYSROOT_SHA256: ""}) {
+    release.write_crabc_receipts(release_ctx, receipt_tag)
+  }
+
+  let receipt_path = fp"{fixture.dist}/{release.receipts_artifact}"
+  let text = receipt_path.read_text()?
+  let document = json.decode(text)?.require(ReceiptDocument)?
+  assert document.schema_version == 1
+  assert [target.target for target in document.targets] == ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
+
+  let arm = document.targets[0]
+  assert arm.crabc_release == f"release-{receipt_arm_commit}"
+  assert arm.crabc_commit == receipt_arm_commit
+  assert arm.archive_url == f"https://github.com/joshuarli/crabc/releases/download/release-{receipt_arm_commit}/crabc-static-aarch64-unknown-linux-musl.tar.xz"
+  assert arm.archive_size == 11 and arm.archive_sha256 == receipt_arm_sha256
+  assert arm.libc_member_count == 3
+  assert [member.member for member in arm.libc_members] == ["a-arm.o", "a-very-long-arm-member.o", "z-arm.o"]
+  assert [member.size for member in arm.libc_members] == [7, 9, 8]
+  assert arm.libc_members[1].sha256 == hash.sha256(bytes.from_text("arm-first")).hex()
+  assert arm.xsh_source_revision == receipt_revision
+  assert arm.xsh_binary_sha256 == hash.sha256(fp"{fixture.dist}/xsh-{receipt_tag}-aarch64-linux-musl").hex()
+  assert arm.xsht_binary_sha256 == hash.sha256(fp"{fixture.dist}/xsht-{receipt_tag}-aarch64-linux-musl").hex()
+
+  let x86 = document.targets[1]
+  assert x86.crabc_commit == receipt_x86_commit
+  assert x86.archive_size == 12 and x86.archive_sha256 == receipt_x86_sha256
+  assert x86.libc_member_count == 2
+  assert [member.member for member in x86.libc_members] == ["a-very-long-x86-member.o", "z-x86.o"]
+  assert [member.size for member in x86.libc_members] == [9, 8]
+  assert x86.libc_members[0].sha256 == hash.sha256(bytes.from_text("x86-first")).hex()
+  assert x86.xsh_binary_sha256 == hash.sha256(fp"{fixture.dist}/xsh-{receipt_tag}-x86_64-linux-musl").hex()
+  assert x86.xsht_binary_sha256 == hash.sha256(fp"{fixture.dist}/xsht-{receipt_tag}-x86_64-linux-musl").hex()
+
+  # The target argument order does not change the document.
+  env ({XDG_CACHE_HOME: fixture.cache.display(), XSH_CRABC: "", XSH_CRABC_COMMIT: "", XSH_CRABC_SYSROOT_SHA256: ""}) {
+    release.write_crabc_receipts(release_ctx, receipt_tag, ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"])
+  }
+  assert receipt_path.read_text()? == text
+}
+
+test test_release_receipts_refuse_a_product_without_the_build_info_marker { |ctx|
+  let fixture = receipt_fixture(ctx, "release-receipts-marker")?
+  fake_crabc_product(fixture.cache, receipt_arm_sha256, [{name: "a-arm.o", body: "arm-first"}])
+  let marker = f"{receipt_revision} crabc {receipt_arm_commit} sysroot {receipt_arm_sha256}"
+  fp"{fixture.dist}/xsh-{receipt_tag}-aarch64-linux-musl".write(f"xsh {marker}\n")
+  fp"{fixture.dist}/xsht-{receipt_tag}-aarch64-linux-musl".write("xsht without the marker\n")
+  let release_ctx = fixtures.linux_context(fixture.repo)?
+
+  let outcome = env ({XDG_CACHE_HOME: fixture.cache.display(), XSH_CRABC: "", XSH_CRABC_COMMIT: "", XSH_CRABC_SYSROOT_SHA256: ""}) {
+    release.write_crabc_receipts(release_ctx, receipt_tag, ["aarch64-unknown-linux-musl"])
+  }?
+  match outcome {
+    Ok(_) => test.fail("a product without the build-info marker produced a receipt")
+    Err(stages.StageError.Failed {detail, ..}) => {
+      assert "xsht-release-0123456789abcdef0123456789abcdef01234567-aarch64-linux-musl" in detail, detail
+      assert f"does not carry build-info marker {receipt_revision}" in detail, detail
+    }
+    Err(error) => test.fail(error.message)
+  }
+  assert ! fp"{fixture.dist}/{release.receipts_artifact}".exists()?
+
+  for invalid in ["release-fixture", "release-0123456789abcdef0123456789abcdef0123456"] {
+    match release.write_crabc_receipts(release_ctx, invalid, ["aarch64-unknown-linux-musl"]) {
+      Ok(_) => test.fail(f"{invalid} produced a receipt")
+      Err(stages.StageError.Failed {detail, ..}) => assert "names no source revision" in detail or "does not name 40 lowercase hex digits" in detail, detail
+      Err(error) => test.fail(error.message)
+    }
+  }
+  match release.write_crabc_receipts(release_ctx, receipt_tag, ["aarch64-apple-darwin"]) {
+    Ok(_) => test.fail("a Darwin target produced a Crabc receipt")
+    Err(stages.StageError.Failed {detail, ..}) => assert detail == "only Linux musl targets link a Crabc sysroot", detail
+    Err(error) => test.fail(error.message)
+  }
 }
