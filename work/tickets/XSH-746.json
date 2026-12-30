@@ -7,7 +7,7 @@
   },
   "title": "Compare the private btop subtree with ptop v1.19.0 for matching CPU and RSS intervals",
   "priority": "P1",
-  "state": "closed",
+  "state": "open",
   "problem": "The btop code has a private report for one process subtree, but nothing shows whether its CPU and RSS figures agree with ptop over the same interval.",
   "done_when": [
     "A recorded comparison with ptop v1.19.0 covers the same process subtree and the same CPU and RSS intervals, and explains each difference.",
@@ -21,10 +21,5 @@
     "core/tests/test-btop-model.xsh",
     "core/tests/test-btop-process-report.xsh",
     "docs/TESTING.md"
-  ],
-  "resolution": "done",
-  "completion": {
-    "revision": "573348dcb5e875d7104caa6b61d4b4cf04de58b3",
-    "verified": "Four x86_64 rounds against ptop v1.19.0 are in the messages of 35abb782b and 573348dcb, and docs/TESTING.md explains the differences. Both btop test files passed in guests on x86_64 under KVM and emulated aarch64."
-  }
+  ]
 }
