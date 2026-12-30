@@ -371,9 +371,31 @@ impl SemanticFit<'_> {
                 if !value.is_record() {
                     return Ok(false);
                 }
+                let shared = match value {
+                    ValueView::Lowered(LoweredValue::RecordVec(fields))
+                        if fields.len() >= ACCEPTED_SEMANTIC_MIN_LEN
+                            && Arc::strong_count(fields) > 1 =>
+                    {
+                        let address = Arc::as_ptr(fields) as *const (Name, LoweredValue) as usize;
+                        let store = self.semantic.identity();
+                        if container_was_accepted(store, id, address) {
+                            return Ok(true);
+                        }
+                        Some((fields, address, store))
+                    }
+                    _ => None,
+                };
+                let remember = |shared: Option<(&Arc<[(Name, LoweredValue)]>, usize, u64)>| {
+                    if let Some((fields, address, store)) = shared {
+                        remember_accepted(store, id, address, CheckedRecord::Indexed(Arc::downgrade(fields)));
+                    }
+                };
                 if let ValueView::Lowered(LoweredValue::RecordVec(fields)) = value
                     && let Some(accepted) = self.record_fits_fields(fields, names, types, depth)?
                 {
+                    if accepted && !self.unsupported.get() {
+                        remember(shared);
+                    }
                     return Ok(accepted);
                 }
                 for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
@@ -382,6 +404,9 @@ impl SemanticFit<'_> {
                     if !self.element_fits(field, field_type, depth + 1)? {
                         return Ok(false);
                     }
+                }
+                if !self.unsupported.get() {
+                    remember(shared);
                 }
                 Ok(true)
             }
@@ -756,6 +781,38 @@ mod tests {
             let before = Arc::as_ptr(entries) as usize;
             Arc::make_mut(entries).insert(crate::map_key::MapKey::Str("key_00".into()), LoweredValue::Int(9));
             assert_eq!(Arc::as_ptr(entries) as usize, before, "a checked but lone map stays uniquely owned");
+        });
+    }
+
+    #[test]
+    fn shared_records_remember_a_check_until_a_write_moves_them() {
+        let owner = SymbolOwner::new();
+        owner.with_current(|| {
+            let mut pools = SemanticPools::default();
+            let mut builder = SemanticPoolBuilder::default();
+            let names: Vec<Name> = (0..12).map(|index| Name::intern(format!("field_{index:02}"))).collect();
+            let ty = record_type(&names.iter().map(|name| (*name, Type::Int)).collect::<Vec<_>>());
+            let record_id = builder.intern_type(&mut pools, &ty).unwrap();
+            pools.verify().unwrap();
+            let fields = record_fields_from_vec(names.iter().map(|name| (*name, LoweredValue::Int(1))).collect::<Vec<_>>());
+            let mut value = LoweredValue::RecordVec(Arc::clone(&fields));
+            let keep = value.clone();
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&value), &pools, record_id).unwrap(), Some(true));
+            let LoweredValue::RecordVec(records) = &mut value else { unreachable!() };
+            Arc::make_mut(records)[0].1 = LoweredValue::Bool(false);
+            assert!(!Arc::ptr_eq(&fields, records));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&value), &pools, record_id).unwrap(), Some(false));
+            drop(keep);
+            // A lone record is not pinned: checking it leaves its only allocation in place.
+            let mut lone = LoweredValue::RecordVec(record_fields_from_vec(
+                names.iter().map(|name| (*name, LoweredValue::Int(2))).collect::<Vec<_>>(),
+            ));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&lone), &pools, record_id).unwrap(), Some(true));
+            let LoweredValue::RecordVec(records) = &mut lone else { unreachable!() };
+            let before = Arc::as_ptr(records) as *const (Name, LoweredValue) as usize;
+            Arc::make_mut(records)[0].1 = LoweredValue::Int(3);
+            assert_eq!(Arc::as_ptr(records) as *const (Name, LoweredValue) as usize, before);
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&lone), &pools, record_id).unwrap(), Some(true));
         });
     }
 

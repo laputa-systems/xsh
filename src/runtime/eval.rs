@@ -1392,6 +1392,13 @@ struct FunctionHeader {
     params: LoweredParamNames,
     param_kinds: LoweredParamKinds,
     param_checks: LoweredParamChecks,
+    /// Semantic-pool type ids of the parameter checks, when the program's pool
+    /// interns the check type. A check with an id is answered from the pool
+    /// instead of walking the materialized `Type`.
+    param_type_ids: SmallVec<[Option<indexed::TypeId>; 4]>,
+    /// Whether a parameter's check type contains a `UInt` constraint, computed
+    /// once when the header is decoded so a call does not walk the type tree.
+    param_unsigned: SmallVec<[bool; 4]>,
     param_rest: LoweredParamRest,
     param_defaults: LoweredParamDefaults,
     captures: LoweredTopLevelSlots,

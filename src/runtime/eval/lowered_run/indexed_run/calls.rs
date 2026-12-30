@@ -222,7 +222,7 @@ impl Evaluator {
             return self.eval_indexed_with_invocation(program, function, kind, values.to_vec(), invocation, call_span);
         }
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
-        let mut slots = self.bind_lowered_values(header, values, call_span)?;
+        let mut slots = self.bind_lowered_values(header, values, call_span, Some(program))?;
         let result = self.start_indexed_producer(
             Arc::clone(program),
             view,

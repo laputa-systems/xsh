@@ -2283,6 +2283,16 @@ thread_local! {
 }
 
 impl FullProgram {
+    /// Whether `value` fits the semantic type `id` of this program's pool, or
+    /// `None` when the walk leaves the type to the materialized rules.
+    pub(in crate::runtime::eval) fn value_fits_semantic_type(
+        &self,
+        value: crate::runtime::eval::type_view::ValueView<'_>,
+        id: TypeId,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        super::semantic_match::value_fits_semantic_type(value, &self.store.semantic, id)
+    }
+
     /// Prepares the constant tables derived from the store's columns.
     ///
     /// Their shapes depend only on the program, not on which functions run,
@@ -5241,6 +5251,8 @@ impl<'a> FullFunctionView<'a> {
         let mut param_names = SmallVec::new();
         let mut param_kinds = SmallVec::new();
         let mut param_checks = SmallVec::new();
+        let mut param_type_ids = SmallVec::new();
+        let mut param_unsigned = SmallVec::new();
         let mut param_rest = SmallVec::new();
         let mut param_defaults = SmallVec::new();
         let contract = function.contract;
@@ -5292,10 +5304,12 @@ impl<'a> FullFunctionView<'a> {
                 _ => return Err(IrVerifyError::new("function contract parameter shape is invalid")),
             };
             param_kinds.push(param_kind);
-            param_checks.push(if matches!(param_kind, LoweredParamKind::Erased)
+            if matches!(param_kind, LoweredParamKind::Erased)
                 || cold.is_none_or(|cold| cold.validation == IR_NONE)
             {
-                None
+                param_checks.push(None);
+                param_type_ids.push(None);
+                param_unsigned.push(false);
             } else {
                 let validation_id = cold.expect("checked above").validation;
                 let validation = self
@@ -5304,12 +5318,16 @@ impl<'a> FullFunctionView<'a> {
                     .validations
                     .get(validation_id as usize)
                     .ok_or_else(|| IrVerifyError::new("validation id is out of bounds"))?;
-                Some(LoweredTypeCheck {
+                let ty = self.program.store.checked_type(validation.type_id)?;
+                let unsigned = self.program.store.semantic.type_has_unsigned_constraint(validation.type_id)?;
+                param_checks.push(Some(LoweredTypeCheck {
                     schema: None,
-                    ty: self.program.store.checked_type(validation.type_id)?,
+                    ty,
                     name: Arc::from(self.program.store.string(validation.name)?),
-                })
-            });
+                }));
+                param_type_ids.push(Some(validation.type_id));
+                param_unsigned.push(unsigned);
+            }
             param_rest.push(param.flags & 1 != 0);
             param_defaults.push(if param.flags & 4 != 0 {
                 Some(LoweredValue::OmittedArgument)
@@ -5405,6 +5423,8 @@ impl<'a> FullFunctionView<'a> {
             params: param_names,
             param_kinds,
             param_checks,
+            param_type_ids,
+            param_unsigned,
             param_rest,
             param_defaults,
             script_argument_word: crate::runtime::eval::ScriptArgumentWord::for_captures(decoded_captures.as_slice()),

@@ -5235,7 +5235,7 @@ fn validate_unsigned_runtime_args(
     for (index, check) in header.param_checks.iter().enumerate() {
         let Some(check) = check
             .as_ref()
-            .filter(|check| check.ty.has_unsigned_constraint())
+            .filter(|_| header.param_unsigned.get(index).copied().unwrap_or(false))
         else {
             continue;
         };
@@ -5340,13 +5340,40 @@ impl CheckedStorageRecord {
             *slot = Some((expected.clone(), None));
         }
         let (_, previous) = slot.as_mut().expect("initialized record slot");
-        CheckedRecord::accepts_shared(previous, value, expected)
+        CheckedRecord::accepts_shared(previous, value, expected, check)
     }
 }
 
 impl CheckedRecordArguments {
+    #[cfg(test)]
     fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
-        let check = || lowered_value_fits(value, expected);
+        self.accepts_verified(slot, arity, value, expected, || lowered_value_fits(value, expected))
+    }
+
+    /// A parameter check against a materialized type, answered from `verify`
+    /// unless the same shared container was already accepted for this slot.
+    fn accepts_check(
+        &self,
+        slot: usize,
+        arity: usize,
+        value: &LoweredValue,
+        check: &LoweredTypeCheck,
+        type_id: Option<super::indexed::TypeId>,
+        program: Option<&super::indexed::full::FullProgram>,
+    ) -> bool {
+        self.accepts_verified(slot, arity, value, &check.ty, || {
+            lowered_value_fits_check(value, check, type_id, program)
+        })
+    }
+
+    fn accepts_verified(
+        &self,
+        slot: usize,
+        arity: usize,
+        value: &LoweredValue,
+        expected: &Type,
+        verify: impl FnOnce() -> bool,
+    ) -> bool {
         let shared = match (value, expected) {
             (LoweredValue::Record(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
             (LoweredValue::RecordVec(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
@@ -5354,15 +5381,20 @@ impl CheckedRecordArguments {
             (LoweredValue::Map(entries), Type::Map(_, _)) => Arc::strong_count(entries) > 1,
             _ => false,
         };
-        if !shared { return check(); }
+        if !shared { return verify(); }
         let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
-        let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
-        CheckedRecord::accepts_shared(&mut previous, value, expected)
+        let Ok(mut previous) = slots[slot].try_lock() else { return verify(); };
+        CheckedRecord::accepts_shared(&mut previous, value, expected, verify)
     }
 }
 
 impl CheckedRecord {
-    fn accepts_shared(previous: &mut Option<Self>, value: &LoweredValue, expected: &Type) -> bool {
+    fn accepts_shared(
+        previous: &mut Option<Self>,
+        value: &LoweredValue,
+        expected: &Type,
+        verify: impl FnOnce() -> bool,
+    ) -> bool {
         match (previous.as_ref(), value) {
             (Some(CheckedRecord::Named(prior)), LoweredValue::Record(fields))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
@@ -5381,7 +5413,7 @@ impl CheckedRecord {
         };
         let accepted = match extension {
             Some((suffix, item)) => suffix.iter().all(|value| lowered_value_fits(value, item)),
-            None => lowered_value_fits(value, expected),
+            None => verify(),
         };
         if !accepted { return false; }
         *previous = match value {
@@ -5572,11 +5604,33 @@ pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     }
 }
 
+/// Answers a parameter type check from the program's semantic pool when the
+/// header carries the pool type id, so a wide record costs a contiguous field
+/// walk instead of a materialized `Type` tree; types the pool walk does not
+/// cover fall back to the materialized check.
+fn lowered_value_fits_check(
+    value: &LoweredValue,
+    check: &LoweredTypeCheck,
+    type_id: Option<super::indexed::TypeId>,
+    program: Option<&super::indexed::full::FullProgram>,
+) -> bool {
+    if let (Some(program), Some(id)) = (program, type_id)
+        && let Ok(Some(fits)) = program.value_fits_semantic_type(
+            crate::runtime::eval::type_view::ValueView::Lowered(value),
+            id,
+        )
+    {
+        return fits;
+    }
+    lowered_value_fits(value, &check.ty)
+}
+
 fn lowered_value_matches_param(
     lowered: &FunctionHeader,
     index: usize,
     kind: LoweredParamKind,
     value: &LoweredValue,
+    program: Option<&super::indexed::full::FullProgram>,
 ) -> bool {
     if matches!(value, LoweredValue::OmittedArgument) {
         return lowered
@@ -5590,7 +5644,16 @@ fn lowered_value_matches_param(
     };
     physical_type_matches
         && lowered_param_check(lowered, index)
-            .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
+            .is_none_or(|check| {
+                lowered.checked_records.accepts_check(
+                    index,
+                    lowered.params.len(),
+                    value,
+                    check,
+                    lowered.param_type_ids.get(index).copied().flatten(),
+                    program,
+                )
+            })
 }
 
 fn lowered_map_argument(kind: LoweredParamKind, value: &LoweredValue) -> std::borrow::Cow<'_, LoweredValue> {
@@ -8939,6 +9002,7 @@ impl Evaluator {
                         index,
                         LoweredParamKind::Typed(LoweredType::List),
                         &value,
+                        None,
                     ) {
                         return None;
                     }
@@ -8976,9 +9040,8 @@ impl Evaluator {
             values
         };
         if values.iter().enumerate().any(|(index, value)| {
-            lowered_param_check(lowered, index)
-                .is_some_and(|check| check.ty.has_unsigned_constraint())
-                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value)
+            lowered.param_unsigned.get(index).copied().unwrap_or(false)
+                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value, None)
         }) {
             return None;
         }
@@ -8990,6 +9053,7 @@ impl Evaluator {
         lowered: &FunctionHeader,
         args: &[LoweredValue],
         span: Span,
+        program: Option<&super::indexed::full::FullProgram>,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         let values = if let Some(rest_index) = lowered_rest_index(lowered) {
             if args.len() < lowered_required_arg_count(lowered)
@@ -9011,6 +9075,7 @@ impl Evaluator {
                         index,
                         LoweredParamKind::Typed(LoweredType::List),
                         &value,
+                        program,
                     ) {
                         return Err(RuntimeError::new(
                             "type-error",
@@ -9031,7 +9096,7 @@ impl Evaluator {
                 match args.get(index) {
                     Some(value) => {
                         let value = lowered_map_argument(kind, value);
-                        if !lowered_value_matches_param(lowered, index, kind, &value) {
+                        if !lowered_value_matches_param(lowered, index, kind, &value, program) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -9071,7 +9136,7 @@ impl Evaluator {
                 match args.get(index) {
                     Some(value) => {
                         let value = lowered_map_argument(kind, value);
-                        if !lowered_value_matches_param(lowered, index, kind, &value) {
+                        if !lowered_value_matches_param(lowered, index, kind, &value, program) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -9099,9 +9164,8 @@ impl Evaluator {
             values
         };
         for (index, value) in values.iter().enumerate() {
-            if lowered_param_check(lowered, index)
-                .is_some_and(|check| check.ty.has_unsigned_constraint())
-                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value)
+            if lowered.param_unsigned.get(index).copied().unwrap_or(false)
+                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value, program)
             {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -9122,6 +9186,7 @@ impl Evaluator {
         lowered: &FunctionHeader,
         mut args: Vec<LoweredValue>,
         span: Span,
+        program: Option<&super::indexed::full::FullProgram>,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         if lowered_rest_index(lowered).is_none()
             && args.len() == lowered.params.len()
@@ -9141,7 +9206,7 @@ impl Evaluator {
                 .iter()
                 .copied()
                 .enumerate()
-                .all(|(index, kind)| lowered_value_matches_param(lowered, index, kind, &args[index]))
+                .all(|(index, kind)| lowered_value_matches_param(lowered, index, kind, &args[index], program))
             {
                 // A fully bound call owns its evaluated arguments. Use that vector
                 // as the frame slots so the binding step need not copy the values.
@@ -9149,7 +9214,7 @@ impl Evaluator {
                 return Ok(args);
             }
         }
-        self.bind_lowered_values(lowered, &args, span)
+        self.bind_lowered_values(lowered, &args, span, program)
     }
 
     fn lowered_call_slots(
