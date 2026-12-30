@@ -141,6 +141,7 @@ export const cgroup_tests = [
   "core/tests/test-workload.xsh::test_workload_reports_a_kill_it_was_refused",
   "core/tests/test-workload.xsh::test_workload_reports_descendants_in_nested_cgroups",
   "core/tests/test-workload.xsh::test_workload_timeout_ends_a_detached_descendant",
+  "tests/xsh/run-cpumax.xsh::test_a_child_that_forks_at_once_shares_its_limit",
   "tests/xsh/run-cpumax.xsh::test_a_deadline_seen_by_a_wait_over_handles_ends_what_left_the_group",
   "tests/xsh/run-cpumax.xsh::test_a_later_cpu_limit_removes_the_scope_a_background_child_left",
   "tests/xsh/run-cpumax.xsh::test_a_limited_pipeline_aborted_at_its_second_stage_leaves_no_scope",
