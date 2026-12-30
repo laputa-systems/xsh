@@ -53,6 +53,12 @@ const EDITS: [(&str, &str); 22] = [
     ("\"path\": \"u\"", "\"extra\": {}"),
 ];
 
+/// Sqlite constructs that the translator must refuse, even with a handle parameter.
+const SQLITE_REFUSED: [(&str, &str); 2] = [
+    ("use sqlite\nproc f() [fs] -> Result[SqliteDb, Error] { sqlite.memory() }", "a sqlite connection opened in compiled code"),
+    ("use sqlite\nproc f(path: Path) [fs] -> Result[SqliteDb, Error] { sqlite.open(path) }", "a sqlite connection opened in compiled code"),
+];
+
 /// Functions that the translator must refuse, and what it must name.
 const REFUSED: [(&str, &str); 8] = [
     ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
@@ -123,6 +129,19 @@ impl Compiled<generated_inventory::Image> {
     }
 }
 
+fn is_sqlite_case(name: &str) -> bool {
+    name.starts_with("case_sqlite_") || name.starts_with("case_hybrid_sqlite_")
+}
+
+/// A fresh in-memory sqlite handle, opened by the interpreted fixture of the cases module.
+fn sqlite_fixture(program: &mut Program) -> Result<V, RuntimeError> {
+    let value = program.interpret("sqlite_fixture", Vec::new())?;
+    match xsh::native_lex::unwrap(value) {
+        Ok(value) => Ok(value),
+        Err(exit) => Err(RuntimeError::new("sqlite-fixture", format!("{exit:?}"))),
+    }
+}
+
 fn run_case<I>(
     Compiled { program, image }: &mut Compiled<I>,
     engine: Engine,
@@ -130,6 +149,14 @@ fn run_case<I>(
     number: i64,
     text: &str,
 ) -> Outcome {
+    if is_sqlite_case(&case.name) {
+        let fixture = sqlite_fixture(program)?;
+        let arguments = [fixture, V::int(number), V::str(text)];
+        return match engine {
+            Engine::Interpreter => program.interpret(case.name, arguments.to_vec()),
+            Engine::Native => program.native(case, image, &arguments),
+        };
+    }
     match engine {
         Engine::Interpreter => program.interpret(case.name, vec![V::int(number), V::str(text)]),
         Engine::Native => program.native(case, image, &[V::int(number), V::str(text)]),
@@ -663,6 +690,12 @@ fn compare(paths: &[String]) -> Result<(), String> {
     }
     for (source, construct) in REFUSED {
         let (_, refusals) = translate_roots("refused.xsh", source, |name| name == "f")?;
+        if !refusals.iter().any(|refusal| refusal.contains(construct)) {
+            return Err(format!("{source}\nis not refused for {construct}: {refusals:?}"));
+        }
+    }
+    for (source, construct) in SQLITE_REFUSED {
+        let (_, refusals) = translate_roots("sqlite-refused.xsh", source, |name| name == "f")?;
         if !refusals.iter().any(|refusal| refusal.contains(construct)) {
             return Err(format!("{source}\nis not refused for {construct}: {refusals:?}"));
         }

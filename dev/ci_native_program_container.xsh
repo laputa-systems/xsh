@@ -124,6 +124,7 @@ pure expected_regeneration_stderr(file: Str) -> Bytes {
     "case_hybrid_nested: not covered: a call to hybrid_inner_question, which is not covered",
     "case_hybrid_handled: not covered: a call to hybrid_handles, which is not covered",
     "case_hybrid_defer: not covered: a call to hybrid_deferred, which is not covered",
+    "case_hybrid_sqlite_boundary: not covered: a call to hybrid_sqlite_count, which is not covered",
   ].join("\n") + "\n")
 }
 
