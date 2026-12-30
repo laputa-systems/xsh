@@ -12,6 +12,37 @@ type Execution = {mode: Str, sample_clock: Str, rate_hz: Int, samples: Int, drop
 type Report = {format: Str, execution_status: Int, complete: Bool, completeness: Completeness, execution: Execution, provenance: Identity, sites: List[Site]}
 type Expected = {revision: Str, mode: Str, translator_sha256: Str, binary_sha256: Str, sources_sha256: Str, sources_bytes: Int, limit: Int, rate_hz: Int}
 
+## Mode-independent identity of the isolated source-built profile cache.
+export type CacheIdentity = {
+  revision: Str,
+  target: Str,
+  xsht_sha256: Str,
+  interpreter_sha256: Str,
+  fixture_main_sha256: Str,
+  fixture_kernels_sha256: Str,
+  cargo_sha256: Str,
+  cargo_version: Str,
+  rustc_sha256: Str,
+  rustc_version: Str,
+  linker_sha256: Str,
+  rustflags: Str,
+  profiling_rustflags: Str,
+}
+
+## Reuse only an initially empty cache with an identical observed tool/source identity.
+export proc verify_cache(directory: Path, identity: CacheIdentity) -> Result[Unit, Error] {
+  let path = fp"{directory}/qualification-cache-identity.json"
+  if path.exists(follow_symlinks: false) {
+    guard fs.stat(path, follow_symlinks: false)?.kind == "file" and json.read(path)?.require(CacheIdentity)? == identity else {
+      fail "profile build cache belongs to different source or tools"
+    }
+  } else {
+    guard (fs.children(directory)? |> count()) == 0 else { fail "profile build cache is not fresh and has no identity" }
+    path.write_atomic(json.encode(identity, pretty: true)? + "\n")
+  }
+  Ok(())
+}
+
 pure matches_name(observed: Str, wanted: Str) -> Bool {
   observed == wanted or observed.ends_with("::" + wanted) or observed.ends_with("." + wanted) or observed.ends_with("/" + wanted)
 }
@@ -130,6 +161,33 @@ export proc validate_files(argv: List[Str]) -> Result[Unit, Error] {
   )
   validate(report, expected, fp"{argv[1]}".read_text()?, fp"{argv[2]}".read_text()?)
   print "source/binary/dispatch and recorded elapsed-sample receipt qualified; no CPU or performance claim"
+}
+
+## Requires a complete actual wrapper stage receipt, not partial timeout evidence.
+export proc validate_stages(directory: Path) {
+  let lines = fp"{directory}/stages.tsv".read_lines()?
+  let stages = ["native-lex", "package", "native-program", "execute"]
+  guard lines.len() == 9 and lines[0] == "xsht-native-profile-stages/1" else { fail "profile stage receipt is incomplete" }
+  var previous = 0
+  for i in range(stages.len()) {
+    let stage = stages[i]
+    let start = lines[1 + i * 2].split("\t")
+    let finish = lines[2 + i * 2].split("\t")
+    guard start.len() == 4 and finish.len() == 4 and
+      start[0] == stage and start[1] == "begin" and start[3] == "-" and
+      finish[0] == stage and finish[1] == "end" and finish[3] == "0" else {
+      fail f"profile stage {stage} did not complete successfully"
+    }
+    let began = start[2] as Int
+    let ended = finish[2] as Int
+    guard previous <= began and began <= ended else { fail "profile stage clock is not monotone" }
+    previous = ended
+    for channel in ["stdout", "stderr"] {
+      guard fs.stat(fp"{directory}/{stage}.{channel}", follow_symlinks: false)?.kind == "file" else {
+        fail f"profile stage {stage} lacks durable {channel} evidence"
+      }
+    }
+  }
 }
 
 

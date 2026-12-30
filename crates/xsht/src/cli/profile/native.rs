@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 fn failure(status: u8, message: String) -> super::CliOutput {
@@ -143,7 +143,67 @@ fn built_executable(stdout: &[u8], name: &str, root: &Path, target_dir: &Path) -
     Ok(path)
 }
 
-fn run_build(cargo: &str, root: &Path, target_dir: &Path, args: &[&str], env: &[(&str, String)], revision: Option<&str>, name: &str) -> Result<PathBuf, String> {
+/// Optional diagnostic output for a separately owned qualification run. The
+/// directory must be fresh: interrupted builds leave their actual child logs
+/// and an unmatched begin record rather than an invented completed phase.
+struct StageReceipt {
+    directory: PathBuf,
+    started: Instant,
+}
+
+impl StageReceipt {
+    fn create(directory: PathBuf) -> std::io::Result<Self> {
+        use std::io::Write;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&directory)?;
+        fs::OpenOptions::new().write(true).create_new(true).open(directory.join("stages.tsv"))?
+            .write_all(b"xsht-native-profile-stages/1\n")?;
+        Ok(Self { directory, started: Instant::now() })
+    }
+
+    fn from_env() -> std::io::Result<Option<Self>> {
+        std::env::var_os("XSH_PROFILE_STAGE_DIR").map(|path| Self::create(PathBuf::from(path))).transpose()
+    }
+
+    fn record(&self, stage: &str, event: &str, status: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut journal = fs::OpenOptions::new().append(true).open(self.directory.join("stages.tsv"))?;
+        writeln!(journal, "{stage}\t{event}\t{}\t{status}", self.started.elapsed().as_nanos())
+    }
+
+    fn capture(&self, stage: &str, command: &mut Command) -> std::io::Result<Output> {
+        let stdout_path = self.directory.join(format!("{stage}.stdout"));
+        let stderr_path = self.directory.join(format!("{stage}.stderr"));
+        let stdout = fs::OpenOptions::new().write(true).create_new(true).open(&stdout_path)?;
+        let stderr = fs::OpenOptions::new().write(true).create_new(true).open(&stderr_path)?;
+        self.record(stage, "begin", "-")?;
+        let status = match command.env_remove("XSH_PROFILE_STAGE_DIR").stdin(Stdio::null()).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr)).status() {
+            Ok(status) => status,
+            Err(error) => {
+                self.record(stage, "spawn-error", "-")?;
+                return Err(error);
+            }
+        };
+        let code = status.code().map_or_else(|| "signal".to_string(), |code| code.to_string());
+        self.record(stage, "end", &code)?;
+        Ok(Output { status, stdout: fs::read(stdout_path)?, stderr: fs::read(stderr_path)? })
+    }
+}
+
+fn capture_command(command: &mut Command, receipt: Option<&StageReceipt>, stage: &str) -> std::io::Result<Output> {
+    if let Some(receipt) = receipt {
+        receipt.capture(stage, command)
+    } else {
+        command.output()
+    }
+}
+
+fn run_build(cargo: &str, root: &Path, target_dir: &Path, args: &[&str], env: &[(&str, String)], revision: Option<&str>, name: &str, receipt: Option<&StageReceipt>) -> Result<PathBuf, String> {
     let mut command = Command::new(cargo);
     command.current_dir(root).arg("build").arg("--locked").arg("--target-dir").arg(target_dir);
     command.args(args).arg("--message-format=json-render-diagnostics");
@@ -155,7 +215,7 @@ fn run_build(cargo: &str, root: &Path, target_dir: &Path, args: &[&str], env: &[
     }
     // Override an inherited label even for dirty or exported source trees.
     command.env("XSH_SOURCE_REVISION", revision.unwrap_or("")).env("XSH_SOURCE_DIRTY", "");
-    let output = command.output().map_err(|error| format!("failed to run `{cargo} build {}`: {error}", args.join(" ")))?;
+    let output = capture_command(&mut command, receipt, name).map_err(|error| format!("failed to run `{cargo} build {}`: {error}", args.join(" ")))?;
     if output.status.success() {
         return built_executable(&output.stdout, name, root, target_dir);
     }
@@ -335,6 +395,10 @@ fn read_timing_phases(path: &Path) -> Option<Vec<TimingPhase>> {
 
 pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     let mode: &'static str = options.mode.name();
+    let stage_receipt = match StageReceipt::from_env() {
+        Ok(receipt) => receipt,
+        Err(error) => return failure(2, format!("xsht profile: cannot create stage receipt: {error}\n")),
+    };
     let root = match source_root().and_then(|root| root.canonicalize().map_err(|error| format!("cannot resolve XSH source root: {error}"))) {
         Ok(root) => root,
         Err(error) => return failure(2, format!("xsht profile: {error}\n")),
@@ -351,7 +415,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         return failure(2, format!("xsht profile: cannot create {}: {error}\n", package.display()));
     }
     // 1. The translator binary, built once and cached in the normal target directory.
-    let translator = match run_build(&cargo, &root, &target_dir, &["-p", "xsh", "--features", "native-lex", "--bin", "native-lex"], &[], revision.as_deref(), "native-lex") {
+    let translator = match run_build(&cargo, &root, &target_dir, &["-p", "xsh", "--features", "native-lex", "--bin", "native-lex"], &[], revision.as_deref(), "native-lex", stage_receipt.as_ref()) {
         Ok(path) => path,
         Err(error) => return failure(2, format!("xsht profile: {error}\n")),
     };
@@ -369,7 +433,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         package_command.arg("--hybrid");
     }
     package_command.arg(&options.script).arg(&package);
-    let packaged = match package_command.output() {
+    let packaged = match capture_command(&mut package_command, stage_receipt.as_ref(), "package") {
         Ok(output) => output,
         Err(error) => return failure(2, format!("xsht profile: cannot run {}: {error}\n", translator.display())),
     };
@@ -398,7 +462,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         ("XSH_NATIVE_PROGRAM", package.display().to_string()),
         ("RUSTFLAGS", rustflags),
     ];
-    let binary = match run_build(&cargo, &root, &target_dir, &["--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin", "native-program"], &build_env, revision.as_deref(), "native-program") {
+    let binary = match run_build(&cargo, &root, &target_dir, &["--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin", "native-program"], &build_env, revision.as_deref(), "native-program", stage_receipt.as_ref()) {
         Ok(path) => path,
         Err(error) => return failure(2, format!("xsht profile: {error}\n")),
     };
@@ -428,7 +492,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         .env("XSH_PREPARED_CACHE_RECEIPT", &receipt_path)
         .env("XLD_TIMING", &timing_path);
     let started = Instant::now();
-    let ran = match run.output() {
+    let ran = match capture_command(&mut run, stage_receipt.as_ref(), "execute") {
         Ok(output) => output,
         Err(error) => return failure(2, format!("xsht profile: cannot run {}: {error}\n", binary.display())),
     };
@@ -963,6 +1027,36 @@ mod tests {
         assert!(account_samples(&profile, 100).is_err());
         profile.stacks[0].count = u64::MAX;
         assert!(account_samples(&profile, 100).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_receipt_keeps_actual_child_output_and_refuses_stale_logs() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("stages");
+        let receipt = StageReceipt::create(directory.clone()).unwrap();
+        let output = capture_command(Command::new("printf").args(["%s", "profile"]), Some(&receipt), "native-lex").unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"profile");
+        assert_eq!(fs::read(directory.join("native-lex.stdout")).unwrap(), output.stdout);
+        let output = capture_command(Command::new("ls").arg(temp.path().join("missing")), Some(&receipt), "package").unwrap();
+        assert!(!output.status.success());
+        assert!(!output.stderr.is_empty());
+        assert_eq!(fs::read(directory.join("package.stderr")).unwrap(), output.stderr);
+        assert!(StageReceipt::create(directory.clone()).is_err());
+        assert!(capture_command(&mut Command::new("false"), Some(&receipt), "package").is_err());
+        assert!(capture_command(&mut Command::new(temp.path().join("missing-command")), Some(&receipt), "execute").is_err());
+        let journal = fs::read_to_string(directory.join("stages.tsv")).unwrap();
+        let rows: Vec<_> = journal.lines().collect();
+        assert_eq!(rows[0], "xsht-native-profile-stages/1");
+        assert_eq!(rows.len(), 7);
+        assert!(rows[1].starts_with("native-lex\tbegin\t"));
+        assert!(rows[2].starts_with("native-lex\tend\t") && rows[2].ends_with("\t0"));
+        assert!(rows[3].starts_with("package\tbegin\t"));
+        assert!(rows[4].starts_with("package\tend\t"));
+        assert!(rows[5].starts_with("execute\tbegin\t"));
+        assert!(rows[6].starts_with("execute\tspawn-error\t"));
+        assert_eq!(capture_command(Command::new("printf").args(["%s", "profile"]), None, "ignored").unwrap().stdout, b"profile");
     }
 
     #[test]

@@ -38,9 +38,20 @@ proc publish_evidence(work: Path, qualification: Path) {
     continue unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
     let destination = fp"{evidence}/{mode}"
     public_dir(destination)
-    for name in ["reference.stdout", "reference.stderr", "sampled.stdout", "sampled.stderr", "profile.json",
+    for name in ["reference.stdout", "reference.stderr", "attempt.json", "sampled.stdout", "sampled.stderr", "profile.json",
       "independent-package.stdout", "independent-package.stderr", "identity.json"] {
       publish_file(fp"{source}/{name}", fp"{destination}/{name}")
+    }
+    let stages = fp"{source}/stages"
+    if stages.exists(follow_symlinks: false) and fs.stat(stages, follow_symlinks: false)?.kind == "dir" {
+      let stage_dest = fp"{destination}/stages"
+      public_dir(stage_dest)
+      publish_file(fp"{stages}/stages.tsv", fp"{stage_dest}/stages.tsv")
+      for stage in ["native-lex", "package", "native-program", "execute"] {
+        for channel in ["stdout", "stderr"] {
+          publish_file(fp"{stages}/{stage}.{channel}", fp"{stage_dest}/{stage}.{channel}")
+        }
+      }
     }
   }
 }
@@ -91,8 +102,14 @@ proc main(...args: List[Str]) {
   guard build.status == 0 else { fail "exact pinned profile wrapper build failed" }
   let interpreter = fp"{tools}/{TARGET}/verification/xsh"
   let xsht = fp"{tools}/{TARGET}/verification/xsht"
+  let cargo = fp"{output(["rustup", "which", "cargo"], root, scratch)?}".resolve()?
+  let cargo_hash = measure.sha256_file(cargo)?
   let xsht_hash = measure.sha256_file(xsht)?
   let interpreter_hash = measure.sha256_file(interpreter)?
+  # The two modes reuse only the same private tool/runtime build cache; each
+  # mode independently saves its observed generated executable and receipt.
+  let shared_target = fp"{qualification}/shared-profile-target"
+  private_dir(shared_target)
   measure.write_json(fp"{qualification}/tool-identity.json", {
     revision,
     target: TARGET,
@@ -102,12 +119,15 @@ proc main(...args: List[Str]) {
     forge_backend_sha256: measure.sha256_file(p"/opt/forge/lib/librustc_codegen_forge.so")?,
     interpreter_sha256: interpreter_hash,
     xsht_sha256: xsht_hash,
+    cargo_sha256: cargo_hash,
+    cargo_version: output([cargo.display(), "--version"], root, scratch)?,
+    shared_target: shared_target.display(),
   })
   var failed = false
   for mode in ["native", "hybrid"] {
     let invocation = measure.launch(
       [XSH, "dev/performance/native_profile_smoke.xsh", "--", root.display(), xsht.display(), interpreter.display(),
-        fp"{root}/dev/fixtures/native-profile".display(), fp"{qualification}/{mode}".display(), revision, mode],
+        fp"{root}/dev/fixtures/native-profile".display(), fp"{qualification}/{mode}".display(), revision, mode, shared_target.display(), cargo.display()],
       root, {LC_ALL: "C"}, [], 1500s, scratch,
     )?
     fp"{qualification}/{mode}.stdout".write(invocation.stdout)
@@ -116,7 +136,7 @@ proc main(...args: List[Str]) {
     print f"profile qualification {mode}: status {invocation.status}"
   }
   verify_checkout(root, revision, scratch)
-  guard xsht_hash == measure.sha256_file(xsht)? and interpreter_hash == measure.sha256_file(interpreter)? else {
+  guard xsht_hash == measure.sha256_file(xsht)? and interpreter_hash == measure.sha256_file(interpreter)? and cargo_hash == measure.sha256_file(cargo)? else {
     fail "profile qualification altered exact wrapper or interpreter"
   }
   guard !failed else { fail "native/hybrid profile scope refused; no qualification" }

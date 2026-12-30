@@ -78,3 +78,55 @@ test test_owned_profile_receipt_accepts_and_refuses_exact_controls { |ctx|
   json.write(report_path, {...report, execution: wrong_boundary})
   if let Ok(_) = receipt.validate_files(argv) { fail "missing recursive boundary accepted" }
 }
+
+test test_profile_stage_receipt_requires_all_actual_completed_phases { |ctx|
+  let directory = test.temp_dir(ctx, name: "profile-stages")?
+  let journal = fp"{directory}/stages.tsv"
+  for stage in ["native-lex", "package", "native-program", "execute"] {
+    for channel in ["stdout", "stderr"] { fp"{directory}/{stage}.{channel}".write("") }
+  }
+  let complete = "xsht-native-profile-stages/1\nnative-lex\tbegin\t1\t-\nnative-lex\tend\t2\t0\npackage\tbegin\t3\t-\npackage\tend\t4\t0\nnative-program\tbegin\t5\t-\nnative-program\tend\t6\t0\nexecute\tbegin\t7\t-\nexecute\tend\t8\t0\n"
+  journal.write(complete)
+  receipt.validate_stages(directory)
+  journal.write(complete.replace("execute\tend\t8\t0\n", with: ""))
+  if let Ok(_) = receipt.validate_stages(directory) { fail "partial timeout journal accepted" }
+  journal.write(complete.replace("package\tend\t4\t0", with: "package\tend\t4\t1"))
+  if let Ok(_) = receipt.validate_stages(directory) { fail "failed phase accepted" }
+  journal.write(complete.replace("execute\tbegin\t7\t-", with: "execute\tbegin\t1\t-"))
+  if let Ok(_) = receipt.validate_stages(directory) { fail "nonmonotone phase timing accepted" }
+  journal.write(complete)
+  fp"{directory}/native-program.stderr".remove()
+  if let Ok(_) = receipt.validate_stages(directory) { fail "missing durable stage output accepted" }
+}
+
+test test_profile_shared_cache_requires_same_observed_identity { |ctx|
+  let root = test.temp_dir(ctx, name: "profile-shared-cache")?
+  let cache = fp"{root}/cache"
+  cache.mkdir()
+  let identity = receipt.CacheIdentity(
+    revision: "revision",
+    target: "target",
+    xsht_sha256: "xsht",
+    interpreter_sha256: "xsh",
+    fixture_main_sha256: "main",
+    fixture_kernels_sha256: "kernels",
+    cargo_sha256: "cargo",
+    cargo_version: "cargo version",
+    rustc_sha256: "rustc",
+    rustc_version: "rustc version",
+    linker_sha256: "linker",
+    rustflags: "flags",
+    profiling_rustflags: "flags -C force-frame-pointers=yes",
+  )
+  receipt.verify_cache(cache, identity)
+  let saved = fp"{cache}/qualification-cache-identity.json".read_text()?
+  fp"{cache}/partial-build".write("owned partial output")
+  receipt.verify_cache(cache, identity)
+  assert fp"{cache}/qualification-cache-identity.json".read_text()? == saved
+  let changed = {...identity, cargo_sha256: "different cargo"}
+  if let Ok(_) = receipt.verify_cache(cache, changed) { fail "foreign tool cache accepted" }
+  let stale = fp"{root}/stale"
+  stale.mkdir()
+  fp"{stale}/partial-build".write("unidentified preexisting output")
+  if let Ok(_) = receipt.verify_cache(stale, identity) { fail "unidentified nonempty cache accepted" }
+}
