@@ -49,7 +49,7 @@ use super::{
     lowered_str_predicate_text,
     lowered_tag_key, lowered_trim_is_empty_value, lowered_trim_str_predicate_value,
     lowered_value_from_runtime_any, push_lowered_display,
-    resolve_assign_index, RecordFieldSink,
+    resolve_assign_index,
 };
 use crate::runtime::eval::indexed::full::ProgramOwner;
 use super::{LoweredCompItem, LoweredListItems, LoweredMapCursor, LoweredScalarCursor};

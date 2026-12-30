@@ -1103,7 +1103,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     cargo: {form: "--cargo PATH", default: "cargo"},
     inventory: {form: "--inventory PATH", default: ""},
     xts: {form: "--xts PATH", default: ""},
-    scope: {form: "--scope all|inventory|interruptions|scanner|ratchets", default: "all"},
+    scope: {form: "--scope all|inventory|interruptions|scanner|width|ratchets", default: "all"},
     rounds: {form: "--rounds N", default: 3},
   })?
   guard let work = options.work else { fail "--work is required" }
@@ -1123,7 +1123,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   guard options.action in ["self-test", "correctness"] else { fail "unknown qualification mode" }
   let self_test = options.action == "self-test"
   let scope = options.scope
-  guard scope in ["all", "inventory", "interruptions", "scanner", "ratchets"] else { fail "unknown correctness scope" }
+  guard scope in ["all", "inventory", "interruptions", "scanner", "width", "ratchets"] else { fail "unknown correctness scope" }
   guard !self_test or scope == "all" else { fail "self-test exercises all interpreter controls" }
   if self_test { check_budget_control() }
   if !self_test and scope in ["all", "inventory"] { inventory(ctx) }
@@ -1137,8 +1137,8 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     fixture_results(ctx, sources, self_test)
     traceback_routes(ctx, self_test)
     caught_routes(ctx, self_test)
-    width_spread_routes(ctx, self_test)
   }
   if !self_test and scope in ["all", "scanner"] { scanner(ctx) }
+  if scope in ["all", "width"] { width_spread_routes(ctx, self_test) }
   if scope in ["all", "ratchets"] { ratchets(ctx, self_test) }
 }

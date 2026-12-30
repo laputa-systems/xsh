@@ -99,7 +99,7 @@ export proc publish_evidence(work: Path) [fs, error] {
     "caught-hard-local-interp", "caught-hard-local-native", "caught-hard-nested-interp", "caught-hard-nested-native",
     @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
   ]
-  for scope in ["inventory", "interruptions", "scanner", "ratchets", "timing"] {
+  for scope in ["inventory", "interruptions", "scanner", "width", "ratchets", "timing"] {
     let source = fp"{work}/qualify-{scope}"
     continue unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
     let dest = fp"{published}/qualify-{scope}"
@@ -124,6 +124,7 @@ pure expected_regeneration_stderr(file: Str) -> Bytes {
     "case_hybrid_nested: not covered: a call to hybrid_inner_question, which is not covered",
     "case_hybrid_handled: not covered: a call to hybrid_handles, which is not covered",
     "case_hybrid_defer: not covered: a call to hybrid_deferred, which is not covered",
+    "case_hybrid_sqlite_boundary: not covered: a call to hybrid_sqlite_count, which is not covered",
   ].join("\n") + "\n")
 }
 
@@ -236,7 +237,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     }
     measure.write_json(fp"{work}/runtime-identity.json", identity)
     let input = fp"{work}/real-xsh.json"
-    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "ratchets"] } else { ["inventory", "interruptions", "scanner"] }
+    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "width", "ratchets"] } else { ["inventory", "interruptions", "scanner", "width"] }
     var failed = false
     for scope in scopes {
       let dest = fp"{work}/qualify-{scope}"
