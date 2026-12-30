@@ -121,15 +121,13 @@ proc main(...argv: List[Str]) [fs, error, io] {
     let prefix = if opts.absolute { base } else if operands.len() > 1 { root } else { null }
     if opts.prune {
       if !opts.no_ignore or !opts.hidden or kind != "" or ext != "" or !excludes.is_empty() or opts.max_depth != 0
-        or (pattern != "" and (!opts.glob or (fold and pattern.upper() != pattern))) {
+        or (pattern != "" and (!opts.glob or (fold and pattern.upper() != pattern.lower()))) {
         return Err(AppletError.Usage("fd: --prune currently supports -H -I with no pattern or a case-sensitive glob, without filters"))
       }
       let names = [if pattern == "" { "*" } else { pattern }]
       for entry in fs.discover(base, names, one_file_system: false)? {
-        if let failure = entry.error {
-          eprint f"fd: {entry.path}: {failure}"
-          continue
-        }
+        # fd skips inaccessible child directories unless --show-errors is requested.
+        continue when entry.error != null
         emit(prefix, entry.path.relative_to(base), entry.kind == "dir", opts.print0)
       }
       continue

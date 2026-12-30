@@ -17,6 +17,10 @@ test test_fd_pruned_glob_stops_at_a_matching_directory { |ctx|
   assert output == bytes.from_text(f"{root}/.nested/Cache\0{root}/src/Cache/\0")
   let all = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune -H -I -g "*" $root
   assert all == f"{root}/.nested/\n{root}/src/\n"
+  let unsupported = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune -H -I -i -g CACHE $root
+  assert !unsupported.status.ok
+  assert "case-sensitive glob" in unsupported.stderr
+  assert unsupported.stdout == ""
 }
 
 test test_fd_relative_root_depth_case_and_ignore { |ctx|
