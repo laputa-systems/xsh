@@ -322,7 +322,9 @@ fn is_scope_name(name: &str) -> bool {
 #[cfg(target_os = "linux")]
 fn cgroup_root() -> Result<PathBuf, CgroupError> {
     if let Some(root) = std::env::var_os("XSH_CGROUP_ROOT") {
-        return Ok(PathBuf::from(root));
+        // A child opens its cgroup after it has changed its directory.
+        return std::path::absolute(root)
+            .map_err(|error| CgroupError::new("cgroup", format!("invalid XSH_CGROUP_ROOT: {error}")));
     }
     let text = std::fs::read_to_string("/proc/self/cgroup").map_err(|error| {
         CgroupError::new(

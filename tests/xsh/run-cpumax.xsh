@@ -118,6 +118,21 @@ assert process.wait_any(handles) is Err(ProcessError.Unknown {{..}}), "the wait 
   }
 }
 
+test test_a_relative_cgroup_root_holds_for_a_command_in_another_directory { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("cgroups are Linux-only"); return }
+  let base = test.temp_dir(ctx, name: "relative-cgroup-root")?
+  let script = fp"{base}/limited.xsh"
+  fp"{base}/elsewhere".mkdir()
+  script.write(r"""let elsewhere = Path(args[0])
+let status = process.run(process.command_argv("true", ["true"], cwd: elsewhere, cpu_max: 80))?
+assert status.ok
+cd (elsewhere) { run --cpumax=80 true }
+""")
+  let ran = process.capture(process.command_argv(ctx.xsh_bin, ["xsh", script, fp"{base}/elsewhere"], cwd: base, env: {XSH_CGROUP_ROOT: "scopes"}))?
+  assert ran.status.ok, ran.stderr as Str
+  assert (fs.children(fp"{base}/scopes")? |> count()) == 0
+}
+
 test test_run_cpumax_leaves_no_scope_under_the_cgroup_root { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("--cpumax uses cgroups, which are Linux-only")
