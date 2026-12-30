@@ -5487,6 +5487,21 @@ pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key
     if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
 }
 
+/// The mutable item of a shared list and the evidence caches it had, copying the list
+/// once when another holder shares it. The caller restores the evidence with
+/// [`restore_shared_list_item_evidence`] after the item changes.
+#[cfg(feature = "native-lex")]
+pub(super) fn shared_list_item_mut(items: &mut Arc<Vec<LoweredValue>>, index: usize) -> (&mut LoweredValue, super::SharedListEvidence) {
+    let (list, evidence) = super::make_mut_shared_list(items);
+    (&mut list[index], evidence)
+}
+
+/// Puts back the facts and accepted type of a shared list after one item changed in place.
+#[cfg(feature = "native-lex")]
+pub(super) fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: super::SharedListEvidence, index: usize) {
+    super::restore_shared_list_item_evidence(items, evidence, index);
+}
+
 /// `store_map_entry` for an item that `items` already has.
 pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
     let value = lowered_held_value(value);
