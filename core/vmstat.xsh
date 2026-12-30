@@ -22,7 +22,7 @@ proc main(...argv: List[Str]) [fs, process, time, error] {
     let switches = procps.delta(current.context_switches, if previous == null { 0 } else { previous.context_switches })?.float() * scale
     if index == 0 or ! opts.no_header { print "procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----"; print " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st" }
     let memory = current.memory
-    print f"{current.running} {current.blocked} {(memory.swap_total - memory.swap_free) / 1024} {memory.free / 1024} {memory.buffers / 1024} {(memory.cached + memory.sreclaimable) / 1024} {si.format(0)} {so.format(0)} {bi.format(0)} {bo.format(0)} {interrupts.format(0)} {switches.format(0)} {(cpu_usage.user + cpu_usage.nice).format(0)} {(cpu_usage.system + cpu_usage.irq + cpu_usage.softirq).format(0)} {cpu_usage.idle.format(0)} {cpu_usage.wait.format(0)} {cpu_usage.steal.format(0)}"
+    print f"{current.running:>2} {current.blocked:>2} {(memory.swap_total - memory.swap_free) / 1024:>6} {memory.free / 1024:>6} {memory.buffers / 1024:>6} {(memory.cached + memory.sreclaimable) / 1024:>6} {si.format(0):>4} {so.format(0):>4} {bi.format(0):>5} {bo.format(0):>5} {interrupts.format(0):>4} {switches.format(0):>4} {(cpu_usage.user + cpu_usage.nice).format(0):>2} {(cpu_usage.system + cpu_usage.irq + cpu_usage.softirq).format(0):>2} {cpu_usage.idle.format(0):>2} {cpu_usage.wait.format(0):>2} {cpu_usage.steal.format(0):>2}"
     previous = current
     index = index + 1
     if index < sampling.count { time.sleep(time.millis((sampling.interval * 1000.0).ceil()?)) }

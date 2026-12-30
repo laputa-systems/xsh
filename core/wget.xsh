@@ -425,15 +425,20 @@ type Retrieved = {status: Int, bytes: Int, millis: Int, saved: Bool}
 # Where a download goes: a path to create, or standard output.
 type Target = {path: Path?, label: Str, stdout: Bool}
 
+# Whether something has this name already, even a link that leads nowhere.
+proc name_taken(path: Path) [fs] -> Bool {
+  fs.stat(path, follow_symlinks: false) is Ok(_)
+}
+
 # The first of NAME, NAME.1, NAME.2, ... that does not exist, as wget picks
 # when it would otherwise overwrite; `reuse` keeps NAME itself.
 proc unique_name(directory: Path?, base: Str, reuse: Bool) [fs] -> Path {
   let first = if let dir = directory { fp"{dir}/{base}" } else { fp"{base}" }
-  return first when reuse or ! (first.exists() ?? false)
+  return first when reuse or ! name_taken(first)
   var suffix = 1
   while true {
     let candidate = if let dir = directory { fp"{dir}/{base}.{suffix}" } else { fp"{base}.{suffix}" }
-    return candidate unless candidate.exists() ?? false
+    return candidate unless name_taken(candidate)
     suffix += 1
   }
   first
@@ -449,6 +454,8 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
     log(options, f"{raw_url}: Unsupported scheme '{scheme}'.\n")
     return {status: EXIT_GENERIC, bytes: 0, millis: 0, saved: false}
   }
+  let located = http_transfer.without_credentials(url)
+  url = located.url
   var host = http_transfer.url_host(url)
   var port = http_transfer.url_port(url)
 
@@ -465,7 +472,7 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
     var directory = null
     if let prefix = options.prefix { directory = fp"{prefix}" }
     let chosen = unique_name(directory, base, options.no_clobber or options.resume)
-    if options.no_clobber and (chosen.exists() ?? false) {
+    if options.no_clobber and name_taken(chosen) {
       log(options, f"File '{chosen}' already there; not retrieving.\n\n")
       return {status: 0, bytes: 0, millis: 0, saved: false}
     }
@@ -492,6 +499,8 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
   if let from = options.referer { headers += [{name: "Referer", value: from}] }
   if let name = options.user {
     headers += [http_transfer.basic_authorization(f"{name}:{options.password ?? ""}")]
+  } else if let credentials = located.credentials {
+    headers += [http_transfer.basic_authorization(credentials)]
   }
   if resume_from > 0 { headers += [{name: "Range", value: f"bytes={resume_from}-"}] }
   var body = b""

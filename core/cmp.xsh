@@ -170,6 +170,15 @@ proc identity_of(name: Bytes) [fs] -> Str {
   ""
 }
 
+# COUNT bytes of SOURCE from OFFSET, out of HELD when that has all of it.
+proc chunk_of(source: tio.Source, held: Result[Bytes, Error], offset: Int, count: Int) [fs, error, io] -> Result[Bytes, Error] {
+  return tio.read_chunk(source, offset, count) when source.mode != "whole"
+  let data = held?
+  let start = if offset < data.len() { offset } else { data.len() }
+  let end = if data.len() - start < count { data.len() } else { start + count }
+  Ok(data[start..end])
+}
+
 proc source_for(name: Bytes) -> Result[tio.Source, Error] {
   if let Ok(text) = name.utf8() {
     return tio.open_source(text)
@@ -290,7 +299,7 @@ proc main(...raw_argv: List[Bytes]) [fs, io, process, env, error] {
         exit 2
       }
       let source = found ?? {name: "", path: p"/dev/null", mode: "whole", kind: 0, size: 0}
-      if source.mode != "stdin" and source.kind != 4 {
+      if source.mode != "stdin" and source.kind not in [1, 4] {
         let check = bytes.read_at(source.path, 0, 0)
         if let Err(failure) = check {
           if !quiet { name_error(operand, failure) }
@@ -321,6 +330,8 @@ proc main(...raw_argv: List[Bytes]) [fs, io, process, env, error] {
   }
   let width = if limited or regular { digits_of(widest) } else { 20 }
 
+  # A pipe is read whole, once, since its bytes come only one time.
+  let held = [if source.mode == "whole" { source.path.read_bytes() } else { Ok(b"") } for source in sources]
   if first.mode == "stdin" { diffutils.skip_stdin(skip_first) }
   if second.mode == "stdin" { diffutils.skip_stdin(skip_second) }
 
@@ -330,12 +341,12 @@ proc main(...raw_argv: List[Bytes]) [fs, io, process, env, error] {
   var different = false
   while offset < limit {
     let count = if limit - offset < CHUNK { limit - offset } else { CHUNK }
-    let left_result = tio.read_chunk(first, skip_first + offset, count)
+    let left_result = chunk_of(first, held[0], skip_first + offset, count)
     if let Err(failure) = left_result {
       if !quiet { name_error(left, failure) }
       exit 2
     }
-    let right_result = tio.read_chunk(second, skip_second + offset, count)
+    let right_result = chunk_of(second, held[1], skip_second + offset, count)
     if let Err(failure) = right_result {
       if !quiet { name_error(right, failure) }
       exit 2

@@ -6,8 +6,21 @@ pure identified(description: Str, media_type: Str, encoding = "binary") -> Ident
   {description: description, mime: media_type, encoding: encoding}
 }
 
-## Classify a bounded content sample by signatures and text encoding.
-export pure classify(data: Bytes) -> Identification {
+# How many bytes at the end of DATA begin a UTF-8 character that the sample cuts off.
+pure cut_character(data: Bytes) -> Int {
+  for back in range(1, 4) {
+    break when back > data.len()
+    let byte = data.byte_at(data.len() - back) ?? 0
+    continue when byte >= 128 and byte < 192
+    let width = if byte >= 240 { 4 } else if byte >= 224 { 3 } else if byte >= 192 { 2 } else { 1 }
+    return if width > back { back } else { 0 }
+  }
+  0
+}
+
+## Classify a bounded content sample by signatures and text encoding. CUT says
+## that the content goes on after the sample, maybe in the middle of a character.
+export pure classify(data: Bytes, cut = false) -> Identification {
   return identified("empty", "inode/x-empty") when data.is_empty()
   for magic in [
     {prefix: b"\x89PNG\r\n\x1a\n", description: "PNG image data", mime: "image/png"},
@@ -51,7 +64,7 @@ export pure classify(data: Bytes) -> Identification {
     if byte == 0 or (byte < 32 and byte != 8 and byte != 9 and byte != 10 and byte != 12 and byte != 13 and byte != 27) { control = true }
   }
   return identified("data", "application/octet-stream") when control
-  let text = data.utf8()
+  let text = data[0..data.len() - (if cut { cut_character(data) } else { 0 })].utf8()
   return identified("data", "application/octet-stream") when text is Err(_)
   let contents = text ?? ""
   let encoding = if ascii { "us-ascii" } else { "utf-8" }

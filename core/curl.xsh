@@ -26,6 +26,8 @@ const OPTIONS: List[Spec] = [
   {long: "get", short: "G", value: false, key: "get"},
   {long: "globoff", short: "g", value: false, key: "globoff"},
   {long: "remote-name", short: "O", value: false, key: "remote_name"},
+  {long: "remote-header-name", short: "J", value: false, key: "remote_header_name"},
+  {long: "remote-time", short: "R", value: false, key: "remote_time"},
   {long: "create-dirs", short: "", value: false, key: "create_dirs"},
   {long: "progress-bar", short: "#", value: false, key: "progress_bar"},
   {long: "no-progress-meter", short: "", value: false, key: "no_progress"},
@@ -41,6 +43,9 @@ const OPTIONS: List[Spec] = [
   {long: "data-raw", short: "", value: true, key: "data_raw"},
   {long: "data-binary", short: "", value: true, key: "data_binary"},
   {long: "data-urlencode", short: "", value: true, key: "data_urlencode"},
+  {long: "json", short: "", value: true, key: "json"},
+  {long: "form", short: "F", value: true, key: "form"},
+  {long: "form-string", short: "", value: true, key: "form_string"},
   {long: "user", short: "u", value: true, key: "user"},
   {long: "user-agent", short: "A", value: true, key: "user_agent"},
   {long: "referer", short: "e", value: true, key: "referer"},
@@ -68,17 +73,20 @@ const OPTIONS: List[Spec] = [
 # with curl's "not supported by this build" diagnostic and status 4 rather than
 # being accepted and ignored; anything else unknown is curl's "is unknown".
 const UNSUPPORTED = [
-  "proxy", "x", "form", "F", "config", "K", "parallel", "Z", "http1.0", "0", "http2", "http3",
+  "proxy", "x", "config", "K", "parallel", "Z", "http1.0", "0", "http2", "http3",
   "ipv4", "4", "ipv6", "6", "limit-rate", "netrc", "n", "digest", "ntlm", "negotiate", "anyauth",
-  "oauth2-bearer", "remote-header-name", "J", "output-dir", "next", "retry-max-time", "cert", "E",
+  "oauth2-bearer", "output-dir", "next", "retry-max-time", "cert", "E",
   "key", "interface", "resolve", "connect-to", "unix-socket", "noproxy", "proxy-user", "U", "trace",
   "trace-ascii", "trace-time", "quote", "Q", "append", "a", "tlsv1.2", "tlsv1.3", "ciphers",
-  "capath", "path-as-is", "request-target", "time-cond", "z", "json", "speed-limit", "Y",
-  "speed-time", "y", "alt-svc", "hsts", "doh-url", "xattr", "remote-time", "R", "remove-on-error",
+  "capath", "path-as-is", "request-target", "time-cond", "z", "speed-limit", "Y",
+  "speed-time", "y", "alt-svc", "hsts", "doh-url", "xattr", "remove-on-error",
   "fail-early", "no-clobber", "ssl", "ssl-reqd", "tlsv1", "libcurl",
   "no-buffer", "N", "disable", "q", "list-only", "l", "crlf", "ignore-content-length",
   "etag-save", "etag-compare", "variable", "aws-sigv4", "post301", "post302", "post303",
 ]
+
+# One part of a `multipart/form-data` body. FILE is the name it is sent under, for a file.
+type FormPart = {name: Str, body: Bytes, file: Str?, kind: Str?}
 
 type Settings = {
   urls: List[Str],
@@ -103,6 +111,10 @@ type Settings = {
   method: Str?,
   headers: List[Header],
   data: List[Bytes],
+  form: List[FormPart],
+  json: Bool,
+  remote_header_name: Bool,
+  remote_time: Bool,
   user: Str?,
   user_agent: Str?,
   referer: Str?,
@@ -135,6 +147,7 @@ const REMOVE_MARK = "\0remove"
 
 const HELP = """Usage: curl [options...] <url>
  -d, --data <data>            Post data
+ -F, --form <name=content>    Post a form with files, as name=@file
  -f, --fail                   Fail fast with no output on HTTP errors
  -I, --head                   Show document info only
  -H, --header <header/@file>  Pass custom header(s) to server
@@ -172,7 +185,7 @@ pure initial() -> Settings {
     include: false, head: false, verbose: false, location: false, insecure: false,
     protocols: PROTOCOLS, redirect_protocols: PROTOCOLS,
     compressed: false, get: false, globoff: false, create_dirs: false, progress_bar: false,
-    no_progress: false, method: null, headers: [], data: [], user: null, user_agent: null,
+    no_progress: false, method: null, headers: [], data: [], form: [], json: false, remote_header_name: false, remote_time: false, user: null, user_agent: null,
     referer: null, cookies: [], cookie_jar: null, dump_header: null, write_out: null,
     connect_timeout: null, max_time: null, retries: 0, retry_delay: null,
     retry_connrefused: false, retry_all_errors: false, cacert: null, max_redirs: 50,
@@ -240,6 +253,92 @@ proc parse_header(settings: Settings, line: Str) [io, error] -> Settings {
   let name = line.byte_slice(0, at).trim()
   let value = line.byte_slice(at + 1).trim()
   {...settings, headers: settings.headers.extend([{name: name, value: if value == "" { REMOVE_MARK } else { value }}])}
+}
+
+# PARTS with MORE at the end of the last one, since `--json` adds no `&`.
+pure appended(parts: List[Bytes], more: Bytes) -> List[Bytes] {
+  if parts.is_empty() { [more] } else { parts[..parts.len() - 1].extend([bytes.concat([parts[-1], more])]) }
+}
+
+proc literal_part(option: Str, value: Str) [io, error] -> FormPart {
+  let pair = value.split("=", 1)
+  if pair.len() < 2 { fail_usage(f"option {option}: is badly used here") }
+  {name: pair[0], body: bytes.from_text(pair[1]), file: null, kind: null}
+}
+
+# The type that curl gives an upload by the ending of its name.
+pure guessed_type(name: Str) -> Str {
+  let lower = name.lower()
+  for known in [
+    {ending: ".gif", kind: "image/gif"}, {ending: ".jpg", kind: "image/jpeg"},
+    {ending: ".jpeg", kind: "image/jpeg"}, {ending: ".png", kind: "image/png"},
+    {ending: ".svg", kind: "image/svg+xml"}, {ending: ".txt", kind: "text/plain"},
+    {ending: ".htm", kind: "text/html"}, {ending: ".html", kind: "text/html"},
+    {ending: ".pdf", kind: "application/pdf"}, {ending: ".xml", kind: "application/xml"},
+  ] {
+    return known.kind when lower.ends_with(known.ending)
+  }
+  "application/octet-stream"
+}
+
+# The start of TEXT up to a semicolon, without the quotes around it, and what follows the semicolon.
+pure form_word(text: Str) -> List[Str] {
+  let quoted = rx"""^\s*"((?:[^"\\]|\\.)*)"[^;]*;?""".captures(text)
+  if ! quoted.is_empty() {
+    return [quoted[1].replace("\\\"", with: "\"").replace("\\\\", with: "\\"), text.byte_slice(quoted[0].byte_len())]
+  }
+  let pair = text.split(";", 1)
+  [pair[0], if pair.len() > 1 { pair[1] } else { "" }]
+}
+
+# `-F name=content`, `name=@file` for an upload and `name=<file` for a file's
+# text as the content. `;type=` and `;filename=` may follow.
+proc form_part(option: Str, value: Str) [io, fs, error] -> FormPart {
+  let pair = value.split("=", 1)
+  if pair.len() < 2 { fail_usage(f"option {option}: is badly used here") }
+  let mark = if pair[1].starts_with("@") or pair[1].starts_with("<") { pair[1].byte_slice(0, 1) } else { "" }
+  var words = form_word(pair[1].byte_slice(mark.byte_len()))
+  let content = words[0]
+  var file = null
+  var kind = null
+  while words[1] != "" {
+    let setting = words[1].split("=", 1)
+    let name = setting[0].trim()
+    words = form_word(if setting.len() > 1 and name in ["type", "filename"] { setting[1] } else { words[1] })
+    if name == "type" {
+      kind = words[0].trim()
+    } else if name == "filename" {
+      file = words[0]
+    } else if kind != null and setting.len() > 1 and name not in ["headers", "encoder"] {
+      # A parameter of the type itself, such as `; charset=utf-8`.
+      kind = f"{kind}; {words[0].trim()}"
+    }
+  }
+  return {name: pair[0], body: bytes.from_text(content), file: file, kind: kind} when mark == ""
+  if mark == "@" {
+    file = file ?? (if content == "-" { "-" } else { fp"{content}".name() })
+    if kind == null and content != "-" { kind = guessed_type(file ?? content) }
+  }
+  {name: pair[0], body: data_part(option, f"@{content}", false, true), file: file, kind: kind}
+}
+
+pure quoted_name(name: Str) -> Str {
+  name.replace("\\", with: "\\\\").replace("\"", with: "%22").replace("\r", with: "%0D").replace("\n", with: "%0A")
+}
+
+# The parts as one body, each behind a line with BOUNDARY.
+pure form_body(parts: List[FormPart], boundary: Str) -> Bytes {
+  let pieces = collect {
+    for part in parts {
+      let file = if part.file == null { "" } else { f"; filename=\"{quoted_name(part.file)}\"" }
+      let kind = if part.kind == null { "" } else { f"Content-Type: {part.kind}\r\n" }
+      yield bytes.from_text(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{quoted_name(part.name)}\"{file}\r\n{kind}\r\n")
+      yield part.body
+      yield b"\r\n"
+    }
+    yield bytes.from_text(f"--{boundary}--\r\n")
+  }
+  bytes.concat(pieces)
 }
 
 # `-d @file` strips carriage returns and newlines from the file; `@-` reads
@@ -316,6 +415,11 @@ proc apply(settings: Settings, spec: Spec, option: Str, value: Str) [io, fs, err
     "data_raw" => {...settings, data: settings.data.extend([data_part(option, value, false, false)])}
     "data_binary" => {...settings, data: settings.data.extend([data_part(option, value, false, true)])}
     "data_urlencode" => {...settings, data: settings.data.extend([urlencoded_part(value)])}
+    "json" => {...settings, json: true, data: appended(settings.data, data_part(option, value, false, true))}
+    "form" => {...settings, form: settings.form.extend([form_part(option, value)])}
+    "form_string" => {...settings, form: settings.form.extend([literal_part(option, value)])}
+    "remote_header_name" => {...settings, remote_header_name: true}
+    "remote_time" => {...settings, remote_time: true}
     "user" => {...settings, user: value}
     "user_agent" => {...settings, user_agent: value}
     "referer" => {...settings, referer: value}
@@ -777,7 +881,7 @@ proc describe_failure(failure: http_transfer.TransferFailure, request: Request, 
 
 # The default request headers curl sends, then the user's -H headers, which
 # replace a default of the same name; `Name:` with no value removes it.
-proc request_headers_for(settings: Settings, url: Str, body: Bytes, resume_from: Int, jar: List[Cookie]) [fs, env, io, error, time] -> List[Header] {
+proc request_headers_for(settings: Settings, url: Str, body: Bytes, body_type: Str, resume_from: Int, jar: List[Cookie]) [fs, env, io, error, time] -> List[Header] {
   var headers: List[Header] = [{name: "Host", value: http_transfer.url_authority(url)}]
   if let credentials = settings.user {
     var text = credentials
@@ -790,7 +894,7 @@ proc request_headers_for(settings: Settings, url: Str, body: Bytes, resume_from:
   }
   let agent = settings.user_agent ?? f"curl/{VERSION}"
   if agent != "" { headers += [{name: "User-Agent", value: agent}] }
-  headers += [{name: "Accept", value: "*/*"}]
+  headers += [{name: "Accept", value: if settings.json { "application/json" } else { "*/*" }}]
   if let from = settings.referer { headers += [{name: "Referer", value: from}] }
   var pairs = []
   let host = http_transfer.url_host(url)
@@ -816,10 +920,18 @@ proc request_headers_for(settings: Settings, url: Str, body: Bytes, resume_from:
       headers += [{name: "Content-Length", value: f"{body.len()}"}]
     }
     if settings.upload_file == null and !http_transfer.has_header(headers, "content-type") {
-      headers += [{name: "Content-Type", value: "application/x-www-form-urlencoded"}]
+      headers += [{name: "Content-Type", value: body_type}]
     }
   }
   headers
+}
+
+# The file name that a Content-Disposition header gives, without any directory, or null.
+pure disposition_name(header: Str) -> Str? {
+  let found = rx"""(?i);\s*filename=(?:"([^"]*)"|([^;\s]+))""".captures(header)
+  return null when found.is_empty()
+  let name = f"{found[1]}{found[2]}".replace("\\", with: "/").split("/")[-1]
+  if name in ["", ".", ".."] { null } else { name }
 }
 
 # The remote name `-O` saves under; curl falls back to "curl_response".
@@ -832,18 +944,22 @@ proc remote_name(settings: Settings, url: Str) [io, error] -> Str {
 
 # Build the body, method and URL from the data options and run the transfer
 # with retries. Returns curl's exit status for this URL.
-proc transfer(settings: Settings, raw_url: Str, output: Str) [net, fs, process, env, io, error, time] -> Int {
-  var url = raw_url
-  let scheme = http_transfer.url_scheme(url)
-  if scheme == null {
-    url = f"http://{url}"
-  } else if scheme not in ["http", "https"] {
+proc transfer(options: Settings, raw_url: Str, output: Str) [net, fs, process, env, io, error, time] -> Int {
+  let located = http_transfer.without_credentials(if http_transfer.url_scheme(raw_url) == null { f"http://{raw_url}" } else { raw_url })
+  let settings = if options.user == null { {...options, user: located.credentials} } else { options }
+  var url = located.url
+  let scheme = http_transfer.url_scheme(url) ?? "http"
+  if scheme not in ["http", "https"] {
     show_error(settings, 1, f"Protocol \"{scheme}\" not supported")
     return 1
   }
-  if (scheme ?? "http") not in settings.protocols {
-    show_error(settings, 1, f"Protocol \"{scheme ?? "http"}\" is disabled")
+  if scheme not in settings.protocols {
+    show_error(settings, 1, f"Protocol \"{scheme}\" is disabled")
     return 1
+  }
+  if rx"[\x00-\x20\x7f]".matches(url) {
+    show_error(settings, 3, "URL rejected: Malformed input to a URL function")
+    return 3
   }
   if !settings.globoff and (url.find("[") != null or url.find("{") != null) {
     show_error(settings, 3, "URL using bad/illegal format or missing URL (URL globbing is not supported; use -g)")
@@ -859,9 +975,16 @@ proc transfer(settings: Settings, raw_url: Str, output: Str) [net, fs, process, 
     }
   }
   body = bytes.concat(parts)
+  var body_type = if settings.json { "application/json" } else { "application/x-www-form-urlencoded" }
+  if ! settings.form.is_empty() {
+    if ! settings.data.is_empty() { fail_usage("You can only select one HTTP request method") }
+    let boundary = f"------------------------{(bytes.read_at(p"/dev/urandom", 0, 16) ?? b"0123456789abcdef").hex()}"
+    body = form_body(settings.form, boundary)
+    body_type = f"multipart/form-data; boundary={boundary}"
+  }
   var method = settings.method ?? "GET"
   if settings.method == null {
-    if settings.head { method = "HEAD" } else if settings.upload_file != null { method = "PUT" } else if !settings.data.is_empty() and !settings.get { method = "POST" }
+    if settings.head { method = "HEAD" } else if settings.upload_file != null { method = "PUT" } else if (!settings.data.is_empty() and !settings.get) or !settings.form.is_empty() { method = "POST" }
   }
   if method not in ALLOWED_METHODS {
     show_error(settings, 4, f"HTTP method {method} is not supported by this implementation")
@@ -929,15 +1052,16 @@ proc transfer(settings: Settings, raw_url: Str, output: Str) [net, fs, process, 
     }
   }
 
-  let headers = request_headers_for(settings, url, body, resume_from, jar)
+  let headers = request_headers_for(settings, url, body, body_type, resume_from, jar)
   let followed_protocols = [protocol for protocol in settings.redirect_protocols if protocol in settings.protocols]
   let restricted = settings.location and followed_protocols != PROTOCOLS
-  let reply_needs_buffer = restricted or settings.include or settings.head or resume_from > 0 or settings.compressed or settings.max_filesize != null or settings.dump_header == "-" or settings.cookie_jar != null or settings.write_out != null
+  let names_itself = settings.remote_header_name and output == "\0remote"
+  let reply_needs_buffer = names_itself or restricted or settings.include or settings.head or resume_from > 0 or settings.compressed or settings.max_filesize != null or settings.dump_header == "-" or settings.cookie_jar != null or settings.write_out != null
   var left = settings.retries
   var wait_ms = settings.retry_delay ?? 1000
   while true {
     let request: Request = Request(method:, url:, headers:, body:, timeout: settings.max_time, connect_timeout: settings.connect_timeout, idle_timeout: null, redirects: if settings.location { settings.max_redirs } else { 0 }, return_redirects: !settings.location, verify: !settings.insecure, cacert: settings.cacert, fail_status: settings.fail and !settings.fail_with_body and dest != null and !reply_needs_buffer)
-    let result = attempt(settings, request, dest, resume_from, method, jar, reply_needs_buffer, if restricted { followed_protocols } else { null })
+    let result = attempt(settings, request, dest, resume_from, method, jar, reply_needs_buffer, if restricted { followed_protocols } else { null }, names_itself)
     return result.code when result.again == null or left == 0
     let reason = result.again
     let eligible = reason in ["HTTP error", "timeout"] or (reason == "connection refused" and settings.retry_connrefused) or settings.retry_all_errors
@@ -973,7 +1097,8 @@ proc gunzip(data: Bytes) [fs, error] -> Result[Bytes] {
 
 # Run one request and deliver its output. The returned retry class is set for
 # failures and statuses curl's --retry treats as transient.
-proc attempt(settings: Settings, request: Request, dest: Path?, resume_from: Int, method: Str, jar: List[Cookie], buffered: Bool, redirect_protocols: List[Str]?) [net, fs, process, io, error, time] -> Attempt {
+proc attempt(settings: Settings, request: Request, planned: Path?, resume_from: Int, method: Str, jar: List[Cookie], buffered: Bool, redirect_protocols: List[Str]?, names_itself: Bool) [net, fs, process, io, error, time] -> Attempt {
+  var dest = planned
   let host = http_transfer.url_host(request.url)
   let to_terminal = dest == null and unix.isatty(1)
   let meter = !settings.silent and !settings.no_progress and !settings.progress_bar and !to_terminal
@@ -1072,10 +1197,23 @@ proc attempt(settings: Settings, request: Request, dest: Path?, resume_from: Int
         out = bytes.from_text(header_block(reply.status, reply.reason, reply.headers))
       }
       if !settings.head and !(resume_from > 0 and reply.status == 416) { out = bytes.concat([out, body]) }
+      var server_name = null
+      if names_itself {
+        if let given = disposition_name(http_transfer.header_value(reply.headers, "content-disposition") ?? "") {
+          dest = fp"{given}"
+          server_name = given
+        }
+      }
       if !streamed {
         if let target = dest {
           var written = Ok(0)
-          if resume_from > 0 and reply.status == 206 {
+          if let given = server_name {
+            # The server chose this name, so nothing that has it may change: not a file, and not what a link there leads to.
+            if let Err(_) = target.write_new(out) {
+              show_error(settings, 23, f"client returned ERROR on write: {given} is there already or can't be created")
+              return {code: 23, again: null}
+            }
+          } else if resume_from > 0 and reply.status == 206 {
             written = bytes.write_at(target, resume_from, out, true)
           } else if resume_from == 0 or reply.status != 416 {
             written = match target.write(out) {
@@ -1089,6 +1227,12 @@ proc attempt(settings: Settings, request: Request, dest: Path?, resume_from: Int
           }
         } else {
           emit_bytes(out)
+        }
+      }
+      if settings.remote_time and code == 0 {
+        let changed = parse_expires(http_transfer.header_value(reply.headers, "last-modified") ?? "")
+        if let saved = dest {
+          if changed > 0 { let _ = fs.set_times(saved, mtime_ns: changed * 1000000000) }
         }
       }
       if let jar_name = settings.cookie_jar {
