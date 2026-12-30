@@ -140,6 +140,10 @@ pub enum RuntimeOp {
     UnixWriteFd,
     UnixWriteAllFd,
     UnixSeekFd,
+    UnixReadAtFd,
+    UnixWriteAtFd,
+    UnixFsyncFd,
+    UnixSyncDiskCacheFd,
     UnixFadvise,
     UnixCpuFeatures,
 
