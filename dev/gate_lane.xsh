@@ -147,6 +147,7 @@ export const cgroup_tests = [
   "tests/xsh/run-cpumax.xsh::test_a_limited_pipeline_aborted_at_its_second_stage_leaves_no_scope",
   "tests/xsh/run-cpumax.xsh::test_a_timeout_ends_what_left_the_limited_group",
   "tests/xsh/run-cpumax.xsh::test_canceling_a_limited_command_ends_what_left_its_group",
+  "tests/xsh/stdlib/process_cgroup.xsh::test_a_cgroup_holds_what_leaves_the_session_and_group",
 ]
 
 ## Why an excluded test needs no Linux lane: it covers another platform and skips here.
