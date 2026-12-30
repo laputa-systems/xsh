@@ -412,8 +412,9 @@ run; the report keeps the script's exit status, stdout and stderr.
 
 The `xsht-profile/1` report adds three sections to the interpreted shape:
 `execution` (mode, compiled and interpreted function counts, rate, samples,
-dropped samples, wall time, boundary totals and per-site boundary calls and
-nanoseconds, `XSH_PREPARED_CACHE_RECEIPT` phases when a run wrote them, and
+dropped samples, wall time, sample clock and exact sample accounting,
+boundary totals and per-site boundary calls and nanoseconds,
+`XSH_PREPARED_CACHE_RECEIPT` phases when a run wrote them, and
 the program's own phase marks when it keeps them under `XLD_TIMING` — the
 profile runs the program with `XLD_TIMING` pointing at a private file unless
 the caller set it),
@@ -421,7 +422,16 @@ the caller set it),
 count, bytes, attributed live and peak bytes) and `cow` (copy-on-write and
 clone events per kind and per site, with copied items and bytes). Sites carry
 `definition_span`, `file` and `line` from the embedded sources, plus `samples`
-and `inclusive_samples`. Allocation and copy-on-write attribution uses the
+and `inclusive_samples`. `execution.sample_clock` is `"elapsed-wall-clock"`:
+periodic samples estimate elapsed time, not CPU time, and native edges count
+sampled stack adjacencies rather than actual call events. The recorded
+sample count equals `execution.sample_accounting`'s direct leaf, frame
+fallback and unattributed sample counts summed together. Samples with at
+least one unresolved frame are counted separately and may still have known
+leaf attribution. Zero recorded samples or dropped samples make the sampling
+report incomplete. Inconsistent sample counts, rates or unknown XSH function
+indices refuse report generation. Allocation and copy-on-write attribution
+uses the
 compiled function current on the evaluating thread at the event; frees debit
 the freeing thread's current function. Peak live bytes is the largest
 attributed live balance of a function, not process RSS. The sampler reports
@@ -518,7 +528,11 @@ separately.
         text: r#"
 A matched site's exclusive time is regressed only when the increase exceeds
 both the threshold percentage (default 10) and ten times the larger calibration
-cost times the larger call count.
+cost times the larger call count. Sampling and hook attribution measure
+different clocks; matched deltas across those collection modes are
+descriptive only, never a clean or regressed comparison. Sampling
+comparisons also require the same sampling rate, consistent sample receipts
+and less than 10 percent of recorded samples without direct leaf attribution.
 
 Sites are grouped by kind, name and file. Identical location sets match
 directly. Across offset shifts, sites match only when each report has one

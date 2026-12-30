@@ -91,6 +91,8 @@ struct ExecutionReport {
     rate_hz: u32,
     samples: u64,
     dropped: u64,
+    sample_clock: &'static str,
+    sample_accounting: SampleAccounting,
     wall_ns: u64,
     boundary: BoundaryReport,
     #[deser(skip_serializing_if = Option::is_none)]
@@ -102,6 +104,23 @@ struct ExecutionReport {
 /// One phase of the program's own timing marks, as `XLD_TIMING` records them.
 #[derive(deser::Serialize)]
 struct TimingPhase { name: String, wall_ns: u64, cpu_ticks: u64, rss_kb: u64, hwm_kb: u64 }
+
+/// Exactly one leaf classification for every recorded periodic sample. Unresolved
+/// unwound frames can coexist with a known leaf and are counted separately.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, deser::Deserialize, deser::Serialize)]
+struct SampleAccounting {
+    direct_leaf_samples: u64,
+    frame_fallback_samples: u64,
+    unattributed_samples: u64,
+    unresolved_frame_samples: u64,
+}
+
+impl SampleAccounting {
+    fn attributed(self) -> Option<u64> { self.direct_leaf_samples.checked_add(self.frame_fallback_samples) }
+    fn recorded(self) -> Option<u64> { self.attributed()?.checked_add(self.unattributed_samples) }
+}
+
+const SAMPLE_CLOCK: &str = "elapsed-wall-clock";
 
 #[derive(deser::Serialize)]
 struct PhaseReport { name: String, count: u64, ns: u64 }
@@ -332,13 +351,15 @@ pub fn profile_script(options: ProfileOptions) -> CliOutput {
 }
 
 #[derive(deser::Deserialize)]
-struct CompareInput { format: String, execution_status: Option<u8>, complete: Option<bool>, completeness: Option<CompareCompleteness>, sites: Option<Vec<CompareSite>> }
+struct CompareInput { format: String, execution_status: Option<u8>, complete: Option<bool>, completeness: Option<CompareCompleteness>, sites: Option<Vec<CompareSite>>, execution: Option<CompareExecution> }
+#[derive(deser::Deserialize)]
+struct CompareExecution { rate_hz: u32, samples: u64, dropped: u64, sample_clock: Option<String>, sample_accounting: Option<SampleAccounting> }
 #[derive(deser::Deserialize)]
 struct CompareCompleteness { mode: Option<String>, dropped: Option<u64>, omitted_path_calls: Option<u64>, overhead_ns_per_hook: Option<u64> }
 #[derive(deser::Deserialize)]
 struct CompareLocation { start: usize }
 #[derive(deser::Deserialize)]
-struct CompareSite { kind: String, name: String, file: String, definition_span: Option<CompareLocation>, call_site_span: Option<CompareLocation>, calls: u64, inclusive_ns: u64, exclusive_ns: u64 }
+struct CompareSite { kind: String, name: String, file: String, definition_span: Option<CompareLocation>, call_site_span: Option<CompareLocation>, calls: u64, inclusive_ns: u64, exclusive_ns: u64, samples: Option<u64> }
 #[derive(Clone, Copy, Default)]
 struct Totals { calls: u64, inclusive_ns: u64, exclusive_ns: u64 }
 #[derive(deser::Serialize)]
@@ -349,6 +370,24 @@ struct Comparison { format: &'static str, threshold_pct: f64, outcome: &'static 
 type ProfileIdentity = (String, String, String);
 type ProfileLocation = (u8, Option<usize>);
 type ProfileGroups = std::collections::BTreeMap<ProfileIdentity, [std::collections::BTreeMap<ProfileLocation, Totals>; 2]>;
+
+fn sampling_receipt_valid(execution: &CompareExecution, dropped: Option<u64>, sites: Option<&[CompareSite]>) -> bool {
+    let Some(accounting) = execution.sample_accounting else { return false };
+    let Some(sites) = sites else { return false };
+    if execution.rate_hz == 0 || execution.rate_hz > 10_000 || execution.samples == 0
+        || execution.sample_clock.as_deref() != Some(SAMPLE_CLOCK)
+        || dropped != Some(execution.dropped)
+        || accounting.recorded() != Some(execution.samples)
+        || accounting.unresolved_frame_samples > execution.samples
+    { return false; }
+    let period = 1_000_000_000u64 / u64::from(execution.rate_hz);
+    let attributed = sites.iter().try_fold(0u64, |total, site| {
+        let samples = site.samples?;
+        if samples.checked_mul(period)? != site.exclusive_ns { return None; }
+        total.checked_add(samples)
+    });
+    attributed.is_some() && attributed == accounting.attributed()
+}
 
 fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -> CliOutput {
     fn read(path: &str) -> Result<CompareInput, String> {
@@ -369,13 +408,32 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
         let mut overhead = 0;
         let mut groups = ProfileGroups::new();
         let mut total = [0u128; 2];
+        let mut modes = [None, None];
+        let mut rates = [None, None];
         for (side, report) in [(0, base), (1, new)] {
             let label = if side == 0 { "base" } else { "new" };
             if report.complete != Some(true) { reasons.push(format!("{label} profile is incomplete or missing completeness")); }
             match report.completeness {
                 Some(meta) => {
-                    if !matches!(meta.mode.as_deref(), Some("attribution") | Some("sampling")) { reasons.push(format!("{label} profile has missing or unsupported collection mode")); }
+                    let mode = meta.mode.as_deref();
+                    modes[side] = match mode { Some("attribution") => Some("attribution"), Some("sampling") => Some("sampling"), _ => None };
+                    if modes[side].is_none() { reasons.push(format!("{label} profile has missing or unsupported collection mode")); }
                     if meta.dropped != Some(0) || meta.omitted_path_calls.unwrap_or(0) != 0 { reasons.push(format!("{label} profile has dropped or unknown attribution")); }
+                    if mode == Some("sampling") {
+                        match report.execution.as_ref() {
+                            Some(execution) => {
+                                rates[side] = Some(execution.rate_hz);
+                                if !sampling_receipt_valid(execution, meta.dropped, report.sites.as_deref()) {
+                                    reasons.push(format!("{label} profile has missing or inconsistent sample accounting"));
+                                } else if let Some(accounting) = execution.sample_accounting
+                                    && u128::from(accounting.frame_fallback_samples) + u128::from(accounting.unattributed_samples) >= u128::from(execution.samples).div_ceil(10)
+                                {
+                                    reasons.push(format!("{label} profile has at least 10% samples without direct leaf attribution"));
+                                }
+                            }
+                            None => reasons.push(format!("{label} profile has no native sampling receipt")),
+                        }
+                    }
                     if let Some(value) = meta.overhead_ns_per_hook { overhead = overhead.max(value); }
                     else { reasons.push(format!("{label} profile has no calibration")); }
                 }
@@ -398,6 +456,9 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
                 total[side] = total[side].saturating_add(u128::from(site.exclusive_ns));
             }
         }
+        let same_clock = modes[0].is_some() && modes[0] == modes[1] && (modes[0] != Some("sampling") || rates[0].is_some() && rates[0] == rates[1]);
+        if !same_clock { reasons.push("profile collection clocks or sample rates differ; matched timing deltas are descriptive only".into()); }
+        let timing_eligible = same_clock && reasons.is_empty();
         let mut rows = Vec::new();
         let mut text = String::from("profile comparison: exclusive ns  inclusive ns  calls  site\n");
         let mut unmatched = [0u128; 2];
@@ -464,7 +525,7 @@ fn compare_profiles(base: &str, new: &str, threshold: f64, json: Option<&str>) -
                 for ((before_location, before), (after_location, after)) in before.into_iter().zip(after) {
                     let delta = i128::from(after.exclusive_ns) - i128::from(before.exclusive_ns);
                     let noise = u128::from(overhead).saturating_mul(10).saturating_mul(u128::from(before.calls.max(after.calls)));
-                    let regressed = delta > 0 && (delta as u128) > noise && (after.exclusive_ns as f64) > (before.exclusive_ns as f64) * (1.0 + threshold / 100.0);
+                    let regressed = timing_eligible && delta > 0 && (delta as u128) > noise && (after.exclusive_ns as f64) > (before.exclusive_ns as f64) * (1.0 + threshold / 100.0);
                     any_regression |= regressed;
                     matched += 1;
                     let inclusive_delta_ns = i128::from(after.inclusive_ns) - i128::from(before.inclusive_ns);
@@ -622,8 +683,8 @@ mod tests {
         assert!(help.contains(&format!("{COMPARE_INVALID_STATUS} for invalid input or a write error")));
     }
 
-    /// A sampling report names a compiled function with its qualified module path while the
-    /// interpreted report names the member; the same definition location matches them.
+    /// Different collection clocks still match sites by location for inspection, but never
+    /// classify their timing deltas as a regression or a clean comparison.
     #[test]
     fn compare_matches_a_sampling_site_to_an_attribution_site_by_location() {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -631,14 +692,44 @@ mod tests {
         let new = directory.path().join("new.json");
         let out = directory.path().join("comparison.json");
         fs::write(&base, r#"{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{"mode":"attribution","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0},"sites":[{"kind":"proc","name":"assign","file":"src/version/assign.xsh","definition_span":{"start":10,"end":90},"call_site_span":null,"calls":100,"inclusive_ns":5000,"exclusive_ns":4000}]}"#).unwrap();
-        fs::write(&new, r#"{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{"mode":"sampling","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0},"sites":[{"kind":"proc","name":"version/assign.xsh.assign","file":"src/version/assign.xsh","definition_span":{"start":10,"end":90},"call_site_span":null,"calls":100,"inclusive_ns":6000,"exclusive_ns":5000,"samples":5,"inclusive_samples":6}]}"#).unwrap();
+        fs::write(&new, r#"{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{"mode":"sampling","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0},"execution":{"rate_hz":100,"samples":5,"dropped":0,"sample_clock":"elapsed-wall-clock","sample_accounting":{"direct_leaf_samples":5,"frame_fallback_samples":0,"unattributed_samples":0,"unresolved_frame_samples":0}},"sites":[{"kind":"proc","name":"version/assign.xsh.assign","file":"src/version/assign.xsh","definition_span":{"start":10,"end":90},"call_site_span":null,"calls":100,"inclusive_ns":50000000,"exclusive_ns":50000000,"samples":5,"inclusive_samples":5}]}"#).unwrap();
         let output = compare_profiles(base.to_str().unwrap(), new.to_str().unwrap(), 10.0, Some(out.to_str().unwrap()));
-        assert_eq!(output.status, 1, "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status, 3, "{}", String::from_utf8_lossy(&output.stderr));
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(text.contains("version/assign.xsh.assign"), "{text}");
-        assert!(text.contains("matched REGRESSED"), "{text}");
+        assert!(!text.contains("matched REGRESSED"), "{text}");
+        assert!(text.contains("collection clocks or sample rates differ"), "{text}");
         let comparison = fs::read_to_string(&out).unwrap();
         assert!(comparison.contains("\"match_method\":\"kind-file-location\""), "{comparison}");
-        assert!(comparison.contains("\"outcome\":\"regressed\""), "{comparison}");
+        assert!(comparison.contains("\"outcome\":\"inconclusive\""), "{comparison}");
+    }
+
+    fn sampling_comparison_report(samples: u64, direct: u64, fallback: u64, unattributed: u64, rate: u32) -> String {
+        let period = 1_000_000_000u64 / u64::from(rate);
+        let attributed = direct + fallback;
+        format!(r#"{{"format":"xsht-profile/1","execution_status":0,"complete":true,"completeness":{{"mode":"sampling","dropped":0,"omitted_path_calls":0,"overhead_ns_per_hook":0}},"execution":{{"rate_hz":{rate},"samples":{samples},"dropped":0,"sample_clock":"elapsed-wall-clock","sample_accounting":{{"direct_leaf_samples":{direct},"frame_fallback_samples":{fallback},"unattributed_samples":{unattributed},"unresolved_frame_samples":0}}}},"sites":[{{"kind":"proc","name":"assign","file":"src/assign.xsh","definition_span":{{"start":10}},"call_site_span":null,"calls":1,"inclusive_ns":{time},"exclusive_ns":{time},"samples":{attributed}}}]}}"#, time = attributed * period)
+    }
+
+    #[test]
+    fn sampling_comparison_requires_matching_clock_and_reconciled_sample_receipts() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let base = directory.path().join("base.json");
+        let new = directory.path().join("new.json");
+        fs::write(&base, sampling_comparison_report(20, 20, 0, 0, 100)).unwrap();
+        let compare = |report: String| {
+            fs::write(&new, report).unwrap();
+            compare_profiles(base.to_str().unwrap(), new.to_str().unwrap(), 10.0, None).status
+        };
+        assert_eq!(compare(sampling_comparison_report(20, 20, 0, 0, 100)), 0);
+        assert_eq!(compare(sampling_comparison_report(30, 30, 0, 0, 100)), 1);
+        // At least ten percent without direct attribution makes the comparison inconclusive.
+        assert_eq!(compare(sampling_comparison_report(20, 18, 1, 1, 100)), 3);
+        // Invalid reported total, zero measurements, rate mismatch, and mislabeled clock.
+        assert_eq!(compare(sampling_comparison_report(20, 19, 0, 0, 100)), 3);
+        assert_eq!(compare(sampling_comparison_report(0, 0, 0, 0, 100)), 3);
+        assert_eq!(compare(sampling_comparison_report(40, 40, 0, 0, 200)), 3);
+        assert_eq!(compare(sampling_comparison_report(20, 20, 0, 0, 100).replace("elapsed-wall-clock", "cpu")), 3);
+        // A stale or edited site count must agree with the raw accounting and time estimate.
+        assert_eq!(compare(sampling_comparison_report(20, 20, 0, 0, 100).replace("\"samples\":20}]", "\"samples\":19}]")), 3);
     }
 }
