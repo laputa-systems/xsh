@@ -298,3 +298,24 @@ container adapter to use them. When the container has Forge, it links with
 mold and does not use kache. Benchmarks, release packaging, cross builds, and macOS
 verification have additional requirements in [Testing](TESTING.md) and
 [Release engineering](RELENG.md).
+
+### Checked browser experiment
+
+Build the optional example and run its Node differential against the indexed evaluator
+from the repository root.
+
+```sh
+cargo build --locked --release --features checked-browser --example checked-browser
+cargo test --locked --profile verification --features checked-browser --lib checked_browser -- --include-ignored
+cargo test --locked --profile verification --features checked-browser --example checked-browser
+target/release/examples/checked-browser --module experiments/checked-browser/visible.xsh visible.mjs
+```
+
+Use a fresh destination. The example checks the whole input before publishing.
+With `--module`, import the pure functions by their XSH names. Without it,
+the Fleet experiment gets one Boolean arrow expression. Callers supply strings
+and arrays of strings in declaration order. The module differential also exercises
+string results, conditional labels and URL prefix tests. For a conditional
+result, write `return if status == "on" { "Disable" } else { "Enable" }`.
+The compiler handles a single expression. A bare leading `if` lowers to
+a statement. Browser APIs and input validation stay in the host.
