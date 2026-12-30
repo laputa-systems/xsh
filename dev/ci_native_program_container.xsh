@@ -110,6 +110,23 @@ export proc publish_evidence(work: Path) [fs, error] {
   }
 }
 
+# The default case translation intentionally excludes the hybrid-only roots.
+# Compare the complete ordered diagnostics (including final newline): any new,
+# missing, reordered or changed refusal is a failed qualification.
+pure expected_regeneration_stderr(file: Str) -> Bytes {
+  return b"" when file != "generated_cases.rs"
+  bytes.from_text([
+    "case_hybrid_recursive: not covered: a call to hybrid_countdown, which is not covered",
+    "case_hybrid_construct: not covered: a call to hybrid_lines_count, which is not covered",
+    "case_hybrid_transitive: not covered: a call to hybrid_forward, which is not covered",
+    "case_hybrid_result: not covered: a call to hybrid_result, which is not covered",
+    "case_hybrid_propagate: not covered: a call to hybrid_result, which is not covered",
+    "case_hybrid_nested: not covered: a call to hybrid_inner_question, which is not covered",
+    "case_hybrid_handled: not covered: a call to hybrid_handles, which is not covered",
+    "case_hybrid_defer: not covered: a call to hybrid_deferred, which is not covered",
+  ].join("\n") + "\n")
+}
+
 proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path) [fs, process, env, time, error, io] {
   let regenerated = fp"{work}/regenerated"
   private_work(regenerated)
@@ -127,8 +144,9 @@ proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path) [f
     artifact.write(first.stdout)
     fp"{regenerated}/{task.file}.stderr".write(first.stderr)
     fp"{regenerated}/{task.file}.repeat.stderr".write(second.stderr)
-    guard first.status == 0 and second.status == 0 and first.stderr.is_empty() and second.stderr.is_empty() and
-      !first.stdout.is_empty() and first.stdout == second.stdout else { fail f"{task.file}: generator refused or was nondeterministic" }
+    let expected_stderr = expected_regeneration_stderr(task.file)
+    guard first.status == 0 and second.status == 0 and first.stderr == expected_stderr and second.stderr == expected_stderr and
+      !first.stdout.is_empty() and first.stdout == second.stdout else { fail f"{task.file}: unexpected generator result or nondeterminism" }
     let checked_in = fp"{root}/experiments/native-lex/{task.file}"
     let identical = first.stdout == checked_in.read_bytes()?
     differs = differs or !identical
