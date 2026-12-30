@@ -262,15 +262,28 @@ fn set_fd_flags(args: &Args<'_>) -> Result<Value, RuntimeError> {
     }
     rustix::fs::fcntl_setfl(fd, flags).map_err(|e| host_error("unix-set-fd-flags", e, args.span()))?;
     if cfg!(target_os = "macos") {
-        let on = macos_direct.unwrap_or(false);
-        // SAFETY: the descriptor is borrowed open for the call.
-        let result = unsafe { libc::fcntl(raw, 48, i32::from(on)) };
-        if result != 0 {
-            return Err(host_error("unix-set-fd-flags", io::Error::last_os_error(), args.span()));
-        }
-        if on {
-            super::mark_direct_fd(raw);
-        } else {
+        // F_NOCACHE is macOS's direct-IO switch; only a file or device accepts it. A pipe
+        // answers EBADF, so the call is made only when the caller named `direct` or a
+        // previously set marker has to be cleared, and clearing tolerates that refusal.
+        let requested = macos_direct;
+        let clear_marker = requested.is_none() && super::is_direct(raw);
+        if let Some(on) = requested {
+            // SAFETY: the descriptor is borrowed open for the call.
+            let result = unsafe { libc::fcntl(raw, 48, i32::from(on)) };
+            if result != 0 {
+                let error = io::Error::last_os_error();
+                if on || error.raw_os_error() != Some(libc::EBADF) {
+                    return Err(host_error("unix-set-fd-flags", error, args.span()));
+                }
+            }
+            if on {
+                super::mark_direct_fd(raw);
+            } else {
+                super::clear_direct_fd(raw);
+            }
+        } else if clear_marker {
+            // SAFETY: the descriptor is borrowed open for the call.
+            let _ = unsafe { libc::fcntl(raw, 48, 0) };
             super::clear_direct_fd(raw);
         }
     }
