@@ -368,3 +368,89 @@ jobs:
             .work/native-program/evidence/
           if-no-files-found: error
           retention-days: 7
+
+  native-profile:
+    # This opt-in job is independent of native-program and native-ratchets.
+    # A source-built profile smoke never replaces those qualification scopes.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, '<!-- xsh-native-profile-qualification -->') &&
+      (github.event.action != 'edited' ||
+       (github.event.changes.body != null &&
+        !contains(github.event.changes.body.from, '<!-- xsh-native-profile-qualification -->')))
+    name: Build and qualify native profile (Linux x86-64 musl)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    concurrency:
+      group: native-profile-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    env:
+      XSH_CI_TARGET: x86_64-unknown-linux-musl
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify the exact tested source and toolchain pins
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $CANDIDATE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
+            .cargo/config.toml .github/tools.lock.json .github/forge.env \
+            Dockerfile.test dev/images.lock dev/bootstrap/xsh-run dev/bootstrap/xsh-runtime.lock
+          mkdir -p .work/native-profile
+          {
+            printf 'base=%s\nhead=%s\nmerge=%s\n' "$BASE" "$CANDIDATE" "$GITHUB_SHA"
+            printf 'base_tree=%s\nmerge_tree=%s\n' "$(git rev-parse "$BASE^{tree}")" "$(git rev-parse HEAD^{tree})"
+            sha256sum Cargo.lock rust-toolchain.toml .cargo/config.toml .github/tools.lock.json \
+              .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-run dev/bootstrap/xsh-runtime.lock
+          } | tee .work/native-profile/identity.txt
+
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+        with:
+          target: x86_64-unknown-linux-musl
+
+      - name: Build and qualify the actual native and hybrid profiler
+        env:
+          XSH_SOURCE_REVISION: ${{ github.sha }}
+          SUITE: native-profile
+        run: |
+          test "$(git rev-parse HEAD)" = "$XSH_SOURCE_REVISION"
+          image="$(dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          timeout --kill-after=10s 180s docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          printf 'image=%s\nprofile=source-built profiling\nsuite=%s\n' "$image" "$SUITE" | tee -a .work/native-profile/identity.txt
+          lscpu | tee -a .work/native-profile/identity.txt
+          dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- "$SUITE" \
+            2>&1 | tee .work/native-profile/container.log
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-profile-qualification-${{ github.sha }}
+          path: |
+            .work/native-profile/identity.txt
+            .work/native-profile/container.log
+            .work/native-profile/evidence/
+          if-no-files-found: error
+          retention-days: 7
+
