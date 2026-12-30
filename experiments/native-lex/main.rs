@@ -218,7 +218,11 @@ fn package(script: &str, directory: &str, hybrid: bool) -> Result<(), String> {
         let sites: usize = translation.boundaries.iter().map(|(_, boundaries)| boundaries.len()).sum();
         println!("boundaries: {sites} sites in {} functions", translation.boundaries.len());
     }
-    for (name, bytes) in [("image", &package.image[..]), ("sources", &package.sources), ("compiled.rs", translation.code.as_bytes())] {
+    let mut code = translation.code;
+    let _ = writeln!(code, "\npub const EMBEDDED_IMAGE_DIGEST: [u8; 32] = {:?};", blake3::hash(&package.image).as_bytes());
+    let _ = writeln!(code, "pub const EMBEDDED_PROOF_DIGEST: [u8; 32] = {:?};", blake3::hash(&package.proof).as_bytes());
+    let _ = writeln!(code, "pub const EMBEDDED_PROOF_IDENTITY: Option<&str> = {:?};", package.proof_identity.as_deref());
+    for (name, bytes) in [("image", &package.image[..]), ("proof", &package.proof), ("sources", &package.sources), ("compiled.rs", code.as_bytes())] {
         let path = std::path::Path::new(directory).join(name);
         std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     }
@@ -483,17 +487,17 @@ fn render_text(analysis: &Analysis) -> String {
 /// compile, weighted by the time they hold. The profile is an `xsht profile --json` report of
 /// `script`; functions match their sites by definition span.
 fn coverage(script: &str, profile_path: &str, top: usize, json: bool) -> Result<(), String> {
-    let package = xsh::native_program::package(script)?;
-    let every: Vec<usize> = (0..package.functions.len()).collect();
-    let translation = translate::translate(&package.functions, &every)?;
-    let mut blockers: Vec<Option<Vec<String>>> = vec![None; package.functions.len()];
+    let functions = xsh::native_program::functions_for_coverage(script)?;
+    let every: Vec<usize> = (0..functions.len()).collect();
+    let translation = translate::translate(&functions, &every)?;
+    let mut blockers: Vec<Option<Vec<String>>> = vec![None; functions.len()];
     for (index, constructs) in translation.required {
         if let Some(slot) = blockers.get_mut(index) {
             *slot = Some(constructs);
         }
     }
     let sites = read_sites(&read(profile_path)?)?;
-    let analysis = analyze(&package.functions, blockers, translation.covered, &sites, top);
+    let analysis = analyze(&functions, blockers, translation.covered, &sites, top);
     if json { print!("{}", render_json(&analysis)); } else { print!("{}", render_text(&analysis)); }
     Ok(())
 }
