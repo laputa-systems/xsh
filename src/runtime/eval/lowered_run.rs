@@ -5312,6 +5312,17 @@ pub(super) enum CheckedRecord {
     Map(std::sync::Weak<BTreeMap<MapKey, LoweredValue>>),
 }
 
+impl CheckedRecord {
+    pub(super) fn address(&self) -> usize {
+        match self {
+            Self::Named(fields) => fields.as_ptr() as usize,
+            Self::Indexed(fields) => fields.as_ptr() as *const (Name, LoweredValue) as usize,
+            Self::List(items) => items.as_ptr() as usize,
+            Self::Map(entries) => entries.as_ptr() as usize,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CheckedStorageRecord(std::sync::Mutex<Option<(Type, Option<CheckedRecord>)>>);
 
@@ -5404,12 +5415,7 @@ struct AcceptedContainer {
 
 impl AcceptedContainer {
     fn address(&self) -> usize {
-        match &self.container {
-            CheckedRecord::Named(fields) => fields.as_ptr() as usize,
-            CheckedRecord::Indexed(fields) => fields.as_ptr() as *const (Name, LoweredValue) as usize,
-            CheckedRecord::List(items) => items.as_ptr() as usize,
-            CheckedRecord::Map(entries) => entries.as_ptr() as usize,
-        }
+        self.container.address()
     }
 }
 
