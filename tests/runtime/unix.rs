@@ -252,8 +252,9 @@ tempdir dir {
   match unix.open_fd(f, write: true, flags: ["direct"]) {
     Ok(direct_fd) => {
       defer unix.close_fd(direct_fd)
-      assert unix.write_at_fd(direct_fd, 4096, b"direct!")? == 7
-      assert unix.read_at_fd(direct_fd, 4096, 7)? == b"direct!"
+      let payload = bytes.concat([b"direct!", bytes.zero(4089)?])
+      assert unix.write_at_fd(direct_fd, 4096, payload)? == 4096
+      assert unix.read_at_fd(direct_fd, 4096, 4096)? == payload
     }
     Err(_) => {}
   }

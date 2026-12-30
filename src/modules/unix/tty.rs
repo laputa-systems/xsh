@@ -12,7 +12,7 @@ use rustix::process::Pid;
 use rustix::termios;
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 
 pub(crate) fn handles(op: RuntimeOp) -> bool {
     matches!(
@@ -160,19 +160,18 @@ fn open_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let shown = path.display().to_string();
     match rustix::fs::open(&path, flags, Mode::empty()) {
         Ok(fd) => {
-            let raw = fd.into_raw_fd();
             if macos_direct {
+                let raw = fd.as_raw_fd();
                 // SAFETY: the descriptor was just opened by this call.
                 let result = unsafe { libc::fcntl(raw, 48, 1) };
                 if result != 0 {
                     let error = io::Error::last_os_error();
-                    // SAFETY: raw was just opened by this call and is not yet handed out.
-                    unsafe { libc::close(raw) };
+                    drop(fd);
                     return Err(name_error(&shown, host_error("unix-open-fd", error, span)));
                 }
                 super::mark_direct_fd(raw);
             }
-            ok(Value::Int(i64::from(raw)))
+            ok(Value::Int(i64::from(i64::from(fd.into_raw_fd()))))
         }
         Err(error) => Err(name_error(&shown, host_error("unix-open-fd", error, span))),
     }

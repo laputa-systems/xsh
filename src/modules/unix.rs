@@ -1838,34 +1838,25 @@ fn read_at_fd_native(fd: i64, offset: i64, length: i64, span: Span) -> Result<Ve
             .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))?;
         data.resize(count, 0);
     }
+    // SAFETY: the descriptor number is only addressed by value; the
+    // kernel rejects a bad descriptor.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
     loop {
         let target: &mut [u8] = match bounce.as_mut() {
             Some(buffer) => buffer.bytes(),
             None => &mut data[..],
         };
-        // SAFETY: the descriptor number is only addressed by value and the
-        // buffer outlives the call; the kernel rejects a bad descriptor.
-        let read = unsafe {
-            libc::pread(
-                fd,
-                target.as_mut_ptr().cast(),
-                target.len(),
-                offset,
-            )
-        };
-        if read >= 0 {
-            let read = read as usize;
-            if let Some(buffer) = bounce.as_mut() {
-                return Ok(buffer.bytes()[..read].to_vec());
+        match rustix::io::pread(borrowed, target, offset as u64) {
+            Ok(read) => {
+                if let Some(buffer) = bounce.as_mut() {
+                    return Ok(buffer.bytes()[..read].to_vec());
+                }
+                data.truncate(read);
+                return Ok(data);
             }
-            data.truncate(read);
-            return Ok(data);
+            Err(error) if error.raw_os_error() == libc::EINTR => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        return Err(RuntimeError::host(kind, &error).with_span(span));
     }
 }
 
@@ -1886,43 +1877,30 @@ fn write_at_fd_native(fd: i64, offset: i64, data: &[u8], span: Span) -> Result<u
         Some(buffer) => buffer.bytes(),
         None => &data[..count],
     };
+    // SAFETY: the descriptor number is only addressed by value; the
+    // kernel rejects a bad descriptor.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
     loop {
-        // SAFETY: the descriptor number is only addressed by value and the
-        // buffer outlives the call; the kernel rejects a bad descriptor.
-        let written = unsafe {
-            libc::pwrite(
-                fd,
-                source.as_ptr().cast(),
-                source.len(),
-                offset,
-            )
-        };
-        if written >= 0 {
-            return Ok(written as usize);
+        match rustix::io::pwrite(borrowed, source, offset as u64) {
+            Ok(written) => return Ok(written),
+            Err(error) if error.raw_os_error() == libc::EINTR => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        return Err(RuntimeError::host(kind, &error).with_span(span));
     }
 }
 
 fn fsync_fd_native(fd: i64, span: Span) -> Result<(), RuntimeError> {
     let kind = "unix-fsync-fd";
     let fd = raw_fd_arg(fd, kind, span)?;
+    // SAFETY: the descriptor number is only addressed by value; the
+    // kernel rejects a descriptor that is not open.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
     loop {
-        // SAFETY: the descriptor number is only addressed by value; the
-        // kernel rejects a descriptor that is not open.
-        let result = unsafe { libc::fsync(fd) };
-        if result == 0 {
-            return Ok(());
+        match rustix::fs::fsync(borrowed) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.raw_os_error() == libc::EINTR => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        return Err(RuntimeError::host(kind, &error).with_span(span));
     }
 }
 
