@@ -1,0 +1,24 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-752"
+  },
+  "title": "Record type checks made parser-heavy programs about 80% slower",
+  "priority": "P1",
+  "state": "open",
+  "problem": "Since #1810 the record check in semantic_match.rs looks up every type field with value.field(name). On RecordVec that is a linear scan, so the cost grows with the square of the field count: a 180-field record went from 2.5 us to 8.8 us. The tinyspy parse went from 232.6 ms per pass at aeff83c03 to 420.8 at 7b8199fdc (after #1810) and 521.8 at 7c7137dd1 (after #1819), while #1819 halved allocations from 345,924 to 179,948. punct_at rose from 44 to 561 ms per pass and word_at from 28 to 351. XTS reported it. Work is on branch fix/record-wall-746, named before this ticket had its final number.",
+  "recommendation": "Walk the sorted record fields and the type fields together, falling back to the present lookup for unsorted records, and search sorted fields by bisection in ValueView::field. Then find the remaining 24% from #1819 in StrView, byte_slice and the caches.",
+  "done_when": [
+    "The tinyspy parse takes at most 233 ms per pass on the host that measured 232.6, with at most 181,942 allocations.",
+    "punct_at and word_at return to their earlier times, and the stuff-dashboard and stuff-worker builds to their earlier warm times.",
+    "Program output is byte-identical, and the record check gives the same answer for sorted, unsorted and extra-field records.",
+    "Allocations per record stay within the existing gates."
+  ],
+  "scope": [
+    "src/runtime/semantic_match.rs",
+    "src/runtime/eval.rs",
+    "src/runtime/eval"
+  ]
+}
