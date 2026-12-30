@@ -1,6 +1,113 @@
 # `--cpumax` and `cpu_max` place the child in a transient cgroup scope below
-# `XSH_CGROUP_ROOT`. These tests point that root at an ordinary directory, so
-# they need no cgroup privileges, and require the scope to be gone afterwards.
+# `XSH_CGROUP_ROOT`. Most of these tests point that root at an ordinary directory,
+# so they need no cgroup privileges, and require the scope to be gone afterwards.
+# Those that call `limited_root` need a cgroup that can pass on the cpu
+# controller: this test's own one or, as a cgroup with processes cannot, its parent.
+
+# Leaves a process outside the child's group and session, names it in `$1`, and runs on.
+const DETACH = r"""setsid sh -c 'echo $$ >"$1.part"; mv "$1.part" "$1"; exec sleep 600' sh "$1" </dev/null >/dev/null 2>&1 & while [ ! -e "$1" ]; do sleep 0.01; done; """
+
+proc limited_root(name: Str) [fs, env, process, error] -> Result[Path] {
+  if system.uname()?.sysname != "Linux" { test.skip("cgroups are Linux-only") }
+  let lines = [line for line in p"/proc/self/cgroup".read_lines()? if line.starts_with("0::")]
+  if lines.is_empty() { test.skip("cgroup v2 is not mounted") }
+  let own = fp"/sys/fs/cgroup{lines[0][3..]}"
+  for home in [own, own.parent()] {
+    let root = fp"{home}/xsh-cpumax-{name}-{process.current_pid()?}"
+    continue when root.mkdir(parents: false) is Err(_)
+    return root when fp"{root}/cgroup.subtree_control".write("+cpu") is Ok(_)
+    root.remove_dir()
+  }
+  test.skip("this host does not delegate the cpu controller to the caller")
+  fail "unreachable"
+}
+
+proc scopes(root: Path) [fs, error] -> Result[List[Path]] {
+  [entry.path for entry in fs.children(root)? if entry.kind == "dir"]
+}
+
+# Ends whatever a failed test left in `root` and removes it.
+proc remove_root(root: Path) [fs, time, error] {
+  fp"{root}/cgroup.kill".write("1")
+  wait until "populated 0" in fp"{root}/cgroup.events".read_lines()? within 20s every 5ms
+  for scope in scopes(root)? { scope.remove_dir() }
+  root.remove_dir()
+}
+
+proc running(pid: Int) [process] -> Bool {
+  process.kill(pid, signal: "0") is Ok(_)
+}
+
+test test_a_later_cpu_limit_removes_the_scope_a_background_child_left { |ctx|
+  let root = limited_root("background")?
+  defer remove_root(root)
+  let left = test.expect(ctx, r"""let left = run.text --cpumax=80 sh -c r"sleep 600 </dev/null >/dev/null 2>&1 & echo $!"
+print (left.trim())
+""", status: 0, env: {XSH_CGROUP_ROOT: root})?.stdout.trim() as Int
+  assert running(left), "a child left in the background runs on"
+  assert scopes(root)?.len() == 1
+
+  let output = test.expect(ctx, r"""let left = run.text --cpumax=80 sh -c r"sleep 600 </dev/null >/dev/null 2>&1 & echo $!"
+let root = Path(args[0])
+let earlier = [entry.path for entry in fs.children(root)? if entry.kind == "dir"]
+assert earlier.len() == 2, "a scope with a process in it stays"
+process.kill(args[1] as Int, signal: "KILL")
+process.kill(left.trim() as Int, signal: "KILL")
+wait until "populated 0" in (fp"{root}/cgroup.events".read_lines()?) within 20s every 5ms
+run --cpumax=80 true
+""", status: 0, args: [root, f"{left}"], env: {XSH_CGROUP_ROOT: root})?
+  assert scopes(root)? == []
+}
+
+test test_canceling_a_limited_command_ends_what_left_its_group { |ctx|
+  let root = limited_root("cancel")?
+  defer remove_root(root)
+  let seen = test.temp_path(ctx, name: "detached")
+  test.expect(ctx, r"""let seen = Path(args[1])
+let child = spawn process.command_argv("sh", ["sh", "-c", args[0], "sh", seen], cpu_max: 80)?
+wait until seen.exists()? within 20s every 5ms
+let detached = seen.read_text()?.trim() as Int
+assert "xsh-spawn-" in fp"/proc/{detached}/cgroup".read_text()?
+child.cancel()?
+wait until process.kill(detached, signal: "0") is Err(_) within 20s every 5ms
+""", status: 0, args: [DETACH + "exec sleep 600", seen], env: {XSH_CGROUP_ROOT: root})?
+  assert scopes(root)? == []
+}
+
+test test_a_timeout_ends_what_left_the_limited_group { |ctx|
+  let root = limited_root("timeout")?
+  defer remove_root(root)
+  let seen = test.temp_path(ctx, name: "detached")
+  test.expect(ctx, r"""let seen = Path(args[1])
+let script = args[0]
+let ended = try run.text --timeout=2s --cpumax=80 sh -c $script sh $seen
+assert ended is Err(ProcessError.Timeout {..})
+let detached = seen.read_text()?.trim() as Int
+wait until process.kill(detached, signal: "0") is Err(_) within 20s every 5ms
+""", status: 0, args: [DETACH + "exec sleep 600", seen], env: {XSH_CGROUP_ROOT: root})?
+  assert scopes(root)? == []
+}
+
+test test_a_limited_pipeline_aborted_at_its_second_stage_leaves_no_scope { |ctx|
+  let root = limited_root("pipeline")?
+  defer remove_root(root)
+  let missing = fp"{test.temp_dir(ctx, name: "pipeline")?}/missing/out"
+  test.expect(ctx, r"""let missing = Path(args[0])
+let ended = try run --cpumax=80 sh -c "setsid sleep 600 & exec sleep 600" | run cat > $missing
+assert ended is Err(_)
+""", status: 0, args: [missing], env: {XSH_CGROUP_ROOT: root})?
+  assert scopes(root)? == []
+}
+
+test test_repeated_cpu_limits_leave_no_scope { |ctx|
+  let root = limited_root("repeated")?
+  defer remove_root(root)
+  test.expect(ctx, r"""for _ in range(100) {
+  run --cpumax=80 true
+  assert [entry for entry in fs.children(Path(args[0]))? if entry.kind == "dir"] == []
+}
+""", status: 0, args: [root], env: {XSH_CGROUP_ROOT: root})?
+}
 
 test test_run_cpumax_leaves_no_scope_under_the_cgroup_root { |ctx|
   guard system.uname()?.sysname == "Linux" else {
