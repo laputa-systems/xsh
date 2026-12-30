@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-761"
+  },
+  "title": "Research unkernel's a64 JIT: regions, tiering, compile windows, differential fuzz",
+  "priority": "P3",
+  "state": "open",
+  "problem": "unkernel (pithings/unkernel, GPL-2.0, ~8k stars; Aditya1404Sal/wasmdroid builds on it) boots a Linux kernel compiled to WebAssembly and emulates guest user space (aarch64 and x86-64) with a JIT that compiles hot decoded instruction blocks to wasm; the a64 half lives in src/a64/jit over the ISA-neutral core src/emu/jitcore.zig. Its own notes (.agents/a64/jit.md, .agents/a64/tier.md) describe four ideas XSH's native-lex and prepared-image paths could learn from: (1) regions - a hot block is compiled with the blocks gathered around it (loops, call targets) and chained by tail calls, growing on side-exit counts so cross-function hot paths run without repeated lookup; (2) tiering - a per-block countdown (2^17 retired instructions, tuned per host compile speed) keeps a cold block in the decoded interpreter until its next pass compiles it, with self-loop caps; (3) compile windows - a compile runs in a bounded window (windowOpen/windowClose) where other CPUs wait only for a flush, and compiled code checks which CPU may run it; the module depends only on decoded ops, pc and cpu-relative offsets; (4) differential validation - the reference loop (run.runRef) is the oracle for a block fuzz, an SP fuzz and a whole-guest --lockstep harness comparing tier and reference at every event, plus hand-back to the reference at any op. The notes record failures too (page windows that kept handing back, a glibc sin region outgrowing the 32 KiB emit cap, region members evicted by checked entries). XSH today: native-lex compiles whole XSH functions ahead of time to Rust with a hybrid boundary to the interpreter and no tiering; prepared images are verified once and trusted via a semantic proof (#1846).",
+  "recommendation": "Research note only; no implementation now. Read pithings/unkernel .agents/a64/jit.md, .agents/a64/tier.md and src/emu/jitcore.zig (and src/a64/jit/tests.zig, src/a64/tier_tests.zig for the fuzz/lockstep harness), and write a short docs note (or comments on this ticket) with what is worth borrowing for XSH and what is not. Candidate borrowings to assess: (a) region-style partial compilation of the hottest hybrid boundaries in native-lex (compile a hot interpreted callee reached from native code on demand instead of all-or-nothing function admission), with the existing compare-cases/compare harness as the oracle; (b) per-callsite hotness counters and a compile budget for cold-once functions; (c) the lockstep/fuzz differential harness shape for experiments/native-lex's generated code (random instruction/construct soups compared against the reference evaluator, plus budget sweeps); (d) the bounded compile window and code-epoch invalidation idea if prepared images ever compile lazily. Report what unkernel's failures teach (emit-size caps, hand-back loops, region eviction). No priority above the current queue (XSH-733 steps 4-5, XSH-759 HVF, XSH-739, XSH-760).",
+  "done_when": [
+    "A dated research note in the ticket (or a docs page the prose guard permits) summarises unkernel's a64 JIT architecture from its own .agents/a64/jit.md and tier.md, separating observed design from the marketing summary.",
+    "The note lists at most three concrete ideas worth trying in native-lex or prepared-image verification, each with the XSH file it would touch and why it fits current constraints (no lazy compilation of unverified code).",
+    "The note names what not to borrow and why (compile windows, region eviction churn, emit caps) so a later lane does not re-derive it."
+  ],
+  "scope": [
+    "docs/measurements",
+    "experiments/native-lex",
+    "src/runtime/eval/native_lex.rs"
+  ]
+}
