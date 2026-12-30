@@ -60,7 +60,7 @@ const SQLITE_REFUSED: [(&str, &str); 2] = [
 ];
 
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 8] = [
+const REFUSED: [(&str, &str); 10] = [
     ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
@@ -69,6 +69,8 @@ const REFUSED: [(&str, &str); 8] = [
     ("pure f(n: Int) -> Int { let all: List[UInt] = [n]; all[0] }", "UInt inside another value"),
     ("pure f(n: Int) -> Int { if n < 1 { 0 } else { f(n - 1) } }", "ExprSelfCall"),
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
+    ("proc f() [fs, error] -> Result[Int] { let root = fs.open_root(p\"/\")?; Ok(1) }", "ExprModuleCall[fs.open_root]"),
+    ("proc f() [time, error] -> Result[Int] { let value = time.now()?; Ok(value) }", "ExprModuleCall[time.now]"),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -715,6 +717,23 @@ fn compare(paths: &[String]) -> Result<(), String> {
     }
     let groups: Vec<(usize, &[xsh::native_lex::Boundary])> = hybrid.boundaries.iter().map(|(caller, boundaries)| (*caller, boundaries.as_slice())).collect();
     xsh::native_lex::verify_boundaries(&functions, &groups)?;
+    let (unpack_code, unpack_refusals) = translate_roots(
+        "module-call.xsh",
+        "pure f(n: Int) -> Result[Int] { let data = bytes.from_text(\"ab\"); Ok(bytes.unpack_be(data, 2, n)?) }\n",
+        |name| name == "f",
+    )?;
+    if !unpack_refusals.is_empty() || !unpack_code.contains("rt.module_call(RuntimeOp::BytesUnpackBe") {
+        return Err(format!("a pure module call was not admitted: {unpack_refusals:?}"));
+    }
+    let effectful_source = "proc f() [time, error] -> Result[Int] { let value = time.now()?; Ok(value) }\n";
+    let (_, effectful_strict) = translate_roots("effectful.xsh", effectful_source, |name| name == "f")?;
+    if !effectful_strict.iter().any(|refusal| refusal.contains("ExprModuleCall[time.now]")) {
+        return Err(format!("a strict translation admitted an effectful module call: {effectful_strict:?}"));
+    }
+    let (effectful_hybrid, effectful_refusals) = translate_roots_with("effectful.xsh", effectful_source, |name| name == "f", true)?;
+    if !effectful_refusals.is_empty() || !effectful_hybrid.contains("rt.module_call(RuntimeOp::TimeNow") {
+        return Err(format!("hybrid translation refused a gated module call: {effectful_refusals:?}"));
+    }
     let captured = Program::load("captured-hybrid.xsh", "var counter = 0\nproc captured() [] -> Int { counter }\nproc caller() [] -> Int { captured() }\n")?.read()?;
     let captured_roots: Vec<usize> = captured.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
     let refused = translate::translate_hybrid(&captured, &translate::reachable(&captured, &captured_roots))?;
