@@ -1843,7 +1843,8 @@ jitter in ptop's half-second samples. The figures differ in these ways:
   adds nothing, and one that started in it makes the CPU total `unavailable`. To charge every
   descendant, measure the command with `core/workload.xsh`, which reads its cgroup.
 - `ptop --cgroup` counts scheduler time for a whole tree but misses the first time slice of each new
-  thread, so it reports too little for a tree of short commands. It has no memory reading for a tree.
+  thread, so a tree of short commands can read low. In a virtual machine it also counts time the host
+  took. It has no memory reading for a tree.
 
 ## Generated docs
 
