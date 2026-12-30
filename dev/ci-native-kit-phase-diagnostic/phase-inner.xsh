@@ -1,5 +1,6 @@
 ##! Two live observed builds of the exact frozen D3 XTS entry; independent of normal qualification.
 use dev.perf.native_acceptance_receipts as receipts
+use forge_geometry_receipt as geometry
 use forge_phase_receipt as forge
 use phase_diagnostic_receipt as diagnostic
 
@@ -100,7 +101,8 @@ proc main() {
   let first = launch(builder, build_env, xsh_root, 900s)?
   preserve("first-build", first)
   let first_phase = check_build(first, plan, output, original)?
-  guard !forge_path.exists(follow_symlinks: false) else { fail "uninstrumented build created a Forge log" }
+  guard !forge_path.exists(follow_symlinks: false) and
+    !((first.stderr as Str).lines() |> any .starts_with("[forge] ")) else { fail "uninstrumented build emitted Forge timing" }
   let argv = ["emit", "tests/project"]
   let ordinary = launch([interpreter.display(), entry.display(), "--", @argv], run_env, xts_root, 180s)?
   preserve("ordinary", ordinary)
@@ -122,7 +124,7 @@ proc main() {
   guard !forge_path.exists(follow_symlinks: false) else { fail "Forge log destination is not fresh" }
   let forge_outer_start_ms = time.now()
   let second = launch(builder, [@build_env, f"FORGE_TIMINGS_LOG={forge_path}",
-    f"__FORGE_TIMINGS_ID={forge_identity}"], xsh_root, 900s)?
+    f"__FORGE_TIMINGS_ID={forge_identity}", "FORGE_TIME=1"], xsh_root, 900s)?
   let forge_outer_end_ms = time.now()
   preserve("second-build", second)
   guard fs.stat(forge_path, follow_symlinks: false)?.kind == "file" and forge_path.resolve()? == forge_path and
@@ -134,6 +136,7 @@ proc main() {
   let second_phase = check_build(second, plan, output, original)?
   let forge_timing = forge.check(forge_raw, forge_identity, forge_outer_start_ms, forge_outer_end_ms,
     second.wall_ns, second_phase.timing.phases.rustc_link_ns)?
+  let forge_geometry = geometry.check(second.stderr as Str, second_phase.timing.phases.rustc_link_ns)?
   let second_run = launch(direct, run_env, xts_root, 180s)?
   preserve("second-run", second_run)
   equivalent(ordinary, second_run, second_run.stderr)
@@ -164,6 +167,7 @@ proc main() {
     second: second_phase, second_outer_wall_ns: second.wall_ns, second_outer_cpu_ns: second.cpu_ns,
     first_trusted: {mode: "trusted", dispatch: first_dispatch.dispatch, phases: first_trusted_phases},
     forge: forge_timing, forge_log_sha256: hash.sha256(forge_raw_receipt)?.hex(),
+    forge_geometry: forge_geometry, forge_geometry_stderr_sha256: hash.sha256(second.stderr).hex(),
     forge_outer_start_ms: forge_outer_start_ms, forge_outer_end_ms: forge_outer_end_ms, diagnostics: diagnostics,
-    scope: "paired live C3 builder, off and Forge timing only; no performance ratio or deployment claim"})? + "\n", mode: 0o400)
+    scope: "paired live C3 builder, off and Forge timing/geometry only; no exclusive attribution or deployment claim"})? + "\n", mode: 0o400)
 }

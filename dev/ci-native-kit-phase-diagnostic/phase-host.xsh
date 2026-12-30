@@ -1,4 +1,5 @@
 ##! Run separate phase diagnostics using the frozen D3 transport and exact XTS emit-project workload.
+use forge_geometry_receipt as geometry
 use forge_phase_receipt as forge
 use locks
 use transport_archived as transport_host
@@ -67,7 +68,8 @@ type RustcPhase = {rustc_link_ns: Int}
 type ObservedTiming = {phases: RustcPhase}
 type ObservedBuild = {timing: ObservedTiming}
 type DiagnosticResult = {artifact_sha256: Str, builds: Int, gate: Str, forge: forge.Timing, forge_log_sha256: Str,
-  forge_outer_start_ms: Int, forge_outer_end_ms: Int, second_outer_wall_ns: Int, second: ObservedBuild}
+  forge_outer_start_ms: Int, forge_outer_end_ms: Int, second_outer_wall_ns: Int, second: ObservedBuild,
+  forge_geometry: geometry.Geometry, forge_geometry_stderr_sha256: Str}
 type Asset = {url: Str, size: Int, sha256: Str}
 type ToolLock = {revision: Str, targets: Map[Asset], xsht: Map[Asset]}
 
@@ -172,6 +174,10 @@ proc main() {
     cwd: xts, overlay: {XSH_MODULE_PATH: f"{xts}:{ctx.driver}:{ctx.driver}/overlay", XSH_PREPARED_CACHE: "off"})?
   guard forge_controls.stderr.is_empty() else { fail "Forge receipt controls emitted stderr" }
   fp"{ctx.receipts}/forge-controls.stdout".write(forge_controls.stdout)
+  let geometry_controls = transport_host.checked([f"{xts}/.work/tools/xsh", f"{ctx.driver}/forge_geometry_test.xsh"],
+    cwd: xts, overlay: {XSH_MODULE_PATH: f"{xts}:{ctx.driver}:{ctx.driver}/overlay", XSH_PREPARED_CACHE: "off"})?
+  guard geometry_controls.stderr.is_empty() else { fail "Forge geometry controls emitted stderr" }
+  fp"{ctx.receipts}/forge-geometry-controls.stdout".write(geometry_controls.stdout)
   let entry_sha = file_digest(fp"{xts}/src/xts.xsh")?
   guard entry_sha == original_receipt.entry_sha256 and file_digest(fp"{xts}/tools.toml")? == "18467a307f5cf4312422b131d93adb45c1d6472e0a0d675dc0aebfd57e8f7d33" and
     file_digest(fp"{xts}/dev/perf/consumers.baseline.jsonl")? == "c1c3cda7c54501a124061f3b26d10799f771516a1098f9e48e5858a39d80ac51" else { fail "unexpected XTS source/baseline/tool identity" }
@@ -276,11 +282,18 @@ proc main() {
     observed.second_outer_wall_ns, observed.second.timing.phases.rustc_link_ns)? else {
     fail "Forge raw timing receipt differs from independent host recheck"
   }
+  let geometry_raw = fp"{ctx.receipts}/second-build.stderr"
+  let control_raw = fp"{ctx.receipts}/first-build.stderr"
+  guard file_digest(geometry_raw)? == observed.forge_geometry_stderr_sha256 and
+    observed.forge_geometry == geometry.check(geometry_raw.read_text()?, observed.second.timing.phases.rustc_link_ns)? and
+    !(control_raw.read_lines()? |> any .starts_with("[forge] ")) else {
+    fail "Forge geometry stderr differs from independent host recheck"
+  }
   let manifest = fp"{installed_cache}/{ctx.archive_sha256}/manifest.json"
   guard fs.stat(manifest, follow_symlinks: false)?.kind == "file" and manifest.resolve()? == manifest and
     file_digest(manifest)? == ctx.manifest_sha256 and file_digest(pin)? == pin_sha else { fail "installed manifest or pin changed during XTS qualification" }
   transport_host.clean_source(ctx)
   exact_checkout(xts, T)
   verify_overlay(diagnostic)
-  fp"{ctx.receipts}/xts-qualification.txt".write("Observed separate live C3 builds with Forge timing off and on; not a new qualification, release, ratchet or speedup claim.\n")
+  fp"{ctx.receipts}/xts-qualification.txt".write("Observed separate live C3 builds with Forge timing and geometry off and on; not a new qualification, release, ratchet or speedup claim.\n")
 }
