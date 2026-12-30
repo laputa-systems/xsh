@@ -194,6 +194,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** A run where the stage finished before the signal (sent marker present) is retried rather than counted as a failure, while a signal delivered during the stage that misses a checkpoint still fails the test.
 - **Fix with:** none
 - **Effort:** S
+- **Status (2026-12-30):** recurred in `Package aarch64-apple-darwin` attempt 2 of release run 52674665067 (`a20130d91`): `test_an_unhooked_interrupt_ends_a_stage_before_later_operands`, `repeat, default route: err[runtime.error]: division by zero` (the stage finished before the INT arrived on the loaded runner).
 
 ### XSH-728 · P2 · Readiness waits cannot poll a UDP socket or a file beside a TLS connection
 
