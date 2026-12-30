@@ -226,3 +226,46 @@ print "child"
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "child\n");
 }
+
+#[test]
+fn unix_positioned_fd_io_and_sync() {
+    let output = run_temp_script(
+        "unix-positioned-fd",
+        r#"
+tempdir dir {
+  let f = dir / "data.bin"
+  f.write(b"0123456789abcdef")?
+  let fd = unix.open_fd(f, write: true)?
+  defer unix.close_fd(fd)
+  assert unix.read_at_fd(fd, 4, 4)? == b"4567"
+  assert unix.read_at_fd(fd, 16, 4)? == b""
+  assert unix.read_at_fd(fd, 14, 4)? == b"ef"
+  assert unix.write_at_fd(fd, 4, b"WXYZ")? == 4
+  assert unix.read_at_fd(fd, 0, 16)? == b"0123WXYZ89abcdef"
+  assert unix.seek_fd(fd, 0)? == 0
+  assert unix.read_fd(fd, 4)? == b"0123"
+  unix.fsync_fd(fd)?
+  assert unix.read_at_fd(fd, -1, 4) is Err(_)
+  assert unix.read_at_fd(fd, 0, 0) is Err(_)
+  assert unix.write_at_fd(fd, -1, b"x") is Err(_)
+  assert unix.sync_disk_cache_fd(fd) is Err(_)
+  match unix.open_fd(f, write: true, flags: ["direct"]) {
+    Ok(direct_fd) => {
+      defer unix.close_fd(direct_fd)
+      let payload = bytes.concat([b"direct!", bytes.zero(4089)?])
+      assert unix.write_at_fd(direct_fd, 4096, payload)? == 4096
+      assert unix.read_at_fd(direct_fd, 4096, 4096)? == payload
+    }
+    Err(_) => {}
+  }
+}
+print "positioned"
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "positioned\n");
+}
