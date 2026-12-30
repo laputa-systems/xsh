@@ -298,6 +298,10 @@ produce() {
       jq -n --arg revision "$pin" --arg target "$triple" --arg envelope "$(cat "$inputs/envelope.sha256")" \
         --arg translator "$translator" --arg archive "$sha" --argjson size "$size" --arg manifest "$manifest" \
         '{schema:1,identity:{runtime_revision:$revision,target:$target,profile:"verification",toolchain_envelope:$envelope,translator_sha256:$translator},archive:{sha256:$archive,size:$size},manifest_sha256:$manifest}' > "$handoff/descriptor.json"
+      descriptor=$(hash "$handoff/descriptor.json")
+      [[ "$descriptor" =~ ^[a-f0-9]{64}$ ]]
+      printf 'runtime_revision=%s\ntranslator_sha256=%s\nproducer_descriptor_sha256=%s\n' \
+        "$pin" "$translator" "$descriptor" >> "$GITHUB_OUTPUT"
     fi
     {
       printf 'archive_sha256=%s\narchive_size=%s\nmanifest_sha256=%s\nenvelope_sha256=%s\n' \

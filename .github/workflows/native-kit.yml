@@ -24,6 +24,15 @@ on:
         value: ${{ jobs.producer.outputs.manifest_sha256 }}
       envelope_sha256:
         value: ${{ jobs.producer.outputs.envelope_sha256 }}
+      runtime_revision:
+        description: Exact clean runtime revision used by the producer
+        value: ${{ jobs.producer.outputs.runtime_revision }}
+      translator_sha256:
+        description: SHA256 of the unique verified translator member
+        value: ${{ jobs.producer.outputs.translator_sha256 }}
+      producer_descriptor_sha256:
+        description: SHA256 of the original producer descriptor, not a procurement pin
+        value: ${{ jobs.producer.outputs.producer_descriptor_sha256 }}
 
 permissions:
   contents: read
@@ -53,6 +62,9 @@ jobs:
       archive_size: ${{ steps.produce.outputs.archive_size }}
       manifest_sha256: ${{ steps.produce.outputs.manifest_sha256 }}
       envelope_sha256: ${{ steps.produce.outputs.envelope_sha256 }}
+      runtime_revision: ${{ steps.produce.outputs.runtime_revision }}
+      translator_sha256: ${{ steps.produce.outputs.translator_sha256 }}
+      producer_descriptor_sha256: ${{ steps.produce.outputs.producer_descriptor_sha256 }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -82,7 +94,8 @@ jobs:
         id: artifact-name
         run: |
           [[ "$KIT_REVISION" =~ ^[a-f0-9]{40}$ ]]
-          printf 'name=xsh-native-kit-%s-x86_64-unknown-linux-musl-verification\n' "$KIT_REVISION" >> "$GITHUB_OUTPUT"
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          printf 'name=xsh-native-kit-%s-x86_64-unknown-linux-musl-verification-%s-%s\n' "$KIT_REVISION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Upload staged distribution candidate
         uses: actions/upload-artifact@v7.0.2
         with:
