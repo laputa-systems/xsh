@@ -257,7 +257,7 @@ fn set_fd_flags(args: &Args<'_>) -> Result<Value, RuntimeError> {
         flags |= open_flag(&name, args.span())?;
     }
     rustix::fs::fcntl_setfl(fd, flags).map_err(|e| host_error("unix-set-fd-flags", e, args.span()))?;
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && (macos_direct.is_some() || super::is_direct(raw)) {
         let on = macos_direct.unwrap_or(false);
         // SAFETY: the descriptor is borrowed open for the call.
         let result = unsafe { libc::fcntl(raw, 48, i32::from(on)) };
