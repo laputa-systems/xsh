@@ -1,16 +1,1 @@
-{
-  "kind": "ticket",
-  "version": 2,
-  "ref": {
-    "repo": "laputa-systems/xsh",
-    "id": "XSH-692"
-  },
-  "title": "A constant record with an Any field is refused",
-  "priority": "P4",
-  "state": "open",
-  "problem": "`type Outcome = {value: Any}` with `const DONE = Outcome(value: 1)` is refused with `constant value does not match its expected type`, and so is `value: null`. `let done = Outcome(value: null)` runs, and a constant with a `Str?` field runs. The message is wrong: the value does match. Seen in 5490e6006 and release-94356c26. Where: `check.const` with `constant preparation failed`.",
-  "recommendation": "Prepare the constant, or say that a constant cannot hold an `Any` field.",
-  "done_when": [
-    "The constant runs and reads back its value, or the message names the `Any` field as the reason."
-  ]
-}
+{"done_when":["The constant runs and reads back its value, or the message names the `Any` field as the reason."],"kind":"ticket","priority":"P4","problem":"`type Outcome = {value: Any}` with `const DONE = Outcome(value: 1)` is refused with `constant value does not match its expected type`, and so is `value: null`. `let done = Outcome(value: null)` runs, and a constant with a `Str?` field runs. The message is wrong: the value does match. Seen in 5490e6006 and release-94356c26. Where: `check.const` with `constant preparation failed`.","recommendation":"Prepare the constant, or say that a constant cannot hold an `Any` field.","ref":{"id":"XSH-692","repo":"laputa-systems/xsh"},"scope":["src/sema/constants.rs","tests/xsh/constants.xsh"],"state":"open","title":"A constant record with an Any field is refused","version":2}
