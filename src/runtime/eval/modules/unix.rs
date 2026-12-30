@@ -1,7 +1,7 @@
 use super::linux_eval::append_fake_log;
 use super::{Evaluator, module_error};
 use crate::modules::process::signal_info;
-use crate::runtime::process::record_signal;
+use crate::runtime::process::{hook_signal_handler_is_installed, record_signal};
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use rustix::{io as rio, process as rprocess};
@@ -359,10 +359,15 @@ impl Evaluator {
                 .signal_hooks
                 .values()
                 .any(|hook| hook.signal.number == number)
+            && hook_signal_handler_is_installed(number)
         {
             record_signal(number);
             *queued_self_hook = true;
             return Ok(Value::ok(Value::Unit));
+        }
+        if pid.as_raw_nonzero().get() == std::process::id() as i32 {
+            // The signal may end this process before it could write its output.
+            self.flush_shared_stdio();
         }
         let delivered = if let Some(signal) = named {
             rprocess::kill_process(pid, signal).map_err(std::io::Error::from)
