@@ -31,7 +31,32 @@ image_structs! {
     ImmediateArm { key, body }
     ImmediateLazy { and, left, right, sites, span }
     ImmediateRange { iter, start, end, span }
-    ImmediateRows { blocks, rows, statements, branches, arms, lazies, nodes, ranges }
+}
+
+impl ImageCodec for ImmediateRows {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.blocks.put(output)?;
+        self.rows.put(output)?;
+        self.statements.put(output)?;
+        self.branches.put(output)?;
+        self.arms.put(output)?;
+        self.lazies.put(output)?;
+        self.nodes.put(output)?;
+        self.ranges.put(output)
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self {
+            blocks: ImageCodec::take(input)?,
+            rows: ImageCodec::take(input)?,
+            statements: ImageCodec::take(input)?,
+            branches: ImageCodec::take(input)?,
+            arms: ImageCodec::take(input)?,
+            lazies: ImageCodec::take(input)?,
+            nodes: ImageCodec::take(input)?,
+            ranges: ImageCodec::take(input)?,
+        })
+    }
 }
 
 image_enums! {
@@ -168,18 +193,15 @@ fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) 
 pub(in crate::runtime::eval) fn load_entry_image(
     image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
 ) -> Option<(VerifiedProgram, ImageRunState, ImageProof)> {
-    let decode = || image_phase(ImagePhase::Decode, || super::timed("load.decode", || super::decode_entry_image_lazy(image, Arc::clone(sources), digests)));
+    let decode = || image_phase(ImagePhase::Decode, || super::decode_entry_image_lazy(image, Arc::clone(sources), digests));
     let (program, state) = decode().ok()?;
-    let (program, outcome) = super::timed("load.verify", || verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program)))?;
+    let (program, outcome) = verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program))?;
     let driver = || program.program().verify_script_driver(state.signature_cli.as_ref(), entry);
-    super::timed("load.driver", || {
-        match (&outcome, policy) {
-            (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
-            (ImageProof::Trusted, _) => {}
-            _ => driver().ok()?,
-        }
-        Some(())
-    })?;
+    match (&outcome, policy) {
+        (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
+        (ImageProof::Trusted, _) => {}
+        _ => driver().ok()?,
+    }
     Some((program, state, outcome))
 }
 

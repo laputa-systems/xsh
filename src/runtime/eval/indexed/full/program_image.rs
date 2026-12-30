@@ -34,28 +34,6 @@ mod shapes;
 #[cfg(test)]
 pub(super) use shapes::codec_width;
 
-pub(in crate::runtime::eval) fn image_timing_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("XSH_IMAGE_TIMING").is_some())
-}
-
-pub(in crate::runtime::eval) fn timed<T>(label: &str, run: impl FnOnce() -> T) -> T {
-    if !image_timing_enabled() { return run(); }
-    let started = std::time::Instant::now();
-    let value = run();
-    eprintln!("IMAGE_TIME {label} ns={}", started.elapsed().as_nanos());
-    value
-}
-
-fn take_field<T: ImageCodec>(name: &str, input: &mut ImageReader<'_>) -> ImageResult<T> {
-    if !image_timing_enabled() { return T::take(input); }
-    let remaining = input.input.len();
-    let started = std::time::Instant::now();
-    let value = T::take(input)?;
-    eprintln!("IMAGE_COL {name} bytes={} ns={}", remaining - input.input.len(), started.elapsed().as_nanos());
-    Ok(value)
-}
-
 macro_rules! raw_full_rows {
     ($($field:ident: $ty:ty),* $(,)?) => {
         #[derive(Clone, Debug)]
@@ -84,7 +62,7 @@ macro_rules! raw_full_rows {
                 })
             }
 
-            pub(super) fn into_store(self, encoded_schema: Option<Arc<EncodedSchemaColumns>>) -> (FullStore, crate::symbol::SymbolOwner) {
+            pub(super) fn into_store(self, encoded_schema: Option<Arc<EncodedSchemaColumns>>, extra_symbols: Option<Box<[u64]>>) -> (FullStore, crate::symbol::SymbolOwner) {
                 let Self {
                     $($field,)*
                     scheme_schema_expectations,
@@ -106,7 +84,7 @@ macro_rules! raw_full_rows {
                     schema_identities,
                     semantic,
                     encoded_schema,
-                    symbols_pending: false,
+                    extra_symbols,
                     link_names: std::sync::OnceLock::new(),
                     in_place: std::sync::OnceLock::new(),
                     scalar_calls: std::sync::OnceLock::new(),
@@ -153,7 +131,7 @@ macro_rules! raw_full_rows {
                 symbols: crate::symbol::SymbolOwner,
                 module_layout: Option<Arc<ModuleImageLayout>>,
             ) -> ImageResult<(Self, Option<Arc<EncodedSchemaColumns>>)> {
-                let ($($field,)*) = ($(take_field(stringify!($field), input)?,)*);
+                let ($($field,)*) = ($(ImageCodec::take(input).map(|value: $ty| value)?,)*);
                 let expectations = EncodedColumn::take(input)?;
                 let instances = EncodedColumn::take(input)?;
                 let definitions = EncodedColumn::take(input)?;
@@ -161,7 +139,7 @@ macro_rules! raw_full_rows {
                 let children = EncodedColumn::take(input)?;
                 let schema_identities = EncodedValue::take(input)?;
                 let symbols_table: Arc<[Name]> = input.symbols.clone().unwrap_or_default().into();
-                let semantic = timed("col.semantic", || take_semantic(input, symbols))?;
+                let semantic = take_semantic(input, symbols)?;
                 let encoded = Some(Arc::new(EncodedSchemaColumns {
                     symbols: symbols_table,
                     module_layout,
@@ -230,14 +208,13 @@ impl<T: ImageCodec> EncodedValue<T> {
             let mut reader = ImageReader::new(&self.bytes);
             reader.symbols = Some(symbols.to_vec());
             reader.module_layout = module_layout;
-            let value = T::take(&mut reader)
+            T::take(&mut reader)
                 .and_then(|value| { reader.finish()?; Ok(value) })
                 .map(Box::new)
                 .map_err(|error| {
                     let detail = match error { ImageError::Malformed(detail) | ImageError::Unsupported(detail) => detail };
                     IrVerifyError::new(format!("{what} column: {detail}"))
-                });
-            timed(&format!("lazy.{what}"), || value)
+                })
         });
         decoded.as_deref().map_err(Clone::clone)
     }
@@ -274,14 +251,13 @@ impl<T: ImageCodec> EncodedColumn<T> {
             let mut reader = ImageReader::new(&self.bytes);
             reader.symbols = Some(symbols.to_vec());
             reader.module_layout = module_layout;
-            let values = T::take_vec(&mut reader, self.count)
+            T::take_vec(&mut reader, self.count)
                 .and_then(|values| { reader.finish()?; Ok(values) })
                 .map(Box::<[T]>::from)
                 .map_err(|error| {
                     let detail = match error { ImageError::Malformed(detail) | ImageError::Unsupported(detail) => detail };
                     IrVerifyError::new(format!("{what} column: {detail}"))
-                });
-            timed(&format!("lazy.{what}"), || values)
+                })
         });
         decoded.as_deref().map_err(Clone::clone)
     }
@@ -329,9 +305,6 @@ impl EncodedSchemaColumns {
         self.schema_identities.get(&self.symbols, self.module_layout.as_deref(), "schema identities")
     }
 
-    pub(super) fn symbols_arc(&self) -> Arc<[Name]> {
-        Arc::clone(&self.symbols)
-    }
 
     pub(super) fn expectations_len(&self) -> usize {
         self.expectations.len()
@@ -483,6 +456,7 @@ pub(super) struct RawFullProgram {
     pub(super) function_definition_spans: Vec<Span>,
     pub(super) statement_spans: Arc<[Option<Span>]>,
     encoded_schema: Option<Arc<EncodedSchemaColumns>>,
+    extra_symbols: Option<Box<[u64]>>,
 }
 
 impl RawFullProgram {
@@ -497,11 +471,12 @@ impl RawFullProgram {
             function_definition_spans: program.function_definition_spans.clone(),
             statement_spans: Arc::clone(&program.statement_spans),
             encoded_schema: None,
+            extra_symbols: None,
         }
     }
 
     pub(super) fn into_program(self) -> FullProgram {
-        let (store, symbols) = self.rows.into_store(self.encoded_schema);
+        let (store, symbols) = self.rows.into_store(self.encoded_schema, self.extra_symbols);
         let dynamic_identities = self.dynamic_module.then(|| (0..store.functions.len()).map(|_| std::sync::OnceLock::new()).collect());
         let statement_match_indexes = statement_matches::StatementMatchIndexes::from_tags(&store.tags);
         FullProgram {
@@ -1365,17 +1340,22 @@ impl ImageCodec for FullPatternTag {
     }
 }
 
+mod registry_runtime_ops {
+    use crate::modules::RuntimeOp;
+    include!(concat!(env!("OUT_DIR"), "/runtime_ops.rs"));
+}
+
 pub(super) fn registered_runtime_ops() -> &'static FxHashMap<u16, RuntimeOp> {
     static OPS: std::sync::OnceLock<FxHashMap<u16, RuntimeOp>> = std::sync::OnceLock::new();
     OPS.get_or_init(|| {
-        let spec = crate::modules::api_spec();
-        let functions = spec.module_entries().flat_map(|(_, module)| module.functions.iter())
-            .flat_map(|function| function.overloads.iter().map(|overload| overload.op));
-        let methods = spec.method_entries().flat_map(|(_, methods)| methods.iter())
-            .flat_map(|method| method.overloads.iter().map(|overload| overload.sig.op));
-        let releases = xsh_registry::ManagedResource::ALL.into_iter().filter_map(|resource| resource.release_op());
-        let bridges = crate::stdlib::CATALOG.iter().flat_map(|module| module.bridges.iter().map(|bridge| bridge.op));
-        functions.chain(methods).chain(releases).chain(bridges).map(|op| (op as u16, op)).collect()
+        let mut ops: FxHashMap<u16, RuntimeOp> = registry_runtime_ops::REGISTERED_RUNTIME_OPS
+            .iter().map(|op| (*op as u16, *op)).collect();
+        for module in crate::stdlib::CATALOG {
+            for bridge in module.bridges {
+                ops.insert(bridge.op as u16, bridge.op);
+            }
+        }
+        ops
     })
 }
 
@@ -1537,8 +1517,6 @@ image_structs! {
     schemes::FullSchemeCallableParameter { name, ty, schema, flags, reserved }
     schemes::FullSchemeField { name, ty }
     schemes::FullSchemeValidation { name, low, high, tag, reserved }
-    schemes::FullSchemeSchemaExpectation { instances, children, constructor_instruction, ground_return_function, ground_parameter_function, ground_parameter_slot, scheme_owner, scheme_parameter, requirement_owner, constructor_template, constructor_defaults }
-    schemes::FullSchemeSchemaChild { component, reserved, name, expectation }
     schemes::FullCallInstantiation { instruction, arguments }
     schemes::FullInstantiation {
         type_arguments, row_arguments, effect_arguments, application_bindings, operation_bindings, method_bindings,
@@ -2453,19 +2431,175 @@ fn semantic_pool_image_preserves_scheme_callable_owner() {
     assert_eq!(reencoded.bytes, output.bytes);
 }
 
+/// Writes an unsigned LEB128 word.
+fn put_uleb(output: &mut ImageWriter, mut value: u64) {
+    while value >= 0x80 {
+        output.u8((value as u8) | 0x80);
+        value >>= 7;
+    }
+    output.u8(value as u8);
+}
+
+fn take_uleb(input: &mut ImageReader<'_>) -> ImageResult<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = input.u8()?;
+        let part = u64::from(byte & 0x7f);
+        if shift >= 64 || (shift > 0 && part.leading_zeros() < shift) {
+            return malformed("a variable word overflows");
+        }
+        value |= part << shift;
+        if byte & 0x80 == 0 { return Ok(value); }
+        shift += 7;
+    }
+}
+
+fn put_u32_word(output: &mut ImageWriter, value: u32) {
+    put_uleb(output, u64::from(value));
+}
+
+fn take_u32_word(input: &mut ImageReader<'_>) -> ImageResult<u32> {
+    u32::try_from(take_uleb(input)?).or_else(|_| malformed("a variable word exceeds u32"))
+}
+
+fn put_schema_range(output: &mut ImageWriter, range: IrRange) {
+    put_u32_word(output, range.start);
+    put_u32_word(output, range.len);
+}
+
+fn take_schema_range(input: &mut ImageReader<'_>) -> ImageResult<IrRange> {
+    Ok(IrRange { start: take_u32_word(input)?, len: take_u32_word(input)? })
+}
+
+/// The schema definition index the image names, resolved against the module
+/// closure when there is one.
+fn schema_definition_index(input: &mut ImageReader<'_>, index: u32) -> ImageResult<u32> {
+    if let Some(layout) = input.module_layout {
+        return layout.definitions.get(index as usize).copied()
+            .map(|definition| definition.index() as u32)
+            .ok_or_else(|| ImageError::Malformed("schema outside the module closure".into()));
+    }
+    if index == u32::MAX { return malformed("schema definition index overflows"); }
+    Ok(crate::syntax::arena::TypeDefId::from_index(index as usize).index() as u32)
+}
+
+fn put_schema_definition(output: &mut ImageWriter, definition: u32) -> ImageResult<()> {
+    if definition == u32::MAX { return unsupported("schema definition index overflows"); }
+    let id = crate::syntax::arena::TypeDefId::from_index(definition as usize);
+    if let Some(extent) = &mut output.extent { extent.definitions.insert(id); }
+    let index = match &output.module_layout {
+        Some(layout) => layout.definitions.iter().position(|candidate| *candidate == id)
+            .ok_or_else(|| ImageError::Unsupported("schema outside the module closure".into()))?,
+        None => id.index(),
+    };
+    put_uleb(output, u64::try_from(index).map_err(|_| ImageError::Malformed("schema definition index overflows".into()))?);
+    Ok(())
+}
+
+/// These verifier-only schema columns are compressed with variable words so a
+/// hit copies a compact block and decodes it only if a schema read needs it.
 impl ImageCodec for schemes::FullSchemeSchemaInstance {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
-        if self.definition == u32::MAX { return unsupported("schema definition index overflows"); }
-        crate::syntax::arena::TypeDefId::from_index(self.definition as usize).put(output)?;
-        self.arguments.put(output)?;
+        put_schema_definition(output, self.definition)?;
+        put_schema_range(output, self.arguments);
         Ok(())
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        let index = take_u32_word(input)?;
+        let definition = schema_definition_index(input, index)?;
+        Ok(Self { definition, arguments: take_schema_range(input)? })
+    }
+}
+
+impl ImageCodec for schemes::FullSchemeSchemaExpectation {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        let mut flags = 0u32;
+        if self.constructor_instruction != IR_NONE { flags |= 1 << 0; }
+        if self.ground_return_function.is_some() { flags |= 1 << 1; }
+        if self.ground_parameter_function.is_some() { flags |= 1 << 2; }
+        if self.ground_parameter_slot != IR_NONE { flags |= 1 << 3; }
+        if self.scheme_owner != IR_NONE { flags |= 1 << 4; }
+        if self.scheme_parameter != IR_NONE { flags |= 1 << 5; }
+        if self.requirement_owner != IR_NONE { flags |= 1 << 6; }
+        if self.constructor_template != IR_NONE { flags |= 1 << 7; }
+        if !self.constructor_defaults.is_empty() { flags |= 1 << 8; }
+        put_u32_word(output, flags);
+        put_schema_range(output, self.instances);
+        put_schema_range(output, self.children);
+        if flags & (1 << 0) != 0 { put_u32_word(output, self.constructor_instruction); }
+        if let Some(function) = self.ground_return_function { put_u32_word(output, function.raw()); }
+        if let Some(function) = self.ground_parameter_function { put_u32_word(output, function.raw()); }
+        if flags & (1 << 3) != 0 { put_u32_word(output, self.ground_parameter_slot); }
+        if flags & (1 << 4) != 0 { put_u32_word(output, self.scheme_owner); }
+        if flags & (1 << 5) != 0 { put_u32_word(output, self.scheme_parameter); }
+        if flags & (1 << 6) != 0 { put_u32_word(output, self.requirement_owner); }
+        if flags & (1 << 7) != 0 { put_u32_word(output, self.constructor_template); }
+        if flags & (1 << 8) != 0 {
+            put_uleb(output, self.constructor_defaults.len() as u64);
+            for name in self.constructor_defaults.iter() { name.put(output)?; }
+        }
+        Ok(())
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        let flags = take_u32_word(input)?;
+        if flags & !0x1ff != 0 { return malformed("scheme schema expectation flags are invalid"); }
+        let instances = take_schema_range(input)?;
+        let children = take_schema_range(input)?;
+        let constructor_instruction = if flags & (1 << 0) != 0 { take_u32_word(input)? } else { IR_NONE };
+        let option_function = |input: &mut ImageReader<'_>, present: bool| -> ImageResult<Option<IrFunctionId>> {
+            if !present { return Ok(None); }
+            let raw = take_u32_word(input)?;
+            IrFunctionId::from_raw(raw).map(Some).ok_or_else(|| ImageError::Malformed("function id is invalid".into()))
+        };
+        let ground_return_function = option_function(input, flags & (1 << 1) != 0)?;
+        let ground_parameter_function = option_function(input, flags & (1 << 2) != 0)?;
+        let ground_parameter_slot = if flags & (1 << 3) != 0 { take_u32_word(input)? } else { IR_NONE };
+        let scheme_owner = if flags & (1 << 4) != 0 { take_u32_word(input)? } else { IR_NONE };
+        let scheme_parameter = if flags & (1 << 5) != 0 { take_u32_word(input)? } else { IR_NONE };
+        let requirement_owner = if flags & (1 << 6) != 0 { take_u32_word(input)? } else { IR_NONE };
+        let constructor_template = if flags & (1 << 7) != 0 { take_u32_word(input)? } else { IR_NONE };
+        let constructor_defaults: Arc<[Name]> = if flags & (1 << 8) != 0 {
+            let len = usize::try_from(take_uleb(input)?).or_else(|_| malformed("a schema default count exceeds usize"))?;
+            if len > input.input.len() / 4 { return malformed("a schema default count exceeds the image"); }
+            let mut names = Vec::with_capacity(len);
+            for _ in 0..len { names.push(Name::take(input)?); }
+            names.into()
+        } else { Arc::default() };
         Ok(Self {
-            definition: crate::syntax::arena::TypeDefId::take(input)?.index() as u32,
-            arguments: ImageCodec::take(input)?,
+            instances, children, constructor_instruction, ground_return_function, ground_parameter_function,
+            ground_parameter_slot, scheme_owner, scheme_parameter, requirement_owner, constructor_template, constructor_defaults,
         })
+    }
+}
+
+impl ImageCodec for schemes::FullSchemeSchemaChild {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        let mut header = self.component as u8;
+        if self.reserved != [0; 3] { header |= 0x80; }
+        if self.name != IR_NONE { header |= 0x40; }
+        output.u8(header);
+        if self.reserved != [0; 3] { output.bytes.extend_from_slice(&self.reserved); }
+        if self.name != IR_NONE { put_u32_word(output, self.name); }
+        put_u32_word(output, self.expectation.raw());
+        Ok(())
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        use super::schema::FullSchemeSchemaComponentTag as Tag;
+        let header = input.u8()?;
+        let component = match header & 0x3f {
+            0 => Tag::Field, 1 => Tag::Item, 2 => Tag::Value, 3 => Tag::Key, 4 => Tag::Optional,
+            5 => Tag::Success, 6 => Tag::Error, 7 => Tag::CallableParameter, 8 => Tag::CallableReturn, 9 => Tag::UnionMember,
+            _ => return malformed("scheme schema component tag is invalid"),
+        };
+        let reserved = if header & 0x80 != 0 { [input.u8()?, input.u8()?, input.u8()?] } else { [0; 3] };
+        let name = if header & 0x40 != 0 { take_u32_word(input)? } else { IR_NONE };
+        let expectation = schemes::FullSchemeSchemaExpectationId::from_raw(take_u32_word(input)?)
+            .map_err(|error| ImageError::Malformed(error.message.clone()))?;
+        Ok(Self { component, reserved, name, expectation })
     }
 }
 
@@ -2648,7 +2782,7 @@ impl ImageCodec for crate::runtime::eval::require::PreparedSchema {
 
 #[test]
 fn scheme_schema_owner_image_round_trip() {
-    let schema = schemes::FullSchemeSchemaExpectation {
+    let minimal = schemes::FullSchemeSchemaExpectation {
         instances: IrRange::default(),
         children: IrRange::default(),
         constructor_instruction: IR_NONE,
@@ -2661,12 +2795,55 @@ fn scheme_schema_owner_image_round_trip() {
         constructor_template: IR_NONE,
         constructor_defaults: Arc::from([]),
     };
+    // The optional columns are written only when set, so each one is written
+    // here to hold the codec's flag encoding to every field.
+    let full = schemes::FullSchemeSchemaExpectation {
+        instances: IrRange::new(3, 5),
+        children: IrRange::new(1, 200_000),
+        constructor_instruction: 70_000,
+        ground_return_function: Some(IrFunctionId::from_raw(3).unwrap()),
+        ground_parameter_function: Some(IrFunctionId::from_raw(4).unwrap()),
+        ground_parameter_slot: 6,
+        scheme_owner: 7,
+        scheme_parameter: 2,
+        requirement_owner: 9,
+        constructor_template: 11,
+        constructor_defaults: Arc::from([Name::STR]),
+    };
+    for schema in [minimal.clone(), full] {
+        let mut output = ImageWriter::default();
+        schema.put(&mut output).unwrap();
+        let mut input = ImageReader::new(&output.bytes);
+        let decoded = schemes::FullSchemeSchemaExpectation::take(&mut input).unwrap();
+        input.finish().unwrap();
+        assert_eq!(decoded, schema);
+        let mut reencoded = ImageWriter::default();
+        decoded.put(&mut reencoded).unwrap();
+        assert_eq!(reencoded.bytes, output.bytes);
+        // Every proper prefix of a valid encoding is malformed.
+        for length in 0..output.bytes.len() {
+            assert!(schemes::FullSchemeSchemaExpectation::take(&mut ImageReader::new(&output.bytes[..length])).is_err(), "prefix {length}");
+        }
+    }
+    let child = schemes::FullSchemeSchemaChild {
+        component: schema::FullSchemeSchemaComponentTag::UnionMember,
+        reserved: [1, 2, 3],
+        name: 70_000,
+        expectation: schemes::FullSchemeSchemaExpectationId::from_raw(5).unwrap(),
+    };
     let mut output = ImageWriter::default();
-    schema.put(&mut output).unwrap();
+    child.put(&mut output).unwrap();
     let mut input = ImageReader::new(&output.bytes);
-    let decoded = schemes::FullSchemeSchemaExpectation::take(&mut input).unwrap();
+    let decoded = schemes::FullSchemeSchemaChild::take(&mut input).unwrap();
     input.finish().unwrap();
-    assert_eq!(decoded, schema);
+    assert_eq!(decoded, child);
+    let mut reencoded = ImageWriter::default();
+    decoded.put(&mut reencoded).unwrap();
+    assert_eq!(reencoded.bytes, output.bytes);
+    assert!(schemes::FullSchemeSchemaChild::take(&mut ImageReader::new(&[0xff])).is_err());
+    // A variable word that overflows u32 or exceeds the image is refused.
+    assert!(take_u32_word(&mut ImageReader::new(&[0xff, 0xff, 0xff, 0xff, 0x7f])).is_err());
+    assert!(take_u32_word(&mut ImageReader::new(&[0x80])).is_err());
 }
 
 #[test]
@@ -2765,14 +2942,49 @@ pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(Vec<us
     Ok((extra, semantic))
 }
 
-pub(super) fn map_packed_symbols(rows: &mut RawFullRows, mut map: impl FnMut(u32) -> ImageResult<u32>) -> ImageResult<()> {
+pub(super) fn map_packed_symbols(rows: &mut RawFullRows, mut map: impl FnMut(u32) -> ImageResult<u32>) -> ImageResult<Vec<usize>> {
     let (extra, semantic) = packed_symbol_positions(rows)?;
-    for position in extra {
+    for &position in &extra {
         rows.extra[position] = map(rows.extra[position])?;
     }
     for position in semantic {
         let word = position.word(&mut rows.semantic.tables);
         *word = map(*word)?;
+    }
+    Ok(extra)
+}
+
+fn symbol_bitmap(positions: &[usize], words: usize) -> Vec<u64> {
+    let mut bitmap = vec![0u64; words.div_ceil(64)];
+    for &position in positions {
+        bitmap[position >> 6] |= 1 << (position & 63);
+    }
+    bitmap
+}
+
+fn put_symbol_bitmap(bitmap: &[u64], output: &mut ImageWriter) -> ImageResult<()> {
+    bitmap.to_vec().put(output)
+}
+
+fn take_symbol_bitmap(input: &mut ImageReader<'_>) -> ImageResult<Vec<u64>> {
+    Vec::<u64>::take(input)
+}
+
+fn apply_symbol_bitmap(extra: &mut [u32], bitmap: &[u64], mut map: impl FnMut(u32) -> ImageResult<u32>) -> ImageResult<()> {
+    if bitmap.len() != extra.len().div_ceil(64) {
+        return malformed("symbol bitmap length differs from the word table");
+    }
+    for (word_index, &word) in bitmap.iter().enumerate() {
+        let mut bits = word;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            let position = (word_index << 6) | bit;
+            if position >= extra.len() {
+                return malformed("symbol bitmap names a word outside the image");
+            }
+            extra[position] = map(extra[position])?;
+            bits &= bits - 1;
+        }
     }
     Ok(())
 }
@@ -2797,18 +3009,19 @@ pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut Im
     Ok((spelling_ordered(names), collector.extent.unwrap_or_default()))
 }
 
-pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows)> {
+pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows, Vec<u64>)> {
     let first = first_dynamic_symbol();
     let canonical = table.iter().enumerate().map(|(index, name)| {
         u32::try_from(index).ok().and_then(|index| first.checked_add(index)).map(|word| (name.symbol().raw(), word))
             .map_or_else(|| unsupported("the symbol table exceeds the symbol word space"), Ok)
     }).collect::<ImageResult<FxHashMap<u32, u32>>>()?;
     let mut packed = rows;
-    map_packed_symbols(&mut packed, |word| {
+    let extra_symbols = map_packed_symbols(&mut packed, |word| {
         if word < first { return Ok(word) }
         canonical.get(&word).copied().map_or_else(|| unsupported(format!("packed symbol {word} is missing from the image table")), Ok)
     })?;
-    Ok((canonical, packed))
+    let bitmap = symbol_bitmap(&extra_symbols, packed.extra.len());
+    Ok((canonical, packed, bitmap))
 }
 
 pub(in crate::runtime::eval) struct EncodedImage {
@@ -2981,7 +3194,7 @@ fn encode_program(
     }
     let _symbols = program.symbols.enter();
     let rows = RawFullRows::capture(program)?;
-    let put_named = |output: &mut ImageWriter, rows: &RawFullRows| -> ImageResult<Vec<(&'static str, usize)>> {
+    let put_named = |output: &mut ImageWriter, rows: &RawFullRows, extra_symbols: Option<&[u64]>| -> ImageResult<Vec<(&'static str, usize)>> {
         let mut sizes = Vec::new();
         let start = output.position();
         program.function_definition_spans.put(output)?;
@@ -2989,13 +3202,18 @@ fn encode_program(
         let start = output.position();
         put_statement_spans(&program.statement_spans, output)?;
         sizes.push(("statement spans", output.position() - start));
+        if let Some(extra_symbols) = extra_symbols {
+            let start = output.position();
+            put_symbol_bitmap(extra_symbols, output)?;
+            sizes.push(("symbol bitmap", output.position() - start));
+        }
         sizes.extend(rows.put_image(output)?);
         sizes.extend(put_tail(output)?);
         Ok(sizes)
     };
-    let (table, extent) = canonical_symbol_table(&rows, |collector| put_named(collector, &rows).map(drop))?;
+    let (table, extent) = canonical_symbol_table(&rows, |collector| put_named(collector, &rows, None).map(drop))?;
     let (digests, module_layout) = closure(&extent)?;
-    let (canonical, packed) = canonical_packed_rows(rows, &table)?;
+    let (canonical, packed, extra_symbols) = canonical_packed_rows(rows, &table)?;
     let mut output = ImageWriter {
         symbols: SymbolCanon::Canonical(canonical),
         sources: Some(Arc::clone(&program.sources)),
@@ -3010,7 +3228,7 @@ fn encode_program(
     let start = output.position();
     table.iter().map(|name| name.as_str().as_str().to_owned()).collect::<Vec<String>>().put(&mut output)?;
     sizes.push(("symbol table", output.position() - start));
-    sizes.extend(put_named(&mut output, &packed)?);
+    sizes.extend(put_named(&mut output, &packed, Some(&extra_symbols))?);
     let identities = ImageIdentities {
         scheme_callable_owners: output.owners.len(),
         type_variables: output.type_ids.len(),
@@ -3076,30 +3294,48 @@ fn take_statement_spans(input: &mut ImageReader<'_>) -> ImageResult<Arc<[Option<
     let Some(bytes) = count.checked_mul(16) else { return malformed("a pool is longer than the rest of the image") };
     let raw = input.take_bytes(bytes)?;
     let mut spans = Vec::with_capacity(count);
+    let mut last_ordinal = usize::MAX;
+    let mut last_source = SourceId::new(0);
+    let mut last_text: Option<&str> = None;
+    let mut last_start = u32::MAX;
+    let mut last_len = u32::MAX;
     for chunk in raw.chunks_exact(16) {
         let word = |at: usize| u32::from_le_bytes(chunk[at..at + 4].try_into().expect("a span word"));
         match word(0) {
             0 => spans.push(None),
             1 => {
                 let ordinal = word(4) as usize;
-                let source = match (input.module_layout, input.sources) {
-                    (Some(layout), _) => layout.sources.get(ordinal).copied().ok_or_else(|| ImageError::Malformed("source outside the module closure".into()))?,
-                    (_, Some(sources)) => sources.files().get(ordinal).map(crate::source::SourceFile::id)
-                        .ok_or_else(|| ImageError::Malformed("a source ordinal names no loaded file".into()))?,
-                    (_, None) => SourceId::new(ordinal),
-                };
+                if ordinal != last_ordinal {
+                    last_ordinal = ordinal;
+                    last_start = u32::MAX;
+                    last_source = match (input.module_layout, input.sources) {
+                        (Some(layout), _) => layout.sources.get(ordinal).copied().ok_or_else(|| ImageError::Malformed("source outside the module closure".into()))?,
+                        (_, Some(sources)) => sources.files().get(ordinal).map(crate::source::SourceFile::id)
+                            .ok_or_else(|| ImageError::Malformed("a source ordinal names no loaded file".into()))?,
+                        (_, None) => SourceId::new(ordinal),
+                    };
+                    last_text = match input.sources {
+                        Some(sources) => Some(sources.get(last_source).map(|file| file.text())
+                            .ok_or_else(|| ImageError::Malformed("span names a source outside the loaded closure".into()))?),
+                        None => None,
+                    };
+                }
                 let start = word(8);
                 let len = word(12);
-                if let Some(sources) = input.sources {
-                    let Some(text) = sources.get(source).map(|file| file.text()) else {
-                        return malformed("span names a source outside the loaded closure");
-                    };
-                    let end = start as usize + len as usize;
-                    if end > text.len() || !text.is_char_boundary(start as usize) || !text.is_char_boundary(end) {
-                        return malformed("span falls outside its source text");
+                if (last_start, last_len) != (start, len) {
+                    last_start = start;
+                    last_len = len;
+                    if let Some(text) = last_text {
+                        let bytes = text.as_bytes();
+                        let begin = start as usize;
+                        let end = begin + len as usize;
+                        let boundary = |at: usize| at == bytes.len() || bytes.get(at).is_some_and(|byte| byte & 0xC0 != 0x80);
+                        if end > bytes.len() || end < begin || !boundary(begin) || !boundary(end) {
+                            return malformed("span falls outside its source text");
+                        }
                     }
                 }
-                spans.push(Some(Span::from_start_len(source, start, len)));
+                spans.push(Some(Span::from_start_len(last_source, start, len)));
             }
             _ => return malformed("an option tag is not 0 or 1"),
         }
@@ -3135,13 +3371,11 @@ fn take_symbol_table<'a>(input: &mut ImageReader<'a>, symbols: &SymbolOwner) -> 
         }
         texts.push(text);
     }
-    let mut names = Vec::with_capacity(texts.len());
-    for text in texts {
-        let name = symbols.intern(text);
+    let names = symbols.intern_many(&texts);
+    for (text, name) in texts.iter().zip(&names) {
         if name.is_preloaded() {
             return malformed(format!("image symbol `{text}` is a preloaded spelling"));
         }
-        names.push(name);
     }
     Ok(names)
 }
@@ -3160,15 +3394,21 @@ fn decode_program<T>(
     if &input.array::<8>()? != magic {
         return malformed("image magic differs");
     }
-    timed("decode.sources", || check_source_digests(&mut input, digests))?;
-    let names = timed("decode.symbols", || take_symbol_table(&mut input, &symbols))?;
+    check_source_digests(&mut input, digests)?;
+    let names = take_symbol_table(&mut input, &symbols)?;
     input.symbols = Some(names);
     let _current = symbols.enter();
-    let function_definition_spans = timed("decode.function_spans", || ImageCodec::take(&mut input))?;
-    let statement_spans: Arc<[Option<Span>]> = timed("decode.statement_spans", || take_statement_spans(&mut input))?;
-    let (mut rows, encoded_schema) = timed("decode.rows", || RawFullRows::take_image(&mut input, symbols.clone(), module_layout.clone()))?;
-    let tail = timed("decode.tail", || take_tail(&mut input))?;
-    timed("decode.map_symbols", || map_packed_symbols(&mut rows, |word| input.symbol(word).map(|name| name.symbol().raw())))?;
+    let function_definition_spans = ImageCodec::take(&mut input)?;
+    let statement_spans: Arc<[Option<Span>]> = take_statement_spans(&mut input)?;
+    let symbol_bitmap = take_symbol_bitmap(&mut input)?;
+    let (mut rows, encoded_schema) = RawFullRows::take_image(&mut input, symbols.clone(), module_layout.clone())?;
+    let tail = take_tail(&mut input)?;
+    apply_symbol_bitmap(&mut rows.extra, &symbol_bitmap, |word| input.symbol(word).map(|name| name.symbol().raw()))?;
+    let semantic = shapes::semantic_symbol_positions(&rows.semantic.tables).map_err(ImageError::Malformed)?;
+    for position in semantic {
+        let word = position.word(&mut rows.semantic.tables);
+        *word = input.symbol(*word).map(|name| name.symbol().raw())?;
+    }
     let identities = ImageIdentities {
         scheme_callable_owners: input.owners.len(),
         type_variables: input.type_ids.len(),
@@ -3178,7 +3418,7 @@ fn decode_program<T>(
     if statement_spans.len() != rows.tags.len() {
         return malformed("statement spans do not match the instruction count");
     }
-    let program = timed("decode.into_program", || RawFullProgram {
+    let program = RawFullProgram {
         script_driver: ScriptDriver::default(),
         rows,
         sources,
@@ -3187,7 +3427,8 @@ fn decode_program<T>(
         function_definition_spans,
         statement_spans,
         encoded_schema,
-    }.into_program());
+        extra_symbols: Some(symbol_bitmap.into_boxed_slice()),
+    }.into_program();
     Ok((program, tail, identities))
 }
 

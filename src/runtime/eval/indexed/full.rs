@@ -1182,9 +1182,10 @@ struct FullStore {
     /// The verifier-only schema columns of a decoded image, kept encoded until
     /// the verifier or a runtime schema consumer first reads them.
     encoded_schema: Option<Arc<program_image::EncodedSchemaColumns>>,
-    /// Whether the payload symbol words of a decoded image still name entries
-    /// of its symbol table and wait for the structural pass to map them.
-    symbols_pending: bool,
+    /// The symbol-word bitmap an image carries while its payload still holds
+    /// canonical symbol words; the structural pass checks it against the
+    /// payload shapes and then drops it.
+    extra_symbols: Option<Box<[u64]>>,
     /// The index of each link by its qualified name, derived from `links`.
     link_names: std::sync::OnceLock<Option<FxHashMap<QualifiedName, usize>>>,
     /// Derived from verified operand graphs so runtime dispatch needs only a table lookup.
@@ -1348,7 +1349,7 @@ impl Default for FullStore {
             link_return_schemas: Vec::new(),
             semantic: SemanticPools::default(),
             encoded_schema: None,
-            symbols_pending: false,
+            extra_symbols: None,
             link_names: std::sync::OnceLock::new(),
             in_place: std::sync::OnceLock::new(),
             scalar_calls: std::sync::OnceLock::new(),
@@ -2426,21 +2427,18 @@ impl FullProgram {
     /// so building them with the program keeps the first call from allocating
     /// and scanning in proportion to the whole program.
     pub(super) fn preinitialize_tables(&mut self) {
-        program_image::timed("preinit.all", || {
-            let functions = self.store.functions.len();
-            self.headers.preallocate(functions);
-            self.parameter_contracts.preallocate(functions);
-            self.traceback_names.preallocate(functions);
-            self.leaf_rows.preallocate(functions);
-            self.store.checked_types.preallocate(self.store.semantic.type_count());
-            program_image::timed("preinit.rows", || ());
-            let tags = &self.store.tags;
-            let _ = program_image::timed("preinit.scalar_calls", || self.store.scalar_calls.set(scalar_calls::ScalarCallSites::from_tags(tags, functions)));
-            let _ = program_image::timed("preinit.fast_pattern_ifs", || self.store.fast_pattern_ifs.set(scalar_calls::FastPatternIfSites::from_tags(tags)));
-            program_image::timed("preinit.static_calls", || self.store.static_calls.preinitialize(tags));
-            let identities = program_image::timed("preinit.identities", || self.resolve_identities().ok());
-            let _ = self.identities.set(identities);
-        });
+        let functions = self.store.functions.len();
+        self.headers.preallocate(functions);
+        self.parameter_contracts.preallocate(functions);
+        self.traceback_names.preallocate(functions);
+        self.leaf_rows.preallocate(functions);
+        self.store.checked_types.preallocate(self.store.semantic.type_count());
+        let tags = &self.store.tags;
+        let _ = self.store.scalar_calls.set(scalar_calls::ScalarCallSites::from_tags(tags, functions));
+        let _ = self.store.fast_pattern_ifs.set(scalar_calls::FastPatternIfSites::from_tags(tags));
+        self.store.static_calls.preinitialize(tags);
+        let identities = self.resolve_identities().ok();
+        let _ = self.identities.set(identities);
     }
 
     pub(in crate::runtime::eval) fn shared_sources(&self) -> Arc<SourceMap> {
@@ -65351,6 +65349,57 @@ pub(in crate::runtime::eval) mod wire_shape {
     pub(in crate::runtime::eval) trait CustomValueShape {
         fn custom_payload_shape(self) -> Vec<PayloadShape>;
     }
+
+    /// A payload shape that is a flat list of word fields: its word count
+    /// and the fields whose words a walk checks.
+    #[derive(Clone, Debug)]
+    pub(in crate::runtime::eval) struct SimplePayload {
+        pub(in crate::runtime::eval) len: u32,
+        pub(in crate::runtime::eval) checks: Vec<(u32, WordRole)>,
+    }
+
+    /// The flattened payload shape of every instruction tag, indexed by its
+    /// byte ordinal, so a structural walk reads one table entry per row.
+    pub(in crate::runtime::eval) fn simple_payload_table() -> &'static [Option<&'static SimplePayload>; 256] {
+        static TABLE: std::sync::OnceLock<[Option<&'static SimplePayload>; 256]> = std::sync::OnceLock::new();
+        TABLE.get_or_init(|| {
+            let mut table = [None; 256];
+            for tag in super::schema::INSTRUCTION_TAGS {
+                table[*tag as usize] = tag.simple_payload();
+            }
+            table
+        })
+    }
+
+    pub(in crate::runtime::eval) fn simple_roles(fields: Vec<PayloadShape>) -> Option<SimplePayload> {
+        fn append(shape: PayloadShape, offset: &mut u32, checks: &mut Vec<(u32, WordRole)>) -> Option<()> {
+            match shape {
+                PayloadShape::Word(role) => {
+                    if matches!(role, WordRole::Symbol | WordRole::Expr | WordRole::Stmt | WordRole::Int
+                        | WordRole::Bool | WordRole::Pattern | WordRole::Stage | WordRole::Value
+                        | WordRole::String | WordRole::Location)
+                    {
+                        checks.push((*offset, role));
+                    }
+                    *offset = offset.checked_add(1)?;
+                }
+                PayloadShape::Fields(fields) => {
+                    for field in fields {
+                        append(field, offset, checks)?;
+                    }
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        let mut offset = 0u32;
+        let mut checks = Vec::new();
+        for field in fields {
+            append(field, &mut offset, &mut checks)?;
+        }
+        Some(SimplePayload { len: offset, checks })
+    }
+
 }
 
 #[cfg(test)]

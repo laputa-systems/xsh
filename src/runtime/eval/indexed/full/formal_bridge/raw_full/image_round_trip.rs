@@ -7,7 +7,7 @@ pub(super) fn canonical_document(program: &FullProgram) -> ImageResult<super::do
     let _symbols = program.symbols.enter();
     let rows = RawFullRows::capture(program)?;
     let (table, _) = canonical_symbol_table(&rows, |collector| rows.put_image(collector).map(drop))?;
-    let (_, packed) = canonical_packed_rows(rows, &table)?;
+    let (_, packed, _) = canonical_packed_rows(rows, &table)?;
     let symbols = table.iter().map(|name| name.as_str().as_str().to_owned()).collect();
     super::document::project(&packed, program.sources.files().len(), first_dynamic_symbol(), symbols).map_err(ImageError::Unsupported)
 }

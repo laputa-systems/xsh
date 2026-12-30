@@ -149,10 +149,6 @@ impl Evaluator {
     }
 
     pub(crate) fn install_prepared_image(&mut self, image: PreparedImage) -> Option<CompactIndexedRunPlan> {
-        program_image::timed("install.all", || self.install_prepared_image_timed(image))
-    }
-
-    fn install_prepared_image_timed(&mut self, image: PreparedImage) -> Option<CompactIndexedRunPlan> {
         let PreparedImage { program, state } = image;
         let program = program.into_program();
         let _symbols = program.symbol_owner().enter();
