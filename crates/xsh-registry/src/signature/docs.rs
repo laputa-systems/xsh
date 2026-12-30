@@ -126,8 +126,8 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "compression" => ("Compression of files, standard streams and bytes in memory.", "transform works on files and streams; compress and decompress work on Bytes. In transform, null paths select standard input and output; named destinations are created exclusively unless overwrite is true."),
         "crypto" => (
-            "Ed25519 and ECDSA P-256 signatures, P-256 ECDH, AES-128-GCM, RSA PKCS#1 v1.5 verification, HMAC-SHA256, HKDF-SHA256 and PBKDF2-HMAC-SHA256.",
-            "Verification accepts raw message bytes and detached signatures. HMAC tags and AEAD associated data cover raw message bytes. All primitives run on Graviola and need its CPU features (AES, PCLMULQDQ, ADX, AVX2); a missing feature fails with a crypto-*-hardware error.",
+            "Ed25519 and ECDSA P-256 signatures, P-256 ECDH, AES-128-GCM, AES key unwrap, RSA PKCS#1 v1.5 verification, HMAC, HKDF-SHA256 and PBKDF2.",
+            "Verification accepts raw message bytes and detached signatures. HMAC tags and AEAD associated data cover raw message bytes. Graviola operations need its CPU features (AES, PCLMULQDQ, ADX, AVX2) and report crypto-*-hardware when a feature is missing. The SHA-1 and AES key unwrap operations use RustCrypto.",
         ),
         "locale" => ("Locale numeric and month metadata.", "Reads an explicit locale without changing process or thread locale. Bytes retain their encoding. musl uses a committed GNU libc metadata projection with exact supported names and aliases; other targets query installed native locales. Unavailable names return errors. This does not provide collation or character classes."),
         "numeric" => ("Native C long double text conversion.", "Uses an isolated C locale and the target C long double precision and range; values never pass through XSH Float."),
@@ -590,6 +590,51 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Signs a message with a detached RFC 8032 Ed25519 signature.",
             "Uses the PureEd25519 variant and signs the message bytes unchanged, without text decoding or prehashing. secret must be exactly 32 bytes (the seed) and the result is the 64-byte signature; verify it with crypto.ed25519_verify. A seed of another length returns crypto-ed25519-secret-length; missing CPU features return crypto-ed25519-hardware, naming the feature; provider failures return crypto-ed25519-provider. The operation has no host effects.",
             &["crypto", "ed25519", "signing", "signature"],
+        )),
+        ("crypto", "sae_p256_start") => Some((
+            "Starts a fresh SAE group 19 exchange using kernel randomness.",
+            "Supply a nonempty password, a 1 to 32 byte SSID, and distinct six-byte local and peer addresses. Choose h2e for hash-to-element or false for hunting and pecking. Only commit (96 bytes) is public. Keep state private and local to one exchange. Password identifiers and rejected groups are unsupported.",
+            &["crypto", "sae", "p256"],
+        )),
+        ("crypto", "sae_p256_confirm") => Some((
+            "Computes the 32-byte SAE group 19 confirmation tag.",
+            "Use private state from sae_p256_start, the 96-byte peer commit and a 16-bit send counter. Missing or invalid inputs and reflected commits fail. Keep the same peer commit for sae_p256_finish.",
+            &["crypto", "sae", "p256"],
+        )),
+        ("crypto", "sae_p256_finish") => Some((
+            "Verifies an SAE group 19 peer confirmation before returning pmk and pmkid.",
+            "Use the peer's 16-bit counter and 32-byte tag. A failed confirmation returns crypto-sae-confirm. Keep the 32-byte pmk secret. The pmkid is 16 bytes. The caller owns exchange lifetime and replay checks.",
+            &["crypto", "sae", "p256"],
+        )),
+        ("crypto", "aes128_cmac") => Some((
+            "Calculates the 16-byte AES-128-CMAC authentication tag.",
+            "Provide a 16-byte key and raw message. Verify received tags with crypto.constant_time_equal using the protocol's fixed tag length.",
+            &["crypto", "aes", "cmac"],
+        )),
+        ("crypto", "constant_time_equal") => Some((
+            "Compares secret bytes without revealing the first differing position.",
+            "Lengths are public. Equal-length inputs are compared in constant time with respect to their contents. Different lengths return false.",
+            &["crypto", "constant-time", "bytes"],
+        )),
+        ("crypto", "hmac_sha1") => Some((
+            "Calculates the 20-byte HMAC-SHA1 tag for protocols that require SHA-1.",
+            "Pass raw key and message bytes. For a protocol that uses the first 16 bytes, verify received tags with crypto.hmac_sha1_128_verify.",
+            &["crypto", "hmac", "sha1"],
+        )),
+        ("crypto", "hmac_sha1_128_verify") => Some((
+            "Checks a 16-byte tag against the first 16 bytes of HMAC-SHA1.",
+            "The comparison takes constant time for 16-byte tags. A mismatch or any other tag length returns Ok(false).",
+            &["crypto", "hmac", "sha1", "verification"],
+        )),
+        ("crypto", "pbkdf2_hmac_sha1") => Some((
+            "Derives length bytes with PBKDF2 for protocols that require HMAC-SHA1.",
+            "Iterations and length must be positive. Iterations times the number of 20-byte blocks must be at most 10,000,000. Out-of-range arguments return crypto-pbkdf2-range.",
+            &["crypto", "pbkdf2", "hmac", "sha1"],
+        )),
+        ("crypto", "aes128_key_unwrap") => Some((
+            "Unwraps RFC 3394 key data with a 16-byte AES wrapping key.",
+            "The wrapped input must be at least 24 bytes and a multiple of 8 bytes. An integrity failure returns crypto-aes128-integrity without plaintext.",
+            &["crypto", "aes", "key-wrap"],
         )),
         ("crypto", "hmac_sha256") => Some((
             "Calculates the HMAC-SHA256 tag of a message as a Digest.",
