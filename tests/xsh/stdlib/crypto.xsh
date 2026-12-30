@@ -170,6 +170,97 @@ test test_crypto_hmac_sha256_verify_refuses_any_other_tag {
   assert !crypto.hmac_sha256_verify(key, b"other", tag)?
 }
 
+test test_aes128_cmac_rfc4493 {
+  let key = b"\x2b\x7e\x15\x16\x28\xae\xd2\xa6\xab\xf7\x15\x88\x09\xcf\x4f\x3c"
+  let block = b"\x6b\xc1\xbe\xe2\x2e\x40\x9f\x96\xe9\x3d\x7e\x11\x73\x93\x17\x2a"
+  assert crypto.aes128_cmac(key, b"")?.hex() == "bb1d6929e95937287fa37d129b756746"
+  assert crypto.aes128_cmac(key, block)?.hex() == "070a16b46b4d4144f79bdd9dd04a287c"
+  let rest = b"\xae\x2d\x8a\x57\x1e\x03\xac\x9c\x9e\xb7\x6f\xac\x45\xaf\x8e\x51\x30\xc8\x1c\x46\xa3\x5c\xe4\x11\xe5\xfb\xc1\x19\x1a\x0a\x52\xef\xf6\x9f\x24\x45\xdf\x4f\x9b\x17\xad\x2b\x41\x7b\xe6\x6c\x37\x10"
+  let message = bytes.concat([block, rest])
+  assert crypto.aes128_cmac(key, message[..40])?.hex() == "dfa66747de9ae63030ca32611497c827"
+  assert crypto.aes128_cmac(key, message)?.hex() == "51f0bebf7e3b9d92fc49741779363cfe"
+  test.error_kind(crypto.aes128_cmac(key[..15], block), "crypto-aes128-key-length")
+}
+
+test test_sae_group_19_mutual_confirmation {
+  let local = b"\x02\x00\x00\x00\x00\x01"
+  let peer = b"\x02\x00\x00\x00\x00\x02"
+  let order = b"\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51"
+  for h2e in [true, false] {
+    let a = crypto.sae_p256_start(b"fixture", b"lab", local, peer, h2e)?
+    let b = crypto.sae_p256_start(b"fixture", b"lab", peer, local, h2e)?
+    assert a.commit.len() == 96
+    assert a.commit != b.commit
+    let sender = crypto.sae_p256_confirm(a.state, b.commit, 1)?
+    let receiver = crypto.sae_p256_confirm(b.state, a.commit, 2)?
+    assert sender.len() == 32
+    let x = crypto.sae_p256_finish(a.state, b.commit, 2, receiver)?
+    let y = crypto.sae_p256_finish(b.state, a.commit, 1, sender)?
+    assert x.pmk.len() == 32 and x.pmkid.len() == 16
+    assert crypto.constant_time_equal(x.pmk, y.pmk) and x.pmkid == y.pmkid
+    test.error_kind(crypto.sae_p256_finish(a.state, b.commit, 1, receiver), "crypto-sae-confirm")
+    test.error_kind(crypto.sae_p256_finish(a.state, b.commit, 2, receiver[..31]), "crypto-sae-confirm")
+    test.error_kind(crypto.sae_p256_confirm(a.state, a.commit, 1), "crypto-sae-invalid")
+    test.error_kind(crypto.sae_p256_confirm(a.state, b.commit[..95], 1), "crypto-sae-invalid")
+    test.error_kind(crypto.sae_p256_confirm(a.state, bytes.zero(96)?, 1), "crypto-sae-invalid")
+    let swapped = bytes.concat([b.commit[..32], b.commit[64..], b.commit[32..64]])
+    test.error_kind(crypto.sae_p256_confirm(a.state, swapped, 1), "crypto-sae-invalid")
+    for scalar in [bytes.concat([bytes.zero(31)?, b"\x01"]), order, b"\xff".repeat(32)?] {
+      test.error_kind(crypto.sae_p256_confirm(a.state, bytes.concat([scalar, b.commit[32..]]), 1), "crypto-sae-invalid")
+    }
+    test.error_kind(crypto.sae_p256_confirm(a.state, b.commit, 65536), "crypto-sae-invalid")
+    test.error_kind(crypto.sae_p256_confirm(b"", b.commit, 1), "crypto-sae-invalid")
+  }
+  test.error_kind(crypto.sae_p256_start(b"", b"lab", local, peer, true), "crypto-sae-invalid")
+  test.error_kind(crypto.sae_p256_start(b"fixture", b"lab", local, local, true), "crypto-sae-invalid")
+}
+
+test test_crypto_constant_time_equal {
+  assert crypto.constant_time_equal(b"", b"")
+  assert crypto.constant_time_equal(b"\x00abc", b"\x00abc")
+  assert !crypto.constant_time_equal(b"xabc", b"\x00abc")
+  assert !crypto.constant_time_equal(b"\x00abc", b"\x00abd")
+  assert !crypto.constant_time_equal(b"abc", b"abcd")
+  assert !crypto.constant_time_equal(b"abcd", b"abc")
+}
+
+test test_crypto_hmac_sha1_rfc2202_and_fixed_128_bit_tag {
+  let key = b"Jefe"
+  let message = b"what do ya want for nothing?"
+  let tag = b"\xef\xfc\xdf\x6a\xe5\xeb\x2f\xa2\xd2\x74\x16\xd5\xf1\x84\xdf\x9c\x25\x9a\x7c\x79"
+  assert crypto.hmac_sha1(key, message)? == tag
+  assert crypto.hmac_sha1_128_verify(key, message, tag[0..16])?
+  assert !crypto.hmac_sha1_128_verify(key, b"changed", tag[0..16])?
+  assert !crypto.hmac_sha1_128_verify(key, message, tag[0..15])?
+  assert !crypto.hmac_sha1_128_verify(key, message, tag)?
+  assert !crypto.hmac_sha1_128_verify(key, message, tag[4..20])?
+  assert !crypto.hmac_sha1_128_verify(key, message, b"")?
+}
+
+test test_crypto_pbkdf2_hmac_sha1_rfc6070 {
+  let derived = crypto.pbkdf2_hmac_sha1(
+    password: b"passwordPASSWORDpassword",
+    salt: b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+    iterations: 4096,
+    length: 25,
+  )?
+  assert derived.hex() == "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038"
+  assert crypto.pbkdf2_hmac_sha1(b"pass\x00word", b"sa\x00lt", 4096, 16)?.hex() == "56fa6aa75548099dcc37d7f03425e0c3"
+  test.error_kind(crypto.pbkdf2_hmac_sha1(b"p", b"s", 5000001, 21), "crypto-pbkdf2-range")
+}
+
+test test_crypto_aes128_key_unwrap_rfc3394 {
+  let key = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f"
+  let wrapped = b"\x1f\xa6\x8b\x0a\x81\x12\xb4\x47\xae\xf3\x4b\xd8\xfb\x5a\x7b\x82\x9d\x3e\x86\x23\x71\xd2\xcf\xe5"
+  assert crypto.aes128_key_unwrap(key, wrapped)?.hex() == "00112233445566778899aabbccddeeff"
+  let changed = bytes.concat([wrapped[0..23], b"\xe4"])
+  test.error_kind(crypto.aes128_key_unwrap(key, changed), "crypto-aes128-integrity")
+  test.error_kind(crypto.aes128_key_unwrap(bytes.zero(16)?, wrapped), "crypto-aes128-integrity")
+  test.error_kind(crypto.aes128_key_unwrap(key[0..15], wrapped), "crypto-aes128-key-length")
+  test.error_kind(crypto.aes128_key_unwrap(key, wrapped[0..16]), "crypto-aes128-wrapped-length")
+  test.error_kind(crypto.aes128_key_unwrap(key, bytes.concat([wrapped, b"x"])), "crypto-aes128-wrapped-length")
+}
+
 test test_crypto_pbkdf2_hmac_sha256_matches_published_keys {
   # The first three are RFC 6070's inputs with SHA-256, the fourth is the salted
   # password of RFC 7677's login, and the last has a key longer than a block.
@@ -230,5 +321,6 @@ test test_crypto_pbkdf2_hmac_sha256_bounds_its_work {
   ]
   for limits in refused {
     test.error_kind(crypto.pbkdf2_hmac_sha256(b"p", b"s", ...limits), "crypto-pbkdf2-range")
+    test.error_kind(crypto.pbkdf2_hmac_sha1(b"p", b"s", ...limits), "crypto-pbkdf2-range")
   }
 }
