@@ -1,5 +1,6 @@
 ##! Two live observed builds of the exact frozen D3 XTS entry; independent of normal qualification.
 use dev.perf.native_acceptance_receipts as receipts
+use forge_phase_receipt as forge
 use phase_diagnostic_receipt as diagnostic
 
 const expected_binary = "92c38e9c91e01f293e177aa4d09077ac8dff96e57cf5791cfc7317ff3857dccf"
@@ -91,10 +92,15 @@ proc main() {
     "--kit-envelope", id.toolchain_envelope, "--kit-revision", id.runtime_revision, "--kit-translator", id.translator_sha256]
   let run_env = [@env0, f"XSH_MODULE_PATH={xts_root}", f"TMPDIR={work}"]
   let build_env = [@run_env, "XSH_NATIVE_KIT_PHASES=1"]
-  guard !output.exists(follow_symlinks: false) else { fail "diagnostic output already exists" }
+  let forge_path = work / "forge-timings.tsv"
+  let forge_identity = f"xts-native-{plan_sha}"
+  guard !output.exists(follow_symlinks: false) and !forge_path.exists(follow_symlinks: false) else {
+    fail "diagnostic output or Forge log already exists"
+  }
   let first = launch(builder, build_env, xsh_root, 900s)?
   preserve("first-build", first)
   let first_phase = check_build(first, plan, output, original)?
+  guard !forge_path.exists(follow_symlinks: false) else { fail "uninstrumented build created a Forge log" }
   let argv = ["emit", "tests/project"]
   let ordinary = launch([interpreter.display(), entry.display(), "--", @argv], run_env, xts_root, 180s)?
   preserve("ordinary", ordinary)
@@ -103,9 +109,31 @@ proc main() {
   let first_run = launch(direct, run_env, xts_root, 180s)?
   preserve("first-run", first_run)
   equivalent(ordinary, first_run, first_run.stderr)
-  let second = launch(builder, build_env, xsh_root, 900s)?
+  let first_prepared = p"/consumer/first-trusted.json"
+  let first_trusted = launch(direct, [@run_env, "XSH_NATIVE_TEST_DISPATCH=1",
+    f"XSH_PREPARED_CACHE_RECEIPT={first_prepared}", "XSH_PREPARED_CACHE_VERIFY=", "XSH_PREPARED_CACHE_ORACLE="], xts_root, 180s)?
+  preserve("first-trusted", first_trusted)
+  let first_dispatch = receipts.split_dispatch(first_trusted.stderr, f"{xts_root}/src")?
+  equivalent(ordinary, first_trusted, first_dispatch.stderr)
+  guard first_dispatch.dispatch == original.diagnostics[0].dispatch else { fail "unobserved build changed exact D3 trusted dispatch" }
+  let first_trusted_phases = json.read(first_prepared)?.require(Prepared)?.phases
+  receipts.check_phases("trusted", first_trusted_phases)
+
+  guard !forge_path.exists(follow_symlinks: false) else { fail "Forge log destination is not fresh" }
+  let forge_outer_start_ms = time.now()
+  let second = launch(builder, [@build_env, f"FORGE_TIMINGS_LOG={forge_path}",
+    f"__FORGE_TIMINGS_ID={forge_identity}"], xsh_root, 900s)?
+  let forge_outer_end_ms = time.now()
   preserve("second-build", second)
+  guard fs.stat(forge_path, follow_symlinks: false)?.kind == "file" and forge_path.resolve()? == forge_path and
+    fs.stat(forge_path)?.size > 0 and fs.stat(forge_path)?.size <= 4096 else { fail "missing or invalid Forge timing log" }
+  let forge_raw = forge_path.read_text()?
+  let forge_raw_receipt = p"/consumer/forge-timings.tsv"
+  guard !forge_raw_receipt.exists(follow_symlinks: false) else { fail "Forge log receipt already exists" }
+  forge_raw_receipt.write(forge_raw, mode: 0o400)
   let second_phase = check_build(second, plan, output, original)?
+  let forge_timing = forge.check(forge_raw, forge_identity, forge_outer_start_ms, forge_outer_end_ms,
+    second.wall_ns, second_phase.timing.phases.rustc_link_ns)?
   let second_run = launch(direct, run_env, xts_root, 180s)?
   preserve("second-run", second_run)
   equivalent(ordinary, second_run, second_run.stderr)
@@ -134,5 +162,8 @@ proc main() {
     package_members: original.package_members, install_wall_ns: install.wall_ns, install_cpu_ns: install.cpu_ns,
     first: first_phase, first_outer_wall_ns: first.wall_ns, first_outer_cpu_ns: first.cpu_ns,
     second: second_phase, second_outer_wall_ns: second.wall_ns, second_outer_cpu_ns: second.cpu_ns,
-    diagnostics: diagnostics, scope: "separate live C3 builder phase observation, no performance ratio or deployment claim"})? + "\n", mode: 0o400)
+    first_trusted: {mode: "trusted", dispatch: first_dispatch.dispatch, phases: first_trusted_phases},
+    forge: forge_timing, forge_log_sha256: hash.sha256(forge_raw_receipt)?.hex(),
+    forge_outer_start_ms: forge_outer_start_ms, forge_outer_end_ms: forge_outer_end_ms, diagnostics: diagnostics,
+    scope: "paired live C3 builder, off and Forge timing only; no performance ratio or deployment claim"})? + "\n", mode: 0o400)
 }
