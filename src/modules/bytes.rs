@@ -140,12 +140,20 @@ fn shared_zeroed_arc(length: usize) -> Option<Arc<[u8]>> {
     }
     // `new_zeroed_slice` aborts when the allocator refuses the request, and a
     // refused `bytes.zero` is the host ENOMEM error its callers report (for
-    // example `split -a` failing with "memory exhausted"). Reserve the same
-    // byte count fallibly first and release it, so the refusal is an error
-    // while the zeroed buffer stays one allocation.
-    let mut probe = Vec::<u8>::new();
-    probe.try_reserve_exact(length).ok()?;
-    drop(probe);
+    // example `split -a` failing with "memory exhausted"). Probe the same byte
+    // count through the C allocator first and release it: the probe is outside
+    // the counted global allocator, and the zeroed buffer stays one allocation.
+    if length > 0 {
+        // SAFETY: calloc returns either null or a freeable allocation; a
+        // non-null result is freed before returning.
+        unsafe {
+            let probe = libc::calloc(1, length);
+            if probe.is_null() {
+                return None;
+            }
+            libc::free(probe);
+        }
+    }
     // SAFETY: structure(none): reads no prepared IR; zero is a valid u8,
     // and new_zeroed_slice initializes the entire allocation to zero.
     Some(unsafe { Arc::<[u8]>::new_zeroed_slice(length).assume_init() })
