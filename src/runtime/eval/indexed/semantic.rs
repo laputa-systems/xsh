@@ -7,6 +7,7 @@ use crate::syntax::node::Effect;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use std::mem::size_of;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const PARAM_DEFAULTED: u32 = 1;
 const PARAM_REST: u32 = 1 << 1;
@@ -237,8 +238,15 @@ impl TypeTag {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+/// Distinguishes one semantic pool from another so a cached type check
+/// cannot be read against another pool's type ids.
+static NEXT_SEMANTIC_POOL_IDENTITY: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug)]
 pub(super) struct SemanticPools {
+    // Copied on clone: a clone holds the same type ids for the same types, so
+    // checks cached against the original stay valid for it.
+    identity: u64,
     scheme_callable_owner: crate::sema::scheme_callable::SchemeCallableOwner,
     scheme_callable_count: u32,
     type_tags: Vec<TypeTag>,
@@ -248,6 +256,23 @@ pub(super) struct SemanticPools {
     signature_extra: Vec<u32>,
     shapes: Vec<IrRange>,
     shape_fields: Vec<Name>,
+}
+
+impl Default for SemanticPools {
+    fn default() -> Self {
+        Self {
+            identity: NEXT_SEMANTIC_POOL_IDENTITY.fetch_add(1, Ordering::Relaxed),
+            scheme_callable_owner: Default::default(),
+            scheme_callable_count: 0,
+            type_tags: Vec::new(),
+            type_data: Vec::new(),
+            type_extra: Vec::new(),
+            signature_data: Vec::new(),
+            signature_extra: Vec::new(),
+            shapes: Vec::new(),
+            shape_fields: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -290,6 +315,7 @@ impl SemanticPools {
     pub(super) fn from_raw(raw: RawSemanticPools) -> (Self, crate::symbol::SymbolOwner) {
         let tables = raw.tables;
         (Self {
+            identity: NEXT_SEMANTIC_POOL_IDENTITY.fetch_add(1, Ordering::Relaxed),
             scheme_callable_owner: tables.scheme_callable_owner,
             scheme_callable_count: tables.scheme_callable_count,
             type_tags: tables.type_tags,
@@ -345,6 +371,10 @@ impl SemanticPools {
 
     pub(super) fn type_count(&self) -> usize {
         self.type_tags.len()
+    }
+
+    pub(super) fn identity(&self) -> u64 {
+        self.identity
     }
 
     #[cfg(test)]
