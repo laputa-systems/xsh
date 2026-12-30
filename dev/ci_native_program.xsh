@@ -546,7 +546,7 @@ proc embedded_proof_parity(ctx: Context, native: Program, sleeper: Str, expected
     } else {
       guard phases.proof.count > 0 and phases.full.count > 0 else { fail "embedded proof oracle did not run both paths" }
     }
-    measure.write_json(fp"{ctx.work}/embedded-proof-{mode}.json", EmbeddedProofWitness(mode: mode, phases: phases, dispatch: actual.dispatch))
+    measure.write_json(fp"{ctx.work}/embedded-proof-{mode}.json", EmbeddedProofWitness(mode, phases, actual.dispatch))
   }
 }
 
