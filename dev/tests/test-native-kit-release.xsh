@@ -7,11 +7,11 @@ const REVISION = "0123456789abcdef0123456789abcdef01234567"
 const TAG = "release-0123456789abcdef0123456789abcdef01234567"
 const STEM = "xsh-native-kit-release-0123456789abcdef0123456789abcdef01234567-x86_64-unknown-linux-musl-verification"
 
-proc fixture(root: Path, fault: Str = "") -> Result[Fixture, Error] {
+proc fixture(root: Path, fault = "") -> Result[Fixture, Error] {
   let handoff = root / "handoff"
-  handoff.mkdir()?
+  handoff.mkdir()
   let installed_path = root / "installed"
-  installed_path.mkdir()?
+  installed_path.mkdir()
   # Small transport bytes are deliberately not executed or extracted. The real
   # installed-tree qualification belongs to Buildlib and the independent caller.
   let archive = bytes.from_text("archive transport fixture")
@@ -38,17 +38,17 @@ proc fixture(root: Path, fault: Str = "") -> Result[Fixture, Error] {
   } else {
     json.encode(descriptor)?
   }
-  let expected = kits.Expected(identity: identity, archive_sha256: archive_sha, archive_size: archive.len(),
+  let expected = kits.Expected(identity:, archive_sha256: archive_sha, archive_size: archive.len(),
                               manifest_sha256: manifest_sha, producer_descriptor_sha256: hash.sha256(bytes.from_text(descriptor_text)).hex())
-  (handoff / "runtime-kit.tar.xz").write(archive)?
-  (handoff / "manifest.json").write(manifest)?
-  (handoff / "envelope.txt").write(envelope)?
-  (handoff / "descriptor.json").write(descriptor_text)?
-  (handoff / "envelope.sha256").write(envelope_sha + "\n")?
-  (handoff / "pack.txt").write(f"archive_sha256={archive_sha} archive_size={archive.len()} manifest_sha256={manifest_sha}\n")?
-  let installed = kits.Installed(path: installed_path, identity: identity, archive_sha256: archive_sha,
+  (handoff / "runtime-kit.tar.xz").write(archive)
+  (handoff / "manifest.json").write(manifest)
+  (handoff / "envelope.txt").write(envelope)
+  (handoff / "descriptor.json").write(descriptor_text)
+  (handoff / "envelope.sha256").write(envelope_sha + "\n")
+  (handoff / "pack.txt").write(f"archive_sha256={archive_sha} archive_size={archive.len()} manifest_sha256={manifest_sha}\n")
+  let installed = kits.Installed(path: installed_path, identity:, archive_sha256: archive_sha,
                                 manifest_sha256: manifest_sha, acquisition: "hit", installation: "publish")
-  Ok(Fixture(handoff: handoff, destination: root / "assets", expected: expected, installed: installed))
+  Ok(Fixture(handoff:, destination: root / "assets", expected:, installed:))
 }
 
 proc prepare(f: Fixture) -> Result[kits.Staged, Error] {
@@ -56,9 +56,10 @@ proc prepare(f: Fixture) -> Result[kits.Staged, Error] {
 }
 
 proc rejected(f: Fixture, detail: Str) {
-  match prepare(f) {
-    Err(failure) => { assert detail in failure.message }
-    Ok(_) => { fail "invalid native-kit release assets were staged" }
+  if let Err(failure) = prepare(f) {
+    assert detail in failure.message
+  } else {
+    fail "invalid native-kit release assets were staged"
   }
   assert !f.destination.exists(follow_symlinks: false)?
 }
@@ -66,8 +67,8 @@ proc rejected(f: Fixture, detail: Str) {
 test test_stage_exact_revision_bound_names_and_independent_inventory { |ctx|
   let root = test.temp_dir(ctx, name: "kit-release")?
   let ordinary = root / "ordinary"
-  ordinary.mkdir()?
-  (ordinary / "SHA256SUMS").write("ordinary platform inventory\n")?
+  ordinary.mkdir()
+  (ordinary / "SHA256SUMS").write("ordinary platform inventory\n")
   let f = fixture(root)?
   let names = kits.asset_names(f.expected, TAG)?
   assert names.archive == f"{STEM}.tar.xz"
@@ -76,7 +77,7 @@ test test_stage_exact_revision_bound_names_and_independent_inventory { |ctx|
   assert names.descriptor == f"{STEM}.descriptor.json"
   assert names.checksums == f"{STEM}.SHA256SUMS"
   let receipt = prepare(f)?
-  kits.verify_staged(f.destination, f.expected, TAG, receipt)?
+  kits.verify_staged(f.destination, f.expected, TAG, receipt)
   let found = [item.name for item in fs.children(f.destination)?] |> sort |> collect()
   assert found == ([names.archive, names.manifest, names.envelope, names.descriptor, names.checksums] |> sort |> collect())
   let descriptor = json.read(f.destination / names.descriptor)?.require(Map[Any])?
@@ -135,21 +136,21 @@ test test_stage_rejects_corrupt_missing_and_extra_handoff_files { |ctx|
     {name: "envelope.sha256", detail: "producer digest receipts mismatch"},
   ] {
     let f = fixture(test.temp_dir(ctx, name: trial.name)?)?
-    (f.handoff / trial.name).write("changed")?
+    (f.handoff / trial.name).write("changed")
     rejected(f, trial.detail)
   }
   let f = fixture(test.temp_dir(ctx, name: "extra-handoff")?)?
-  (f.handoff / ".extra").write("unexpected")?
+  (f.handoff / ".extra").write("unexpected")
   rejected(f, "asset inventory differs")
-  (f.handoff / ".extra").unlink()?
-  (f.handoff / "manifest.json").rename(to: f.handoff / "wrong-name")?
+  (f.handoff / ".extra").unlink()
+  (f.handoff / "manifest.json").rename(to: f.handoff / "wrong-name")
   rejected(f, "asset inventory differs")
 }
 
 test test_stage_refuses_existing_destination_without_replacing_it { |ctx|
   let f = fixture(test.temp_dir(ctx, name: "kit-existing")?)?
-  f.destination.mkdir()?
-  (f.destination / "sentinel").write("leave this alone")?
+  f.destination.mkdir()
+  (f.destination / "sentinel").write("leave this alone")
   assert prepare(f) is Err(_)
   assert (f.destination / "sentinel").read_text()? == "leave this alone"
   assert ([item.name for item in fs.children(f.destination)?] |> collect()) == ["sentinel"]
@@ -161,14 +162,14 @@ test test_staged_verification_detects_transport_changes { |ctx|
     let names = kits.asset_names(f.expected, TAG)?
     let receipt = prepare(f)?
     match changed {
-      "archive" => { (f.destination / names.archive).write("changed")? }
-      "manifest" => { (f.destination / names.manifest).write("changed")? }
-      "envelope" => { (f.destination / names.envelope).write("changed")? }
-      "descriptor" => { (f.destination / names.descriptor).write("changed")? }
-      "checksums" => { (f.destination / names.checksums).write("changed")? }
-      "wrong-name" => { (f.destination / names.archive).rename(to: f.destination / "unexpected")? }
-      "extra" => { (f.destination / ".extra").mkdir()? }
-      "mode" => { (f.destination / names.descriptor).chmod(0o755)? }
+      "archive" => { (f.destination / names.archive).write("changed") }
+      "manifest" => { (f.destination / names.manifest).write("changed") }
+      "envelope" => { (f.destination / names.envelope).write("changed") }
+      "descriptor" => { (f.destination / names.descriptor).write("changed") }
+      "checksums" => { (f.destination / names.checksums).write("changed") }
+      "wrong-name" => { (f.destination / names.archive).rename(to: f.destination / "unexpected") }
+      "extra" => { (f.destination / ".extra").mkdir() }
+      "mode" => { (f.destination / names.descriptor).chmod(0o755) }
       else => {}
     }
     let pin: kits.Staged = if changed == "receipt" { {...receipt, descriptor_sha256: receipt.manifest_sha256} } else { receipt }

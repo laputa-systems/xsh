@@ -47,7 +47,7 @@ const PRODUCER_FILES = ["runtime-kit.tar.xz", "manifest.json", "envelope.txt", "
 
 pure digest(value: Str) -> Bool { rx"^[0-9a-f]{64}$".matches(value) }
 
-proc validate_expected(expected: Expected, tag: Str) -> Result[Unit, Error] {
+proc validate_expected(expected: Expected, tag: Str) {
   let identity = expected.identity
   guard rx"^[0-9a-f]{40}$".matches(identity.runtime_revision) and tag == f"release-{identity.runtime_revision}" else {
     fail "native-kit release tag does not name the expected revision"
@@ -66,7 +66,7 @@ proc validate_expected(expected: Expected, tag: Str) -> Result[Unit, Error] {
 ## Return the deterministic release names. These are separate from the normal
 ## Linux/Darwin platform archives and their SHA256SUMS inventory.
 export proc asset_names(expected: Expected, tag: Str) -> Result[Names, Error] {
-  validate_expected(expected, tag)?
+  validate_expected(expected, tag)
   let stem = f"xsh-native-kit-{tag}-{expected.identity.target}-{expected.identity.profile}"
   Names(archive: f"{stem}.tar.xz", manifest: f"{stem}.manifest.json", envelope: f"{stem}.envelope.txt",
         descriptor: f"{stem}.descriptor.json", checksums: f"{stem}.SHA256SUMS")
@@ -84,7 +84,7 @@ proc regular(root: Path, name: Str) -> Result[Path, Error] {
   file
 }
 
-proc exact_files(root: Path, names: List[Str]) -> Result[Unit, Error] {
+proc exact_files(root: Path, names: List[Str]) {
   guard fs.stat(root, follow_symlinks: false)?.kind == "dir" and root.resolve()? == root else {
     fail "native-kit input is not a canonical directory"
   }
@@ -105,15 +105,15 @@ pure keys(fields: Map[Any]) -> List[Str] {
   [entry.key for entry in fields] |> sort |> collect()
 }
 
-proc check_descriptor(root: Path, expected: Expected) -> Result[Unit, Error] {
+proc check_descriptor(root: Path, expected: Expected) {
   let path = regular(root, "descriptor.json")?
   guard hash.sha256(path)?.hex() == expected.producer_descriptor_sha256 else {
     fail "native-kit producer descriptor digest mismatch"
   }
   let raw = json.read(path)?.require(Map[Any])?
   guard keys(raw) == ["archive", "identity", "manifest_sha256", "schema"] and
-    keys(raw.get("archive")?.require(Map[Any])?) == ["sha256", "size"] and
-    keys(raw.get("identity")?.require(Map[Any])?) == ["profile", "runtime_revision", "target", "toolchain_envelope", "translator_sha256"] else {
+    keys(raw.get("archive")?.require()?) == ["sha256", "size"] and
+    keys(raw.get("identity")?.require()?) == ["profile", "runtime_revision", "target", "toolchain_envelope", "translator_sha256"] else {
     fail "native-kit producer descriptor schema mismatch"
   }
   let found = json.read(path)?.require(ProducerDescriptor)?
@@ -124,7 +124,7 @@ proc check_descriptor(root: Path, expected: Expected) -> Result[Unit, Error] {
   ()
 }
 
-proc check_payload(archive: Path, manifest_path: Path, envelope_path: Path, expected: Expected) -> Result[Unit, Error] {
+proc check_payload(archive: Path, manifest_path: Path, envelope_path: Path, expected: Expected) {
   guard fs.stat(archive, follow_symlinks: false)?.size == expected.archive_size and
     hash.sha256(archive)?.hex() == expected.archive_sha256 else { fail "native-kit archive digest or size mismatch" }
   guard hash.sha256(manifest_path)?.hex() == expected.manifest_sha256 else { fail "native-kit manifest digest mismatch" }
@@ -140,7 +140,7 @@ proc check_payload(archive: Path, manifest_path: Path, envelope_path: Path, expe
   ()
 }
 
-proc check_installed(installed: Installed, expected: Expected) -> Result[Unit, Error] {
+proc check_installed(installed: Installed, expected: Expected) {
   guard installed.identity == expected.identity and installed.archive_sha256 == expected.archive_sha256 and
     installed.manifest_sha256 == expected.manifest_sha256 and installed.acquisition in ["hit", "ensure"] and
     installed.installation in ["hit", "publish"] else {
@@ -158,7 +158,7 @@ pure procurement_pin(expected: Expected, tag: Str, names: Names) -> Pin {
                       urls: [f"https://github.com/{REPOSITORY}/releases/download/{tag}/{names.archive}"],
                       size: expected.archive_size, role: "native-kit", target: identity.target,
                       license: null, purpose: null, extra: {})
-  Pin(schema: 1, identity: identity, archive: archive, manifest_sha256: expected.manifest_sha256)
+  Pin(schema: 1, identity:, archive:, manifest_sha256: expected.manifest_sha256)
 }
 
 proc descriptor_text(expected: Expected, tag: Str, names: Names) -> Result[Str, Error] {
@@ -174,14 +174,14 @@ proc checksum_text(root: Path, names: Names) -> Result[Str, Error] {
 }
 
 proc observe(root: Path, expected: Expected, tag: Str, names: Names) -> Result[Staged, Error] {
-  let all_names = payload_names(names) + [names.checksums]
-  exact_files(root, all_names)?
+  let all_names = [@payload_names(names), names.checksums]
+  exact_files(root, all_names)
   for name in all_names {
     guard fs.stat(root / name, follow_symlinks: false)?.mode.bit_and(0o7777) == 0o644 else {
       fail f"native-kit released asset mode mismatch: {name}"
     }
   }
-  check_payload(root / names.archive, root / names.manifest, root / names.envelope, expected)?
+  check_payload(root / names.archive, root / names.manifest, root / names.envelope, expected)
   let descriptor = root / names.descriptor
   guard descriptor.read_text()? == descriptor_text(expected, tag, names)? else {
     fail "native-kit release descriptor differs from the expected procurement pin"
@@ -210,28 +210,28 @@ export proc verify_staged(root: Path, expected: Expected, tag: Str, receipt: Sta
 ## inventory are published as one fresh directory; an existing destination is never replaced.
 export proc stage(handoff: Path, destination: Path, expected: Expected, tag: Str, installed: Installed) -> Result[Staged, Error] {
   let names = asset_names(expected, tag)?
-  guard !destination.exists(follow_symlinks: false)? and destination.parent().resolve()? == destination.parent() else {
+  guard !destination.exists(follow_symlinks: false) and destination.parent().resolve()? == destination.parent() else {
     fail "native-kit release staging destination must be absent with a canonical parent"
   }
-  exact_files(handoff, PRODUCER_FILES)?
-  check_descriptor(handoff, expected)?
-  check_payload(handoff / "runtime-kit.tar.xz", handoff / "manifest.json", handoff / "envelope.txt", expected)?
+  exact_files(handoff, PRODUCER_FILES)
+  check_descriptor(handoff, expected)
+  check_payload(handoff / "runtime-kit.tar.xz", handoff / "manifest.json", handoff / "envelope.txt", expected)
   guard (handoff / "envelope.sha256").read_text()? == expected.identity.toolchain_envelope + "\n" and
     (handoff / "pack.txt").read_text()? ==
       f"archive_sha256={expected.archive_sha256} archive_size={expected.archive_size} manifest_sha256={expected.manifest_sha256}\n" else {
     fail "native-kit producer digest receipts mismatch"
   }
-  check_installed(installed, expected)?
+  check_installed(installed, expected)
   let handle = fs.tempdir_in(destination.parent())?
-  defer { handle.close()? }
+  defer { handle.close() }
   let tree = handle.host_path()? / "assets"
-  tree.mkdir()?
-  fs.install(handoff / "runtime-kit.tar.xz", tree / names.archive, 0o644, overwrite: false)?
-  fs.install(handoff / "manifest.json", tree / names.manifest, 0o644, overwrite: false)?
-  fs.install(handoff / "envelope.txt", tree / names.envelope, 0o644, overwrite: false)?
-  (tree / names.descriptor).write(descriptor_text(expected, tag, names)?, mode: 0o644)?
-  (tree / names.checksums).write(checksum_text(tree, names)?, mode: 0o644)?
+  tree.mkdir()
+  fs.install(handoff / "runtime-kit.tar.xz", tree / names.archive, 0o644, overwrite: false)
+  fs.install(handoff / "manifest.json", tree / names.manifest, 0o644, overwrite: false)
+  fs.install(handoff / "envelope.txt", tree / names.envelope, 0o644, overwrite: false)
+  (tree / names.descriptor).write(descriptor_text(expected, tag, names)?, mode: 0o644)
+  (tree / names.checksums).write(checksum_text(tree, names)?, mode: 0o644)
   let receipt = observe(tree, expected, tag, names)?
-  tree.rename(to: destination, overwrite: false)?
+  tree.rename(to: destination, overwrite: false)
   receipt
 }
