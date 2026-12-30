@@ -124,8 +124,22 @@ pub enum Expr {
     IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Box<Expr>, then: Box<Expr>, otherwise: Box<Expr> },
     Checked { value: Box<Expr>, check: Check, at: At },
     Block(Vec<Stmt>),
+    /// A list literal with runtime values: whether each item splices, its value, and its span.
+    ListBuild { items: Vec<(bool, Expr, At)> },
+    /// `p"..."` with interpolated values.
+    PathFormat { parts: Vec<Part>, at: At },
+    /// A `Path` literal, as its raw bytes.
+    Path(Vec<u8>),
+    /// `exit status`
+    Abort { status: Box<Expr>, at: At },
+    /// `try { ... }`
+    Capture { body: Vec<Stmt> },
     Refused(String),
 }
+
+/// When a deferred action runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeferKind { Always, OnError, ManagedRelease }
 
 #[derive(Clone, Debug)]
 pub enum Part { Text(String), Value(Expr, At) }
@@ -220,6 +234,10 @@ pub enum Stmt {
     Return(Expr),
     Break,
     Continue,
+    /// `print ...` or `eprint ...`
+    Print { args: Vec<Expr>, stderr: bool, flush: bool, propagate_result: bool, at: At },
+    /// `defer ...` or `errdefer ...`
+    Defer { value: Expr, kind: DeferKind, at: At },
     Refused(String),
 }
 
@@ -332,6 +350,7 @@ fn ty(ty: &Type) -> Ty {
             Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), self::ty(field))).collect())
         }
         Type::Tag(name) => Ty::Tag(name.to_string()),
+        Type::Error => Ty::Error(String::new()),
         Type::ErrorFamily(name) => Ty::Error(name.to_string()),
         Type::ErrorVariant { family, .. } => Ty::Error(family.to_string()),
         Type::Regex => Ty::Regex,
@@ -353,6 +372,7 @@ fn constant(value: &LoweredValue) -> Expr {
         LoweredValue::SharedList(items) => Expr::List(items.iter().map(constant).collect()),
         LoweredValue::DenseList(items) => Expr::List(items.to_values().iter().map(constant).collect()),
         LoweredValue::Bytes(value) => Expr::Bytes(value.to_vec()),
+        LoweredValue::Path(value) => Expr::Path(value.bytes.clone()),
         LoweredValue::Map(entries) if entries.is_empty() => Expr::EmptyMap,
         other => Expr::Refused(format!("constant {}", other.type_name())),
     }
@@ -379,6 +399,7 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
         LoweredValue::Bool(_) => Ty::Bool,
         LoweredValue::Str(_) => Ty::Str,
         LoweredValue::Bytes(_) => Ty::Bytes,
+        LoweredValue::Path(_) => Ty::Other("Path".into()),
         LoweredValue::Tag(tag) => Ty::Tag(tag.type_name.to_string()),
         LoweredValue::List(items) => Ty::List(Box::new(shared(items.iter())?)),
         LoweredValue::SharedList(items) => Ty::List(Box::new(shared(items.iter())?)),
@@ -524,9 +545,26 @@ impl Reader<'_, '_> {
                 for value in values { items.push(self.expr(value?.raw())?); }
                 Expr::List(items)
             }
+            ExprView::ListBuild(values) => {
+                let mut items = Vec::new();
+                for value in values {
+                    let (splice, value, span) = value?;
+                    items.push((splice, self.expr(value.raw())?, at(span)));
+                }
+                Expr::ListBuild { items }
+            }
+            ExprView::Path(value) => Expr::Path(value.to_vec()),
+            ExprView::Abort { status, span } => {
+                Expr::Abort { status: Box::new(self.expr(status.raw())?), at: at(span) }
+            }
+            ExprView::Capture { body, .. } => Expr::Capture { body: self.block(body)? },
             ExprView::Field { base, name, span } => {
                 let name = name.to_string();
-                let error_ty = self.execution.error_field_type("", &name).map(|declared| ty(&declared));
+                let error_ty = self.execution.error_field_type("", &name).map(|declared| ty(&declared)).or_else(|| match name.as_str() {
+                    "kind" | "message" => Some(Ty::Str),
+                    "errno" => Some(Ty::Optional(Box::new(Ty::Int))),
+                    _ => None,
+                });
                 Expr::Field { base: Box::new(self.expr(base.raw())?), name, at: at(span), error_ty }
             }
             ExprView::Index { base, index: IndexOperand::Ordinary(index), span, .. } => Expr::Index {
@@ -672,6 +710,17 @@ impl Reader<'_, '_> {
                     });
                 }
                 Expr::Format(read)
+            }
+            ExprView::PathFmtString { parts, span } => {
+                let mut read = Vec::new();
+                for part in parts {
+                    read.push(match part? {
+                        FmtPartView::Text(text) => Part::Text(text.to_string()),
+                        FmtPartView::Expr(value, span, None) => Part::Value(self.expr(value.raw())?, at(span)),
+                        FmtPartView::Expr(..) => return Ok(Expr::Refused("a format specification".into())),
+                    });
+                }
+                Expr::PathFormat { parts: read, at: at(span) }
             }
             ExprView::ListComp { value, qualifiers, .. } => {
                 let mut clauses = Vec::new();
@@ -1065,6 +1114,19 @@ impl Reader<'_, '_> {
             StmtView::Return { value } => Stmt::Return(self.expr(value.raw())?),
             StmtView::Break => Stmt::Break,
             StmtView::Continue => Stmt::Continue,
+            StmtView::Print { args, stderr, flush, propagate_result, span } => {
+                let args = args.map(|arg| self.expr(arg?.raw())).collect::<Read<Vec<_>>>()?;
+                Stmt::Print { args, stderr, flush, propagate_result, at: at(span) }
+            }
+            StmtView::Defer { value, kind } => {
+                use crate::runtime::eval::DeferKind as Ir;
+                let kind = match kind {
+                    Ir::Always => DeferKind::Always,
+                    Ir::OnError => DeferKind::OnError,
+                    Ir::ManagedRelease => DeferKind::ManagedRelease,
+                };
+                Stmt::Defer { value: self.expr(value.raw())?, kind, at: here }
+            }
             _ => Stmt::Refused(format!("{tag:?}")),
         })
     }

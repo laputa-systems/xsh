@@ -10,6 +10,7 @@ const for_second_map: Map[Int] = {bb: 7, a: 9}
 const dense_digits = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
 
 error Case = Failed(message: Str, code: Int)
+error OtherCase = Boom
 
 type Kept = {first: Result[Int], second: Int}
 
@@ -1331,6 +1332,194 @@ pure case_bytes_patch_handover(n: Int, text: Str) -> Result[Str] {
   out = bytes.with_bytes(out, 1, out[..1]) ?? out
   let other = bytes.with_bytes(base, 100000, patch) ?? b"none"
   Ok(base.hex() + "|" + out.hex() + "|" + missed.hex() + "|" + alias.hex() + "|" + view.hex() + "|" + other.hex())
+}
+
+# List literals with runtime splices keep value semantics while sharing held lists.
+pure case_list_build(n: Int, text: Str) -> List[Int] {
+  let base = [n, text.byte_len()]
+  let tail = [n + 1, 4]
+  let built = [@base, 9, @tail, n]
+  let words = [@text.split(","), "end"]
+  [@built, words.len()]
+}
+
+pure case_list_build_shared(n: Int, text: Str) -> List[Str] {
+  var source = [text, f"{n}"]
+  let built = [@source, "b"]
+  source += ["c"]
+  [@built, @source]
+}
+
+pure case_list_build_alias(n: Int, text: Str) -> List[Int] {
+  var source = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+  let built = [@source, n]
+  source[0] = 99
+  source += [100]
+  [built[0], built.len(), source[0], source.len(), built[20], text.byte_len()]
+}
+
+# A Path parameter and path format strings.
+pure path_join_case(prefix: Path, name: Str) -> Str {
+  let direct = fp"{prefix}/{name}.sock"
+  let nested = fp"{direct}/run"
+  let shown = direct.display()
+  let shown_prefix = prefix.display()
+  f"{shown}|{nested.name()}|{shown_prefix}"
+}
+
+pure case_path_format(n: Int, text: Str) -> Str {
+  let absolute = p"/var/run"
+  let relative = p"logs"
+  let combined = fp"{absolute}/{n}/{text}"
+  let shown = combined.display()
+  f"{path_join_case(absolute, text)};{path_join_case(relative, text)};{shown};{combined.name()}"
+}
+
+# A generic Error parameter, its pattern matching and its message field.
+pure error_param_label(problem: Error) -> Str {
+  match problem {
+    Case.Failed { message, code } => f"{code}:{message}"
+    OtherCase.Boom => "boom"
+    else => problem.message
+  }
+}
+
+pure error_param_message(problem: Error) -> Str {
+  problem.message
+}
+
+pure case_error_param(n: Int, text: Str) -> Str {
+  let failure = Case.Failed(message: text, code: n)
+  let other = OtherCase.Boom(text)
+  f"{error_param_label(failure)}|{error_param_label(other)}|{error_param_message(failure)}|{other.message}"
+}
+
+# print and eprint write their values separated by spaces.
+proc case_print(n: Int, text: Str) [] -> Int {
+  print f"n={n} text={text}"
+  if n == 7 { eprint "seven" }
+  n + text.byte_len()
+}
+
+# exit aborts the script with a status from 0 to 255.
+proc case_abort(n: Int, text: Str) [process] -> Int {
+  if n >= 0 {
+    if n == 7 { exit 256 }
+    n + text.byte_len()
+  } else {
+    exit 2
+  }
+}
+
+# Block-scoped defers run last-in first-out on normal and early exits.
+proc case_defer(n: Int, text: Str) [] -> Result[List[Int]] {
+  var marks = []
+  if n > -100 {
+    defer { marks += [n] }
+    let inside = text.byte_len()
+    defer { marks += [inside] }
+    if inside < 2 {
+      marks += [10]
+    } else {
+      marks += [20]
+    }
+  }
+  Ok(marks)
+}
+
+proc case_defer_loop(n: Int, text: Str) [] -> Result[List[Int]] {
+  var marks = []
+  var i = 0
+  while i < 3 {
+    defer { marks += [i] }
+    i += 1
+    break when i > n or text == "stop"
+    marks += [100 + i]
+  }
+  Ok(marks)
+}
+
+pure defer_fallible(n: Int, text: Str) -> Result[Int] {
+  return Err(Case.Failed(message: text, code: n)) when n < 0
+  Ok(n + text.byte_len())
+}
+
+# try captures a propagated error; its block defers run on both exits.
+proc case_defer_flow(n: Int, text: Str) [error] -> Result[List[Int]] {
+  var marks = []
+  let captured = try {
+    defer { marks += [1] }
+    errdefer { marks += [4] }
+    let value = defer_fallible(n, text)?
+    defer { marks += [2] }
+    marks += [3]
+    value
+  }
+  if let Ok(value) = captured { Ok([@marks, value]) } else { Ok(marks) }
+}
+
+proc case_try(n: Int, text: Str) [error] -> Result[List[Int]] {
+  let one = try { defer_fallible(n, text)? + 1 }
+  let two = try { defer_fallible(n - 2, text)? }
+  if let Ok(value) = one { Ok([value, two ?? -1]) } else { Ok([-1, 2]) }
+}
+
+# A failing deferred action becomes the Result's Err when the body succeeded.
+pure defer_action_fails(k: Int, text: Str) -> Result[Unit] {
+  return Err(Case.Failed(message: text, code: k)) when k < 0
+  Ok(())
+}
+
+proc case_defer_failure(n: Int, text: Str) [error] -> Result[Int] {
+  defer defer_action_fails(n, text)
+  return Err(Case.Failed(message: "body", code: n)) when n == 7
+  Ok(text.byte_len())
+}
+
+proc case_defer_block_failure(n: Int, text: Str) [error] -> Result[Int] {
+  defer { defer_action_fails(n, text) }
+  Ok(text.byte_len())
+}
+
+proc case_defer_return(n: Int, text: Str) [process] -> Result[Int] {
+  defer { exit 4 when n == 0 }
+  return Ok(text.byte_len()) when n == 0
+  Ok(n)
+}
+
+type DeferBox = {items: List[Int], label: Str}
+
+proc defer_box_copy(box: DeferBox, n: Int) [] -> Result[Int] {
+  var own = box
+  defer { own.items += [n] }
+  own.items += [100]
+  Ok(own.items.len() + own.label.byte_len())
+}
+
+proc case_defer_taken(n: Int, text: Str) [] -> Result[Int] {
+  let box = DeferBox([n], text)
+  defer_box_copy(box, text.byte_len())
+}
+
+test test_generic_constructs {
+  assert case_list_build(2, "ab") == [2, 2, 9, 3, 4, 2, 2]
+  assert case_list_build_shared(2, "ab") == ["ab", "2", "b", "ab", "2", "c"]
+  assert case_list_build_alias(2, "ab") == [1, 21, 99, 21, 2, 2]
+  assert case_path_format(2, "ab").starts_with("/var/run/ab.sock|")
+  assert case_error_param(2, "ab").starts_with("2:ab|boom|")
+  assert case_print(1, "a") == 2
+  assert case_abort(3, "a") == 4
+  assert case_defer(1, "a")? == [10, 1, 1]
+  assert case_defer_taken(2, "a")? == 4
+  assert case_defer_loop(1, "ab")? == [101, 1, 2]
+  assert case_defer_flow(3, "ab")? == [3, 2, 1, 5]
+  assert case_defer_flow(-1, "ab")? == [4, 1]
+  assert case_try(3, "ab")? == [6, 3]
+  assert case_try(-1, "ab")? == [-1, 2]
+  assert case_defer_failure(-1, "ab") == Err(Case.Failed(message: "ab", code: -1))
+  assert case_defer_block_failure(-1, "ab") == Err(Case.Failed(message: "ab", code: -1))
+  assert case_defer_block_failure(1, "ab")? == 2
+  assert case_defer_return(1, "ab")? == 2
 }
 
 test test_hybrid_cases_keep_their_results {
