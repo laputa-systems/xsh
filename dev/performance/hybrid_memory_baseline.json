@@ -1,0 +1,15 @@
+{
+  "alloc_bytes": 6666791175,
+  "alloc_count": 51912216,
+  "cow_bytes": 659324040,
+  "cow_events": 58178,
+  "dropped": 0,
+  "name": "xld-workload-1-aarch64-musl-hybrid",
+  "output_bytes": 36531184,
+  "output_sha256": "1c71cd280f2bab272228e48c24a4ba6ca2f484d2d86cd641832e313bec5f61ae",
+  "peak_live_bytes": 800354682,
+  "peak_rss_bytes": 920842240,
+  "samples": 786,
+  "schema": 1,
+  "status": 0
+}

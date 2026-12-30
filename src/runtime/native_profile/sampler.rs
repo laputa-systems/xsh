@@ -481,6 +481,64 @@ mod tests {
     fn the_test_binary_symbol_table_loads() {
         let table = super::super::SymbolTable::load();
         assert!(!table.symbols.is_empty(), "the test binary carries a symbol table");
-        let _ = super::super::executable_load_bias();
+    }
+
+    #[inline(never)]
+    fn load_bias_probe() -> u64 {
+        load_bias_probe as *const () as usize as u64
+    }
+
+    #[test]
+    fn a_runtime_code_address_resolves_through_the_load_bias() {
+        let mut table = super::super::SymbolTable::load();
+        let pc = load_bias_probe();
+        let token = table.resolve(pc);
+        assert!(!token.starts_with("unknown:"), "the running address {pc:x} must resolve through the load bias, not {token}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_fallback_bias_places_a_live_address_inside_the_executable() {
+        let bias = super::super::dl_iterate_phdr_bias();
+        let pc = load_bias_probe();
+        // The link-time address of this test binary's text is well below 2 GiB on every
+        // supported target, so the difference stays small when the bias is a load bias.
+        assert!(pc >= bias, "the bias {bias:x} must not exceed the running address {pc:x}");
+        assert!(pc - bias < 2 * 1024 * 1024 * 1024, "the bias {bias:x} is not the load bias of {pc:x}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_load_bias_comes_from_the_mapping_of_the_first_load() {
+        let dev = libc::makedev(8, 1);
+        let maps = [
+            "550000000000-550000004000 r--p 00000000 08:01 100 /opt/lib/libc.so",
+            "550000010000-550000014000 r--p 00000000 08:01 2634 /opt/xsh",
+            "550000014000-550000024000 r-xp 00004000 08:01 2634 /opt/xsh",
+            "550000024000-550000028000 r--p 00800000 08:01 2634 /opt/xsh",
+            "7ffd0000-7ffd1000 rw-p 00000000 00:00 0 [stack]",
+        ].join("\n");
+        // A static-PIE executable is mapped away from the zero address of its first load.
+        assert_eq!(super::super::executable_slide_from_maps(&maps, Some("/opt/xsh"), dev, 2634, (0, 0), 4096), Some(0x550000010000));
+        // A non-PIE executable is mapped at its link-time address.
+        let exec = "00400000-00401000 r--p 00000000 08:01 2634 /opt/xsh";
+        assert_eq!(super::super::executable_slide_from_maps(exec, Some("/opt/xsh"), dev, 2634, (0x400000, 0), 4096), Some(0));
+        // Another file at the same offset, and the executable at another offset, do not match.
+        let other = "550000010000-550000014000 r--p 00000000 08:01 9999 /opt/xsh";
+        assert_eq!(super::super::executable_slide_from_maps(other, Some("/opt/xsh"), dev, 2634, (0, 0), 4096), None);
+        let shifted = "550000010000-550000014000 r--p 00004000 08:01 2634 /opt/xsh";
+        assert_eq!(super::super::executable_slide_from_maps(shifted, Some("/opt/xsh"), dev, 2634, (0, 0), 4096), None);
+        // Without file metadata the mapping's pathname names the executable, even when deleted.
+        let deleted = "550000010000-550000014000 r--p 00000000 08:01 0 /opt/xsh (deleted)";
+        assert_eq!(super::super::executable_slide_from_maps(deleted, Some("/opt/xsh"), 0, 0, (0, 0), 4096), Some(0x550000010000));
+        // Without a metadata match or a UTF-8 path, no bias is taken from the mapping.
+        assert_eq!(super::super::executable_slide_from_maps(deleted, None, 0, 0, (0, 0), 4096), None);
+        // On a 16 KiB page, a segment at file offset and virtual address 0x1000 maps from the
+        // start of a page-aligned run; a 4 KiB mask would look for offset 0x1000 instead.
+        let arm = "550000004000-550000008000 r--p 00000000 08:01 2634 /opt/xsh";
+        assert_eq!(super::super::executable_slide_from_maps(arm, Some("/opt/xsh"), dev, 2634, (0x1000, 0x1000), 16384), Some(0x550000004000));
+        assert_eq!(super::super::executable_slide_from_maps(arm, Some("/opt/xsh"), dev, 2634, (0x1000, 0x1000), 4096), None);
+        // A page size that is not a power of two is refused.
+        assert_eq!(super::super::executable_slide_from_maps(&maps, Some("/opt/xsh"), dev, 2634, (0, 0), 0), None);
     }
 }

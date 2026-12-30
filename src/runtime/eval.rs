@@ -3714,14 +3714,19 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     }
     let source = Arc::downgrade(items);
     let prefix = items.len();
-    let list = Arc::make_mut(items);
-    list.append(suffix);
+    // The sole-owner case returned above, so another holder shares the list: copy it into
+    // one allocation with the suffix appended instead of an exact-length clone and a grow.
+    let mut copy = Vec::with_capacity(prefix + suffix.len());
+    copy.extend_from_slice(items);
+    copy.append(suffix);
+    let len = copy.len();
+    *items = Arc::new(copy);
     #[cfg(feature = "native-lex")]
     if shared {
         crate::runtime::eval::native_profile::record_cow(
             crate::runtime::eval::native_profile::CowKind::ListAppendCopyOnWrite,
-            list.len(),
-            list.len() * std::mem::size_of::<LoweredValue>(),
+            len,
+            len * std::mem::size_of::<LoweredValue>(),
         );
     }
     if context_plain {

@@ -760,7 +760,7 @@ impl SymbolTable {
     fn load() -> Self {
         let Some(path) = executable_path() else { return Self { symbols: Vec::new(), tokens: HashMap::new() } };
         let Ok(file) = std::fs::File::open(&path) else { return Self { symbols: Vec::new(), tokens: HashMap::new() } };
-        let slide = executable_load_bias();
+        let slide = executable_load_bias(&file);
         let mut symbols = match elf_symbols(&file, slide) {
             Some(found) => found,
             None => mach_o_symbols(&file, slide).unwrap_or_default(),
@@ -841,8 +841,97 @@ fn read_exact_at(file: &std::fs::File, offset: u64, size: usize) -> Option<Vec<u
     Some(buffer)
 }
 
+/// The first `PT_LOAD` segment of a little-endian 64-bit ELF file, as `(p_vaddr, p_offset)`.
 #[cfg(target_os = "linux")]
-fn executable_load_bias() -> u64 {
+fn elf_first_load(file: &std::fs::File) -> Option<(u64, u64)> {
+    let header = read_exact_at(file, 0, 64)?;
+    if header.len() < 64 || &header[..4] != b"\x7fELF" || header[4] != 2 || header[5] != 1 {
+        return None;
+    }
+    let program_offset = read_u64(&header, 32)?;
+    let entry_size = read_u16(&header, 54)? as usize;
+    let program_count = read_u16(&header, 56)? as usize;
+    if entry_size < 56 || program_offset == 0 || program_count == 0 {
+        return None;
+    }
+    let table = read_exact_at(file, program_offset, entry_size.checked_mul(program_count)?)?;
+    let mut first: Option<(u64, u64)> = None;
+    for index in 0..program_count {
+        let entry = table.get(index * entry_size..(index + 1) * entry_size)?;
+        if read_u32(entry, 0)? != 1 {
+            continue;
+        }
+        let (vaddr, offset) = (read_u64(entry, 16)?, read_u64(entry, 8)?);
+        if first.is_none_or(|(_, lowest)| offset < lowest) {
+            first = Some((vaddr, offset));
+        }
+    }
+    first
+}
+
+/// The load bias of the executable named in `/proc/self/maps` text.
+///
+/// The mapping that starts at the page holding the first `PT_LOAD` segment begins at
+/// `bias + aligned_vaddr`, so the bias is the mapping's start minus that virtual address. The
+/// segment's offset and virtual address are aligned down to `page_size`, the system page the
+/// loader mapped on. The executable is recognized by the mapping's device and inode, or by
+/// its pathname when the metadata was not available.
+#[cfg(target_os = "linux")]
+fn executable_slide_from_maps(maps: &str, path: Option<&str>, dev: u64, ino: u64, first_load: (u64, u64), page_size: u64) -> Option<u64> {
+    let (vaddr, offset) = first_load;
+    let page_mask = page_size.checked_sub(1).filter(|mask| page_size.is_power_of_two())?;
+    let mapped_offset = offset & !page_mask;
+    let aligned_vaddr = vaddr.checked_sub(offset & page_mask)?;
+    for line in maps.lines() {
+        let mut fields = line.splitn(6, ' ');
+        let Some(range) = fields.next() else { continue };
+        let Some(_perms) = fields.next() else { continue };
+        let Some(map_offset) = fields.next() else { continue };
+        let Some(map_dev) = fields.next() else { continue };
+        let Some(map_ino) = fields.next() else { continue };
+        let map_path = fields.next().unwrap_or("").trim_start_matches(' ').trim_end();
+        let (Some((start, _end)), Ok(map_offset)) = (range.split_once('-'), u64::from_str_radix(map_offset, 16)) else { continue };
+        let Ok(start) = u64::from_str_radix(start, 16) else { continue };
+        if map_offset != mapped_offset {
+            continue;
+        }
+        let named = if dev != 0 || ino != 0 {
+            let mut halves = map_dev.split(':');
+            let (Some(major), Some(minor)) = (halves.next(), halves.next()) else { continue };
+            let (Ok(major), Ok(minor)) = (u32::from_str_radix(major, 16), u32::from_str_radix(minor, 16)) else { continue };
+            let Ok(inode) = map_ino.trim().parse::<u64>() else { continue };
+            inode == ino && libc::makedev(major, minor) == dev
+        } else {
+            path.is_some_and(|path| map_path == path || map_path == format!("{path} (deleted)"))
+        };
+        if named {
+            return start.checked_sub(aligned_vaddr);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn executable_load_bias(file: &std::fs::File) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    // A static-PIE executable is mapped at a randomized address that `dl_iterate_phdr` reports
+    // with a zero base on musl, leaving every symbol at its link-time address. The executable's
+    // own mapping in /proc/self/maps carries the load bias, so prefer it when it names the file.
+    let mapped = elf_first_load(file).and_then(|first_load| {
+        let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+        let exe = executable_path()?;
+        let metadata = std::fs::metadata(&exe).ok();
+        let (dev, ino) = metadata.as_ref().map_or((0, 0), |metadata| (metadata.dev(), metadata.ino()));
+        executable_slide_from_maps(&maps, exe.to_str(), dev, ino, first_load, rustix::param::page_size() as u64)
+    });
+    if let Some(slide) = mapped {
+        return slide;
+    }
+    dl_iterate_phdr_bias()
+}
+
+#[cfg(target_os = "linux")]
+fn dl_iterate_phdr_bias() -> u64 {
     // The loader's `struct dl_phdr_info` starts with these fields; glibc and musl share the
     // layout through `dlpi_phnum`. Only the first three and the count are read.
     #[repr(C)]
@@ -867,7 +956,7 @@ fn executable_load_bias() -> u64 {
         // for the duration of the callback.
         if name.is_null() || unsafe { *name == 0 } {
             // The main program is the first object with an empty name.
-            // SAFETY: `data` is the pointer to `base` passed from `executable_load_bias`.
+            // SAFETY: `data` is the pointer to `base` passed from `dl_iterate_phdr_bias`.
             unsafe { *(data as *mut u64) = info.dlpi_addr };
             return 1;
         }
@@ -882,7 +971,7 @@ fn executable_load_bias() -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn executable_load_bias() -> u64 {
+fn executable_load_bias(_file: &std::fs::File) -> u64 {
     unsafe extern "C" {
         fn _dyld_get_image_vmaddr_slide(index: u32) -> usize;
     }
@@ -891,7 +980,7 @@ fn executable_load_bias() -> u64 {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn executable_load_bias() -> u64 {
+fn executable_load_bias(_file: &std::fs::File) -> u64 {
     0
 }
 
