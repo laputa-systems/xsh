@@ -284,6 +284,19 @@ jobs:
       # master's, while one a pull request saves serves only that pull request and
       # counts against the repository's 10 GB cache limit, where its gigabytes
       # evicted master's and left later pull requests to build cold.
+      # A build uses about 1 GB of the store. Without a bound the store keeps every
+      # earlier build too, and at 9 GB it was evicted soon after each save.
+      - name: Bound the Forge store before saving
+        if: github.ref == 'refs/heads/master' && steps.forge.outputs.cache-hit != 'true'
+        run: |
+          test "$FORGE_STORE" = "$RUNNER_TEMP/forge-store"
+          test ! -L "$FORGE_STORE"
+          test -d "$FORGE_STORE"
+          sudo chown -R "$(id -u):$(id -g)" "$FORGE_STORE"
+          du -sb -- "$FORGE_STORE"
+          forge store gc --max-size 2G
+          du -sb -- "$FORGE_STORE"
+
       - uses: laputa-systems/buildlib/forge-save@v0.16.1
         if: github.ref == 'refs/heads/master'
         with:
