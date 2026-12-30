@@ -21,6 +21,37 @@ print "after"
   assert stdout.read_text()? == "after\n"
 }
 
+test test_signal_action_set_by_a_hook_applies_to_a_signal_sent_to_itself { |ctx|
+  let root = test.temp_dir(ctx, name: "signal-self-action")?
+  let script = fp"{root}/child.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  for signal in ["INT", "TERM", "USR1"] {
+    for action in ["default", "ignore"] {
+      script.write(f"""on {signal} [process, error] {{
+  process.set_signal_action("{signal}", "{action}")?
+  print "hook"
+  process.kill(process.current_pid()?, signal: "{signal}")?
+  print "ignored"
+  exit 7
+}}
+
+process.kill(process.current_pid()?, signal: "{signal}")?
+print "after"
+""")
+      let child = process.run(process.command_argv(ctx.xsh_bin, [f"{ctx.xsh_bin}", f"{script}"], root, {}, b"", stdout, stderr))?
+      if action == "default" {
+        assert child.signal_number()? == process.signal(signal)?.number
+        assert stdout.read_text()? == "hook\n"
+      } else {
+        assert child.exit_code()? == 7
+        assert stdout.read_text()? == "hook\nignored\n"
+      }
+      assert stderr.read_text()? == ""
+    }
+  }
+}
+
 test test_signal_hook_exit_sets_the_script_status { |ctx|
   let output = test.expect(
     ctx,
