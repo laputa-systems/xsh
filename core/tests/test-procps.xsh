@@ -77,6 +77,16 @@ test test_free_renders_memory_units_and_bounded_samples { |ctx|
   let samples = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h -s 0.01 -c 2
   assert samples.split("Mem:").len() == 3
   assert "Gi" in samples or "Mi" in samples
+
+  # The total is the sum of the two lines above it, and buffers and cache can stand apart.
+  let summed = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -b -t -w).lines()
+  assert summed[0].words() == ["total", "used", "free", "shared", "buffers", "cache", "available"]
+  assert summed[1].words().len() == 8 and summed[3].words()[0] == "Total:"
+  for column in [1, 2, 3] {
+    assert summed[1].words()[column] as Int + summed[2].words()[column] as Int == summed[3].words()[column] as Int, summed.join("\n")
+  }
+  # A number of three digits has no decimal place.
+  assert rx"^Mem: +([0-9]|[0-9]\.[0-9]|[0-9]{2,4})[KMGT]i ".matches((run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h).lines()[1])
 }
 
 
@@ -712,6 +722,14 @@ test test_watch_chgexit_stops_with_success_when_output_changes { |ctx|
   let changed = watch(ctx, ["-x", "-t", "-g", "-n", "0.1", f"{ctx.xsh_bin}", f"{script}", f"{counter}", "3", "99", "plain"])?
   assert changed.status.exited_with(0)
   assert changed.stdout == "\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jchanged\n"
+}
+
+test test_watch_runs_a_line_of_shell_without_x { |ctx|
+  let once = watch(ctx, ["-q", "1", "-t", "-n", "0.1", "echo one | tr a-z A-Z; echo two >&2"])?
+  assert once.status.exited_with(0), once.stderr
+  assert once.stdout == "\u{1b}[H\u{1b}[2JONE\ntwo\n".repeat(2)?, once.stdout
+  let marked = watch(ctx, ["-d", "-q", "1", "-n", "0.1", "echo", "same"])?
+  assert "Every 0.1s: echo same\n\nsame\n" in marked.stdout, marked.stdout
 }
 
 test test_watch_rejects_unusable_invocations_with_status_one { |ctx|

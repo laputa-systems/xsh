@@ -211,6 +211,13 @@ export pure addresses_of(state: State, ifindex: Int) -> List[Address] {
   [address for address in state.addresses if address.ifindex == ifindex]
 }
 
+## The addresses that others can use: those of links that are up, without the
+## loopback and the ones that hold on a single link only.
+export pure reachable_addresses(state: State) -> List[Str] {
+  let links = [link.ifindex for link in state.links if is_up(link) and "LOOPBACK" not in link_flag_names(link.flags)]
+  [item.local for item in state.addresses if item.ifindex in links and !item.local.starts_with("fe80:")]
+}
+
 ## The unspecified address of a family, as the kernel prints it.
 export pure unspecified(family: Family) -> Str {
   if family == .Inet { "0.0.0.0" } else { "::" }
@@ -238,7 +245,7 @@ pure family_of(text: Str) -> Family? {
 }
 
 pure count_unmodeled(object: Str, families: List[Str]) -> List[Unmodeled] {
-  var seen: List[Str] = []
+  var seen = []
   for family in families {
     seen += [family] unless family in seen
   }
@@ -283,7 +290,7 @@ pure route_record(entry: LinuxNetworkRoute, family: Family) -> Route {
   } else {
     [{ifindex: hop.ifindex, gateway: hop.gateway} for hop in entry.nexthops]
   }
-  var other: List[Int] = []
+  var other = []
   for route_attribute in entry.attributes {
     other += [route_attribute.kind] unless route_attribute.kind in MODELED_ROUTE_ATTRIBUTES or route_attribute.kind in other
   }
@@ -321,7 +328,7 @@ export pure project(dump: LinuxNetworkDump) -> Result[State, ObserveFailure] {
   }
   let links = [link_record(entry)? for entry in dump.links]
   var addresses: List[Address] = []
-  var other_addresses: List[Str] = []
+  var other_addresses = []
   for entry in dump.addresses {
     if let family = family_of(entry.family) {
       addresses += [address_record(entry, family)?]
@@ -330,7 +337,7 @@ export pure project(dump: LinuxNetworkDump) -> Result[State, ObserveFailure] {
     }
   }
   var routes: List[Route] = []
-  var other_routes: List[Str] = []
+  var other_routes = []
   for entry in dump.routes {
     if let family = family_of(entry.family) {
       routes += [route_record(entry, family)]
@@ -348,8 +355,8 @@ export proc observe() [process, env, error] -> Result[State, ObserveFailure] {
     Ok(dump) => project(dump)
     Err(failure) => {
       let linux_host = if let Ok(host) = system.uname() { host.sysname == "Linux" } else { true }
-      return Err(ObserveFailure.Unsupported(object: "backend", message: "route netlink is only available on Linux"), cause: failure) unless linux_host
-      Err(ObserveFailure.Failed(object: "socket", errno: failure.errno, message: failure.message), cause: failure)
+      return Err(.Unsupported(object: "backend", message: "route netlink is only available on Linux"), cause: failure) unless linux_host
+      Err(.Failed(object: "socket", errno: failure.errno, message: failure.message), cause: failure)
     }
   }
 }
@@ -490,7 +497,7 @@ export pure request(change: Change) -> Result[Request, ChangeFailure] {
   }
   match encoded {
     Ok(value) => Ok(value)
-    Err(failure) => Err(ChangeFailure.Unencodable(failure.message), cause: failure)
+    Err(failure) => Err(.Unencodable(failure.message), cause: failure)
   }
 }
 
@@ -502,7 +509,7 @@ export proc apply(change: Change) [process, net, error] -> Result[Unit, ChangeFa
       fail .Refused(errno: ack.errno, message: errno_text(ack.errno)) when ack.errno != 0
       Ok()
     }
-    Err(failure) => Err(ChangeFailure.Transport(failure.message), cause: failure)
+    Err(failure) => Err(.Transport(failure.message), cause: failure)
   }
 }
 
