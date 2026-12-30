@@ -21,6 +21,10 @@ pub struct Image {
     shape14: Shape<3>,
     shape15: Shape<3>,
     shape16: Shape<2>,
+    shape17: Shape<3>,
+    shape18: Shape<2>,
+    shape19: Shape<2>,
+    shape20: Shape<2>,
     constants: Vec<V>,
     checks: Vec<Requirement>,
 }
@@ -44,7 +48,11 @@ impl Image {
         let shape14 = rt.shape(["count", "items", "labels"]);
         let shape15 = rt.shape(["codes", "flags", "rows"]);
         let shape16 = rt.shape(["items", "label"]);
-        let mut constants = Vec::with_capacity(156);
+        let shape17 = rt.shape(["a", "extra", "z"]);
+        let shape18 = rt.shape(["a", "left"]);
+        let shape19 = rt.shape(["a", "right"]);
+        let shape20 = rt.shape(["a", "hidden"]);
+        let mut constants = Vec::with_capacity(158);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -201,6 +209,8 @@ impl Image {
         constants.push(V::path(&[108, 111, 103, 115]));
         constants.push(V::str("boom"));
         constants.push(V::str("body"));
+        constants.push(V::str("new"));
+        constants.push(V::list(vec![V::int(1_i64), V::int(2_i64)]));
         let mut checks = Vec::with_capacity(3);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
@@ -223,6 +233,10 @@ impl Image {
             shape14,
             shape15,
             shape16,
+            shape17,
+            shape18,
+            shape19,
+            shape20,
             constants,
             checks,
         })
@@ -925,16 +939,16 @@ return Ok(V::list(vec![(if same(s3.borrow(), ({ let f0 = V::int(rt.add(rt.mul(s0
 fn xsh_83_case_record_spread(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
 let _profile_frame = rt.profile_frame(83);
 let mut s3 = { let f0 = image.constants[56].clone(); let f1 = V::int((1_i64)); let f2 = V::str(s1); let f3 = V::empty_list(); let f4 = V::null(); image.shape2.record([f2, f4, f3, f0, f1]) };
-let mut s4 = { let base = s3.clone(); let f0 = V::int(s0); let f1 = V::list(vec![V::int(s0)]); image.shape2.record([image.shape2.field(base.borrow(), 0, At(0, 0, 0))?.to_owned(), image.shape2.field(base.borrow(), 1, At(0, 0, 0))?.to_owned(), f1, image.shape2.field(base.borrow(), 3, At(0, 0, 0))?.to_owned(), f0]) };
-let mut s5 = { let base = s4.clone(); let f0 = V::concat(&[s1, "!"]); image.shape2.record([f0, image.shape2.field(base.borrow(), 1, At(0, 0, 0))?.to_owned(), image.shape2.field(base.borrow(), 2, At(0, 0, 0))?.to_owned(), image.shape2.field(base.borrow(), 3, At(0, 0, 0))?.to_owned(), image.shape2.field(base.borrow(), 4, At(0, 0, 0))?.to_owned()]) };
-let mut s6 = { let base = s3.clone(); let f0 = V::int((7_i64)); let f1 = V::int(rt.add(s0, (2_i64), At(0, 20887, 20892))?); image.shape2.record([image.shape2.field(base.borrow(), 0, At(0, 0, 0))?.to_owned(), image.shape2.field(base.borrow(), 1, At(0, 0, 0))?.to_owned(), image.shape2.field(base.borrow(), 2, At(0, 0, 0))?.to_owned(), image.shape2.field(base.borrow(), 3, At(0, 0, 0))?.to_owned(), f1]) };
+let mut s4 = { let base = s3.clone(); let mut record = rt.record_spread(base)?; let field = V::int(s0); record.field("start", field); let field = V::list(vec![V::int(s0)]); record.field("seen", field); record.finish()? };
+let mut s5 = { let base = s4.clone(); let mut record = rt.record_spread(base)?; let field = V::concat(&[s1, "!"]); record.field("name", field); record.finish()? };
+let mut s6 = { let base = s3.clone(); let mut record = rt.record_spread(base)?; let field = V::int((7_i64)); record.field("start", field); let field = V::int(rt.add(s0, (2_i64), At(0, 20887, 20892))?); record.field("start", field); record.finish()? };
 return Ok(V::list(vec![s3, s4, s5, s6]));
 }
 
 fn xsh_84_case_const_spread(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
 let _profile_frame = rt.profile_frame(84);
-let mut s3 = { let base = image.constants[57].clone(); let f0 = V::str(s1); image.shape3.record([image.shape3.field(base.borrow(), 0, At(0, 0, 0))?.to_owned(), image.shape3.field(base.borrow(), 1, At(0, 0, 0))?.to_owned(), f0]) };
-let mut s4 = { let base = s3.clone(); let f0 = V::int(s0); image.shape3.record([image.shape3.field(base.borrow(), 0, At(0, 0, 0))?.to_owned(), f0, image.shape3.field(base.borrow(), 2, At(0, 0, 0))?.to_owned()]) };
+let mut s3 = { let base = image.constants[57].clone(); let mut record = rt.record_spread(base)?; let field = V::str(s1); record.field("text", field); record.finish()? };
+let mut s4 = { let base = s3.clone(); let mut record = rt.record_spread(base)?; let field = V::int(s0); record.field("next", field); record.finish()? };
 return Ok(V::list(vec![s3, s4]));
 }
 
@@ -2000,6 +2014,52 @@ let mut s3 = { let f0 = V::list(vec![V::int(s0)]); let f1 = V::str(s1); image.sh
 return { let a0 = s3.borrow(); let a1 = len1; rt.enter_call(173); let result = xsh_173_defer_box_copy(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 173, At(0, 51778, 51814))) };
 }
 
+fn xsh_181_spread_narrow(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(181);
+return Ok(s0.to_owned());
+}
+
+fn xsh_182_spread_widen(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(182);
+return Ok({ let base = s0.to_owned(); let mut record = rt.record_spread(base)?; let field = V::int((3_i64)); record.field("b", field); record.finish()? });
+}
+
+fn xsh_183_spread_change(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(183);
+return Ok({ let base = s0.to_owned(); let mut record = rt.record_spread(base)?; let field = V::str(s1); record.field("a", field); let field = image.constants[156].clone(); record.field("z", field); let field = V::int((4_i64)); record.field("b", field); record.finish()? });
+}
+
+fn xsh_184_case_spread_width_parameter(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(184);
+let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); let f2 = image.constants[157].clone(); image.shape17.record([f0, f2, f1]) };
+return Ok({ let a0 = s3.borrow(); rt.enter_call(182); let result = xsh_182_spread_widen(rt, image, a0); result }?);
+}
+
+fn xsh_185_case_spread_hidden_override(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(185);
+let mut s3 = { let f0 = V::int(s0); let f1 = V::int((9_i64)); let f2 = image.constants[157].clone(); image.shape17.record([f0, f2, f1]) };
+return Ok({ let a0 = s3.borrow(); let a1 = s1; rt.enter_call(183); let result = xsh_183_spread_change(rt, image, a0, a1); result }?);
+}
+
+fn xsh_186_case_spread_width_join(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(186);
+let mut s5 = (if (s0 > (0_i64)) { { let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); image.shape18.record([f0, f1]) };
+{ let a0 = s3.borrow(); rt.enter_call(181); let result = xsh_181_spread_narrow(rt, image, a0); result }? } } else { { let mut s4 = { let f0 = V::int(s0); let f1 = image.constants[157].clone(); image.shape19.record([f0, f1]) };
+{ let a0 = s4.borrow(); rt.enter_call(181); let result = xsh_181_spread_narrow(rt, image, a0); result }? } });
+return Ok({ let base = s5; let mut record = rt.record_spread(base)?; let field = V::int((3_i64)); record.field("b", field); record.finish()? });
+}
+
+fn xsh_187_spread_fault_base(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(187);
+let mut s2 = { let f0 = V::int(rt.div((10_i64), s0, At(0, 65944, 65950))?); let f1 = V::int((11_i64)); image.shape20.record([f0, f1]) };
+return Ok(s2);
+}
+
+fn xsh_188_case_spread_fault_order(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(188);
+return Ok({ let base = { let a0 = s0; rt.enter_call(187); let result = xsh_187_spread_fault_base(rt, image, a0); result }?; let mut record = rt.record_spread(base)?; let field = V::int(rt.div((20_i64), rt.sub(s0, (1_i64), At(0, 66077, 66082))?, At(0, 66071, 66083))?); record.field("a", field); let field = V::int(rt.div((30_i64), rt.sub(s0, (2_i64), At(0, 66094, 66099))?, At(0, 66088, 66100))?); record.field("a", field); let field = V::int((7_i64)); record.field("a", field); record.finish()? });
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -2159,4 +2219,12 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 172, name: "case_defer_return", depth: 1, fallible: true, run: |rt, image, args| xsh_172_case_defer_return(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
     Native { index: 173, name: "defer_box_copy", depth: 1, fallible: true, run: |rt, image, args| xsh_173_defer_box_copy(rt, image, args.at(0), args.at(1).int()).map(V::int), boundaries: &[] },
     Native { index: 174, name: "case_defer_taken", depth: 2, fallible: true, run: |rt, image, args| xsh_174_case_defer_taken(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
+    Native { index: 181, name: "spread_narrow", depth: 1, fallible: false, run: |rt, image, args| xsh_181_spread_narrow(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 182, name: "spread_widen", depth: 1, fallible: false, run: |rt, image, args| xsh_182_spread_widen(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 183, name: "spread_change", depth: 1, fallible: false, run: |rt, image, args| xsh_183_spread_change(rt, image, args.at(0), args.at(1).text()), boundaries: &[] },
+    Native { index: 184, name: "case_spread_width_parameter", depth: 2, fallible: false, run: |rt, image, args| xsh_184_case_spread_width_parameter(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 185, name: "case_spread_hidden_override", depth: 2, fallible: false, run: |rt, image, args| xsh_185_case_spread_hidden_override(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 186, name: "case_spread_width_join", depth: 2, fallible: false, run: |rt, image, args| xsh_186_case_spread_width_join(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 187, name: "spread_fault_base", depth: 1, fallible: false, run: |rt, image, args| xsh_187_spread_fault_base(rt, image, args.at(0).int()), boundaries: &[] },
+    Native { index: 188, name: "case_spread_fault_order", depth: 2, fallible: false, run: |rt, image, args| xsh_188_case_spread_fault_order(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
 ];
