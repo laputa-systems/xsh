@@ -224,11 +224,15 @@ fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
     let stat = rustix::fs::fstat(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
     let mode = flags & rustix::fs::OFlags::ACCMODE;
-    let mut flag_names = status_names(flags, args.span());
+    let flag_names = status_names(flags, args.span());
     #[cfg(target_os = "macos")]
-    if super::is_direct(raw) && !flag_names.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "direct")) {
-        flag_names.push(Value::Str("direct".into()));
-    }
+    let flag_names = {
+        let mut names = flag_names;
+        if super::is_direct(raw) && !names.iter().any(|v| matches!(v, Value::Str(s) if s.as_ref() == "direct")) {
+            names.push(Value::Str("direct".into()));
+        }
+        names
+    };
     ok(Value::Record(RecordMap::from([
         (key("access"), Value::Str(if mode == rustix::fs::OFlags::WRONLY { "write" } else if mode == rustix::fs::OFlags::RDWR { "read_write" } else { "read" }.into())),
         (key("flags"), Value::List(flag_names)),
@@ -258,15 +262,28 @@ fn set_fd_flags(args: &Args<'_>) -> Result<Value, RuntimeError> {
     }
     rustix::fs::fcntl_setfl(fd, flags).map_err(|e| host_error("unix-set-fd-flags", e, args.span()))?;
     if cfg!(target_os = "macos") {
-        let on = macos_direct.unwrap_or(false);
-        // SAFETY: the descriptor is borrowed open for the call.
-        let result = unsafe { libc::fcntl(raw, 48, i32::from(on)) };
-        if result != 0 {
-            return Err(host_error("unix-set-fd-flags", io::Error::last_os_error(), args.span()));
-        }
-        if on {
-            super::mark_direct_fd(raw);
-        } else {
+        // F_NOCACHE is macOS's direct-IO switch; only a file or device accepts it. A pipe
+        // answers EBADF, so the call is made only when the caller named `direct` or a
+        // previously set marker has to be cleared, and clearing tolerates that refusal.
+        let requested = macos_direct;
+        let clear_marker = requested.is_none() && super::is_direct(raw);
+        if let Some(on) = requested {
+            // SAFETY: the descriptor is borrowed open for the call.
+            let result = unsafe { libc::fcntl(raw, 48, i32::from(on)) };
+            if result != 0 {
+                let error = io::Error::last_os_error();
+                if on || error.raw_os_error() != Some(libc::EBADF) {
+                    return Err(host_error("unix-set-fd-flags", error, args.span()));
+                }
+            }
+            if on {
+                super::mark_direct_fd(raw);
+            } else {
+                super::clear_direct_fd(raw);
+            }
+        } else if clear_marker {
+            // SAFETY: the descriptor is borrowed open for the call.
+            let _ = unsafe { libc::fcntl(raw, 48, 0) };
             super::clear_direct_fd(raw);
         }
     }

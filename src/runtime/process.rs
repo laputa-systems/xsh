@@ -532,6 +532,15 @@ pub(crate) fn install_hook_signal_handler(signal: i32) -> io::Result<Option<Sign
     Ok((!guard.previous.is_empty()).then_some(guard))
 }
 
+/// Whether `signal` still reaches the hook handler. A script can replace that
+/// handler with `process.set_signal_action` while its hook stays registered.
+pub(crate) fn hook_signal_handler_is_installed(signal: i32) -> bool {
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: a null new action only queries the current one into `current`.
+    unsafe { libc::sigaction(signal, std::ptr::null(), &mut current) == 0
+        && current.sa_sigaction == handle_cancellation_signal as *const () as usize }
+}
+
 extern "C" fn handle_cancellation_signal(signal: i32) {
     record_signal(signal);
 }

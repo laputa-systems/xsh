@@ -426,7 +426,11 @@ compiled function current on the evaluating thread at the event; frees debit
 the freeing thread's current function. Peak live bytes is the largest
 attributed live balance of a function, not process RSS. The sampler reports
 `completeness.mode: "sampling"` and `critical_path_kind: "sample-hot-stack"`.
-`--folded` writes sample stack paths with sampled nanoseconds.
+`--folded` writes sample stack paths with sampled nanoseconds. A stack is unwound through the
+sampled thread's frame-pointer chain, so caller frames appear only while the program kept frame
+pointers: the `profiling` profile that `xsht profile` builds passes `-C force-frame-pointers=yes`,
+while an x86_64 `verification` build omits them and reports depth-one stacks whose leaf is still
+the compiled function index the program published.
 "#,
     },
     HelpSection {
