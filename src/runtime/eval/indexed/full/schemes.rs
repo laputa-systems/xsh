@@ -439,6 +439,24 @@ impl FullSchemeSchemaExpectationId {
 pub(super) struct FullSchemeSchemaExpectation {
     pub(super) instances: IrRange,
     pub(super) children: IrRange,
+    pub(super) owner: Option<Box<FullSchemeSchemaOwner>>,
+}
+
+impl FullSchemeSchemaExpectation {
+    pub(super) fn owner(&self) -> &FullSchemeSchemaOwner {
+        static UNOWNED: std::sync::LazyLock<FullSchemeSchemaOwner> = std::sync::LazyLock::new(FullSchemeSchemaOwner::default);
+        self.owner.as_deref().unwrap_or(&UNOWNED)
+    }
+
+    pub(super) fn owner_mut(&mut self) -> &mut FullSchemeSchemaOwner {
+        self.owner.get_or_insert_default()
+    }
+}
+
+/// The boundary a schema tree belongs to. Only the root row of a tree has one,
+/// and most rows of a program are not roots.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct FullSchemeSchemaOwner {
     pub(super) constructor_instruction: u32,
     pub(super) ground_return_function: Option<IrFunctionId>,
     pub(super) ground_parameter_function: Option<IrFunctionId>,
@@ -448,6 +466,22 @@ pub(super) struct FullSchemeSchemaExpectation {
     pub(super) requirement_owner: u32,
     pub(super) constructor_template: u32,
     pub(super) constructor_defaults: Arc<[Name]>,
+}
+
+impl Default for FullSchemeSchemaOwner {
+    fn default() -> Self {
+        Self {
+            constructor_instruction: IR_NONE,
+            ground_return_function: None,
+            ground_parameter_function: None,
+            ground_parameter_slot: IR_NONE,
+            scheme_owner: IR_NONE,
+            scheme_parameter: IR_NONE,
+            requirement_owner: IR_NONE,
+            constructor_template: IR_NONE,
+            constructor_defaults: Arc::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -893,13 +927,13 @@ impl FullBuilder {
         let parameter_range = params.bounds(self.store.scheme_params.len()).ok_or_else(|| IrBuildError::format("scheme_parameter_range", None, 0, 0))?;
         for (slot, parameter) in self.store.scheme_params[parameter_range].iter().enumerate() {
             if let Some(schema) = parameter.schema {
-                let root = &mut self.store.scheme_schema_expectations[schema.index()];
+                let root = self.store.scheme_schema_expectations[schema.index()].owner_mut();
                 root.scheme_owner = id.0;
                 root.scheme_parameter = u32::try_from(slot).map_err(|_| IrBuildError::format("scheme_parameter_overflow", None, 0, slot))?;
             }
         }
         if let Some(schema) = return_schema {
-            self.store.scheme_schema_expectations[schema.index()].scheme_owner = id.0;
+            self.store.scheme_schema_expectations[schema.index()].owner_mut().scheme_owner = id.0;
         }
         self.store.schemes.push(FullScheme {
             type_parameters: type_parameters_range,
@@ -1749,15 +1783,7 @@ impl FullBuilder {
             .push(FullSchemeSchemaExpectation {
                 instances: IrRange::default(),
                 children: IrRange::default(),
-                constructor_instruction: IR_NONE,
-                ground_return_function: None,
-                ground_parameter_function: None,
-                ground_parameter_slot: IR_NONE,
-                scheme_owner: IR_NONE,
-                scheme_parameter: IR_NONE,
-                requirement_owner: IR_NONE,
-                constructor_template: IR_NONE,
-                constructor_defaults: Arc::default(),
+                owner: None,
             });
         let mut instances = Vec::with_capacity(expectation.instances.len());
         for instance in &expectation.instances {
@@ -1811,15 +1837,7 @@ impl FullBuilder {
         self.store.scheme_schema_children.extend(children);
         self.store.scheme_schema_expectations[id.index()] = FullSchemeSchemaExpectation {
             instances,
-            constructor_instruction: IR_NONE,
-                ground_return_function: None,
-                ground_parameter_function: None,
-                ground_parameter_slot: IR_NONE,
-                scheme_owner: IR_NONE,
-                scheme_parameter: IR_NONE,
-                requirement_owner: IR_NONE,
-                constructor_template: IR_NONE,
-                constructor_defaults: Arc::default(),
+            owner: None,
             children: super::table_range(
                 children_start,
                 self.store.scheme_schema_children.len(),
@@ -1875,7 +1893,7 @@ impl FullBuilder {
             }
         };
         let root = self.intern_scheme_schema(&constructor.schema, &types, &rows, &effects)?;
-        let row = &mut self.store.scheme_schema_expectations[root.index()];
+        let row = self.store.scheme_schema_expectations[root.index()].owner_mut();
         row.constructor_template = u32::try_from(template).ok().filter(|id| *id != IR_NONE).ok_or_else(|| IrBuildError::format("record_constructor_definition", None, 0, 0))?;
         row.constructor_defaults = Arc::clone(&constructor.defaults);
         Ok(root)
@@ -1887,7 +1905,7 @@ impl FullBuilder {
         let payload = self.store.payload(self.store.data[instruction].range()).map_err(|_| failure())?;
         if payload.get(1) != Some(&(super::decode::ValueCheckTag::RecordConstructor as u32)) { return Ok(()); }
         let id = *payload.get(2).ok_or_else(failure)?;
-        let root = self.store.scheme_schema_expectations.get_mut(id as usize).ok_or_else(failure)?;
+        let root = self.store.scheme_schema_expectations.get_mut(id as usize).ok_or_else(failure)?.owner_mut();
         if root.constructor_instruction != IR_NONE { return Err(failure()); }
         root.constructor_instruction = u32::try_from(instruction).ok().filter(|id| *id != IR_NONE).ok_or_else(failure)?;
         Ok(())
