@@ -78,6 +78,11 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
   let capture = fp"{work}/generated-rustc.txt"
   let wrapper = fp"{work}/capture-rustc"
   fs.install(fp"{proof}/capture-rustc.sh", wrapper, 0o755)
+  # A trivial Int expression may use the interpreter's scalar-plan route,
+  # even when admitted by the translator. Distribution requires a named real
+  # native entry, so reuse the existing qualified loop smoke as the probe.
+  let probe = if distribution_mode { fp"{proof}/smoke.xsh" } else { fp"{proof}/probe.xsh" }
+  let oracle = if distribution_mode { b"70\n" } else { b"6\n" }
   let package = fp"{work}/probe-package"
   fresh(package)
   let policy = targets.resolve(triple)?
@@ -101,7 +106,7 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
           FORGE_STORE_INCREMENTAL: "0", XSH_PREPARED_CACHE: "off", TMPDIR: temporary.display(), LC_ALL: "C"}) {
       child(forge, [@common, "--lib"], root, work, "runtime-build")
       let translator = fp"{target}/{triple}/verification/native-lex"
-      child(translator, ["package", fp"{proof}/probe.xsh".display(), package.display()], root, work, "probe-package")
+      child(translator, ["package", probe.display(), package.display()], root, work, "probe-package")
       env ({XSH_NATIVE_PROGRAM: package.display()}) {
         child(forge, [@common, "--bin", "native-program"], root, work, "generated-build")
       }
@@ -113,13 +118,13 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
         let named = fp"{work}/probe-dispatch.stderr".read_lines()? |> any { |line|
           let columns = line.split("\t")
           columns.len() == 3 and columns[0] == "xsh-native-dispatch" and rx"^[0-9]+$".matches(columns[1]) and
-            (columns[2] == "transform" or columns[2].ends_with(".transform") or columns[2].ends_with("::transform"))
+            (columns[2] == "sum" or columns[2].ends_with(".sum") or columns[2].ends_with("::sum"))
         }
-        guard fp"{work}/probe-dispatch.stdout".read_bytes()? == b"6\n" and named else { fail "producer probe lacks named native dispatch" }
+        guard fp"{work}/probe-dispatch.stdout".read_bytes()? == oracle and named else { fail "producer probe lacks named native dispatch" }
       }
-      child(fp"{target}/{triple}/verification/xsh", [fp"{proof}/probe.xsh".display()], root, work, "probe-interpreted")
+      child(fp"{target}/{triple}/verification/xsh", [probe.display()], root, work, "probe-interpreted")
       for name in ["probe-native", "probe-interpreted"] {
-        guard fp"{work}/{name}.stdout".read_bytes()? == b"6\n" and fp"{work}/{name}.stderr".read_bytes()? == b"" else {
+        guard fp"{work}/{name}.stdout".read_bytes()? == oracle and fp"{work}/{name}.stderr".read_bytes()? == b"" else {
           fail "producer probe differs from independent oracle"
         }
       }
