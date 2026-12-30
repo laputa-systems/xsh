@@ -671,7 +671,7 @@ temporary directory under `.work/tmp`, as the Full native run does. That scratch
 `xsht-config.ini`, so tools a test runs on its fixtures do not read the repository's lint exclusions. The container itself
 keeps Docker's default seccomp profile and capabilities. Required skips still make a case
 incomplete, so a native test the unprivileged lane cannot run is not selected there.
-`dev/gate_lane.xsh` declares those tests by exact ID. Two groups can run in a container
+`dev/gate_lane.xsh` declares those tests by exact ID. Three groups can run in a container
 and have an explicit Scenario case each; each must be selected alone.
 `lane/root-native` runs the `root_tests` group as root in the default container, with
 Docker's default confinement and no network. `lane/namespace-native` runs the `namespace_tests` group as the
@@ -682,17 +682,20 @@ host user in a container whose only change is the seccomp profile
 mount API (`fsopen`, `fsconfig`, `fsmount`, `fspick`, `open_tree`, `move_mount`, `mount_setattr`)
 without `CAP_SYS_ADMIN`; the kernel still checks capabilities in the target user namespace. The
 container gets no added capability and no device, and `/proc` stays masked and its system
-paths stay read-only. Three tests need an unmasked `/proc` (a `procfs` mount inside the new
+paths stay read-only. `lane/cgroup-native` runs the `cgroup_tests` group as the host user
+in a container whose only change is a writable private cgroup tree. Before the tests start, the
+lane moves its processes to a leaf, enables the `cpu` and `memory` controllers and gives the
+tree to that user; host cgroups outside the container's own stay unreachable. Three tests need an unmasked `/proc` (a `procfs` mount inside the new
 namespace, or credential transitions that depend on one), so they are declared outside every
 lane. The private `lsipc` and `lslocks` cases run through
 `dev/util-linux/check.xsh parity`, which sets up their IPC, mount and PID namespaces.
 A native file whose every test is declared outside the unprivileged lane is a reported gap
 that names these scenarios, not a case. A single native file with only some tests outside the
 lane is incomplete, exit 2, whether it is requested by path or by `--case native-FILE`: planning
-reports the counts as unresolved scope and lists the scenarios that cover its root and namespace
-tests. A suite case that spans many files, such as `native-tests/xsh/stdlib`, runs the tests inside
+reports the counts as unresolved scope and lists the scenarios that cover its root, namespace and
+cgroup tests. A suite case that spans many files, such as `native-tests/xsh/stdlib`, runs the tests inside
 the lane and exits 0 with `Selected scope: passed, reduced (N tests outside the lane; see
-lane/root-native, lane/namespace-native)` as its last verdict line. Its report says
+lane/root-native, lane/namespace-native, lane/cgroup-native)` as its last verdict line. Its report says
 `Coverage: reduced`, not complete, and its evidence shows as reduced in `--status`, never as
 current. The remaining groups name a platform, an external
 fixture that only a Rust test provides, supplementary groups, a host resource, an unmasked

@@ -1,4 +1,4 @@
-##! Native tests the unprivileged Linux gate lane cannot run, and the two scenarios that run the ones a container can.
+##! Native tests the unprivileged Linux gate lane cannot run, and the three scenarios that run the ones a container can.
 
 ## Tests outside every gate lane, grouped by what each lacks.
 export type Exclusion = {missing: Str, tests: List[Str]}
@@ -130,6 +130,22 @@ export const namespace_tests = [
   "tests/xsh/stdlib/linux_namespaces.xsh::test_linux_run_in_namespaces_joins_namespace_files_in_order",
   "tests/xsh/stdlib/linux_namespaces.xsh::test_linux_run_in_namespaces_maps_the_caller_to_root",
   "tests/xsh/stdlib/linux_namespaces.xsh::test_linux_run_in_namespaces_unshares_each_kind",
+]
+
+## Tests that divide their own cgroup, which Docker mounts read-only; lane/cgroup-native runs them.
+export const cgroup_tests = [
+  "core/tests/test-workload.xsh::test_concurrent_measurements_keep_distinct_cgroups",
+  "core/tests/test-workload.xsh::test_workload_cancellation_ends_a_detached_descendant",
+  "core/tests/test-workload.xsh::test_workload_names_what_still_runs",
+  "core/tests/test-workload.xsh::test_workload_removes_empty_nested_cgroups",
+  "core/tests/test-workload.xsh::test_workload_reports_a_kill_it_was_refused",
+  "core/tests/test-workload.xsh::test_workload_reports_descendants_in_nested_cgroups",
+  "core/tests/test-workload.xsh::test_workload_timeout_ends_a_detached_descendant",
+  "tests/xsh/run-cpumax.xsh::test_a_deadline_seen_by_a_wait_over_handles_ends_what_left_the_group",
+  "tests/xsh/run-cpumax.xsh::test_a_later_cpu_limit_removes_the_scope_a_background_child_left",
+  "tests/xsh/run-cpumax.xsh::test_a_limited_pipeline_aborted_at_its_second_stage_leaves_no_scope",
+  "tests/xsh/run-cpumax.xsh::test_a_timeout_ends_what_left_the_limited_group",
+  "tests/xsh/run-cpumax.xsh::test_canceling_a_limited_command_ends_what_left_its_group",
 ]
 
 ## Why an excluded test needs no Linux lane: it covers another platform and skips here.

@@ -1781,7 +1781,7 @@ test test_corpus_wide_xsht_tests_are_scenarios_outside_the_change_cases {
 
 test test_lane_scope_tables_name_declared_tests_once {
   let root = fs.cwd()?
-  var declared: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests]
+  var declared: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests, @gate_lane.cgroup_tests]
   for exclusion in gate_lane.lane_exclusions {
     declared += exclusion.tests
   }
@@ -1796,9 +1796,9 @@ test test_lane_scope_tables_name_declared_tests_once {
   }
 }
 
-test test_root_and_namespace_groups_are_separate_scenarios_each_selected_alone {
+test test_lane_groups_are_separate_scenarios_each_selected_alone {
   let ctx = fixtures.linux_context(p"/repo")?
-  for pair in [{id: "lane/root-native", tests: gate_lane.root_tests}, {id: "lane/namespace-native", tests: gate_lane.namespace_tests}] {
+  for pair in [{id: "lane/root-native", tests: gate_lane.root_tests}, {id: "lane/namespace-native", tests: gate_lane.namespace_tests}, {id: "lane/cgroup-native", tests: gate_lane.cgroup_tests}] {
     let plan = gates.plan_paths(ctx, tests.Verification, [], [pair.id], gates.Change)?
     assert [entry.id for entry in plan.cases] == [pair.id]
     assert plan.cases[0].tier == .Scenario
@@ -1819,14 +1819,13 @@ test test_root_and_namespace_groups_are_separate_scenarios_each_selected_alone {
       Err(error) => assert error.message == "PlanError.Invalid"
     }
   }
-  assert ! gate_lane.root_tests.is_empty() and ! gate_lane.namespace_tests.is_empty()
-  for id in gate_lane.root_tests { assert id not in gate_lane.namespace_tests }
+  assert ! gate_lane.root_tests.is_empty() and ! gate_lane.namespace_tests.is_empty() and ! gate_lane.cgroup_tests.is_empty()
 }
 
 test test_a_partly_excluded_native_module_is_reported_with_counts_and_its_scenario {
   let root = fs.cwd()?
   let ctx = fixtures.linux_context(root)?
-  var excluded: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests]
+  var excluded: List[Str] = [@gate_lane.root_tests, @gate_lane.namespace_tests, @gate_lane.cgroup_tests]
   for exclusion in gate_lane.lane_exclusions { excluded += exclusion.tests }
   let cases = [
     {applet: "lslocks", scenarios: []},
@@ -1847,8 +1846,17 @@ test test_a_partly_excluded_native_module_is_reported_with_counts_and_its_scenar
   }
 }
 
+test test_a_file_with_cgroup_tests_names_the_cgroup_lane {
+  let ctx = fixtures.linux_context(fs.cwd()?)?
+  for file in ["core/tests/test-workload.xsh", "tests/xsh/run-cpumax.xsh"] {
+    let plan = gates.plan_paths(ctx, tests.Verification, [file], [], gates.Change)?
+    assert "lane/cgroup-native" in plan.available_scenarios
+    assert plan.unresolved.len() == 1 and "outside the unprivileged Linux lane" in plan.unresolved[0]
+  }
+}
+
 test test_a_reduced_run_says_so_in_its_verdict_line {
-  assert gates.reduced_verdict(29) == "Selected scope: passed, reduced (29 tests outside the lane; see lane/root-native, lane/namespace-native)"
+  assert gates.reduced_verdict(29) == "Selected scope: passed, reduced (29 tests outside the lane; see lane/root-native, lane/namespace-native, lane/cgroup-native)"
 }
 
 test test_one_native_file_partly_outside_the_lane_is_incomplete_by_case_id_as_by_path {
@@ -1985,13 +1993,14 @@ test test_laputa_evidence_is_current_only_for_the_laputa_checkout_it_ran_against
 test test_only_the_root_lane_runs_without_a_network {
   assert gates.lane_confinement(["lane/root-native"]) == .Isolated
   assert gates.lane_confinement(["lane/namespace-native"]) == .Namespaces
+  assert gates.lane_confinement(["lane/cgroup-native"]) == .Cgroups
   assert gates.lane_confinement(["native-tests/xsh/stdlib"]) == .Default
   assert gates.lane_confinement([]) == .Default
 }
 
 test test_a_native_file_with_no_unprivileged_lane_test_is_a_gap_not_a_case {
   let ctx = fixtures.linux_context(fs.cwd()?)?
-  let gap = "core/tests/test-syslog-libc.xsh has no test the unprivileged Linux lane can run; lane/root-native and lane/namespace-native run the ones that need root or namespaces"
+  let gap = "core/tests/test-syslog-libc.xsh has no test the unprivileged Linux lane can run; lane/root-native, lane/namespace-native, lane/cgroup-native run the ones that need root, namespaces or a cgroup of their own"
   let plan = gates.plan_paths(ctx, tests.Verification, ["core/tests/test-syslog-libc.xsh"], [], gates.Change)?
   assert plan.cases.is_empty()
   assert plan.unresolved == [gap]
