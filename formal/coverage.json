@@ -1626,7 +1626,7 @@
         "Bool(tokens:[\"bool\"])",
         "Str(tokens:[\"Arc\",\"<\",\"str\",\">\"])",
         "StrView(tokens:[\"LoweredStrView\"])",
-        "Bytes(tokens:[\"Arc\",\"<\",\"[\",\"u8\",\"]\",\">\"])",
+        "Bytes(tokens:[\"SharedBytes\"])",
         "BytesView(tokens:[\"LoweredBytesView\"])",
         "Digest(tokens:[\"Box\",\"<\",\"DigestValue\",\">\"])",
         "FsTree(tokens:[\"crate\",\"::\",\"runtime\",\"::\",\"value\",\"::\",\"FsTreeValue\"])",
