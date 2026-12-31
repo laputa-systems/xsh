@@ -757,25 +757,30 @@ fn verify_scheme_tables(
     let mut field_coverage = vec![false; store.scheme_fields.len()];
     let mut child_coverage = vec![false; store.scheme_children.len()];
     let mut validation_coverage = vec![false; store.scheme_validations.len()];
+    let schema_expectations = store.scheme_schema_expectations()?;
+    let schema_instances = store.scheme_schema_instances()?;
+    let schema_arguments = store.scheme_schema_arguments()?;
+    let schema_children = store.scheme_schema_children()?;
+    let schema_templates = store.scheme_schema_definitions()?;
     let mut schema_coverage = SchemaCoverage {
-        expectations: vec![false; store.scheme_schema_expectations.len()],
-        instances: vec![false; store.scheme_schema_instances.len()],
-        arguments: vec![false; store.scheme_schema_arguments.len()],
-        children: vec![false; store.scheme_schema_children.len()],
+        expectations: vec![false; schema_expectations.len()],
+        instances: vec![false; schema_instances.len()],
+        arguments: vec![false; schema_arguments.len()],
+        children: vec![false; schema_children.len()],
     };
     let constructor_roots = record_constructor_roots(store, scopes)?;
-    let used_templates = store.scheme_schema_expectations.iter().filter(|root| root.constructor_instruction != IR_NONE)
+    let used_templates = schema_expectations.iter().filter(|root| root.constructor_instruction != IR_NONE)
         .map(|root| root.constructor_template as usize).collect::<BTreeSet<_>>();
-    if used_templates.iter().any(|index| *index >= store.scheme_schema_definitions.len()) {
+    if used_templates.iter().any(|index| *index >= schema_templates.len()) {
         return Err(IrVerifyError::new("record constructor template is out of bounds"));
     }
     let mut definitions = BTreeSet::new();
-    if used_templates.len() != store.scheme_schema_definitions.len()
-        || store.scheme_schema_definitions.iter().enumerate().any(|(index, template)|
+    if used_templates.len() != schema_templates.len()
+        || schema_templates.iter().enumerate().any(|(index, template)|
             !used_templates.contains(&index) || !definitions.insert(template.definition))
     { return Err(IrVerifyError::new("record constructor template inventory is incomplete or repeated")); }
     let mut default_constants = BTreeSet::new();
-    for template in &store.scheme_schema_definitions {
+    for template in schema_templates {
         for index in template.defaults.values() {
             if store.prepared_constants.get(*index as usize).is_none() || !default_constants.insert(*index) {
                 return Err(IrVerifyError::new("record constructor default constant has no unique template owner"));
@@ -798,7 +803,7 @@ fn verify_scheme_tables(
         .iter()
         .map(|scope| scope.as_ref().map_or(Vec::new(), |scope| vec![false; scope.row_parameters.len()]))
         .collect::<Vec<_>>();
-    for template in &store.scheme_schema_definitions {
+    for template in schema_templates {
         type_binder_uses.push(vec![false; template.parameters.len()]);
         row_binder_uses.push(Vec::new());
     }
@@ -993,7 +998,7 @@ fn verify_scheme_tables(
         }
     }
     let mut constructor_parameters = BTreeMap::new();
-    for (index, template) in store.scheme_schema_definitions.iter().enumerate() {
+    for (index, template) in schema_templates.iter().enumerate() {
         let scope = constructor_template_scope(store, template)?;
         visit_scheme_type(store, scopes.len() + index, template.result, &scope, &mut type_owners, &mut type_states,
             &mut field_coverage, &mut child_coverage, &mut validation_coverage, &mut validation_references,
@@ -1033,16 +1038,17 @@ fn verify_scheme_tables(
     if expected_requirement_indices.len() != store.requirement_schema_roots.len() {
         return Err(IrVerifyError::new("requirement schema root inventory is incomplete"));
     }
+    let schema_identities = store.schema_identities()?;
     for (expected_index, (owner, root)) in expected_requirement_indices.iter().zip(&store.requirement_schema_roots) {
         if *owner as usize != *expected_index { return Err(IrVerifyError::new("requirement schema root belongs to another owner")); }
         let crate::runtime::eval::require::PreparedSchema::Module(schema) = store.prepared_schemas[*expected_index].as_ref() else { unreachable!() };
         let union_member = verify_schema_expectation(store, *root, &mut schema_coverage, &mut BTreeSet::new(), SchemaRootOwner::Requirement(*owner), 0)?;
         for argument in schema_argument_types(store, *root, 0)? {
-            visit_scheme_type(store, scopes.len() + store.scheme_schema_definitions.len(), argument, &empty_scope,
+            visit_scheme_type(store, scopes.len() + schema_templates.len(), argument, &empty_scope,
                 &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
                 &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
         }
-        if schema.identities.iter().any(|(definition, identity)| store.schema_identities.get(definition) != Some(identity)) {
+        if schema.identities.iter().any(|(definition, identity)| schema_identities.get(definition) != Some(identity)) {
             return Err(IrVerifyError::new("requirement schema identity differs from its owned declaration"));
         }
         let decoded = decode_scheme_schema(store, &empty_scope, *root, &mut application_budget, 0)?;
@@ -1069,7 +1075,7 @@ fn verify_scheme_tables(
             let slot = u32::try_from(slot).map_err(|_| IrVerifyError::new("ground parameter schema slot overflows"))?;
             let union_member = verify_schema_expectation(store, *schema, &mut schema_coverage, &mut BTreeSet::new(), SchemaRootOwner::GroundParameter(function, slot), 0)?;
             for root in schema_argument_types(store, *schema, 0)? {
-                visit_scheme_type(store, scopes.len() + store.scheme_schema_definitions.len(), root, &empty_scope,
+                visit_scheme_type(store, scopes.len() + schema_templates.len(), root, &empty_scope,
                     &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
                     &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
             }
@@ -1087,7 +1093,7 @@ fn verify_scheme_tables(
         let owner = IrFunctionId::new(index).map_err(|_| IrVerifyError::new("ground return schema owner is out of bounds"))?;
         let union_member = verify_schema_expectation(store, schema, &mut schema_coverage, &mut BTreeSet::new(), SchemaRootOwner::GroundReturn(owner), 0)?;
         for root in schema_argument_types(store, schema, 0)? {
-            visit_scheme_type(store, scopes.len() + store.scheme_schema_definitions.len(), root, &empty_scope,
+            visit_scheme_type(store, scopes.len() + schema_templates.len(), root, &empty_scope,
                 &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
                 &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
         }
@@ -1108,7 +1114,7 @@ fn verify_scheme_tables(
         for schema in parameters.iter().flatten().chain(&store.link_return_schemas[index]) {
             verify_schema_expectation(store, *schema, &mut schema_coverage, &mut BTreeSet::new(), SchemaRootOwner::Header, 0)?;
             for root in schema_argument_types(store, *schema, 0)? {
-                visit_scheme_type(store, scopes.len() + store.scheme_schema_definitions.len(), root, &empty_scope,
+                visit_scheme_type(store, scopes.len() + schema_templates.len(), root, &empty_scope,
                     &mut type_owners, &mut type_states, &mut field_coverage, &mut child_coverage,
                     &mut validation_coverage, &mut validation_references, &mut type_binder_uses, &mut row_binder_uses, effects, 0)?;
             }
@@ -1117,7 +1123,7 @@ fn verify_scheme_tables(
     }
     for plan in &store.value_materializations {
         let caller = caller_scheme_for_instruction(store, plan.instruction as usize, scopes)?;
-        let (owner, scope) = caller.map_or((scopes.len() + store.scheme_schema_definitions.len(), &empty_scope), |(id, scope)| (id.index(), scope));
+        let (owner, scope) = caller.map_or((scopes.len() + schema_templates.len(), &empty_scope), |(id, scope)| (id.index(), scope));
         let active = scope.at_instruction(plan.instruction as usize)?;
         let scope = &active;
         for endpoint in [plan.source, plan.destination] {
@@ -1143,7 +1149,7 @@ fn verify_scheme_tables(
             instruction as usize,
             scopes,
         )?;
-        let (owner, scope) = caller.map_or((scopes.len() + store.scheme_schema_definitions.len(), &empty_scope), |(id, scope)| {
+        let (owner, scope) = caller.map_or((scopes.len() + schema_templates.len(), &empty_scope), |(id, scope)| {
             (id.index(), scope)
         });
         let active_scope = scope.at_instruction(instruction as usize)?;
@@ -1595,12 +1601,12 @@ fn verify_validation_row(
 
 fn schema_argument_types(store: &FullStore, id: super::schemes::FullSchemeSchemaExpectationId, depth: usize) -> Result<Vec<SchemeTypeId>, IrVerifyError> {
     if depth > 128 { return Err(IrVerifyError::new("scheme schema expectation nesting is too deep")); }
-    let schema = store.scheme_schema_expectations.get(id.index()).ok_or_else(|| IrVerifyError::new("scheme schema expectation id is out of bounds"))?;
+    let schema = store.scheme_schema_expectations()?.get(id.index()).ok_or_else(|| IrVerifyError::new("scheme schema expectation id is out of bounds"))?;
     let mut types = Vec::new();
-    for instance in bounded(schema.instances, &store.scheme_schema_instances, "scheme schema instance range is invalid")? {
-        types.extend_from_slice(bounded(instance.arguments, &store.scheme_schema_arguments, "scheme schema argument range is invalid")?);
+    for instance in bounded(schema.instances, store.scheme_schema_instances()?, "scheme schema instance range is invalid")? {
+        types.extend_from_slice(bounded(instance.arguments, store.scheme_schema_arguments()?, "scheme schema argument range is invalid")?);
     }
-    for child in bounded(schema.children, &store.scheme_schema_children, "scheme schema child range is invalid")? {
+    for child in bounded(schema.children, store.scheme_schema_children()?, "scheme schema child range is invalid")? {
         types.extend(schema_argument_types(store, child.expectation, depth + 1)?);
     }
     Ok(types)
@@ -1699,10 +1705,10 @@ fn actual_constructor_context(
                 return parameter.and_then(|parameter| parameter.schema).map(|schema| decode_scheme_schema(store, owner_scope, schema, budget, 0)).transpose();
             }
             schema::ExprView::CheckedValue { check: ValueCheckView::RecordConstructor(root), .. } => {
-                let root_row = store.scheme_schema_expectations.get(root.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
+                let root_row = store.scheme_schema_expectations()?.get(root.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
                 if root_row.constructor_instruction as usize != instruction { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
                 let application = decode_scheme_schema(store, scheme_scope, root, budget, 0)?;
-                let template = store.scheme_schema_definitions.get(root_row.constructor_template as usize).ok_or_else(|| IrVerifyError::new("record constructor template is out of bounds"))?;
+                let template = store.scheme_schema_definitions()?.get(root_row.constructor_template as usize).ok_or_else(|| IrVerifyError::new("record constructor template is out of bounds"))?;
                 let [instance] = application.instances.as_slice() else { return Err(IrVerifyError::new("record constructor has no canonical schema application")); };
                 if instance.definition.index() != template.definition as usize || instance.arguments.len() != template.parameters.len() {
                     return Err(IrVerifyError::new("record constructor identity or arity disagrees with its canonical template"));
@@ -1906,7 +1912,7 @@ fn verify_schema_expectation(
     }
     *expectation_covered = true;
     let expectation = store
-        .scheme_schema_expectations
+        .scheme_schema_expectations()?
         .get(id.index())
         .ok_or_else(|| IrVerifyError::new("scheme schema expectation id is out of bounds"))?;
     let constructor = match owner { SchemaRootOwner::Constructor(instruction) => Some(instruction), _ => None };
@@ -1934,7 +1940,7 @@ fn verify_schema_expectation(
     if expectation.constructor_instruction != constructor.unwrap_or(IR_NONE) { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
     match constructor {
         Some(_) => {
-            let template = store.scheme_schema_definitions.get(expectation.constructor_template as usize)
+            let template = store.scheme_schema_definitions()?.get(expectation.constructor_template as usize)
                 .ok_or_else(|| IrVerifyError::new("record constructor template is out of bounds"))?;
             constructor_template_scope(store, template)?;
             if expectation.constructor_defaults.windows(2).any(|pair| pair[0] >= pair[1])
@@ -1949,7 +1955,7 @@ fn verify_schema_expectation(
 
     let instances = mark_range(
         expectation.instances,
-        &store.scheme_schema_instances,
+        store.scheme_schema_instances()?,
         &mut coverage.instances,
         "scheme schema instance range is invalid",
     )?;
@@ -1959,7 +1965,7 @@ fn verify_schema_expectation(
         }
         let arguments = mark_range(
             type_id.arguments,
-            &store.scheme_schema_arguments,
+            store.scheme_schema_arguments()?,
             &mut coverage.arguments,
             "scheme schema argument range is invalid",
         )?;
@@ -1969,7 +1975,7 @@ fn verify_schema_expectation(
     }
     let children = mark_range(
         expectation.children,
-        &store.scheme_schema_children,
+        store.scheme_schema_children()?,
         &mut coverage.children,
         "scheme schema child range is invalid",
     )?;
@@ -3347,13 +3353,13 @@ fn verify_body_expression(
             SchemeType::Ground(result)
         }
         schema::ExprView::CheckedValue { value, check: ValueCheckView::RecordConstructor(schema), .. } => {
-            let root = store.scheme_schema_expectations.get(schema.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
+            let root = store.scheme_schema_expectations()?.get(schema.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
             if root.constructor_instruction as usize != instruction { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
             let schema = decode_scheme_schema(store, scheme_scope, schema, budget, 0)?;
             if schema.instances.len() != 1 || !schema.children.is_empty()
                 || !schema.instances[0].arguments.iter().any(|argument| argument.closed_ground_type().is_none())
             { return Err(IrVerifyError::new("record constructor has no scoped schema application")); }
-            let template = store.scheme_schema_definitions.get(root.constructor_template as usize)
+            let template = store.scheme_schema_definitions()?.get(root.constructor_template as usize)
                 .ok_or_else(|| IrVerifyError::new("record constructor template is out of bounds"))?;
             let instance = &schema.instances[0];
             if instance.definition.index() != template.definition as usize || instance.arguments.len() != template.parameters.len() {
@@ -4711,18 +4717,18 @@ fn decode_schema_with(
     use super::schema::FullSchemeSchemaComponentTag;
     if depth > 128 { return Err(IrVerifyError::new("scheme callable schema nesting is too deep")); }
     budget.charge(1)?;
-    let schema = store.scheme_schema_expectations.get(id.index())
+    let schema = store.scheme_schema_expectations()?.get(id.index())
         .ok_or_else(|| IrVerifyError::new("scheme callable schema id is out of bounds"))?;
-    let instances = bounded(schema.instances, &store.scheme_schema_instances, "scheme callable schema instance range is invalid")?
+    let instances = bounded(schema.instances, store.scheme_schema_instances()?, "scheme callable schema instance range is invalid")?
         .iter().map(|instance| {
             budget.charge(1)?;
-            let arguments = bounded(instance.arguments, &store.scheme_schema_arguments, "scheme callable schema argument range is invalid")?
+            let arguments = bounded(instance.arguments, store.scheme_schema_arguments()?, "scheme callable schema argument range is invalid")?
                 .iter().map(|ty| argument(*ty, budget))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(SchemaInstance { definition: crate::syntax::arena::TypeDefId::from_index(instance.definition as usize), arguments })
         }).collect::<Result<Vec<_>, IrVerifyError>>()?;
     let mut children = BTreeMap::new();
-    for child in bounded(schema.children, &store.scheme_schema_children, "scheme callable schema child range is invalid")? {
+    for child in bounded(schema.children, store.scheme_schema_children()?, "scheme callable schema child range is invalid")? {
         let component = match child.component {
             FullSchemeSchemaComponentTag::Field => SchemaComponent::Field(Name::intern(store.string(child.name)?)),
             FullSchemeSchemaComponentTag::Item => SchemaComponent::Item,

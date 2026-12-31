@@ -11278,7 +11278,7 @@ mod module_image_cache_tests {
             let bytes = std::fs::read(&module).unwrap();
             let loaded = workspace.load_entry(module.to_str().unwrap(), &module, bytes, &roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
             let sources = Arc::new(loaded.sources);
-            let layout = super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap();
+            let layout = Arc::new(super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap());
             let digests = super::super::prepared_image::source_digests(&sources);
             let [(name, ..)] = &stored_images(&cache_directory)[..] else { panic!("the preparation stores one module image") };
             let sealed = std::fs::read(cache_directory.join(name)).expect("read the module image");

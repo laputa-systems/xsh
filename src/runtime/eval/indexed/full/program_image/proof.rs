@@ -3,8 +3,8 @@ use super::UnitVariants;
 use super::{
     ImageCodec, ImageWriter, ImageResult, ImageReader, malformed, ImmediateRows, ImageKind,
     FullProgram, unsupported, Arc, SymbolCanon, spelling_ordered, first_dynamic_symbol, FxHashMap,
-    SourceMap, SourceDigests, SourceId, ImageRunState, decode_image, SymbolOwner, ModuleImageLayout,
-    decode_module_image, IrVerifyError,
+    SourceMap, SourceDigests, SourceId, ImageRunState, SymbolOwner, ModuleImageLayout,
+    decode_module_image_lazy, IrVerifyError,
 };
 use super::super::{FullVerifier, VerifiedProgram};
 use crate::prepared_cache::receipt::{ImagePhase, image_phase};
@@ -31,7 +31,32 @@ image_structs! {
     ImmediateArm { key, body }
     ImmediateLazy { and, left, right, sites, span }
     ImmediateRange { iter, start, end, span }
-    ImmediateRows { blocks, rows, statements, branches, arms, lazies, nodes, ranges }
+}
+
+impl ImageCodec for ImmediateRows {
+    fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        self.blocks.put(output)?;
+        self.rows.put(output)?;
+        self.statements.put(output)?;
+        self.branches.put(output)?;
+        self.arms.put(output)?;
+        self.lazies.put(output)?;
+        self.nodes.put(output)?;
+        self.ranges.put(output)
+    }
+
+    fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
+        Ok(Self {
+            blocks: ImageCodec::take(input)?,
+            rows: ImageCodec::take(input)?,
+            statements: ImageCodec::take(input)?,
+            branches: ImageCodec::take(input)?,
+            arms: ImageCodec::take(input)?,
+            lazies: ImageCodec::take(input)?,
+            nodes: ImageCodec::take(input)?,
+            ranges: ImageCodec::take(input)?,
+        })
+    }
 }
 
 image_enums! {
@@ -168,7 +193,7 @@ fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) 
 pub(in crate::runtime::eval) fn load_entry_image(
     image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
 ) -> Option<(VerifiedProgram, ImageRunState, ImageProof)> {
-    let decode = || image_phase(ImagePhase::Decode, || decode_image(image, Arc::clone(sources), digests));
+    let decode = || image_phase(ImagePhase::Decode, || super::decode_entry_image_lazy(image, Arc::clone(sources), digests));
     let (program, state) = decode().ok()?;
     let (program, outcome) = verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program))?;
     let driver = || program.program().verify_script_driver(state.signature_cli.as_ref(), entry);
@@ -187,7 +212,7 @@ pub(in crate::runtime::eval) fn load_module_image(
     image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, symbols: &SymbolOwner,
     layout: &Arc<ModuleImageLayout>, policy: ProofPolicy<'_>,
 ) -> Option<(FullProgram, ImageProof)> {
-    let decode = || decode_module_image(image, Arc::clone(sources), digests, symbols.clone(), layout);
+    let decode = || decode_module_image_lazy(image, Arc::clone(sources), digests, symbols.clone(), layout);
     let (program, outcome) = verify_decoded(decode().ok()?, ImageKind::Module(layout), image_digest, proof, policy, decode)?;
     Some((program.into_program(), outcome))
 }
