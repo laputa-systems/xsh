@@ -2945,16 +2945,12 @@ fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<Lo
     Ok(bytes_module::from_ints(ints, span).map(LoweredValue::Bytes))
 }
 
-fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
+fn lowered_bytes_list<'a>(value: &'a LoweredValue, name: &str, span: Span) -> Result<Vec<&'a [u8]>, RuntimeError> {
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
         _ => {
-            return Err(RuntimeError::new(
-                "type-error",
-                "bytes.concat expected List[Bytes]",
-            )
-            .with_span(span));
+            return Err(RuntimeError::new("type-error", format!("{name} expected List[Bytes]")).with_span(span));
         }
     };
     let mut chunks = Vec::with_capacity(items.len());
@@ -2965,14 +2961,14 @@ fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, Run
             return Err(RuntimeError::new(
                 "type-error",
                 format!(
-                    "bytes.concat expected List[Bytes], found List containing {}",
+                    "{name} expected List[Bytes], found List containing {}",
                     item.type_name()
                 ),
             )
             .with_span(span));
         }
     }
-    Ok(chunks.concat())
+    Ok(chunks)
 }
 
 /// What a call that only turns numbers, text and bytes into each other gives:
@@ -3118,7 +3114,8 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
         )?),
         (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?))),
         (RuntimeOp::BytesConcat, 1) => {
-            Converted::Value(bytes(lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?))
+            let chunks = lowered_bytes_list(values[0].as_ref().expect("checked value length"), "bytes.concat", span)?;
+            Converted::Value(bytes(chunks.concat()))
         }
         (RuntimeOp::BytesFromInts, 1) => {
             Converted::Result(lowered_bytes_from_ints(values[0].as_ref().expect("checked value length"), span)?)
@@ -3208,6 +3205,17 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
             };
             Converted::Result(
                 bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span).map(bytes),
+            )
+        }
+        (RuntimeOp::BytesMixSigned, 4) => {
+            let Some(LoweredValue::Float(gain)) = &values[1] else {
+                return Err(RuntimeError::new("type-error", "bytes.mix_signed expected Float").with_span(span));
+            };
+            let blocks = lowered_bytes_list(values[0].as_ref().expect("checked value length"), "bytes.mix_signed", span)?;
+            Converted::Result(
+                bytes_module::mix_signed(
+                    &blocks, gain.0, int(2, "bytes.mix_signed")?, text(3, "bytes.mix_signed")?, span,
+                ).map(bytes),
             )
         }
         (RuntimeOp::BytesUnpackFloat, 4) => Converted::Result(
@@ -6452,6 +6460,7 @@ impl Evaluator {
                         hidden,
                         fs_module::WalkEmit::Dirs,
                         Vec::new(),
+                        None,
                         span,
                     ),
                     span,
@@ -6497,7 +6506,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDiscover if (2..=5).contains(&values.len()) => {
+            callable; RuntimeOp::FsDiscover if (2..=10).contains(&values.len()) => {
                 let operation = "fs.discover";
                 let one_file_system =
                     lowered_bool_arg_or(values.get(4).cloned(), true, operation, span)?;
@@ -6506,8 +6515,16 @@ impl Evaluator {
                     None => Ok(Vec::new()),
                 };
                 let (names, skip, keep) = (patterns(1)?, patterns(2)?, patterns(3)?);
+                let ignore_files = lowered_bool_arg_or(values.get(5).cloned(), false, operation, span)?;
+                let gitignore = lowered_bool_arg_or(values.get(6).cloned(), false, operation, span)?;
+                let hidden = lowered_bool_arg_or(values.get(7).cloned(), true, operation, span)?;
+                let exclude_dirs = patterns(8)?;
+                let pattern = lowered_str_arg_owned(values.get(9).cloned(), "", operation, span)?;
                 let path = lowered_path_arg(values.remove(0), operation, span)?;
-                let search = fs_module::Search { root: self.host_path(&path), names, skip, keep, one_file_system };
+                let search = fs_module::Search {
+                    root: self.host_path(&path), names, skip, keep, one_file_system,
+                    ignore_files, gitignore, hidden, exclude_dirs, pattern,
+                };
                 match fs_module::discover_filesystem(&search, span) {
                     Ok(found) => lowered_result_ok(lowered_value_from_runtime_any(&found).ok_or_else(|| {
                         RuntimeError::new("type-error", "fs.discover produced an unsupported value").with_span(span)
@@ -7979,6 +7996,7 @@ impl Evaluator {
             }
             callable; RuntimeOp::BytesFromText | RuntimeOp::BytesFromInts | RuntimeOp::BytesConcat
                 | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
+                | RuntimeOp::BytesMixSigned
                 | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
                 | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadSigned
                 | RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes
@@ -8184,6 +8202,16 @@ impl Evaluator {
                     (Arc::from("findings"), LoweredValue::List(findings)),
                     (Arc::from("diagnostics"), LoweredValue::List(diagnostics)),
                 ])))
+            }
+            callable; RuntimeOp::JsonProject if values.len() == 2 => {
+                let fields = lowered_str_list_runtime_arg(values.remove(1), "json.project", span)?;
+                let Some(data) = lowered_bytes_value(&values[0]) else {
+                    return Err(RuntimeError::new("type-error", "json.project expected Bytes").with_span(span));
+                };
+                match crate::modules::codec::project_json(data, fields, span) {
+                    Ok(value) => lowered_result_ok(value),
+                    Err(error) => lowered_result_err_value(error),
+                }
             }
             callable; RuntimeOp::JsonDecode if values.len() == 1 => {
                 let Some(text) = lowered_str_value(&values[0]) else {
@@ -8658,8 +8686,8 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::CompressionCompress if (2..=3).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
-            callable; RuntimeOp::CompressionDecompress if values.len() == 3 => self.eval_lowered_compression_decompress(values, span)?,
+            callable; RuntimeOp::CompressionCompress if (2..=4).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
+            callable; RuntimeOp::CompressionDecompress if (3..=4).contains(&values.len()) => self.eval_lowered_compression_decompress(values, span)?,
             callable; RuntimeOp::LinuxSample => {
                 let root = match values.first().cloned() { None | Some(LoweredValue::Null) => None, Some(value) => Some(lowered_path_arg(value, "linux.sample", span)?) };
                 let root = root.as_ref().map(|path| self.host_path(path));

@@ -104,6 +104,88 @@ test html_describes_each_node {
   assert html.elements(tree, ["svg"]).is_empty()
 }
 
+test html_selects_pinned_static_article_shapes {
+  let tree = html.parse(
+    "<article><h1>Post-Quantum Security Roadmap</h1><ul class='author-list'><li><a href='/author/jane/' rel='author'>Jane Smith</a></li></ul><p id=keep class='body\tretained' data-kept=yes>Keep</p><p>Drop</p><a href='#r1'>[1]</a><meta http-equiv='Accept-CH'></article>",
+  )
+  let paragraphs = html.select(tree, [{tag: "p", id: null, classes: [], attributes: []}])
+  assert paragraphs.len() == 2
+
+  let kept = html.select(
+    tree,
+    [
+      {
+        tag: "p",
+        id: "keep",
+        classes: ["retained"],
+        attributes: [{name: "data-kept", operator: .Equal, value: "yes", case_insensitive: false}],
+      },
+    ],
+  )
+  assert kept.len() == 1
+  assert html.matches(tree.nodes[kept[0]], [{tag: null, id: null, classes: ["body", "retained"], attributes: []}])
+  assert html.select(tree, [{tag: "p", id: "keep", classes: ["missing"], attributes: []}]).is_empty()
+  assert html.select(
+    tree,
+    [
+      {
+        tag: "p",
+        id: "keep",
+        classes: [],
+        attributes: [{name: "data-kept", operator: .Equal, value: "no", case_insensitive: false}],
+      },
+    ],
+  ).is_empty()
+
+  let author_selector = html.Selector(
+    tag: "a",
+    id: null,
+    classes: [],
+    attributes: [
+      {name: "rel", operator: .Word, value: "author", case_insensitive: false},
+      {name: "href", operator: .Contains, value: "/author/", case_insensitive: false},
+    ],
+  )
+  let article_selector = html.Selector(tag: "article", id: null, classes: [], attributes: [])
+  let author = html.select(tree, [author_selector])
+  assert author.len() == 1
+  let articles = html.select(tree, [article_selector])
+  assert (html.closest(tree, author[0], [article_selector]) ?? -1) == articles[0]
+  assert html.select(tree, [author_selector, article_selector]).len() == 2
+  assert html.select(tree, [{tag: "p", id: null, classes: [], attributes: []}], node: articles[0]).len() == 2
+
+  let footnote = html.select(
+    tree,
+    [
+      {
+        tag: "a",
+        id: null,
+        classes: [],
+        attributes: [
+          {name: "href", operator: .Presence, value: "", case_insensitive: false},
+          {name: "href", operator: .Prefix, value: "#", case_insensitive: false},
+        ],
+      },
+    ],
+  )
+  assert footnote.len() == 1
+
+  let language = html.select(
+    tree,
+    [
+      {
+        tag: "meta",
+        id: null,
+        classes: [],
+        attributes: [
+          {name: "http-equiv", operator: .Equal, value: "accept-ch", case_insensitive: true},
+        ],
+      },
+    ],
+  )
+  assert language.len() == 1
+}
+
 test html_decodes_and_escapes_references {
   let cases = [
     ["&amp;&lt;&AMP;&copy", "&<&\u{a9}"],

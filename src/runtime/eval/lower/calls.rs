@@ -1317,15 +1317,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                     current_function,
                                     item_slot,
                                 )?,
-                                exts: match options.exts {
-                                    Some(exts) => Some(self.lower_call_argument(
-                                        &exts,
-                                        slots,
-                                        current_function,
-                                        item_slot,
-                                    )?),
-                                    None => None,
-                                },
+                                ignore_names: self.lower_optional_call_argument(
+                                    options.ignore_names.as_ref(),
+                                    slots,
+                                    current_function,
+                                    item_slot,
+                                )?,
                                 result_wrapped: true,
                                 span,
                             }

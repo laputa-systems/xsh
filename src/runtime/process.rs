@@ -140,6 +140,46 @@ pub(crate) fn wait_any_child_nohang(
     Ok(waited)
 }
 
+/// Reaps every child that has ended, except those whose status a live handle
+/// or capture still waits for. `children` lists the children of this process
+/// and is asked only when one has ended.
+pub(crate) fn reap_unowned_children(
+    children: impl FnOnce() -> io::Result<Vec<i32>>,
+) -> io::Result<Vec<(rprocess::Pid, rprocess::WaitStatus)>> {
+    let mut authority = child_status_authority();
+    authority.refresh_status_retention()?;
+    let mut reaped = Vec::new();
+    if a_child_has_ended()? {
+        for pid in children()? {
+            if !authority.owns(pid) {
+                reaped.extend(reap_ended_child(pid)?);
+            }
+        }
+    }
+    Ok(reaped)
+}
+
+fn a_child_has_ended() -> io::Result<bool> {
+    let options = rprocess::WaitIdOptions::EXITED | rprocess::WaitIdOptions::NOHANG | rprocess::WaitIdOptions::NOWAIT;
+    match rprocess::waitid(rprocess::WaitId::All, options) {
+        // There are no children.
+        Err(rio::Errno::CHILD) => Ok(false),
+        ended => Ok(ended?.is_some()),
+    }
+}
+
+fn reap_ended_child(pid: i32) -> io::Result<Option<(rprocess::Pid, rprocess::WaitStatus)>> {
+    // Without a pid, `waitpid` would take any child.
+    let Some(pid) = rprocess::Pid::from_raw(pid) else {
+        return Ok(None);
+    };
+    match rprocess::waitpid(Some(pid), rprocess::WaitOptions::NOHANG) {
+        // It is no longer a child: something else waited for it.
+        Err(rio::Errno::CHILD) => Ok(None),
+        waited => waited.map_err(io::Error::from),
+    }
+}
+
 struct ChildStatusAuthority {
     epoch: u64,
     retains_status: bool,
@@ -210,6 +250,13 @@ impl ChildStatusAuthority {
         }
         self.update_status_retention(signal_action_retains_child_status(&action));
         Ok(())
+    }
+
+    fn owns(&self, pid: i32) -> bool {
+        self.identities
+            .get(&(pid as u32))
+            .and_then(|entry| entry.valid.upgrade())
+            .is_some_and(|valid| valid.load(Ordering::Acquire))
     }
 
     fn invalidate_pid(&mut self, pid: u32) {

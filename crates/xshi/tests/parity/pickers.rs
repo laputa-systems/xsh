@@ -173,17 +173,20 @@ fn open_picker(sh: &mut Live, line: &str) {
     });
 }
 
-/// Enter signals the first row, so only a picker whose first row is the target
-/// may be accepted.
+/// The process that Enter signals.
+fn first_process(screen: &ptytest::ScreenSnapshot) -> Option<u32> {
+    (0..screen.row_count()).find_map(|row| {
+        let text = screen.row(row)?;
+        text.trim().strip_prefix("[ ] ")?.split_whitespace().next()?.parse().ok()
+    })
+}
+
+/// The rows are all processes of the user, so a test may press Enter only once
+/// the first one is its target.
 fn open_process_picker(sh: &mut Live, line: &str, pid: u32) {
     sh.text(line);
     sh.send_raw(key::ENTER);
-    sh.wait_screen("the target process comes first", |screen| {
-        (0..screen.row_count()).find_map(|row| {
-            let text = screen.row(row)?;
-            text.trim().strip_prefix("[ ] ")?.split_whitespace().next()?.parse::<u32>().ok()
-        }) == Some(pid)
-    });
+    sh.wait_screen("the target process comes first", |screen| first_process(screen) == Some(pid));
 }
 
 parity!(
@@ -199,7 +202,10 @@ parity!(
             sh.keys_to_prompt(key::CTRL_C);
             sh.effects.push((format!("{name}_survives_cancel"), target.running()));
             open_process_picker(sh, &command, pid);
-            sh.text("nomatch");
+            // The match is fuzzy: plain letters can also be found in the long
+            // command line of a process that this test does not own.
+            sh.text("\u{2205}");
+            sh.wait_screen("no process matches", |screen| first_process(screen).is_none());
             sh.keys_to_prompt(key::ENTER);
             sh.effects.push((format!("{name}_survives_no_match"), target.running()));
             open_process_picker(sh, &command, pid);

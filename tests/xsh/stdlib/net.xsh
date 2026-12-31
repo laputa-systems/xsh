@@ -370,6 +370,9 @@ print \${response.status}
   }
 }
 
+# Under Darling a transient non-CLOEXEC fd (the fork child's darlingserver RPC socket or the
+# compat posix_spawn sync pipe) can reach a helper under load; that is the Darling F4-19 bug
+# (XSH-753), fixed upstream in darling-xnu ac2f55c4, not an XSH descriptor leak.
 test test_net_runtime_descriptors_do_not_survive_exec { |ctx|
   let url = env.get_or("XSH_NET_TEST_URL", "")?
   let helper = env.get_or("XSH_NET_FD_HELPER", "")?
