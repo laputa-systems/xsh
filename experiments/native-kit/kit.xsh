@@ -1,7 +1,8 @@
-##! Detached proof machinery. See README; not wired into the native builder.
-const revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
+##! Runtime kit staging and historical smoke replay. The canonical builder consumes
+##! the same revision-bound Recipe manifest and regular-file inventory.
+const historical_revision = "1686b0f62c31e0207204fd186e3462ca664cea28"
 const triple = "x86_64-unknown-linux-musl"
-const crabc_digest = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
+const historical_crabc_digest = "2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888"
 const entry = "experiments/native-lex/program.rs"
 const crabc_files = [
   "sysroot/share/crabc/manifest.json", "sysroot/usr/lib/rcrt1.o",
@@ -20,7 +21,8 @@ type Recipe = {
 }
 type CargoOutputs = {files: List[Str], native_dirs: List[Str], program: Str, native: Str, interpreter: Str}
 type Plan = {argv: List[Str], output_name: Str, producer_out: Str}
-const features = ["allocator-bun", "native-lex", "net", "ssh", "tools"]
+const historical_features = ["allocator-bun", "native-lex", "net", "ssh", "tools"]
+const distribution_features = ["allocator-bun", "default", "native-lex", "native-tests", "net", "ssh", "tools"]
 
 proc identity(path: Path) [fs, error] -> Result[Tool, Error] {
   let real = path.resolve()?
@@ -79,12 +81,13 @@ proc copy_file(input: Path, destination: Path, mode: Int = 0o644) [fs, error] {
   }
 }
 
-proc cargo_outputs(path: Path) [fs, error] -> Result[CargoOutputs, Error] {
+proc cargo_outputs(path: Path, root: Path, distribution: Bool) [fs, error] -> Result[CargoOutputs, Error] {
   var files: List[Str] = []
   var dirs: List[Str] = []
   var program = ""
   var native = ""
   var interpreter = ""
+  var xsh_libraries = 0
   var finished = 0
   for line in path.read_lines()? {
     let row = json.decode(line)?.require(Map[Any])?
@@ -92,6 +95,16 @@ proc cargo_outputs(path: Path) [fs, error] -> Result[CargoOutputs, Error] {
     if reason == "compiler-artifact" {
       let descriptor = row.get("target")?.require(Map[Any])?
       let name = descriptor.get("name")?.require(Str)?
+      if distribution and name in ["xsh", "native-lex", "native-program"] {
+        let kind = descriptor.get("kind")?.require(List[Str])?
+        guard row.get("package_id")?.require(Str)? == f"path+file://{root}#xsh@0.0.1" and
+          (row.get("features")?.require(List[Str])? |> sort |> collect) == distribution_features else {
+          fail f"producer {name} feature set differs from verification source-Cargo"
+        }
+        if name == "xsh" and kind == ["lib"] { xsh_libraries += 1 } else {
+          guard kind == ["bin"] else { fail "unexpected runtime Cargo target kind" }
+        }
+      }
       if name == "native-program" {
         guard program == "" and !row.get("fresh")?.require(Bool)? else { fail "missing unique actual generated compile" }
         program = row.get("executable")?.require(Str)?
@@ -115,7 +128,8 @@ proc cargo_outputs(path: Path) [fs, error] -> Result[CargoOutputs, Error] {
       }
     }
   }
-  guard finished == 1 and program != "" and native != "" and interpreter != "" else { fail "producer lacks complete Cargo success evidence" }
+  guard finished == 1 and program != "" and native != "" and interpreter != "" and
+    (!distribution or xsh_libraries == 1) else { fail "producer lacks complete Cargo success evidence" }
   CargoOutputs(files:, native_dirs: dirs, program:, native:, interpreter:)
 }
 
@@ -178,9 +192,9 @@ pure json_flag(arg: Str) -> Bool {
   tokens.len() > 0 and (tokens |> all { |token| token in allowed })
 }
 
-pure no_path_flag(arg: Str, previous: Str) -> Bool {
+pure no_path_flag(arg: Str, previous: Str, expected_features: List[Str]) -> Bool {
   if previous == "--crate-type" { return arg == "bin" }
-  if previous == "--cfg" { return arg == "rustix_use_libc" or (features |> any { |name| arg == f"feature=\"{name}\"" }) }
+  if previous == "--cfg" { return arg == "rustix_use_libc" or (expected_features |> any { |name| arg == f"feature=\"{name}\"" }) }
   if previous == "--check-cfg" { return arg.starts_with("cfg(") and arg.ends_with(")") }
   if previous == "-C" {
     return arg in ["opt-level=2", "codegen-units=64", "embed-bitcode=no", "debuginfo=0", "debug-assertions=off",
@@ -201,7 +215,7 @@ pure no_path_flag(arg: Str, previous: Str) -> Bool {
 
 ## Record exact selected flags. Known path-bearing forms are relocated, not
 ## reconstructed. Anything unfamiliar fails closed.
-proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOutputs, crabc: Path, backend: Tool) [fs, error] -> Result[Plan, Error] {
+proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOutputs, crabc: Path, backend: Tool, expected_features: List[Str]) [fs, error] -> Result[Plan, Error] {
   var argv: List[Str] = []
   var index = 0
   var input = 0
@@ -284,7 +298,7 @@ proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOut
       guard "@" not in parts[1] else { fail "ambiguous remap destination" }
       argv += [f"--remap-path-prefix={base}={parts[1]}"]
     } else {
-      guard "/" not in arg and no_path_flag(arg, previous) else {
+      guard "/" not in arg and no_path_flag(arg, previous, expected_features) else {
         fail f"unfamiliar path or compiler option: {arg}"
       }
       argv += [arg]
@@ -297,7 +311,7 @@ proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOut
   guard argv |> any { |part| part.starts_with("--emit=") and "link" in part } else { fail "capture lacks link emission" }
   guard "opt-level=2" in argv and "codegen-units=64" in argv else { fail "not verification profile" }
   let feature_flags = [arg for arg in argv if arg.starts_with("feature=\"")]
-  guard (feature_flags |> sort |> collect) == ([f"feature=\"{name}\"" for name in features] |> sort |> collect) else {
+  guard (feature_flags |> sort |> collect) == ([f"feature=\"{name}\"" for name in expected_features] |> sort |> collect) else {
     fail "unexpected build feature set"
   }
   guard "embed-bitcode=no" in argv else { fail "capture lacks native no-LTO library mode" }
@@ -341,13 +355,17 @@ proc captured_tool(path: Str) [fs, error] -> Result[Tool, Error] {
 }
 
 proc stage(args: List[Str]) [fs, process, env, error, io] {
-  guard args.len() == 8 else { fail "stage SOURCE TARGET CAPTURE JSONL KIT CRABC BACKEND ENVELOPE_SHA256" }
+  guard args.len() in [8, 11] else { fail "stage SOURCE TARGET CAPTURE JSONL KIT CRABC BACKEND ENVELOPE_SHA256 [REVISION CRABC_SHA256 CRABC_REVISION]" }
   let root = fp"{args[0]}".resolve()?
   let target = fp"{args[1]}".resolve()?
   let kit = fp"{args[4]}"
   let crabc = fp"{args[5]}".resolve()?
   let backend = captured_tool(args[6])?
   let envelope = args[7]
+  let revision = if args.len() == 11 { args[8] } else { historical_revision }
+  let crabc_digest = if args.len() == 11 { args[9] } else { historical_crabc_digest }
+  let crabc_revision = if args.len() == 11 { args[10] } else { "" }
+  guard rx"^[0-9a-f]{40}$".matches(revision) and rx"^[0-9a-f]{64}$".matches(crabc_digest) else { fail "invalid revision or Crabc identity" }
   guard rx"^[0-9a-f]{64}$".matches(envelope) else { fail "missing pinned toolchain envelope digest" }
   cd (root) {
     guard (run.text git rev-parse HEAD).trim() == revision and
@@ -360,7 +378,9 @@ proc stage(args: List[Str]) [fs, process, env, error, io] {
   let compiler_path = compiler.path
   let compiler_version = run.text $compiler_path -vV
   let sysroot = (run.text $compiler_path --print sysroot).trim()
-  let outputs = cargo_outputs(fp"{args[3]}")?
+  let distribution = args.len() == 11
+  let expected_features = if distribution { distribution_features } else { historical_features }
+  let outputs = cargo_outputs(fp"{args[3]}", root, distribution)?
   fresh(kit)
   for file in [entry, "src/entrypoints/xsh.rs", "src/entrypoints/owned-help.txt", "Cargo.lock",
                "rust-toolchain.toml", "dev/crabc.lock", ".github/tools.lock.json"] {
@@ -382,12 +402,18 @@ proc stage(args: List[Str]) [fs, process, env, error, io] {
     fp"{kit}/evidence/{name}.link-trace.txt".write(trace)
     if name == "xsh" {
       guard (run.text $built_tool --version).trim().ends_with(f"({revision})") else { fail "interpreter revision mismatch" }
+      if args.len() == 11 {
+        guard rx"^[0-9a-f]{40}$".matches(crabc_revision) else { fail "invalid Crabc revision" }
+        let info = (run.text $built_tool --build-info).trim()
+        guard info.ends_with(f"({revision}) crabc {crabc_revision} sysroot {crabc_digest}") else { fail "interpreter Crabc build identity mismatch" }
+        fp"{kit}/evidence/xsh-build-info.txt".write(info + "\n")
+      }
     }
     copy_file(built_tool, fp"{kit}/bin/{name}", 0o755)
   }
   copy_file(fp"{args[2]}", fp"{kit}/evidence/rustc-argv.txt")
   copy_file(fp"{args[3]}", fp"{kit}/evidence/cargo.jsonl")
-  let selected = plan(root, target, kit, raw[1..], outputs, crabc, backend)?
+  let selected = plan(root, target, kit, raw[1..], outputs, crabc, backend, expected_features)?
   let produced = fp"{selected.producer_out}"
   regular(produced)?
   guard hash.sha256(produced)? == hash.sha256(fp"{outputs.program}")? else { fail "captured generated output differs from Cargo output" }
@@ -401,7 +427,7 @@ proc stage(args: List[Str]) [fs, process, env, error, io] {
   fp"{kit}/evidence/producer-link-trace.txt".write(producer_trace)
   let crabc_rows = [member(crabc, fp"{crabc}/{name}")? for name in crabc_files]
   let manifest = Recipe(source_revision: revision, target: triple, profile: "verification",
-    features: features.join(","), source_root: root.display(), target_root: target.display(),
+    features: expected_features.join(","), source_root: root.display(), target_root: target.display(),
     crabc_root: crabc.display(), crabc_archive_sha256: crabc_digest,
     compiler:, backend:, linker:, compiler_version:, sysroot:, envelope:,
     argv: selected.argv, output_name: selected.output_name, producer_output_sha256: hash.sha256(produced)?.hex(),
@@ -415,9 +441,9 @@ proc verified(kit: Path, expected: Str, envelope: Str) [fs, process, env, error]
   regular(manifest_path)?
   guard hash.sha256(manifest_path)?.hex() == expected else { fail "kit manifest digest mismatch" }
   let manifest = json.read(manifest_path)?.require(Recipe)?
-  guard manifest.source_revision == revision and manifest.target == triple and
+  guard manifest.source_revision == historical_revision and manifest.target == triple and
     manifest.profile == "verification" and manifest.envelope == envelope and
-    manifest.crabc_archive_sha256 == crabc_digest and manifest.features == features.join(",") else { fail "kit identity mismatch" }
+    manifest.crabc_archive_sha256 == historical_crabc_digest and manifest.features == historical_features.join(",") else { fail "kit identity mismatch" }
   guard members(kit, omit_manifest: true)? == manifest.members else { fail "kit member identity mismatch" }
   guard !fp"{manifest.source_root}".exists(follow_symlinks: false) and
     !fp"{manifest.target_root}".exists(follow_symlinks: false) else { fail "producer checkout/build path reachable" }

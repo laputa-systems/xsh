@@ -14,6 +14,22 @@ pure pure_return_string(flag: Bool, value: Int) -> Result[Int, Str] {
   Ok(value)
 }
 
+pure propagate_integer(value: Int) -> Result[Int, Int] {
+  if value >= 0 { return Err(value)? }
+  Ok(value)
+}
+
+test direct_propagation_checks_the_declared_error_payload { |ctx|
+  assert if let Err(problem) = propagate_integer(7) { problem == 7 } else { false }
+  assert if let Ok(value) = propagate_integer(-1) { value == -1 } else { false }
+  let source = r"""pure attempt(value: Int) -> Result[Int, Str] {
+  return Err(value)?
+}
+"""
+  let output = test.expect(ctx, source, status: 2, stderr: ["[check.try-error]"])?
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
 test pure_error_returns_preserve_explicit_payloads_and_nominal_errors {
   let integer: Result[Int] = pure_return_attempt(false, 7)
   let word: Result[Str] = pure_return_attempt(false, "kept")

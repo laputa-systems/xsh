@@ -1672,6 +1672,10 @@ impl WalkExtFilter {
     }
 }
 
+fn walk_root_type(root: &Path) -> std::io::Result<std::fs::FileType> {
+    std::fs::symlink_metadata(root).map(|metadata| metadata.file_type())
+}
+
 /// Walk `root` as a lazy [`LiveStream`]: one record is produced per `next()` so
 /// a downstream `where`/`take` only pays for the entries it actually pulls.
 /// Only the root `symlink_metadata` is eager — it is the one error that must
@@ -1686,7 +1690,7 @@ pub(crate) fn walk_filesystem(
     exts: Vec<String>,
     span: Span,
 ) -> Result<StreamValue, RuntimeError> {
-    std::fs::symlink_metadata(&root)
+    walk_root_type(&root)
         .map_err(|error| RuntimeError::host("fs-walk", &error).with_span(span))?;
     let ext_filter = WalkExtFilter::new(exts);
     let spec = WalkSpec {
@@ -4165,7 +4169,7 @@ pub(crate) enum IgnoreWalkStream {
 impl LiveStream for IgnoreWalkStream {
     fn next(&mut self, _span: Span) -> Result<Option<Value>, RuntimeError> {
         if let Self::Pending(spec) = self {
-            let builder = ignore_walk_builder(spec);
+            let builder = ignore_walk_builder(&spec.root, spec.hidden, spec.gitignore, spec.gitignore);
             *self = Self::Running {
                 iter: Box::new(builder.build()),
                 spec: spec.clone(),
@@ -4193,17 +4197,17 @@ impl LiveStream for IgnoreWalkStream {
     }
 }
 
-fn ignore_walk_builder(spec: &WalkSpec) -> ignore::WalkBuilder {
-    let mut builder = ignore::WalkBuilder::new(&spec.root);
+fn ignore_walk_builder(root: &Path, hidden: bool, ignore_files: bool, gitignore: bool) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(root);
     builder
-        .hidden(!spec.hidden)
-        .ignore(spec.gitignore)
-        .parents(spec.gitignore)
-        .git_ignore(spec.gitignore)
-        .git_global(spec.gitignore)
-        .git_exclude(spec.gitignore)
+        .hidden(!hidden)
+        .ignore(ignore_files)
+        .parents(ignore_files || gitignore)
+        .git_ignore(gitignore)
+        .git_global(gitignore)
+        .git_exclude(gitignore)
         .require_git(false);
-    if spec.gitignore {
+    if ignore_files {
         builder.add_custom_ignore_filename(".fdignore");
     }
     builder

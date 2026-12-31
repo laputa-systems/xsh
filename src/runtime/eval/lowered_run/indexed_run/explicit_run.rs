@@ -17215,19 +17215,41 @@ proc queued() -> Str {
                 let source = format!("{PRELUDE}proc main() -> Result[Str] {{\n  let m: Map[Int] = {{x: 1, y: 2}}\n  let result = work(m)?\n  Ok(result)\n}}\nproc work(m: Map[Int]) -> Result[Str] {{\n  {body}\n}}\n");
                 let (program, source_id) = full_program(&source);
                 let main = program.symbol_owner().with_current(|| Name::intern("main"));
-                let run = |forced| {
+                let run = |forced, boundary| {
                     let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.shared_sources()).clone());
                     evaluator.indexed_program = Some(Arc::clone(&program));
                     evaluator.force_frames = forced;
-                    let result = evaluator.eval_indexed_with_invocation(
-                        &program, LoweredFunctionKey::Name(main), CallableKind::Proc, Vec::new(),
-                        PreparedInvocationBindings::default(), Span::new(source_id, 0, 0),
-                    );
-                    assert!(evaluator.call_stack.is_empty(), "forced={forced}: {body}");
-                    assert_eq!(evaluator.scope_ids.len(), 1, "forced={forced}: {body}");
+                    let call_span = Span::new(source_id, 0, 0);
+                    let result = if boundary {
+                        #[cfg(feature = "native-lex")]
+                        {
+                            let index = program.symbol_owner().with_current(|| {
+                                program.function_view(LoweredFunctionKey::Name(main), CallableKind::Proc)
+                                    .unwrap().unwrap().index()
+                            });
+                            evaluator.eval_indexed_boundary(&program, index, Vec::new(), call_span)
+                        }
+                        #[cfg(not(feature = "native-lex"))]
+                        {
+                            unreachable!("the borrowed boundary requires native-lex");
+                        }
+                    } else {
+                        evaluator.eval_indexed_with_invocation(
+                            &program, LoweredFunctionKey::Name(main), CallableKind::Proc, Vec::new(),
+                            PreparedInvocationBindings::default(), call_span,
+                        )
+                    };
+                    assert!(evaluator.call_stack.is_empty(), "forced={forced}, boundary={boundary}: {body}");
+                    assert_eq!(evaluator.scope_ids.len(), 1, "forced={forced}, boundary={boundary}: {body}");
                     format!("{result:?}\n{:?}", evaluator.pending_traceback)
                 };
-                assert_eq!(run(false), run(true), "{body}");
+                let ordinary = run(false, false);
+                assert_eq!(ordinary, run(true, false), "{body}");
+                #[cfg(feature = "native-lex")]
+                {
+                    assert_eq!(ordinary, run(false, true), "borrowed boundary: {body}");
+                    assert_eq!(ordinary, run(true, true), "forced borrowed boundary: {body}");
+                }
             }
         });
     }

@@ -7848,6 +7848,14 @@ impl<'a> ProducerProof<'a> {
                         match self.need_context(&decoder, value)? {
                             Some(actual) if matches!(actual.unvalidated(), Type::List(actual_item) if actual_item.matches_expected(item)) => actual,
                             _ if self.contextual_list_argument(&decoder, value, &expected)? => Arc::clone(&expected),
+                            _ if self.store.tags[value] == FullTag::ExprValueBlock => {
+                                self.budget.charge_clone(item)?;
+                                let list = Arc::new(Type::List(Box::new(item.clone())));
+                                if !self.checked_list_accumulator(&decoder, value, &list, false)? {
+                                    return Err(IrVerifyError::new("fresh list splice disagrees with its element contract"));
+                                }
+                                list
+                            }
                             _ => return Err(IrVerifyError::new("fresh list splice disagrees with its element contract")),
                         }
                     } else { Arc::new(item.clone()) };
@@ -8698,7 +8706,6 @@ impl<'a> ProducerProof<'a> {
             self.expression_with_fact(decoder.owner, binding.source, actual, false, Some(fact));
         }
         let error = self.need_context(decoder, value)?.ok_or_else(|| IrVerifyError::new("direct error transfer has no actual error contract"))?;
-        if !error.matches_expected(&Type::Error) { return Err(IrVerifyError::new("direct error transfer payload is not an error")); }
         self.expression(decoder.owner, value, Arc::clone(&error), false);
         if let Some(cause) = cause { self.expression(decoder.owner, cause, Arc::new(Type::Error), false); }
         let mut child = instruction;

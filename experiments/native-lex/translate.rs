@@ -4,7 +4,7 @@
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, DeferKind, Effect, Expr, Function, PackEndian, Part, Pattern, Returns, SqliteOp, Stage, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, DeferKind, Effect, Expr, Function, ModuleCallSig, PackEndian, Part, Pattern, Returns, SqliteOp, Stage, Step, Stmt, Ty};
 use xsh::native_lex::{effect_bits, At, Boundary, BoundaryReturn};
 
 type Emit<T = String> = Result<T, String>;
@@ -162,6 +162,26 @@ fn error_family(name: &str) -> &str {
     name.rsplit(['.', '/']).next().unwrap_or(name)
 }
 
+/// Whether a module call argument of type `from` fits a parameter of type `want`.
+fn call_fits(from: &Ty, want: &Ty) -> bool {
+    match (from, want) {
+        (Ty::UInt, Ty::Int) | (Ty::Int, Ty::UInt) | (Ty::UInt, Ty::UInt) => true,
+        _ => fits(from, want),
+    }
+}
+
+fn sig_matches(sig: &ModuleCallSig, args: &[Option<Ty>]) -> bool {
+    if args.len() > sig.params.len() { return false; }
+    for (index, arg) in args.iter().enumerate() {
+        match arg {
+            Some(ty) if call_fits(ty, &sig.params[index].ty) => {}
+            None if sig.params[index].defaulted => {}
+            _ => return false,
+        }
+    }
+    sig.params[args.len()..].iter().all(|param| param.defaulted)
+}
+
 /// Whether a value of type `from` needs no check to be used as `want`. The checker has narrowed an optional.
 fn fits(from: &Ty, want: &Ty) -> bool {
     match (from, want) {
@@ -189,6 +209,7 @@ fn at(at: At) -> String { format!("At({}, {}, {})", at.0, at.1, at.2) }
 
 fn children(expr: &Expr) -> Vec<&Expr> {
     match expr {
+        Expr::ModuleCall { args, .. } => args.iter().filter_map(Option::as_ref).collect(),
         Expr::List(items) => items.iter().collect(),
         Expr::ListBuild { items } => items.iter().map(|(_, value, _)| value).collect(),
         Expr::PathFormat { parts, .. } => parts.iter().filter_map(|part| match part {
@@ -350,7 +371,7 @@ fn refused(body: &[Stmt]) -> Vec<&str> {
 /// Whether evaluating the expression needs the runtime for itself: a call, a loop or a statement.
 fn calls(expr: &Expr) -> bool {
     match expr {
-        Expr::Call { .. } | Expr::SqliteCall { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } | Expr::Capture { .. } => true,
+        Expr::Call { .. } | Expr::ModuleCall { .. } | Expr::SqliteCall { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } | Expr::Capture { .. } => true,
         Expr::Block(body) => !matches!(&body[..], [Stmt::Value(value)] if !calls(value)),
         _ => children(expr).into_iter().any(calls),
     }
@@ -652,6 +673,8 @@ struct Translator<'f> {
     tables: &'f mut Tables,
     /// The functions compiled in this translation, in hybrid mode; `None` compiles every call directly.
     covered: Option<&'f [bool]>,
+    /// Whether this translation admits verified boundaries and gated effectful module calls.
+    hybrid: bool,
     /// The effects the calling function's verified contract allows, when it has a finite one.
     allowed_effects: Option<u8>,
     /// The boundary calls this function makes, in the order they were emitted.
@@ -667,6 +690,83 @@ struct Translator<'f> {
 }
 
 impl Translator<'_> {
+    /// The registry overload a module call selects for its arguments and the effects it requires.
+    fn module_call_sig(&mut self, expr: &Expr) -> Emit<ModuleCallSig> {
+        let Expr::ModuleCall { sigs, args, .. } = expr else { return refuse("a module call signature of another expression") };
+        let mut arg_types = Vec::with_capacity(args.len());
+        for arg in args {
+            arg_types.push(match arg {
+                Some(arg) => Some(self.ty(arg)?),
+                None => None,
+            });
+        }
+        let label = sigs.first().map(|sig| sig.label.clone()).unwrap_or_else(|| "module call".into());
+        let matching: Vec<&ModuleCallSig> = sigs.iter().filter(|sig| sig_matches(sig, &arg_types)).collect();
+        if matching.is_empty() {
+            return refuse(format!("ExprModuleCall[{label}]: no overload matches these arguments"));
+        }
+        if matching.iter().all(|sig| sig.unsupported.is_some()) {
+            return refuse(format!("ExprModuleCall[{label}]: {}", matching[0].unsupported.clone().unwrap_or_default()));
+        }
+        if matching.iter().any(|sig| sig.unsupported.is_some()) {
+            return refuse(format!("ExprModuleCall[{label}]: an ambiguous overload"));
+        }
+        let first = matching[0];
+        if matching.iter().any(|sig| sig.pure != first.pure || sig.effects != first.effects || sig.returns != first.returns) {
+            return refuse(format!("ExprModuleCall[{label}]: an ambiguous overload"));
+        }
+        self.module_call_allowed(first)?;
+        Ok(first.clone())
+    }
+
+    /// Whether the calling function may run this module call in this translation mode.
+    fn module_call_allowed(&self, sig: &ModuleCallSig) -> Emit<()> {
+        if sig.pure && sig.effects.is_empty() { return Ok(()); }
+        if !self.hybrid {
+            return refuse(format!(
+                "ExprModuleCall[{}]: its effects [{}] are admitted only in hybrid translation",
+                sig.label, effect_names(&sig.effects),
+            ));
+        }
+        let Some(allowed) = self.allowed_effects else {
+            return refuse(format!("ExprModuleCall[{}]: the caller has no finite effect contract", sig.label));
+        };
+        if effect_bits(&sig.effects) & !allowed != 0 {
+            let caller_effects = self.function.effects.as_deref().unwrap_or(&[]);
+            return refuse(format!(
+                "ExprModuleCall[{}]: its effects [{}] are not within the caller's [{}]",
+                sig.label, effect_names(&sig.effects), effect_names(caller_effects),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The Rust expression that runs the module call; its value is a `V` and its fault stays in `Result`.
+    fn module_call_emit(&mut self, expr: &Expr) -> Emit<String> {
+        let sig = self.module_call_sig(expr)?;
+        let Expr::ModuleCall { op, args, at: span, .. } = expr else { return refuse("a module call of another expression") };
+        let mut code = String::from("{ ");
+        let mut values = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            match arg {
+                Some(arg) => {
+                    let ty = self.ty(arg)?;
+                    if ty == Ty::Unit { return refuse(format!("ExprModuleCall[{}]: a Unit argument", sig.label)); }
+                    if !sig.params.get(index).is_some_and(|param| call_fits(&ty, &param.ty)) {
+                        return refuse(format!("ExprModuleCall[{}]: an argument of {ty:?}", sig.label));
+                    }
+                    let value = self.value(arg, &Ty::Any)?;
+                    let _ = write!(code, "let a{index} = {value}; ");
+                    values.push(format!("Some(a{index})"));
+                }
+                None => values.push("None".to_string()),
+            }
+        }
+        let bits = effect_bits(&sig.effects);
+        let call = format!("rt.module_call(RuntimeOp::{op:?}, vec![{}], {}, {bits}u8)", values.join(", "), at(*span));
+        Ok(format!("{code}{call} }}"))
+    }
+
     fn ty(&mut self, expr: &Expr) -> Emit<Ty> {
         Ok(match expr {
             Expr::Null => Ty::Null,
@@ -703,6 +803,7 @@ impl Translator<'_> {
             Expr::Error { family, .. } => Ty::Error(family.clone()),
             Expr::Prepared { ty, .. } | Expr::PreparedDefault { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
+            Expr::ModuleCall { .. } => self.module_call_sig(expr)?.returns,
             Expr::Omitted(_) => return refuse("a default outside a call"),
             Expr::Range { .. } => return refuse("a range outside a loop"),
             Expr::List(items) => {
@@ -840,6 +941,7 @@ impl Translator<'_> {
                 Ty::Result(value) => *value,
                 other => return refuse(format!("`?` on {other:?}")),
             },
+            Expr::Require { ty, .. } if *ty == Ty::UInt => Ty::Result(Box::new(Ty::Int)),
             Expr::Require { ty, .. } if unsigned(ty) => return refuse("a requirement of UInt"),
             Expr::Require { ty, .. } => Ty::Result(Box::new(ty.clone())),
             Expr::Comprehension { value, .. } => list(self.ty(value)?),
@@ -1264,6 +1366,7 @@ impl Translator<'_> {
                 let (shape, field) = self.field(&base_ty, name)?;
                 format!("image.shape{shape}.field({}, {field}, {})?{part}", self.operand(base)?, at(*span))
             }
+            Expr::ModuleCall { .. } => return refuse("a borrowed module call"),
             Expr::Checked { value, .. } => self.borrow_place(value, part)?,
             Expr::Fallback { left, right } => {
                 let (lookup, _) = self.option(left)?;
@@ -2248,6 +2351,14 @@ impl Translator<'_> {
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
+            Expr::ModuleCall { .. } => {
+                let call = self.module_call_emit(expr)?;
+                match ty {
+                    Ty::Int => format!("{{ {call}?.borrow().int() }}"),
+                    Ty::Bool => format!("{{ {call}?.borrow().bool() }}"),
+                    other => return refuse(format!("a scalar module call of {other:?}")),
+                }
+            }
             _ => return refuse(format!("a computed {ty:?}")),
         })
     }
@@ -2561,8 +2672,12 @@ impl Translator<'_> {
                 }
                 _ => return refuse(format!("method {name}")),
             },
-            Expr::Call { .. } | Expr::SqliteCall { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } | Expr::Capture { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
+            Expr::Call { .. } | Expr::SqliteCall { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } | Expr::Capture { .. } | Expr::ModuleCall { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
+            Expr::ModuleCall { .. } => match ty {
+                Ty::Unit => format!("{{ {}?; () }}", self.module_call_emit(expr)?),
+                _ => format!("{}?", self.module_call_emit(expr)?),
+            },
             _ => return refuse(format!("an owned {ty:?}")),
         })
     }
@@ -2669,6 +2784,16 @@ impl Translator<'_> {
                     Expr::Decode { text, at: span } => {
                         if self.ty(text)? != Ty::Str { return refuse("json.decode of a value that is not Str"); }
                         format!("{{ let text = {}; rt.decode(text.text(), {}) }}", self.value(text, &Ty::Str)?, at(*span))
+                    }
+                    Expr::ModuleCall { .. } => {
+                        if !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
+                        let base = format!("unwrap({}?)", self.module_call_emit(expr)?);
+                        return Ok(match want {
+                            Ty::Unit => format!("{base}.map(|_| ())"),
+                            Ty::Int => format!("{base}.map(|value| value.borrow().int())"),
+                            Ty::Bool => format!("{base}.map(|value| value.borrow().bool())"),
+                            _ => base,
+                        });
                     }
                     Expr::PackBytes { value, width, endian, at: span } => {
                         if self.ty(value)? != Ty::Int || self.ty(width)? != Ty::Int { return refuse("bytes.pack of a value that is not Int"); }
@@ -3698,7 +3823,7 @@ fn symbol(function: &Function) -> String {
     format!("xsh_{}_{name}", function.index)
 }
 
-fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>) -> Emit<Emitted> {
+fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>, hybrid: bool) -> Emit<Emitted> {
     if let Some((_, name)) = used_capture(function) { return refuse(format!("the captured variable {name}")); }
     let returned = match &function.returns {
         Returns::Plain(ty) | Returns::Result(ty) if unsigned(ty) => return refuse("a UInt result"),
@@ -3721,7 +3846,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let needs_call_site = call_sites.get(function.index).copied().unwrap_or(false);
     let mut translator = Translator {
         functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
-        int_lists: int_lists.clone(), call_sites, tables, covered, allowed_effects, boundaries: Vec::new(), temps: 0,
+        int_lists: int_lists.clone(), call_sites, tables, covered, hybrid, allowed_effects, boundaries: Vec::new(), temps: 0,
         closures: 0, loops: 0, hoisted: Vec::new(),
     };
     while translator.infer(&function.body)? {}
@@ -3884,7 +4009,7 @@ impl Refusal {
 }
 
 /// Decides which functions are covered, together with every function they call.
-struct Coverage<'f> { functions: &'f [Function], open: Vec<usize>, known: Vec<Option<Cover>> }
+struct Coverage<'f> { functions: &'f [Function], hybrid: bool, open: Vec<usize>, known: Vec<Option<Cover>> }
 
 impl Coverage<'_> {
     fn of(&mut self, index: usize) -> Cover {
@@ -3911,7 +4036,7 @@ impl Coverage<'_> {
             }
         }
         self.open.pop();
-        let cover = match function(self.functions, own, &mut Tables::default(), None) {
+        let cover = match function(self.functions, own, &mut Tables::default(), None, self.hybrid) {
             Err(construct) => {
                 let mut direct: Vec<String> = refused(&own.body).into_iter().map(str::to_string).collect();
                 direct.retain(|other| *other != construct);
@@ -3979,7 +4104,7 @@ fn depth_of(index: usize, functions: &[Function], covered: &[bool], memo: &mut [
 }
 
 fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emit<Translation> {
-    let mut coverage = Coverage { functions, open: Vec::new(), known: vec![None; functions.len()] };
+    let mut coverage = Coverage { functions, hybrid, open: Vec::new(), known: vec![None; functions.len()] };
     for index in wanted { let _ = coverage.of(*index); }
     let mut covered_flags = vec![false; functions.len()];
     let mut refusal_reasons: Vec<Option<String>> = vec![None; functions.len()];
@@ -4007,7 +4132,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
             queued[index] = false;
             if covered_flags[index] { continue; }
             let mut probe_tables = Tables::default();
-            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags)) {
+            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid) {
                 Ok(_) => {
                     covered_flags[index] = true;
                     let wake = std::mem::take(&mut waiters[index]);
@@ -4028,7 +4153,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         for index in candidates {
             if covered_flags[index] { continue; }
             let mut probe_tables = Tables::default();
-            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags)) {
+            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid) {
                 Ok(_) => return refuse(format!("hybrid admission did not cover {}", functions[index].name)),
                 Err(reason) => refusal_reasons[index] = Some(reason),
             }
@@ -4058,7 +4183,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         covered += 1;
         let depth = depth_of(*index, functions, &covered_flags, &mut depths);
         let Emitted { code: body, boundaries: function_boundaries } =
-            function(functions, own, &mut tables, hybrid.then_some(&covered_flags))?;
+            function(functions, own, &mut tables, hybrid.then_some(&covered_flags), hybrid)?;
         code.push_str(&body);
         let boundary_list = if function_boundaries.is_empty() {
             "&[]".to_string()
@@ -4131,7 +4256,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Boundary, BoundaryReturn, CallSite, Exit, Flow, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\n{boundary_consts}pub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Boundary, BoundaryReturn, CallSite, Exit, Flow, Native, R, Requirement, Runtime, RuntimeOp, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\n{boundary_consts}pub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,
