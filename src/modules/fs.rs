@@ -1672,6 +1672,10 @@ impl WalkExtFilter {
     }
 }
 
+fn walk_root_type(root: &Path) -> std::io::Result<std::fs::FileType> {
+    std::fs::symlink_metadata(root).map(|metadata| metadata.file_type())
+}
+
 /// Walk `root` as a lazy [`LiveStream`]: one record is produced per `next()` so
 /// a downstream `where`/`take` only pays for the entries it actually pulls.
 /// Only the root `symlink_metadata` is eager — it is the one error that must
@@ -1686,7 +1690,7 @@ pub(crate) fn walk_filesystem(
     exts: Vec<String>,
     span: Span,
 ) -> Result<StreamValue, RuntimeError> {
-    std::fs::symlink_metadata(&root)
+    walk_root_type(&root)
         .map_err(|error| RuntimeError::host("fs-walk", &error).with_span(span))?;
     let ext_filter = WalkExtFilter::new(exts);
     let spec = WalkSpec {
