@@ -2315,7 +2315,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "reap_child_events") => Some((
             "Reaps available Unix child events.",
-            "Reaping consumes wait status from the host and must be coordinated with the process owner that spawned the child.",
+            "Reaps every child that has ended, such as one from unix.spawn_process_group or an orphan that a subreaper adopted. A child that a live process handle still waits for is left to that handle.",
             &["unix", "process", "reaping"],
         )),
         ("unix", "wait_pid1_event") => Some((
