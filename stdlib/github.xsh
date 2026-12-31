@@ -7,6 +7,13 @@ use stdlib.redact
 export const API_URL = "https://api.github.com"
 const ATTEMPTS = 3
 const MAX_PAGES = 100
+const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number state isDraft headRefOid
+    }
+  }
+}"""
 
 ## API, transient transport, and permanent failures.
 export error GithubError = Api(status: Int, message: Str) | Transient | Permanent
@@ -158,6 +165,54 @@ export proc graphql(client: Client, query: Str, variables: Map[Any], headers: Li
     return Err(GithubError.Permanent("GitHub GraphQL response has no data object"))
   }
   Ok(response)
+}
+
+## GitHub pull request lifecycle.
+export enum PullState { Open, Merged, Closed }
+
+## GraphQL and CLI spelling of a lifecycle state.
+export pure pull_state_name(state: PullState) -> Str {
+  match state {
+    Open => "OPEN"
+    Merged => "MERGED"
+    Closed => "CLOSED"
+  }
+}
+
+## Identity and head commit, independent of checks and merge readiness.
+export type PullRequest = {number: Int, state: PullState, isDraft: Bool, headRefOid: Str}
+type WirePull = {number: Int, state: Str, isDraft: Bool, headRefOid: Str}
+
+## Look up one numbered pull request without interpolating caller input into GraphQL.
+export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> Result[PullRequest, Error] {
+  if owner == "" or name == "" or number < 1 or number > 2147483647 {
+    return Err(GithubError.Permanent("expected a repository and a positive pull request number"))
+  }
+  let variables: Map[Any] = {owner: owner, name: name, number: number}
+  let response = graphql(client, PULL_QUERY, variables)?
+  let pull = json.get(json.decode(response.body)?, ["data", "repository", "pullRequest"])?.require(WirePull)?
+  if pull.number != number { return Err(GithubError.Permanent("unexpected pull request number")) }
+  let state: PullState = match pull.state {
+    "OPEN" => Open
+    "CLOSED" => Closed
+    "MERGED" => Merged
+    else => { return Err(GithubError.Permanent("unexpected pull request state")) }
+  }
+  Ok(PullRequest(number:, state:, isDraft: pull.isDraft, headRefOid: pull.headRefOid))
+}
+
+## Verify the configured credential against the selected host and return its login.
+export proc authenticated_login(client: Client) -> Result[Str, Error] {
+  let token = client.token
+  if token == null or token == "" {
+    return Err(GithubError.Permanent("no environment credential for this GitHub host"))
+  }
+  let response = get(client, "user")?
+  let login = json.get(json.decode(response.body)?, ["login"])?.require(Str)?
+  guard rx"^[A-Za-z0-9_-]+$".matches(login) and token not in login else {
+    return Err(GithubError.Permanent("invalid GitHub account name"))
+  }
+  Ok(login)
 }
 
 ## Get one successful response.
