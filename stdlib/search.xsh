@@ -58,7 +58,7 @@ export proc compile(patterns: List[Str], fixed = false, insensitive = false, wor
   if fixed and !insensitive and !word and !whole { return Ok(Fixed([bytes.from_text(p) for p in patterns])) }
   let alternatives = [if fixed { escape_literal(p) } else { p } for p in patterns]
   let base = f"(?:{alternatives.join(separator: "|")})"
-  let with_word = if word { f"\\b{base}\\b" } else { base }
+  let with_word = if word { f"\\b{{start-half}}{base}\\b{{end-half}}" } else { base }
   let with_line = if whole { f"^{with_word}$" } else { with_word }
   let expression = if insensitive { f"(?i:{with_line})" } else { with_line }
   let classes = if rx"\\[wWdDsSbB]".matches(expression) { f"(?u){expression}" } else { expression }

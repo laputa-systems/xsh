@@ -14,6 +14,14 @@ stream chunks(parts: List[Bytes]) -> Stream[Bytes] {
   yield @parts
 }
 
+test test_search_word_matches_punctuation_at_pattern_edges {
+  let rows = chunks([bytes.from_text("foo-\nxfoo-\nfoo-bar\néfoo-\n-foo\n-foox\n")])
+  let trailing = search.matches(rows, search.compile(["foo-"], word: true)?, text: true).collect()
+  assert [row.line for row in trailing] == [b"foo-\n"]
+  let leading = search.matches(chunks([b"-foo\n-foox\nx-foo\n"]), search.compile(["-foo"], fixed: true, word: true)?, text: true).collect()
+  assert [row.line for row in leading] == [b"-foo\n"]
+}
+
 test test_search_word_classes_respect_accented_letters {
   let rows = chunks([bytes.from_text("Été\n.\n")])
   let found = search.matches(rows, search.compile([r"\W"])?, text: true).collect()

@@ -186,6 +186,14 @@ test test_rg_fixed_word_treats_regex_metacharacters_literally { |ctx|
   assert got.stdout == b"a+b\n"
 }
 
+test test_rg_word_uses_outer_boundaries_for_punctuation { |ctx|
+  let file = test.temp_file(ctx, name: "word.txt", contents: bytes.from_text("foo-\nxfoo-\nfoo-bar\néfoo-\n"))?
+  let cli = fp"{ctx.core_dir}/rg.xsh"
+  let got = run.capture --bytes ${ctx.xsh_bin} $cli -- -w "foo-" $file
+  assert got.status.exit_code()? == 0
+  assert got.stdout == b"foo-\n"
+}
+
 test test_rg_preserves_nul_input_and_reports_unsupported_inputs { |ctx|
   let file = test.temp_file(ctx, name: "binary.dat", contents: b"a\0b\n")?
   let binary = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- --text -F b $file
