@@ -178,6 +178,26 @@ impl SymbolOwner {
         Name(symbol)
     }
 
+    /// Interns a list of spellings while holding the owner and interner locks
+    /// once, for an image symbol table read in one pass. Each name has the
+    /// same ownership an individual `intern` gives it.
+    pub(crate) fn intern_many(&self, texts: &[&str]) -> Vec<Name> {
+        let mut symbols = self.0.symbols.write().expect("symbol owner poisoned");
+        let mut interner = interner().write().expect("symbol interner poisoned");
+        let identity = self.identity();
+        texts.iter().map(|text| {
+            if let Some(symbol) = preloaded_symbol(text) {
+                return Name(symbol);
+            }
+            let symbol = interner.intern_dynamic(text);
+            if let std::collections::hash_map::Entry::Vacant(entry) = symbols.entry(symbol) {
+                interner.retain(symbol, identity);
+                entry.insert(());
+            }
+            Name(symbol)
+        }).collect()
+    }
+
     pub(crate) fn same_owner(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
