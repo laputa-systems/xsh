@@ -2498,6 +2498,15 @@ gate below. Share `fs.discover`, ignore rules and typed streaming search across
 thin `fd` and `rg` commands. Qualify human, agent and application usage under
 [Native Utility Displacement](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#native-utility-displacement) before removing each managed binary.
 
+The shared ish and xshi aliases pass `-S` to `rg`. The `rgh` alias also
+passes `--hidden -g '!.git'`. Smart case uses one decision across patterns.
+The last of `-i`, `-s` and `-S` wins. The current smart-case subset rejects
+non-ASCII folding, property and hexadecimal escapes, escaped backslashes,
+POSIX classes and special groups except `(?:...)`. Compare Unicode classes
+and folding against the pinned ripgrep before retiring the managed command.
+Basename exclusions filter descendants below a search root. They do not
+prune the walker or exclude an explicit root.
+
 Once XSH beats `fd`, retire the
 external `fd` dependency rather than keep two traversal engines. Qualify the exact
 options and semantics used by `sweep` first: roots, pruning, ignore/hidden policy,

@@ -1,3 +1,32 @@
+test test_rg_hidden_alias_excludes_git_descendants_below_the_search_root { |ctx|
+  let root = test.temp_dir(ctx, name: "hidden")?
+  let cli = fp"{ctx.core_dir}/rg.xsh"
+  let nested = root / ".hidden"
+  let repo = nested / ".git"
+  repo.mkdir()
+  (repo / "config").write("NEEDLE\n")
+  (nested / "keep").write("Needle\n")
+  let got = run.text ${ctx.xsh_bin} $cli -- --hidden -S -g "!.git" needle $root
+  assert got == f"{nested}/keep:Needle\n"
+  let files = run.text ${ctx.xsh_bin} $cli -- --hidden --files -g "!.git" $repo
+  assert files == f"{repo}/config\n"
+}
+
+test test_rg_smart_case_uses_all_patterns_and_last_case_flag { |ctx|
+  let file = test.temp_file(ctx, name: "case.txt", contents: b"foo\nFOO\nFoo\nBar\nBAR\nbar\n")?
+  let cli = fp"{ctx.core_dir}/rg.xsh"
+  let fold = run.text ${ctx.xsh_bin} $cli -- -S "^foo$" $file
+  assert fold == "foo\nFOO\nFoo\n"
+  let exact = run.text ${ctx.xsh_bin} $cli -- --smart-case -e foo -e Bar $file
+  assert exact == "foo\nBar\n"
+  let forced = run.text ${ctx.xsh_bin} $cli -- -Si Foo $file
+  assert forced == fold
+  let smart = run.text ${ctx.xsh_bin} $cli -- -iS Foo $file
+  assert smart == "Foo\n"
+  let sensitive = run.text ${ctx.xsh_bin} $cli -- -S --case-sensitive foo $file
+  assert sensitive == "foo\n"
+}
+
 test test_rg_prefixes_preserve_path_bytes_and_first_byte_column { |ctx|
   let root = test.temp_dir(ctx, name: "rg-prefix")?
   let file = bytes.concat([root.bytes(), b"/file-\xff\n"]) as Path

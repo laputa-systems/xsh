@@ -1,7 +1,24 @@
 use stdlib.search
 
+test test_search_smart_case_distinguishes_syntax_and_literals {
+  assert search.smart_fold([r"a\W", r"foo\D"])?
+  assert search.smart_fold(["été"]) is Err(_)
+  assert !search.smart_fold([r"(?:\W){2}"])?
+  assert !search.smart_fold(["abc", "[Éé]"])?
+  assert !search.smart_fold([r"a\W"], fixed: true)?
+  assert search.smart_fold(["a.b"], fixed: true)?
+  assert search.smart_fold([r"\x41"]) is Err(_)
+}
+
 stream chunks(parts: List[Bytes]) -> Stream[Bytes] {
   yield @parts
+}
+
+test test_search_word_classes_respect_accented_letters {
+  let rows = chunks([bytes.from_text("Été\n.\n")])
+  let found = search.matches(rows, search.compile([r"\W"])?, text: true).collect()
+  assert found.len() == 1
+  assert found[0].line_number == 2
 }
 
 test test_search_stream_reports_byte_offsets_and_spans {
