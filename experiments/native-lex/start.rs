@@ -256,7 +256,7 @@ mod tests {
         let script = root.join("entry.xsh");
         let helper = root.join("capture_helper.xsh");
         std::fs::write(&script, "use capture_helper\nlet value = capture_helper.label(\"ok\")\nprint ${value}\n").expect("write script");
-        std::fs::write(&helper, "export pure label(value: Str) -> Str { return value + \"!\" }\n").expect("write helper");
+        std::fs::write(&helper, "##! Capture helper fixture.\n## Append a label suffix.\nexport pure label(value: Str) -> Str { return value + \"!\" }\n").expect("write helper");
         (directory, script, helper)
     }
 
@@ -282,7 +282,7 @@ mod tests {
         let (sources, scope) = replay().expect("replay");
         assert!(matches!(scope, crate::loader::EntryScope::Complete));
         assert_eq!(witness.source_digests, source_digests(&sources));
-        std::fs::write(&helper, "export pure label(value: Str) -> Str { return value + \"?\" }\n").expect("edit helper");
+        std::fs::write(&helper, "##! Capture helper fixture.\n## Append a label suffix.\nexport pure label(value: Str) -> Str { return value + \"?\" }\n").expect("edit helper");
         let (sources, _) = replay().expect("replay changed bytes");
         assert_ne!(witness.source_digests, source_digests(&sources));
         std::fs::remove_file(&helper).expect("remove helper");
@@ -296,9 +296,12 @@ mod tests {
         let mut witness = None;
         let prepared = try_prepare_program_observed_with_manifest(
             &options, None, CliLowering::EveryEntry,
-            || std::fs::write(&helper, "export pure label(value: Str) -> Str { return value + \"changed\" }\n").expect("edit after load"),
+            || std::fs::write(&helper, "##! Capture helper fixture.\n## Append a label suffix.\nexport pure label(value: Str) -> Str { return value + \"changed\" }\n").expect("edit after load"),
             Some(&mut witness),
-        ).expect("read entry").unwrap_or_else(|_| panic!("prepare entry"));
+        ).expect("read entry").unwrap_or_else(|attempt| {
+            let output = finish_run_attempt(&options, attempt);
+            panic!("prepare entry: {}", String::from_utf8_lossy(&output.stderr));
+        });
         let sources = prepared.evaluator.into_sources();
         let witness = witness.expect("entry witness");
         assert_eq!(witness.source_digests, source_digests(&sources));
@@ -401,7 +404,10 @@ mod tests {
             &options, None, CliLowering::EveryEntry,
             || std::fs::write(&inner, "module_path = new\n").expect("nearer config after loading"),
             Some(&mut witness),
-        ).expect("read entry").unwrap_or_else(|_| panic!("prepare entry"));
+        ).expect("read entry").unwrap_or_else(|attempt| {
+            let output = finish_run_attempt(&options, attempt);
+            panic!("prepare entry: {}", String::from_utf8_lossy(&output.stderr));
+        });
         let witness = witness.expect("entry witness");
         assert_eq!(witness.source_digests, source_digests(&prepared.evaluator.into_sources()));
         assert_eq!(witness.module_roots, vec![root.join("old")]);
@@ -571,7 +577,7 @@ mod static_reuse_characterization_tests {
     fn screen_refuses_prepared_module_driver_and_byte_main_dispatch() {
         let (_directory, _script, _package, image) = prepared(
             "use helper\nprint helper.label(\"ok\")\n", false,
-            Some("export pure label(value: Str) -> Str { value }\n"),
+            Some("##! Characterization helper fixture.\n## Return the label unchanged.\nexport pure label(value: Str) -> Str { value }\n"),
         );
         let report = image.characterize_static_reuse();
         assert!(report.refusals.contains("module-driver"), "{report:?}");
