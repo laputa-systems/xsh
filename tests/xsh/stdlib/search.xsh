@@ -21,6 +21,10 @@ test test_search_stream_reports_byte_offsets_and_spans {
 test test_search_fixed_binary_and_empty_pattern {
   let binary = search.matches(chunks([b"a\0\xffb\n"]), search.compile(["b"], fixed: true)?, text: true).collect()
   assert binary[0].spans == [{start: 3, end: 4}]
+  assert binary[0].first_nul == 1
+  let split = search.matches(chunks([b"b\na", b"bc\0b\n"]), search.compile(["b"], fixed: true)?, text: true).collect()
+  assert split[0].first_nul == null
+  assert split[1].first_nul == 5
   let empty = search.matches(chunks([b"a\n\n"]), search.compile([""], fixed: true)?, text: true).collect()
   assert empty.len() == 2
 }

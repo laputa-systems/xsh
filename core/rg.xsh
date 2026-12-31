@@ -61,11 +61,13 @@ stream file_chunks(file_path: Path) [fs, error] -> Stream[Bytes] {
   yield @root.read_chunks(name)?
 }
 
-proc search_file(file_path: Path?, matcher: search.Matcher, show_file: Bool, options: RgOptions) [fs, error, io] -> Result[Bool] {
+proc search_file(input: Input, matcher: search.Matcher, show_file: Bool, options: RgOptions) [fs, error, io] -> Result[Bool] {
+  let file_path = input.path
   let name = if let file = file_path { file.display() } else { "<stdin>" }
   let chunks = if let file = file_path { file_chunks(file) } else { stdin_chunks() }
   var count_matches = 0
   for item in search.matches(chunks, matcher, text: true, invert: options.invert, first_only: options.color != "always") {
+    if !options.text and input.discovered and item.first_nul != null { break }
     count_matches += 1
     return true when options.quiet
     if options.list_files {
@@ -74,6 +76,11 @@ proc search_file(file_path: Path?, matcher: search.Matcher, show_file: Bool, opt
       return true
     }
     if !options.count {
+      if !options.text and item.first_nul != null {
+        if show_file { io.write_stdout(f"{name}: ")? }
+        io.write_stdout(f"binary file matches (found \"\\0\" byte around offset {item.first_nul})\n")?
+        return true
+      }
       if show_file { io.write_stdout(f"{name}:")? }
       if options.line_numbers and !options.no_line_number { io.write_stdout(f"{item.line_number}:")? }
       if options.color == "always" and !options.invert {
@@ -92,7 +99,7 @@ proc search_file(file_path: Path?, matcher: search.Matcher, show_file: Bool, opt
       if !item.line.ends_with(b"\n") { io.write_stdout("\n")? }
     }
   }
-  if options.count and (count_matches > 0 or show_file) {
+  if options.count and count_matches > 0 {
     if show_file { print f"{name}:{count_matches}" } else { print $count_matches }
   }
   count_matches > 0
@@ -164,7 +171,7 @@ proc main(...argv: List[Str]) [fs, error, io] {
   var any_match = false
   for file in files {
     let show_file = !opts.no_filename and (opts.with_filename or paths.len() > 1 or file.discovered)
-    let outcome = match search_file(file.path, matcher, show_file, opts) {
+    let outcome = match search_file(file, matcher, show_file, opts) {
       Ok(value) => value
       Err(failure) => { eprint f"rg: {failure.message}"; exit 2 }
     }

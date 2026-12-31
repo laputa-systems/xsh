@@ -2,8 +2,9 @@
 
 ## One half-open byte range in a record.
 export type Span = {start: Int, end: Int}
-## A matching record, including its original terminator.
-export type Match = {line: Bytes, line_number: Int, absolute_offset: Int, spans: List[Span]}
+## A matching record with its original terminator. first_nul is the absolute
+## offset of the first NUL in the chunks read so far, including the current chunk.
+export type Match = {line: Bytes, line_number: Int, absolute_offset: Int, spans: List[Span], first_nul: Int?}
 ## A compiled search with either literal byte patterns or a Unicode regular expression.
 export enum Matcher { Fixed(List[Bytes]), Regular(Regex) }
 ## An input is unsupported or exceeds the record bound.
@@ -90,7 +91,11 @@ export stream matches(chunks: Stream[Bytes], matcher: Matcher, text = false, inv
   var scanned = 0
   var line_number = 1
   var offset = 0
+  var first_nul: Int? = null
   for chunk in chunks {
+    if first_nul == null {
+      if let index = chunk.find(b"\0") { first_nul = offset + pending.len() + index }
+    }
     pending = bytes.concat([pending, chunk])
     var start = 0
     for index in range(scanned, pending.len()) {
@@ -99,7 +104,7 @@ export stream matches(chunks: Stream[Bytes], matcher: Matcher, text = false, inv
         validate(content, text)?
         let spans = spans_for(matcher, content, first_only)?
         let line = pending[start..index + 1]
-        if spans.is_empty() == invert { yield Match(line: line, line_number: line_number, absolute_offset: offset, spans: spans) }
+        if spans.is_empty() == invert { yield Match(line: line, line_number: line_number, absolute_offset: offset, spans: spans, first_nul: first_nul) }
         line_number += 1
         offset += line.len()
         start = index + 1
@@ -112,6 +117,6 @@ export stream matches(chunks: Stream[Bytes], matcher: Matcher, text = false, inv
   if !pending.is_empty() {
     validate(pending, text)?
     let spans = spans_for(matcher, pending, first_only)?
-    if spans.is_empty() == invert { yield Match(line: pending, line_number: line_number, absolute_offset: offset, spans: spans) }
+    if spans.is_empty() == invert { yield Match(line: pending, line_number: line_number, absolute_offset: offset, spans: spans, first_nul: first_nul) }
   }
 }

@@ -111,9 +111,17 @@ test test_rg_fixed_word_treats_regex_metacharacters_literally { |ctx|
 
 test test_rg_preserves_nul_input_and_reports_unsupported_inputs { |ctx|
   let file = test.temp_file(ctx, name: "binary.dat", contents: b"a\0b\n")?
-  let binary = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -F b $file
+  let binary = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- --text -F b $file
   assert binary.status.exit_code()? == 0
   assert binary.stdout == b"a\0b\n"
+  let explicit = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -F b $file
+  assert explicit.status.exit_code()? == 0
+  assert explicit.stdout == b"binary file matches (found \"\\0\" byte around offset 1)\n"
+  let root = test.temp_dir(ctx, name: "binary-tree")?
+  fp"{root}/binary".write(b"a\0b\n")
+  let discovered = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -F b $root
+  assert discovered.status.exit_code()? == 1
+  assert discovered.stdout.is_empty()
   let malformed = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- "(?=x)" $file
   assert malformed.status.exit_code()? == 2
   let missing = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- x fp"{ctx.temp_root}/absent"
