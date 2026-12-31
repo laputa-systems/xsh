@@ -1759,7 +1759,7 @@ impl ImageCodec for LoweredValue {
             }
             LoweredValue::Bytes(value) => {
                 output.u8(6);
-                value.put(output)?;
+                output.raw(value)?;
             }
             LoweredValue::Path(value) => {
                 output.u8(7);
@@ -1817,7 +1817,7 @@ impl ImageCodec for LoweredValue {
             3 => LoweredValue::Float(ImageCodec::take(input)?),
             4 => LoweredValue::Duration(ImageCodec::take(input)?),
             5 => LoweredValue::Str(ImageCodec::take(input)?),
-            6 => LoweredValue::Bytes(ImageCodec::take(input)?),
+            6 => LoweredValue::Bytes(Arc::<[u8]>::take(input)?.into()),
             7 => LoweredValue::Path(ImageCodec::take(input)?),
             8 => LoweredValue::Regex(ImageCodec::take(input)?),
             9 => LoweredValue::Set(ImageCodec::take(input)?),
@@ -2387,6 +2387,24 @@ fn decoded_semantic_identities_do_not_alias_allocated_ids() {
     (first, second).put(&mut reencoded).unwrap();
     assert_eq!(reencoded.bytes, output.bytes);
     assert!(TypeVariableId::take(&mut ImageReader::new(&2u64.to_le_bytes())).is_err());
+}
+
+#[test]
+fn zeroed_bytes_keep_the_arc_slice_image_format() {
+    let span = Span::new(SourceId::new(0), 0, 1);
+    let bytes = crate::modules::bytes::zero_arc(3, span).unwrap();
+    let mut original = ImageWriter::default();
+    original.u8(6);
+    Arc::<[u8]>::from([0, 0, 0]).put(&mut original).unwrap();
+    let mut encoded = ImageWriter::default();
+    LoweredValue::Bytes(bytes.clone()).put(&mut encoded).unwrap();
+    assert_eq!(encoded.bytes, original.bytes);
+    let mut input = ImageReader::new(&original.bytes);
+    let LoweredValue::Bytes(decoded) = LoweredValue::take(&mut input).unwrap() else {
+        panic!("expected bytes");
+    };
+    input.finish().unwrap();
+    assert_eq!(decoded, bytes);
 }
 
 #[test]

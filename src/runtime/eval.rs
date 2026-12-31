@@ -2,6 +2,7 @@ use crate::diagnostic::{DiagnosticCode, DiagnosticFamily, Severity};
 use crate::map_key::MapKey;
 
 use crate::diagnostic::Diagnostic;
+use crate::modules::bytes::SharedBytes;
 use crate::modules::RuntimeOp;
 use crate::modules::api_spec;
 use crate::modules::net::{NetAgent, NetAgentKey, NetPoolOptions, NetRuntimeOwner};
@@ -2318,13 +2319,13 @@ fn assign_lowered_str_view(slot: &mut LoweredValue, text: &Arc<str>, start: usiz
 
 #[derive(Clone, Debug)]
 struct LoweredBytesView {
-    bytes: Arc<[u8]>,
+    bytes: SharedBytes,
     start: u32,
     end: u32,
 }
 
 impl LoweredBytesView {
-    fn try_new(bytes: Arc<[u8]>, start: usize, end: usize) -> Option<Self> {
+    fn try_new(bytes: SharedBytes, start: usize, end: usize) -> Option<Self> {
         debug_assert!(start <= end);
         debug_assert!(end <= bytes.len());
         let start = u32::try_from(start).ok()?;
@@ -2345,17 +2346,17 @@ impl LoweredBytesView {
     }
 }
 
-fn lowered_bytes_view_value(bytes: Arc<[u8]>, start: usize, end: usize) -> LoweredValue {
+fn lowered_bytes_view_value(bytes: SharedBytes, start: usize, end: usize) -> LoweredValue {
     match LoweredBytesView::try_new(bytes.clone(), start, end) {
         Some(view) => LoweredValue::BytesView(view),
-        None => LoweredValue::Bytes(Arc::from(&bytes[start..end])),
+        None => LoweredValue::Bytes(bytes[start..end].into()),
     }
 }
 
-fn assign_lowered_bytes_view(slot: &mut LoweredValue, bytes: &Arc<[u8]>, start: usize, end: usize) {
+fn assign_lowered_bytes_view(slot: &mut LoweredValue, bytes: &SharedBytes, start: usize, end: usize) {
     match slot {
         LoweredValue::BytesView(view)
-            if Arc::ptr_eq(&view.bytes, bytes)
+            if view.bytes.as_ptr() == bytes.as_ptr()
                 && let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end)) =>
         {
             debug_assert!(start <= end);
@@ -2718,7 +2719,7 @@ enum LoweredValue {
     Bool(bool),
     Str(Arc<str>),
     StrView(LoweredStrView),
-    Bytes(Arc<[u8]>),
+    Bytes(SharedBytes),
     BytesView(LoweredBytesView),
     Digest(Box<DigestValue>),
     FsTree(crate::runtime::value::FsTreeValue),
@@ -2780,8 +2781,8 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
     match value {
         LoweredValue::Str(s) if arc(s, seen) => s.len() as u64,
         LoweredValue::StrView(s) if arc(&s.text, seen) => s.text.len() as u64,
-        LoweredValue::Bytes(s) if arc(s, seen) => s.len() as u64,
-        LoweredValue::BytesView(s) if arc(&s.bytes, seen) => s.bytes.len() as u64,
+        LoweredValue::Bytes(s) if seen.insert(s.as_ptr() as usize) => s.len() as u64,
+        LoweredValue::BytesView(s) if seen.insert(s.bytes.as_ptr() as usize) => s.bytes.len() as u64,
         LoweredValue::Path(p) => p.bytes.capacity() as u64,
         LoweredValue::List(v) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::SharedList(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),

@@ -1903,7 +1903,7 @@ enum CleanupFailureResources {
 
 enum ScanLinesSource {
     Text(Arc<str>),
-    Bytes(Arc<[u8]>),
+    Bytes(crate::modules::bytes::SharedBytes),
 }
 
 impl ScanLinesSource {

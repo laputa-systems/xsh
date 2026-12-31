@@ -105,7 +105,7 @@ pub(super) fn lowered_map_key_value(key: &MapKey) -> LoweredValue {
         MapKey::Str(value) => LoweredValue::Str(value.clone()),
         MapKey::Int(value) => LoweredValue::Int(*value),
         MapKey::Bool(value) => LoweredValue::Bool(*value),
-        MapKey::Bytes(value) => LoweredValue::Bytes(value.clone()),
+        MapKey::Bytes(value) => LoweredValue::Bytes(value.clone().into()),
         MapKey::Path(value) => LoweredValue::Path(PathValue {
             bytes: value.to_vec(),
         }),
@@ -122,7 +122,7 @@ pub(super) fn lowered_map_literal_key(
     match value {
         // Keep the shared backing of a stored key; `to_owned` copies the text.
         LoweredValue::Str(text) => Ok(MapKey::Str(Arc::clone(text))),
-        LoweredValue::Bytes(bytes) => Ok(MapKey::Bytes(Arc::clone(bytes))),
+        LoweredValue::Bytes(bytes) => Ok(MapKey::Bytes(bytes.to_arc())),
         _ => Ok(lowered_map_key_ref(value, span)?.to_owned()),
     }
 }
@@ -765,7 +765,7 @@ pub(super) fn lowered_bytes_value(value: &LoweredValue) -> Option<&[u8]> {
     }
 }
 
-pub(super) fn lowered_bytes_parts(value: &LoweredValue) -> Option<(Arc<[u8]>, usize, usize)> {
+pub(super) fn lowered_bytes_parts(value: &LoweredValue) -> Option<(super::SharedBytes, usize, usize)> {
     match value {
         LoweredValue::Bytes(bytes) => Some((bytes.clone(), 0, bytes.len())),
         LoweredValue::BytesView(view) => Some((view.bytes.clone(), view.start(), view.end())),
@@ -1675,7 +1675,7 @@ pub(super) fn normalize_binding_item(value: &mut LoweredValue) {
             *value = LoweredValue::Str(Arc::from(view.as_str()));
         }
         LoweredValue::BytesView(view) if detach_published_view(view.bytes.len(), view.end() - view.start()) => {
-            *value = LoweredValue::Bytes(Arc::from(view.as_slice()));
+            *value = LoweredValue::Bytes(view.as_slice().into());
         }
         LoweredValue::Stats { blanks, code, comments } => {
             *value = LoweredValue::RecordVec(super::record_fields_from_vec(
@@ -2850,7 +2850,7 @@ pub(super) fn lowered_trim_bytes_value(
 }
 
 pub(super) fn lowered_bytes_lines(
-    bytes: &Arc<[u8]>,
+    bytes: &super::SharedBytes,
     start: usize,
     end: usize,
 ) -> Vec<LoweredValue> {
@@ -2874,7 +2874,7 @@ pub(super) fn lowered_bytes_lines(
 }
 
 fn lowered_bytes_split(
-    bytes: &Arc<[u8]>,
+    bytes: &super::SharedBytes,
     start: usize,
     end: usize,
     separator: &[u8],
@@ -2944,7 +2944,7 @@ pub(super) fn lowered_bytes_method_value(
                 return Err(RuntimeError::new("type-error", "chunks expected Int").with_span(span));
             };
             lowered_runtime_list(
-                crate::modules::bytes::chunks(bytes.to_vec(), size, span)?,
+                crate::modules::bytes::chunks(bytes, size, span)?,
                 span,
             )
         }
@@ -4232,6 +4232,33 @@ mod slice_tests {
     use crate::source::{SourceId, Span};
 
     #[test]
+    fn zeroed_bytes_compare_by_content_and_copy_only_when_a_view_shares_them() {
+        use crate::modules::bytes::{SharedBytes, with_bytes_arc, with_int_le_arc, zero_arc};
+
+        let span = Span::new(SourceId::new(0), 0, 1);
+        let bytes = zero_arc(4, span).unwrap();
+        let literal = SharedBytes::from(b"\0\0\0\0".as_slice());
+        assert_eq!(bytes, literal);
+        let pointer = bytes.as_ptr();
+        let bytes = with_int_le_arc(bytes, 0x04030201, 4, 0).unwrap();
+        assert_eq!(bytes.as_ptr(), pointer);
+        assert_ne!(bytes, literal);
+
+        let view = lowered_slice_value(
+            LoweredValue::Bytes(bytes.clone()),
+            Some(LoweredValue::Int(1)),
+            Some(LoweredValue::Int(3)),
+            span,
+        ).unwrap();
+        let patched = with_bytes_arc(bytes, 1, b"xy").unwrap();
+        assert_ne!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"\x01xy\x04");
+        let (backing, start, end) = lowered_bytes_parts(&view).unwrap();
+        assert_eq!(backing.as_ptr(), pointer);
+        assert_eq!(&backing[start..end], b"\x02\x03");
+    }
+
+    #[test]
     fn whole_list_slices_reuse_ordinary_storage_only() {
         let span = Span::new(SourceId::new(0), 0, 1);
         let owned = vec![LoweredValue::Bool(true), LoweredValue::Bool(false)];
@@ -4282,7 +4309,7 @@ mod slice_tests {
 
         let bytes: Arc<[u8]> = Arc::from(&b"a\0\xffbcd"[..]);
         let selected = lowered_slice_value(
-            LoweredValue::Bytes(bytes.clone()),
+            LoweredValue::Bytes(bytes.clone().into()),
             Some(LoweredValue::Int(1)),
             Some(LoweredValue::Int(5)),
             span,
@@ -4296,7 +4323,7 @@ mod slice_tests {
         )
         .unwrap();
         let (backing, start, end) = lowered_bytes_parts(&selected).unwrap();
-        assert!(Arc::ptr_eq(&bytes, &backing));
+        assert_eq!(bytes.as_ptr(), backing.as_ptr());
         assert_eq!(&backing[start..end], b"\xffb");
     }
 }
