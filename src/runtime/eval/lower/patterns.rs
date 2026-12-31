@@ -707,7 +707,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self,
                 pattern,
                 BuildPatternRow::Literal(LoweredValue::Bytes(
-                    self.program.arena.bytes_literal(value).clone()
+                    self.program.arena.bytes_literal(value).clone().into()
                 ))
             )),
             ArenaExprKind::Null => Some(push_build_row!(

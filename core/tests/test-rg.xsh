@@ -1,7 +1,40 @@
+test test_rg_hidden_alias_excludes_git_descendants_below_the_search_root { |ctx|
+  let root = test.temp_dir(ctx, name: "hidden")?
+  let cli = fp"{ctx.core_dir}/rg.xsh"
+  let nested = root / ".hidden"
+  let repo = nested / ".git"
+  repo.mkdir()
+  (repo / "config").write("NEEDLE\n")
+  (nested / "keep").write("Needle\n")
+  let got = run.text ${ctx.xsh_bin} $cli -- --hidden -S -g "!.git" needle $root
+  assert got == f"{nested}/keep:Needle\n"
+  let files = run.text ${ctx.xsh_bin} $cli -- --hidden --files -g "!.git" $repo
+  assert files == f"{repo}/config\n"
+}
+
+test test_rg_smart_case_uses_all_patterns_and_last_case_flag { |ctx|
+  let file = test.temp_file(ctx, name: "case.txt", contents: b"foo\nFOO\nFoo\nBar\nBAR\nbar\n")?
+  let cli = fp"{ctx.core_dir}/rg.xsh"
+  let fold = run.text ${ctx.xsh_bin} $cli -- -S "^foo$" $file
+  assert fold == "foo\nFOO\nFoo\n"
+  let exact = run.text ${ctx.xsh_bin} $cli -- --smart-case -e foo -e Bar $file
+  assert exact == "foo\nBar\n"
+  let forced = run.text ${ctx.xsh_bin} $cli -- -Si Foo $file
+  assert forced == fold
+  let smart = run.text ${ctx.xsh_bin} $cli -- -iS Foo $file
+  assert smart == "Foo\n"
+  let sensitive = run.text ${ctx.xsh_bin} $cli -- -S --case-sensitive foo $file
+  assert sensitive == "foo\n"
+}
+
 test test_rg_prefixes_preserve_path_bytes_and_first_byte_column { |ctx|
   let root = test.temp_dir(ctx, name: "rg-prefix")?
   let file = bytes.concat([root.bytes(), b"/file-\xff\n"]) as Path
-  file.write(b"\xc3\xa9foo foo\nnone\n")
+  let written = file.write(b"\xc3\xa9foo foo\nnone\n")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let cli = fp"{ctx.core_dir}/rg.xsh"
   let got = run.capture --bytes ${ctx.xsh_bin} $cli -- --column -0 foo $root
   assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
@@ -24,6 +57,26 @@ test test_rg_column_without_line_and_binary_diagnostic { |ctx|
   let binary = run.capture --bytes ${ctx.xsh_bin} $cli -- -H0 abc $file
   assert binary.status.exit_code()? == 0
   assert binary.stdout == bytes.concat([file.bytes(), b": binary file matches (found \"\\0\" byte around offset 3)\n"])
+}
+
+test test_rg_uses_nested_rgignore_instead_of_fdignore { |ctx|
+  let root = test.temp_dir(ctx, name: "rg-ignore")?
+  let folder = root / "sub"
+  folder.mkdir()
+  (root / ".rgignore").write("gone\n")
+  (root / ".fdignore").write("visible\n")
+  (root / ".ignore").write("common\n")
+  (folder / ".rgignore").write("!gone\nlocal\n")
+  let files = [root / "gone", root / "visible", root / "common", folder / "gone", folder / "local"]
+  for file in files { file.write("needle\n") }
+  let cli = ctx.core_dir / "rg.xsh"
+  let listing = run.bytes ${ctx.xsh_bin} $cli -- --files --null $root
+  let expected = [(root / "visible").bytes(), (folder / "gone").bytes(), b""].to_set()
+  assert listing.split(b"\0").to_set() == expected
+  let matches = run.bytes ${ctx.xsh_bin} $cli -- -l -0 needle $root
+  assert matches.split(b"\0").to_set() == expected
+  let all = run.bytes ${ctx.xsh_bin} $cli -- --files --null --no-ignore $root
+  assert all.split(b"\0").to_set() == [@[file.bytes() for file in files], b""].to_set()
 }
 
 test test_rg_files_consumers { |ctx|
@@ -160,24 +213,30 @@ test test_rg_no_ignore_and_I_no_filename { |ctx|
   let root = test.temp_dir(ctx, name: "rg-ignore")?
   fp"{root}/.git".mkdir()
   fp"{root}/.gitignore".write("ignored.txt\n")
-  fp"{root}/ignored.txt".write("needle\n")
-  fp"{root}/shown.txt".write("needle\n")
+  fp"{root}/ignored.txt".write("needle ignored\n")
+  fp"{root}/shown.txt".write("needle shown\n")
   let normal = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l needle $root
   assert normal.status.exit_code()? == 0
   assert normal.stdout == bytes.from_text(f"{root}/shown.txt\n")
   let all = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- --no-ignore -l needle $root
   assert all.status.exit_code()? == 0
-  assert all.stdout == bytes.from_text(f"{root}/ignored.txt\n{root}/shown.txt\n")
+  let ignored = bytes.from_text(f"{root}/ignored.txt\n")
+  let shown = bytes.from_text(f"{root}/shown.txt\n")
+  assert all.stdout in [bytes.concat([ignored, shown]), bytes.concat([shown, ignored])]
   let no_names = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -I needle fp"{root}/shown.txt" fp"{root}/ignored.txt"
   assert no_names.status.exit_code()? == 0
-  assert no_names.stdout == b"needle\nneedle\n"
+  assert no_names.stdout == b"needle shown\nneedle ignored\n"
 }
 
 test test_rg_files_with_matches_preserves_raw_name { |ctx|
   let root = test.temp_dir(ctx, name: "rg-raw-path")?
   let raw = bytes.concat([root.bytes(), b"/bad-\xff"])
   let file = raw as Path
-  file.write(b"needle\n")
+  let written = file.write(b"needle\n")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let got = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l -0 needle $root
   assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
   assert got.stdout == bytes.concat([raw, b"\0"])

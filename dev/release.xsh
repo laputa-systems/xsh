@@ -56,8 +56,13 @@ export proc smoke(ctx: context.Context) [fs, process, error, io] -> Result[Unit,
     ),
   )
   print f"[release-xshi-smoke target={ctx.target.triple}] {xshi} --no-config -c"
+  # xshi opens its history below HOME, and the caller's own history is not part of the product.
+  let scratch = fs.tempdir()?
+  let home = scratch.host_path()?
   cd (p"/") {
-    let ran = run.capture --text $xshi --no-config -c "echo ok"
+    let ran = env ({HOME: home.display()}) {
+      run.capture --text $xshi --no-config -c "echo ok"
+    }
     if ! ran.status.ok or ran.stdout != "ok\n" or ran.stderr != "" {
       let detail = f"xshi did not run a command: {ran.stderr}"
       eprint $detail
@@ -338,6 +343,39 @@ export proc package_archives(
   }
 
   fp"{artifact_dir}/SHA256SUMS".write(listing)
+}
+
+# The lines of a `SHA256SUMS` listing that name Linux archives.
+pure linux_archives(listing: Str) -> List[Str] {
+  [line for line in listing.lines() if line.ends_with("-linux-musl.tar.xz")]
+}
+
+## Adds the Darwin programs in the artifact directory to the pre-release `tag`, which has the Linux
+## assets, with their archive and the `SHA256SUMS` of all targets. It uploads nothing if the archives of
+## the published Linux programs differ from those that the pre-release lists.
+export proc add_darwin(ctx: context.Context, tag: Str, repository: Str) [fs, process, error, io] -> Result[Unit, Error] {
+  let dist = ctx.artifact_dir
+  let published = run.text gh release download $tag --repo $repository --pattern SHA256SUMS --output -
+  run gh release download $tag --repo $repository --dir $dist --pattern "*-linux-musl" --pattern "*-linux-musl.sha256"
+  validate_artifacts(ctx, tag)
+  package_archives(dist, tag)
+  let listing = fp"{dist}/SHA256SUMS"
+  let darwin = "aarch64-apple-darwin"
+  guard linux_archives(listing.read_text()?) == linux_archives(published) else {
+    return Err(
+      stages.StageError.Failed(stage: "release-darwin", target: darwin, detail: f"the Linux archives of {tag} changed"),
+    )
+  }
+
+  let suffix = targets.release_suffix(darwin)?
+  let programs = collect {
+    for product in targets.programs {
+      let artifact = fp"{dist}/{product}-{tag}-{suffix}"
+      yield @[artifact, fp"{artifact}.sha256"]
+    }
+  }
+  run gh release upload $tag --repo $repository --clobber @programs fp"{dist}/xsh-{tag}-{darwin}.tar.xz" $listing
+  run gh release edit $tag --repo $repository --notes ""
 }
 
 type TargetReceipt = {

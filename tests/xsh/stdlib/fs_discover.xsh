@@ -1,3 +1,20 @@
+test test_walk_ignore_basenames_are_explicit_and_local { |ctx|
+  let root = test.temp_dir(ctx, name: "ignore-policy")?
+  (root / ".fdignore").write("first\n")
+  (root / ".other").write("second\n")
+  (root / ".ignore").write("third\n")
+  for name in ["first", "second", "third"] { (root / name).write("data") }
+  let default_files = [row.path for row in fs.walk(root)? if row.kind == "file"]
+  assert default_files == [root / "second"]
+  let custom = [row.path for row in fs.walk(root, ignore_names: [".other"])? if row.kind == "file"]
+  assert custom == [root / "first"]
+  let standard = [row.path for row in fs.walk(root, ignore_names: [])? if row.kind == "file"]
+  assert standard.to_set() == [root / "first", root / "second"].to_set()
+  for invalid in ["", ".", "..", "/outside", "sub/file", "a\0b"] {
+    assert fs.walk(root, ignore_names: [invalid]) is Err(_)
+  }
+}
+
 test test_fs_discover_returns_matches_in_order_without_entering_them { |ctx|
   let root = test.temp_dir(ctx, name: "discover-order")?
   for directory in ["b/target/debug/target", "a/target", "target-old", "c/.git/target"] { fp"{root}/{directory}".mkdir() }
@@ -19,7 +36,7 @@ test test_fs_discover_prefers_names_to_keep_and_keep_to_skip { |ctx|
 
 test test_discover_filtered_walk_preserves_discovery_contract { |ctx|
   let root = test.temp_dir(ctx, name: "discover-ignored")?
-  let same_name = root / Path(root.name())
+  let same_name = root / fp"{root.name()}"
   same_name.mkdir()
   let below = fs.discover(root, [root.name()], ignore_files: true)?
   assert [row.path for row in below] == [same_name]
@@ -32,7 +49,11 @@ test test_discover_filtered_walk_preserves_discovery_contract { |ctx|
   let result = fs.discover(root, ["match"], skip: ["skip"], ignore_files: true, hidden: false)?
   assert [row.path for row in result] == [fp"{root}/level/match"]
   let raw = bytes.concat([root.bytes(), b"/raw-\xff"]) as Path
-  raw.write("data")
+  let written = raw.write("data")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let bytes_found = fs.discover(root, ["raw-*"], ignore_files: true)?
   assert [row.path for row in bytes_found] == [raw]
   let symbols = fs.discover(root, [], hidden: false, pattern: "^ali")?

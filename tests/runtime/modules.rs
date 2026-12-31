@@ -15,6 +15,51 @@ fn module_namespace_call_allocated_bytes(root: &std::path::Path, calls: usize) -
     json_u64(json_field(json_field(&report_json, "execution"), "alloc_bytes"))
 }
 
+fn bytes_zero_execution_traffic(root: &std::path::Path, expected_output: &str) -> (u64, u64) {
+    let report = root.join("bytes-zero.json");
+    let output = Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args(["runtime-stats", "--json"])
+        .arg(&report)
+        .arg(root.join("main.xsh"))
+        .env_remove("XSH_MODULE_PATH")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected_output);
+    let report_json = json_parse(&std::fs::read_to_string(&report).unwrap());
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "peak_bytes")),
+        json_u64(json_field(execution, "alloc_bytes")),
+    )
+}
+
+#[test]
+fn bytes_zero_and_concat_allocate_one_buffer() {
+    let root = temp_path("bytes-zero-allocation");
+    std::fs::create_dir_all(&root).unwrap();
+    let half = 6 * 1024 * 1024;
+    let total = 2 * half;
+    std::fs::write(
+        root.join("main.xsh"),
+        format!(
+            "let first = bytes.zero({half})?\nlet second = bytes.zero({half})?\nlet joined = bytes.concat([first, second])?\nprint $joined.len()\n"
+        ),
+    )
+    .unwrap();
+    let (peak, allocated) = bytes_zero_execution_traffic(&root, format!("{total}\n").as_str());
+    std::fs::remove_dir_all(&root).unwrap();
+    let live = (half + half + total) as u64;
+    assert!(
+        peak <= live + 64 * 1024,
+        "bytes.zero and bytes.concat peaked at {peak} bytes for {live} live bytes; a transient copy doubles it"
+    );
+    assert!(
+        allocated <= live + 256 * 1024,
+        "bytes.zero and bytes.concat allocated {allocated} bytes for {live} live bytes"
+    );
+}
+
 #[test]
 fn calls_through_a_wide_module_namespace_do_not_copy_the_module() {
     let root = temp_path("module-namespace-calls");

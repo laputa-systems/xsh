@@ -2,6 +2,7 @@ use crate::diagnostic::{DiagnosticCode, DiagnosticFamily, Severity};
 use crate::map_key::MapKey;
 
 use crate::diagnostic::Diagnostic;
+use crate::modules::bytes::SharedBytes;
 use crate::modules::RuntimeOp;
 use crate::modules::api_spec;
 use crate::modules::net::{NetAgent, NetAgentKey, NetPoolOptions, NetRuntimeOwner};
@@ -1392,6 +1393,13 @@ struct FunctionHeader {
     params: LoweredParamNames,
     param_kinds: LoweredParamKinds,
     param_checks: LoweredParamChecks,
+    /// Semantic-pool type ids of the parameter checks, when the program's pool
+    /// interns the check type. A check with an id is answered from the pool
+    /// instead of walking the materialized `Type`.
+    param_type_ids: SmallVec<[Option<indexed::TypeId>; 4]>,
+    /// Whether a parameter's check type contains a `UInt` constraint, computed
+    /// once when the header is decoded so a call does not walk the type tree.
+    param_unsigned: SmallVec<[bool; 4]>,
     param_rest: LoweredParamRest,
     param_defaults: LoweredParamDefaults,
     captures: LoweredTopLevelSlots,
@@ -2318,13 +2326,13 @@ fn assign_lowered_str_view(slot: &mut LoweredValue, text: &Arc<str>, start: usiz
 
 #[derive(Clone, Debug)]
 struct LoweredBytesView {
-    bytes: Arc<[u8]>,
+    bytes: SharedBytes,
     start: u32,
     end: u32,
 }
 
 impl LoweredBytesView {
-    fn try_new(bytes: Arc<[u8]>, start: usize, end: usize) -> Option<Self> {
+    fn try_new(bytes: SharedBytes, start: usize, end: usize) -> Option<Self> {
         debug_assert!(start <= end);
         debug_assert!(end <= bytes.len());
         let start = u32::try_from(start).ok()?;
@@ -2345,17 +2353,17 @@ impl LoweredBytesView {
     }
 }
 
-fn lowered_bytes_view_value(bytes: Arc<[u8]>, start: usize, end: usize) -> LoweredValue {
+fn lowered_bytes_view_value(bytes: SharedBytes, start: usize, end: usize) -> LoweredValue {
     match LoweredBytesView::try_new(bytes.clone(), start, end) {
         Some(view) => LoweredValue::BytesView(view),
-        None => LoweredValue::Bytes(Arc::from(&bytes[start..end])),
+        None => LoweredValue::Bytes(bytes[start..end].into()),
     }
 }
 
-fn assign_lowered_bytes_view(slot: &mut LoweredValue, bytes: &Arc<[u8]>, start: usize, end: usize) {
+fn assign_lowered_bytes_view(slot: &mut LoweredValue, bytes: &SharedBytes, start: usize, end: usize) {
     match slot {
         LoweredValue::BytesView(view)
-            if Arc::ptr_eq(&view.bytes, bytes)
+            if view.bytes.as_ptr() == bytes.as_ptr()
                 && let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end)) =>
         {
             debug_assert!(start <= end);
@@ -2718,7 +2726,7 @@ enum LoweredValue {
     Bool(bool),
     Str(Arc<str>),
     StrView(LoweredStrView),
-    Bytes(Arc<[u8]>),
+    Bytes(SharedBytes),
     BytesView(LoweredBytesView),
     Digest(Box<DigestValue>),
     FsTree(crate::runtime::value::FsTreeValue),
@@ -2780,8 +2788,8 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
     match value {
         LoweredValue::Str(s) if arc(s, seen) => s.len() as u64,
         LoweredValue::StrView(s) if arc(&s.text, seen) => s.text.len() as u64,
-        LoweredValue::Bytes(s) if arc(s, seen) => s.len() as u64,
-        LoweredValue::BytesView(s) if arc(&s.bytes, seen) => s.bytes.len() as u64,
+        LoweredValue::Bytes(s) if seen.insert(s.as_ptr() as usize) => s.len() as u64,
+        LoweredValue::BytesView(s) if seen.insert(s.bytes.as_ptr() as usize) => s.bytes.len() as u64,
         LoweredValue::Path(p) => p.bytes.capacity() as u64,
         LoweredValue::List(v) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::SharedList(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
@@ -3606,6 +3614,10 @@ fn forget_shared_list_caches(address: *const Vec<LoweredValue>) {
 struct SharedListEvidence {
     facts: SharedListFacts,
     accepted: Option<Type>,
+    /// The semantic-pool accepted entries the list had, with the unvalidated
+    /// change each carried. Put back after the write under the list's address;
+    /// the next check validates the one item the write changed.
+    semantic: Vec<(u64, indexed::TypeId, indexed::PendingCheck)>,
 }
 
 /// A mutable view of `items` for a write. A cache weak reference would make
@@ -3635,10 +3647,11 @@ fn make_mut_shared_list(items: &mut Arc<Vec<LoweredValue>>) -> (&mut Vec<Lowered
 
 fn take_shared_list_evidence(items: &Arc<Vec<LoweredValue>>) -> SharedListEvidence {
     let facts = known_shared_list_facts(items);
-    let accepted = (std::sync::Arc::strong_count(items) == 1)
-        .then(|| crate::runtime::eval::lowered_run::release_accepted(Arc::as_ptr(items) as usize))
-        .flatten();
-    SharedListEvidence { facts, accepted }
+    let sole = std::sync::Arc::strong_count(items) == 1;
+    let address = Arc::as_ptr(items) as usize;
+    let accepted = sole.then(|| crate::runtime::eval::lowered_run::release_accepted(address)).flatten();
+    let semantic = if sole { indexed::take_accepted_container(address) } else { Vec::new() };
+    SharedListEvidence { facts, accepted, semantic }
 }
 
 /// Puts back the facts and accepted type of a shared list after one item
@@ -3656,6 +3669,25 @@ fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: S
         crate::runtime::eval::lowered_run::remember_accepted(
             crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
             &ty,
+        );
+    }
+    restore_semantic_list_evidence(items, evidence.semantic, index);
+}
+
+/// Puts the semantic-pool accepted entries of a shared list back under its
+/// current address. Each entry carries the changed index for the next check
+/// to validate against its own item type before trusting the entry.
+fn restore_semantic_list_evidence(
+    items: &Arc<Vec<LoweredValue>>, semantic: Vec<(u64, indexed::TypeId, indexed::PendingCheck)>, index: usize,
+) {
+    let address = Arc::as_ptr(items) as usize;
+    for (store, ty, pending) in semantic {
+        indexed::restore_accepted_container(
+            store,
+            ty,
+            address,
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            pending.merge(indexed::PendingCheck::Index(index)),
         );
     }
 }
@@ -3763,6 +3795,7 @@ fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, va
             &ty,
         );
     }
+    restore_semantic_list_evidence(items, evidence.semantic, index);
 }
 
 #[cfg(test)]

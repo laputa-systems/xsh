@@ -16,11 +16,54 @@ fn main() {
     println!("cargo:rerun-if-changed=crates/xsh-registry/src/signature/streams.rs");
     println!("cargo:rerun-if-changed=crates/xsh-registry/src/symbols.rs");
     println!("cargo:rerun-if-changed=crates/xsh-registry/src/types.rs");
+    println!("cargo:rerun-if-changed=crates/xsh-registry/src/managed_resource.rs");
     println!("cargo:rerun-if-changed=build.rs");
 
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR set"));
     write_symbols(&preloaded_symbol_names(), &root);
+    write_runtime_ops();
     build_native_boundaries(&root);
+}
+
+/// Writes the runtime operations the standard API registry declares, so
+/// decoding an image operation validates against static data instead of
+/// building the registry.
+fn write_runtime_ops() {
+    let spec = xsh_registry::signature::api_spec();
+    let mut ops = Vec::new();
+    for module in &spec.modules {
+        for function in &module.sig.functions {
+            for overload in &function.overloads {
+                ops.push(overload.op);
+            }
+        }
+    }
+    for receiver in &spec.methods {
+        for method in &receiver.methods {
+            for overload in &method.overloads {
+                ops.push(overload.sig.op);
+            }
+        }
+    }
+    for resource in xsh_registry::ManagedResource::ALL {
+        if let Some(op) = resource.release_op() {
+            ops.push(op);
+        }
+    }
+    ops.sort_by_key(|op| *op as u16);
+    ops.dedup();
+    let mut output = String::from("#[allow(dead_code)]\npub(crate) static REGISTERED_RUNTIME_OPS: &[RuntimeOp] = &[\n");
+    for op in &ops {
+        output.push_str(&format!("    RuntimeOp::{:?},\n", op));
+    }
+    output.push_str("];\n\n#[allow(dead_code)]\npub(crate) fn registered_runtime_op(raw: u16) -> Option<RuntimeOp> {\n    match raw {\n");
+    for op in &ops {
+        output.push_str(&format!("        {} => Some(RuntimeOp::{:?}),\n", *op as u16, op));
+    }
+    output.push_str("        _ => None,\n    }\n}\n");
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR set"));
+    let path = out_dir.join("runtime_ops.rs");
+    fs::write(&path, output).unwrap_or_else(|err| panic!("failed to write '{}': {err}", path.display()));
 }
 
 macro_rules! spelling_hash_fn {

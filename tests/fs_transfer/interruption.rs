@@ -96,6 +96,7 @@ fn start_child(root: &Path) -> Child {
             "--nocapture",
         ])
         .env("XSH_FS_KILL_FIXTURE", root)
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -132,20 +133,16 @@ fn killing_an_inflight_copy_never_exposes_a_partial_final_file() {
         }
         panic!("no nonempty staged file appeared within 20 seconds");
     };
-    assert!(
-        child.try_wait().expect("poll child").is_none(),
-        "copy exited after staging readiness and before SIGKILL"
-    );
+    child.kill().expect("kill copy child");
+    let status = child.wait().expect("reap copy child");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+
     let source_name = staged_file.file_name().expect("staged file name");
     let source_bytes = fs::read(root.join("source").join(source_name)).expect("read source file");
     assert!(
         source_bytes.starts_with(&staged_bytes),
         "staging bytes do not match the source prefix"
     );
-
-    child.kill().expect("kill copy child");
-    let status = child.wait().expect("reap copy child");
-    assert_eq!(status.signal(), Some(libc::SIGKILL));
 
     let source = root.join("source");
     assert_eq!(read_named(&source, MARKER_NAME), MARKER_CONTENT);
@@ -156,6 +153,7 @@ fn killing_an_inflight_copy_never_exposes_a_partial_final_file() {
     assert_eq!(read_named(&source, source_name.to_str().expect("staged name")), source_bytes);
     if root.join("destination").exists() {
         verify_complete_copy(root);
+        panic!("copy published before the staging barrier");
     }
 
     let metadata = fs::symlink_metadata(&stage).expect("staged metadata");
@@ -352,7 +350,16 @@ fn child_copy_for_sigkill() {
             progress: &mut progress,
             live: None,
         },
-        |_| Ok(()),
+        |point| {
+            // Keep the stage private until SIGKILL. Parent exit closes the pipe.
+            if point == Boundary::TransferComplete {
+                let mut byte = [0];
+                std::io::stdin().read_exact(&mut byte)?;
+                panic!("unexpected input at staging barrier");
+            }
+            Ok(())
+        },
     )
     .expect("publish child copy");
+    panic!("copy passed the staging barrier");
 }

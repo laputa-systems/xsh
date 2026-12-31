@@ -622,7 +622,7 @@ mod tests {
             super::super::LoweredStrView::try_new(Arc::from("text"), 0, 4).unwrap(),
         );
         let bytes = LoweredValue::BytesView(
-            super::super::LoweredBytesView::try_new(Arc::from(&b"text"[..]), 0, 4).unwrap(),
+            super::super::LoweredBytesView::try_new(b"text".as_slice().into(), 0, 4).unwrap(),
         );
 
         assert_eq!(LoweredValue::OmittedArgument.type_name(), "omitted argument");

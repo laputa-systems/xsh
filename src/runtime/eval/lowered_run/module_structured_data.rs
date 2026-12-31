@@ -27,7 +27,7 @@ fn sequence_text(value: LoweredValue, format: Format, span: Span) -> Result<std:
     Ok(match value { LoweredValue::Str(text) => text, LoweredValue::StrView(text) => text.as_str().into(), _ => unreachable!("checked sequence text") })
 }
 
-fn sequence_bytes(value: LoweredValue, format: Format, span: Span) -> Result<std::sync::Arc<[u8]>, RuntimeError> {
+fn sequence_bytes(value: LoweredValue, format: Format, span: Span) -> Result<crate::modules::bytes::SharedBytes, RuntimeError> {
     let bytes = lowered_bytes_value(&value).ok_or_else(|| RuntimeError::new("type-error", "codec.decode_all_bytes expected Bytes").with_span(span))?;
     if bytes.len() > codec::INPUT_LIMIT { return Err(codec::failure("Limit", format.identifier(), "codec input exceeds 64 MiB", span)); }
     Ok(match value { LoweredValue::Bytes(bytes) => bytes, LoweredValue::BytesView(bytes) => bytes.as_slice().into(), _ => unreachable!("checked sequence bytes") })

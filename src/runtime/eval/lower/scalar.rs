@@ -540,7 +540,7 @@ impl CompactLowerConstructProbe<'_, '_> {
             BuildExprRow::Duration(value) => Some(LoweredValue::Duration(value.clone())),
             BuildExprRow::Bool(value) => Some(LoweredValue::Bool(*value)),
             BuildExprRow::Str(value) => Some(LoweredValue::Str(value.clone())),
-            BuildExprRow::Bytes(value) => Some(LoweredValue::Bytes(value.clone())),
+            BuildExprRow::Bytes(value) => Some(LoweredValue::Bytes(value.clone().into())),
             _ => None,
         }
     }
