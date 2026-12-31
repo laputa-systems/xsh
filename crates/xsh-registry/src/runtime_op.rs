@@ -919,4 +919,5 @@ pub enum RuntimeOp {
     ProcessWithCgroup,
     ProcessWithConfinement,
     ProcessWithCredentials,
+    JsonProject,
 }

@@ -8,6 +8,28 @@ type JsonRequireConfig = {jobs: UInt}
 
 type JsonRequireEnvelope = {cpus: List[JsonNestedRow], config: JsonRequireConfig}
 
+test test_json_project_skips_only_unselected_values {
+  let data = b"{\"wide\":999999999999999999999999999999999999,\"keep\":{\"n\":2},\"extra\":[{\"s\":\"\xff\"}],\"nil\":null}"
+  let value = json.project(data, ["nil", "keep", "absent"])?
+  assert json.encode(value)? == "{\"keep\":{\"n\":2},\"nil\":null}"
+  assert json.project(data, ["wide"]) is Err(CodecError.Overflow {..})
+  assert json.project(data, ["extra"]) is Err(_)
+  assert json.project(b"{\"k\":\"\xff\"}", ["k"]) is Err(_)
+  assert json.project(b"{\"\xff\":1}", []) is Err(_)
+  assert json.encode(json.project(b"{\"ignored\":1}", [])?)? == "{}"
+}
+
+test test_json_project_checks_the_complete_object {
+  for malformed in [b"[]", b"null", b"{\"n\":1} {}", b"{\"n\":1,\"skip\":[1,]}", b"{\"skip\":\"\\q\"}", b"{\"skip\":[1"] {
+    assert json.project(malformed, ["n"]) is Err(_)
+  }
+  let duplicates = b"{\"n\":1,\"\\u006e\":2}"
+  assert json.project(duplicates, ["n"]) is Err(CodecError.DuplicateKey {..})
+  assert json.project(duplicates, []) is Err(CodecError.DuplicateKey {..})
+  let deep = "{\"x\":" + "[".repeat(130)? + "1" + "]".repeat(130)? + "}"
+  assert json.project(bytes.from_text(deep), []) is Err(CodecError.Limit {..})
+}
+
 test test_json_record_keys_are_sorted_in_every_encoder { |ctx|
   let root = test.temp_dir(ctx, name: "json-record-order")?
   let value = {z: 1, a: 2}

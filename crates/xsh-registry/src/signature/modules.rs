@@ -3082,6 +3082,15 @@ fn json_module() -> ModuleSig {
             ),
         ),
         (
+            "project",
+            sig(
+                vec![param("data", Type::Bytes), param("fields", Type::List(Box::new(Type::Str)))],
+                result(Type::Any),
+                true,
+                RuntimeOp::JsonProject,
+            ),
+        ),
+        (
             "encode",
             sig_with_arg_check(
                 vec![

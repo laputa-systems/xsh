@@ -371,6 +371,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "file", "dynamic"],
         )),
+        ("json", "project") => Some((
+            "Reads selected top-level fields of a JSON object from bytes.",
+            "Missing fields stay absent. Selected values follow json.decode, including its integer range and UTF-8 rules. Unselected values must obey JSON grammar and decoder limits, but their string bytes need not be UTF-8 and their numbers need not fit XSH. Top-level keys are strict and must be unique. This is not whole-document validation.",
+            &["json", "bytes", "projection"],
+        )),
         ("json", "decode") => Some((
             "Parses one JSON document from UTF-8 text.",
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
