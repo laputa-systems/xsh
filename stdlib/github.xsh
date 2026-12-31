@@ -253,12 +253,18 @@ export proc decode_pull(body: Str, number: Int) -> Result[PullRequest, Error] {
   Ok(PullRequest(number:, state:, isDraft: pull.isDraft, headRefOid: pull.headRefOid, entry:))
 }
 
-## Verify the configured credential against the selected host and return its login.
-export proc authenticated_login(client: Client) -> Result[Str, Error] {
+## Return the credential selected for this client.
+export proc credential(client: Client) -> Result[Str, Error] {
   let token = client.token
   if token == null or token == "" {
     return Err(GithubError.Permanent("no environment credential for this GitHub host"))
   }
+  Ok(token)
+}
+
+## Verify the configured credential against the selected host and return its login.
+export proc authenticated_login(client: Client) -> Result[Str, Error] {
+  let token = credential(client)?
   let response = get(client, "user")?
   let login = json.get(json.decode(response.body)?, ["login"])?.require(Str)?
   guard rx"^[A-Za-z0-9_-]+$".matches(login) and token not in login else {
