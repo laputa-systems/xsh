@@ -95,6 +95,15 @@ test test_archive_comment_with_end_signature {
   assert directory.comment == comment
 }
 
+test test_archive_comment_ending_in_an_empty_end_record {
+  let data = fixture()?
+  let comment = bytes.concat([b"PK\x05\x06", bytes.zero(18)?])
+  let changed = bytes.with_le(data, comment.len(), 2, offset: data.len() - 2) ?? b""
+  let directory = zip.directory(bytes.concat([changed, comment]))?
+  assert directory.entries.len() == 2
+  assert directory.comment == comment
+}
+
 test test_zip64_locator_is_unsupported {
   let data = fixture()?
   let end = data.len() - 22

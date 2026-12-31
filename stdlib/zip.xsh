@@ -23,12 +23,12 @@ const CLASSIC_16_MAX = 65535
 const CLASSIC_32_MAX = 4294967295
 
 pure u16(data: Bytes, at: Int) -> Result[Int, Error] {
-  if at < 0 or at + 2 > data.len() { return Err(ZipError.Corrupt("truncated ZIP field")) }
+  return Err(ZipError.Corrupt("truncated ZIP field")) when at < 0 or at + 2 > data.len()
   bytes.unpack_le(data, 2, offset: at)
 }
 
 pure u32(data: Bytes, at: Int) -> Result[Int, Error] {
-  if at < 0 or at + 4 > data.len() { return Err(ZipError.Corrupt("truncated ZIP field")) }
+  return Err(ZipError.Corrupt("truncated ZIP field")) when at < 0 or at + 4 > data.len()
   bytes.unpack_le(data, 4, offset: at)
 }
 
@@ -38,15 +38,25 @@ pure signature_at(data: Bytes, at: Int, signature: Bytes) -> Bool {
 
 pure end_offset(data: Bytes) -> Result[Int, Error] {
   var cursor = if data.len() > MAX_SEARCH { data.len() - MAX_SEARCH } else { 0 }
-  var last: Int? = null
-  var exact: Int? = null
+  var last = null
+  var exact = null
   while cursor <= data.len() - 4 {
     if let position = data.find(END_SIGNATURE, start: cursor) {
       if position + 22 <= data.len() {
         let comment_size = u16(data, position + 20)?
         if position + 22 + comment_size <= data.len() {
           last = position
-          if position + 22 + comment_size == data.len() { exact = position }
+          if position + 22 + comment_size == data.len() {
+            # A comment may itself contain a complete end record. Prefer the
+            # enclosing directory when its entries abut the record, even after a stub.
+            let count = u16(data, position + 10)?
+            let size = u32(data, position + 12)?
+            let offset = u32(data, position + 16)?
+            if count > 0 and size >= 46 * count and offset + size <= position and signature_at(data, position - size, CENTRAL_SIGNATURE) {
+              return Ok(position)
+            }
+            if exact == null { exact = position }
+          }
         }
       }
       cursor = position + 1
@@ -62,11 +72,11 @@ pure end_offset(data: Bytes) -> Result[Int, Error] {
 pure check_extra(extra: Bytes) -> Result[Unit, Error] {
   var at = 0
   while at < extra.len() {
-    if at + 4 > extra.len() { return Err(ZipError.Corrupt("truncated ZIP extra field")) }
+    return Err(ZipError.Corrupt("truncated ZIP extra field")) when at + 4 > extra.len()
     let id = u16(extra, at)?
     let size = u16(extra, at + 2)?
     if at + 4 + size > extra.len() { return Err(ZipError.Corrupt("truncated ZIP extra field payload")) }
-    if id == 1 { return Err(ZipError.Unsupported("ZIP64 extra fields are unsupported")) }
+    return Err(ZipError.Unsupported("ZIP64 extra fields are unsupported")) when id == 1
     at += 4 + size
   }
   Ok()
@@ -93,8 +103,8 @@ pure entry(data: Bytes, at: Int, end: Int, base: Int) -> Result[Entry, Error] {
   let extra_start = name_start + name_size
   let comment_start = extra_start + extra_size
   let extra = data[extra_start..comment_start]
-  check_extra(extra)?
-  Ok(Entry(name: data[name_start..extra_start], extra: extra, comment: data[comment_start..at + total],
+  check_extra(extra)
+  Ok(Entry(name: data[name_start..extra_start], extra:, comment: data[comment_start..at + total],
            version_made_by: u16(data, at + 4)?, version_needed: u16(data, at + 6)?, flags: u16(data, at + 8)?,
            method: u16(data, at + 10)?, modified_time: u16(data, at + 12)?, modified_date: u16(data, at + 14)?,
            crc32: u32(data, at + 16)?, compressed_size: compressed, uncompressed_size: uncompressed,
@@ -140,13 +150,14 @@ export pure directory(data: Bytes) -> Result[Directory, Error] {
   if offset > end or size > end - offset { return Err(ZipError.Corrupt("ZIP directory lies outside the archive")) }
   let limit = offset + size
   var at = offset
-  var entries: List[Entry] = []
-  for _ in range(total_entries) {
-    let found = entry(data, at, limit, base)?
-    entries = entries.push(found)
-    at += 46 + found.name.len() + found.extra.len() + found.comment.len()
+  let entries = collect {
+    for _ in range(total_entries) {
+      let found = entry(data, at, limit, base)?
+      yield found
+      at += 46 + found.name.len() + found.extra.len() + found.comment.len()
+    }
   }
   if at != limit { return Err(ZipError.Corrupt("ZIP directory size or entry count disagrees")) }
-  Ok(Directory(entries: entries, offset: offset, size: size, base_offset: base,
+  Ok(Directory(entries:, offset:, size:, base_offset: base,
                comment: data[end + 22..end + 22 + comment_size], end_offset: end + 22 + comment_size))
 }
