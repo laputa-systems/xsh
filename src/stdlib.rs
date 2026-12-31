@@ -134,6 +134,11 @@ pub struct StdlibLibrary {
 
 const LIBRARIES: &[StdlibLibrary] = &[
     StdlibLibrary {
+        name: "fuzzy",
+        key: "<xsh-library:fuzzy>",
+        source: include_str!("../stdlib/fuzzy.xsh"),
+    },
+    StdlibLibrary {
         name: "git",
         key: "<xsh-library:git>",
         source: include_str!("../stdlib/git.xsh"),
