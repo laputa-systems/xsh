@@ -946,6 +946,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
             &["bytes", "encoding", "integer", "endian"],
         )),
+        ("bytes", "mix_signed") => Some((
+            "Adds blocks of signed samples and multiplies the sum by a gain.",
+            "Samples are 1, 2, or 4 bytes wide in little or big endian order. Each result is rounded to the nearest sample, and one outside the signed range becomes the nearest end of it. Blocks of different lengths, a length that is no multiple of the width, and a gain that is not finite return an error. An empty list gives no bytes.",
+            &["bytes", "samples", "sound", "integer", "endian"],
+        )),
         ("bytes", "unpack_signed") => Some((
             "Reads a two's complement integer from a byte offset.",
             "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. The whole field must fit within data.",

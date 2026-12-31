@@ -892,6 +892,20 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "mix_signed",
+            sig(
+                vec![
+                    param("blocks", Type::List(Box::new(Type::Bytes))),
+                    param("gain", Type::Float),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::BytesMixSigned,
+            ),
+        ),
+        (
             "unpack_signed",
             sig(
                 vec![
