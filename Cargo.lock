@@ -1283,9 +1283,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-deser-core"
-version = "0.10.3"
+version = "0.10.4"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "278b2409811930fcb8879664e411295639a4cbba9166f32ed312074e12f2ac83"
+checksum = "d8d9a983cdc54550966bbf96be65d71c7890edeedbad49af0666bf1a217b9375"
 
 [[package]]
 name = "laputa-deser-csv"
@@ -1321,9 +1321,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-deser-json"
-version = "0.10.3"
+version = "0.10.4"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "62c9112d9f95ed1b71e8c3723f3b7955fd2c11cf8f649c95b95fd5f8a093ce02"
+checksum = "c9f4014980d2ee76e56e413c4ade01658715014d0559564d707a77be2275073e"
 dependencies = [
  "itoa",
  "laputa-deser-core",

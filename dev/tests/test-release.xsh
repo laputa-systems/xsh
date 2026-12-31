@@ -173,6 +173,63 @@ test test_a_target_subset_validates_and_archives_only_those_targets { |ctx|
   }
 }
 
+test test_darwin_assets_join_a_release_only_if_its_linux_archives_stay_the_same { |ctx|
+  let root = test.temp_dir(ctx, name: "release-darwin")?
+  let tools = runner_fixture(root)?
+  let store = fp"{root}/published"
+  let log = fp"{root}/calls"
+  store.mkdir()
+  let lifecycle = {...fixtures.linux_aarch64_context(root)?, artifact_dir: fp"{root}/dist"}
+  lifecycle.artifact_dir.mkdir()
+  let darwin = "aarch64-apple-darwin"
+  let linux = [triple for triple in targets.release_triples if triple != darwin]
+  for triple in targets.release_triples {
+    let suffix = targets.release_suffix(triple)?
+    for product in targets.programs {
+      let artifact = fp"{if triple == darwin { lifecycle.artifact_dir } else { store }}/{product}-{tag}-{suffix}"
+      artifact.write(f"{product}-{suffix}", mode: 0o755)
+      fp"{artifact}.sha256".write(release.checksum_line(artifact)?)
+    }
+  }
+  release.package_archives(store, tag, linux)
+  fake_tool(tools, "gh", r"""case "$*" in
+  *"--output -"*) cat "$STORE/SHA256SUMS" ;;
+  "release download"*) cp "$STORE"/*-linux-musl "$STORE"/*-linux-musl.sha256 "$DIST" ;;
+  *) printf '%s\n' "$*" >> "$LOG" ;;
+esac""")
+  let path = f"{tools}:{env.get("PATH")?}"
+
+  env ({PATH: path, STORE: store.display(), DIST: lifecycle.artifact_dir.display(), LOG: log.display()}) {
+    release.add_darwin(lifecycle, tag, "owner/repository")
+    let calls = log.read_lines()?.collect()
+    assert calls.len() == 2
+    assert calls[0].starts_with(f"release upload {tag} --repo owner/repository --clobber ")
+    let uploaded = [fp"{word}".name for word in calls[0].split(" ") |> drop(6)]
+    let suffix = targets.release_suffix(darwin)?
+    let programs = collect {
+      for product in targets.programs {
+        yield @[f"{product}-{tag}-{suffix}", f"{product}-{tag}-{suffix}.sha256"]
+      }
+    }
+    assert uploaded == [@programs, f"xsh-{tag}-{darwin}.tar.xz", "SHA256SUMS"], calls[0]
+    assert calls[1].starts_with(f"release edit {tag} ")
+
+    log.write("")
+    let sums = fp"{store}/SHA256SUMS"
+    sums.write(rx"^[0-9a-f]{64}".replace(sums.read_text()?, with: "0".repeat(64)?))
+    for name in [f"xsh-{tag}-{triple}.tar.xz" for triple in targets.release_triples] {
+      fp"{lifecycle.artifact_dir}/{name}".remove()
+    }
+    fp"{lifecycle.artifact_dir}/SHA256SUMS".remove()
+    match release.add_darwin(lifecycle, tag, "owner/repository") {
+      Ok(_) => test.fail("a changed Linux archive was accepted")
+      Err(stages.StageError.Failed {detail: detail}) => assert "Linux archives" in detail, detail
+      Err(cause) => test.fail(cause.message)
+    }
+    assert log.read_text()? == ""
+  }
+}
+
 test test_linux_runner_relaxes_apparmor_only_when_the_kernel_has_it { |ctx|
   for present in [false, true] {
     let root = test.temp_dir(ctx, name: f"linux-runner-{present}")?

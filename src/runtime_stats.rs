@@ -10,6 +10,22 @@ use crate::runner::{RuntimeAllocationPhases, run_script_with_allocation_stats};
 
 pub use crate::runner::run_script_with_profile;
 
+/// SHA-256 of the source names and text actually loaded in their identity order.
+/// The framing is the embedded native-program source bundle: each name and
+/// UTF-8 text is prefixed with its little-endian u64 byte length. This is an
+/// observation of the loaded source map, not a digest of a later disk read.
+pub fn profile_source_bundle_sha256(sources: &crate::source::SourceMap) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for source in sources.files() {
+        for part in [source.name().as_bytes(), source.text().as_bytes()] {
+            digest.update((part.len() as u64).to_le_bytes());
+            digest.update(part);
+        }
+    }
+    digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Observed calls and the source map that resolves their spans.
 pub struct ScriptProfile {
     pub state: crate::runtime::eval::profile::ProfileState,
@@ -396,6 +412,18 @@ mod tests {
         WorkerAllocationScope, WorkerAllocationStats, WorkerTrafficTotals,
     };
     use crate::mem_track::{ScopedAllocTraffic, WorkerStageTraffic};
+
+    #[test]
+    fn profile_source_digest_binds_the_embedded_bundle_order_names_and_text() {
+        let mut sources = crate::source::SourceMap::new();
+        sources.add_file("a.xsh", "one");
+        sources.add_file("b.xsh", "é\n");
+        assert_eq!(super::profile_source_bundle_sha256(&sources), "4619924d400acc33fce2210a040d0dbd2fa3d74e76b1ad2a73730beee4caa0d2");
+        let mut changed = crate::source::SourceMap::new();
+        changed.add_file("a.xsh", "two");
+        changed.add_file("b.xsh", "é\n");
+        assert_ne!(super::profile_source_bundle_sha256(&sources), super::profile_source_bundle_sha256(&changed));
+    }
 
     #[test]
     fn phase_wall_times_reconcile_exclusive_work_without_counting_execution_twice() {
