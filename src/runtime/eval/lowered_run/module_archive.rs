@@ -61,6 +61,7 @@ fn parse_framing(name: &str) -> Option<engine::Framing> {
         "Gzip" => engine::Framing::Gzip,
         "Zlib" => engine::Framing::Zlib,
         "Deflate" => engine::Framing::Raw,
+        "Zstd" => engine::Framing::Zstd,
         _ => return None,
     })
 }
@@ -463,8 +464,9 @@ impl Evaluator {
         let data = lowered_bytes_arg(&values[0], OP, span)?;
         let framing = variant_arg(values.get(1), COMPRESSION_FORMAT, None, parse_framing, OP, span)?;
         let level = lowered_int_arg_or(values.get(2).cloned(), engine::DEFAULT_LEVEL, OP, span)?;
+        let prefix = values.get(3).map_or(Ok(&[][..]), |value| lowered_bytes_arg(value, OP, span))?;
         lowered_runtime_result(
-            framing.compress(data, level).map(Value::Bytes)
+            framing.compress(data, level, prefix).map(Value::Bytes)
                 .map_err(|error| archive_module::archive_error(&error, None, span)),
             span,
         )
@@ -479,8 +481,9 @@ impl Evaluator {
         let data = lowered_bytes_arg(&values[0], OP, span)?;
         let framing = variant_arg(values.get(1), COMPRESSION_FORMAT, None, parse_framing, OP, span)?;
         let max_bytes = optional_unsigned(values.get(2), OP, span)?.unwrap_or(0);
+        let prefix = values.get(3).map_or(Ok(&[][..]), |value| lowered_bytes_arg(value, OP, span))?;
         lowered_runtime_result(
-            framing.decompress(data, usize::try_from(max_bytes).unwrap_or(usize::MAX)).map(Value::Bytes)
+            framing.decompress(data, usize::try_from(max_bytes).unwrap_or(usize::MAX), prefix).map(Value::Bytes)
                 .map_err(|error| archive_module::archive_error(&error, None, span)),
             span,
         )
