@@ -200,7 +200,7 @@ proc inside() [fs, process, env, time, error, io] {
         print result.stderr.utf8()?
         guard result.status == 0 else { fail f"ordinary dev helper {action} failed" }
         if action == "check" {
-          let summary = (result.stderr.utf8()?.lines() |> where .starts_with("xsht check: 5 files in ") |> collect())
+          let summary = result.stderr.utf8()?.lines() |> where .starts_with("xsht check: 5 files in ") |> collect()
           guard summary.len() == 1 else { fail "ordinary dev helper discovery differs" }
         }
       }
