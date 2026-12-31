@@ -1393,6 +1393,13 @@ struct FunctionHeader {
     params: LoweredParamNames,
     param_kinds: LoweredParamKinds,
     param_checks: LoweredParamChecks,
+    /// Semantic-pool type ids of the parameter checks, when the program's pool
+    /// interns the check type. A check with an id is answered from the pool
+    /// instead of walking the materialized `Type`.
+    param_type_ids: SmallVec<[Option<indexed::TypeId>; 4]>,
+    /// Whether a parameter's check type contains a `UInt` constraint, computed
+    /// once when the header is decoded so a call does not walk the type tree.
+    param_unsigned: SmallVec<[bool; 4]>,
     param_rest: LoweredParamRest,
     param_defaults: LoweredParamDefaults,
     captures: LoweredTopLevelSlots,
@@ -3607,6 +3614,10 @@ fn forget_shared_list_caches(address: *const Vec<LoweredValue>) {
 struct SharedListEvidence {
     facts: SharedListFacts,
     accepted: Option<Type>,
+    /// The semantic-pool accepted entries the list had, with the unvalidated
+    /// change each carried. Put back after the write under the list's address;
+    /// the next check validates the one item the write changed.
+    semantic: Vec<(u64, indexed::TypeId, indexed::PendingCheck)>,
 }
 
 /// A mutable view of `items` for a write. A cache weak reference would make
@@ -3636,10 +3647,11 @@ fn make_mut_shared_list(items: &mut Arc<Vec<LoweredValue>>) -> (&mut Vec<Lowered
 
 fn take_shared_list_evidence(items: &Arc<Vec<LoweredValue>>) -> SharedListEvidence {
     let facts = known_shared_list_facts(items);
-    let accepted = (std::sync::Arc::strong_count(items) == 1)
-        .then(|| crate::runtime::eval::lowered_run::release_accepted(Arc::as_ptr(items) as usize))
-        .flatten();
-    SharedListEvidence { facts, accepted }
+    let sole = std::sync::Arc::strong_count(items) == 1;
+    let address = Arc::as_ptr(items) as usize;
+    let accepted = sole.then(|| crate::runtime::eval::lowered_run::release_accepted(address)).flatten();
+    let semantic = if sole { indexed::take_accepted_container(address) } else { Vec::new() };
+    SharedListEvidence { facts, accepted, semantic }
 }
 
 /// Puts back the facts and accepted type of a shared list after one item
@@ -3657,6 +3669,25 @@ fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: S
         crate::runtime::eval::lowered_run::remember_accepted(
             crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
             &ty,
+        );
+    }
+    restore_semantic_list_evidence(items, evidence.semantic, index);
+}
+
+/// Puts the semantic-pool accepted entries of a shared list back under its
+/// current address. Each entry carries the changed index for the next check
+/// to validate against its own item type before trusting the entry.
+fn restore_semantic_list_evidence(
+    items: &Arc<Vec<LoweredValue>>, semantic: Vec<(u64, indexed::TypeId, indexed::PendingCheck)>, index: usize,
+) {
+    let address = Arc::as_ptr(items) as usize;
+    for (store, ty, pending) in semantic {
+        indexed::restore_accepted_container(
+            store,
+            ty,
+            address,
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            pending.merge(indexed::PendingCheck::Index(index)),
         );
     }
 }
@@ -3764,6 +3795,7 @@ fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, va
             &ty,
         );
     }
+    restore_semantic_list_evidence(items, evidence.semantic, index);
 }
 
 #[cfg(test)]

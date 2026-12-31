@@ -33,10 +33,40 @@ const ACCEPTED_SEMANTIC_WAYS: usize = ACCEPTED_SEMANTIC_CONTAINERS / ACCEPTED_SE
 /// its address and makes every write move it, so a remembered address names
 /// the contents that were checked, and the pool identity keeps type ids of
 /// another program from naming them.
+///
+/// A write that stayed in place drops the entry before `Arc::make_mut` and
+/// records it again at the container's address with the one changed item in
+/// `pending`; the next check validates that item before trusting the entry.
 struct AcceptedSemanticContainer {
     container: CheckedRecord,
     store: u64,
     ty: TypeId,
+    pending: PendingCheck,
+}
+
+/// The unvalidated part of a restored accepted entry. `Clean` entries were
+/// proven by a full walk at this address; `Dirty` entries have more than one
+/// unvalidated change and fall back to a full walk.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::runtime::eval) enum PendingCheck {
+    Clean,
+    Index(usize),
+    Key(crate::map_key::MapKey),
+    Dirty,
+}
+
+impl PendingCheck {
+    /// Combines a change an entry was already carrying with the change a new
+    /// write made. One changed position can be re-validated on the next check;
+    /// two distinct changes fall back to a full walk.
+    pub(in crate::runtime::eval) fn merge(self, next: PendingCheck) -> PendingCheck {
+        match (self, next) {
+            (PendingCheck::Clean, next) => next,
+            (PendingCheck::Index(left), PendingCheck::Index(right)) if left == right => PendingCheck::Index(left),
+            (PendingCheck::Key(left), PendingCheck::Key(right)) if left == right => PendingCheck::Key(left),
+            _ => PendingCheck::Dirty,
+        }
+    }
 }
 
 impl AcceptedSemanticContainer {
@@ -63,14 +93,75 @@ fn accepted_set(address: usize) -> usize {
 }
 
 fn container_was_accepted(store: u64, ty: TypeId, address: usize) -> bool {
+    accepted_pending(store, ty, address) == Some(PendingCheck::Clean)
+}
+
+fn accepted_pending(store: u64, ty: TypeId, address: usize) -> Option<PendingCheck> {
     let base = accepted_set(address);
     SEMANTIC_ACCEPTED.with_borrow(|table| table.entries[base..base + ACCEPTED_SEMANTIC_WAYS]
         .iter()
         .flatten()
-        .any(|entry| entry.address() == address && entry.store == store && entry.ty == ty))
+        .find(|entry| entry.address() == address && entry.store == store && entry.ty == ty)
+        .map(|entry| entry.pending.clone()))
 }
 
-fn remember_accepted(store: u64, ty: TypeId, address: usize, container: CheckedRecord) {
+fn clear_accepted_pending(store: u64, ty: TypeId, address: usize) {
+    let base = accepted_set(address);
+    SEMANTIC_ACCEPTED.with_borrow_mut(|table| {
+        if let Some(entry) = table.entries[base..base + ACCEPTED_SEMANTIC_WAYS]
+            .iter_mut()
+            .flatten()
+            .find(|entry| entry.address() == address && entry.store == store && entry.ty == ty)
+        {
+            entry.pending = PendingCheck::Clean;
+        }
+    });
+}
+
+fn remove_accepted(store: u64, ty: TypeId, address: usize) {
+    let base = accepted_set(address);
+    SEMANTIC_ACCEPTED.with_borrow_mut(|table| {
+        if let Some(slot) = table.entries[base..base + ACCEPTED_SEMANTIC_WAYS]
+            .iter_mut()
+            .find(|slot| slot.as_ref().is_some_and(|entry| entry.address() == address && entry.store == store && entry.ty == ty))
+        {
+            *slot = None;
+        }
+    });
+}
+
+/// Gives up the semantic accepted entries that name the container at `address`
+/// and returns them with their unvalidated change. A write must drop these
+/// weak entries or `Arc::make_mut` copies the container; the caller restores
+/// them at the container's new address and the next check validates the one
+/// item the write changed.
+pub(in crate::runtime::eval) fn take_accepted(address: usize) -> Vec<(u64, TypeId, PendingCheck)> {
+    let base = accepted_set(address);
+    let mut removed = Vec::new();
+    SEMANTIC_ACCEPTED.with_borrow_mut(|table| {
+        for slot in table.entries[base..base + ACCEPTED_SEMANTIC_WAYS].iter_mut() {
+            if slot.as_ref().is_some_and(|entry| entry.address() == address) {
+                let entry = slot.take().expect("accepted entry is present");
+                removed.push((entry.store, entry.ty, entry.pending));
+            }
+        }
+    });
+    removed
+}
+
+pub(in crate::runtime::eval) fn remember_accepted(store: u64, ty: TypeId, address: usize, container: CheckedRecord) {
+    remember_entry(store, ty, address, container, PendingCheck::Clean);
+}
+
+/// Records an accepted entry again after a write that kept the container
+/// fitting its type, marking the one changed item the next check validates.
+pub(in crate::runtime::eval) fn remember_restored(
+    store: u64, ty: TypeId, address: usize, container: CheckedRecord, pending: PendingCheck,
+) {
+    remember_entry(store, ty, address, container, pending);
+}
+
+fn remember_entry(store: u64, ty: TypeId, address: usize, container: CheckedRecord, pending: PendingCheck) {
     let base = accepted_set(address);
     SEMANTIC_ACCEPTED.with_borrow_mut(|table| {
         let AcceptedSemanticTable { entries, next } = table;
@@ -84,8 +175,81 @@ fn remember_accepted(store: u64, ty: TypeId, address: usize, container: CheckedR
             next[base / ACCEPTED_SEMANTIC_WAYS] = ((way + 1) % ACCEPTED_SEMANTIC_WAYS) as u8;
             way
         };
-        set[way] = Some(AcceptedSemanticContainer { container, store, ty });
+        set[way] = Some(AcceptedSemanticContainer { container, store, ty, pending });
     });
+}
+
+/// Remembers the shared containers that a materialized check proved fit the
+/// semantic type `id`. The semantic walk reports `None` once a value exceeds
+/// its work limit, and a list longer than that limit never reaches the
+/// remember at the end of its branch; recording the containers the
+/// materialized check proved keeps the next check from walking them again.
+pub(in crate::runtime::eval) fn remember_accepted_value(value: ValueView<'_>, semantic: &SemanticPools, id: TypeId) {
+    let store = semantic.identity();
+    remember_accepted_value_at(value, semantic, id, store, 0);
+}
+
+fn remember_accepted_value_at(value: ValueView<'_>, semantic: &SemanticPools, id: TypeId, store: u64, depth: usize) {
+    if depth > MAX_TYPE_DEPTH { return; }
+    let Ok(tag) = semantic.type_tag(id) else { return; };
+    match tag {
+        TypeTag::List => {
+            if let ValueView::Lowered(LoweredValue::SharedList(items)) = value
+                && items.len() >= ACCEPTED_SEMANTIC_MIN_LEN
+            {
+                remember_accepted(store, id, Arc::as_ptr(items) as usize, CheckedRecord::List(Arc::downgrade(items)));
+            }
+        }
+        TypeTag::Map => {
+            // A lone map stays uncached: a weak reference would make
+            // `Arc::make_mut` clone it on the next write.
+            if let ValueView::Lowered(LoweredValue::Map(entries)) = value
+                && Arc::strong_count(entries) > 1
+                && entries.len() >= ACCEPTED_SEMANTIC_MIN_LEN
+            {
+                remember_accepted(store, id, Arc::as_ptr(entries) as usize, CheckedRecord::Map(Arc::downgrade(entries)));
+            }
+        }
+        TypeTag::Record => {
+            if let ValueView::Lowered(LoweredValue::RecordVec(fields)) = value
+                && Arc::strong_count(fields) > 1
+                && fields.len() >= ACCEPTED_SEMANTIC_MIN_LEN
+            {
+                remember_accepted(store, id, Arc::as_ptr(fields) as *const (Name, LoweredValue) as usize, CheckedRecord::Indexed(Arc::downgrade(fields)));
+            }
+            let Ok((names, types)) = semantic.record_fields(id) else { return; };
+            for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
+                let (Some(child), Some(field)) = (TypeId::from_raw(raw), value.field(name)) else { continue; };
+                remember_accepted_value_at(field, semantic, child, store, depth + 1);
+            }
+        }
+        TypeTag::Optional => {
+            if matches!(value, ValueView::Lowered(LoweredValue::Null) | ValueView::Runtime(Value::Null)) { return; }
+            if let Ok(data) = semantic.type_payload(id)
+                && let Some(child) = TypeId::from_raw(data.lhs)
+            {
+                remember_accepted_value_at(value, semantic, child, store, depth + 1);
+            }
+        }
+        TypeTag::Result => {
+            if let Ok(data) = semantic.type_payload(id)
+                && let Some((success, inner)) = value.result()
+            {
+                let raw = if success { data.lhs } else { data.rhs };
+                if let Some(child) = TypeId::from_raw(raw) {
+                    remember_accepted_value_at(inner, semantic, child, store, depth + 1);
+                }
+            }
+        }
+        TypeTag::Validated | TypeTag::Nominal | TypeTag::Bounded => {
+            if let Ok(data) = semantic.type_payload(id)
+                && let Some(child) = TypeId::from_raw(data.lhs)
+            {
+                remember_accepted_value_at(value, semantic, child, store, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }
 
 struct SemanticFit<'a> {
@@ -231,8 +395,8 @@ impl SemanticFit<'_> {
                         let long = items.len() >= ACCEPTED_SEMANTIC_MIN_LEN;
                         let address = Arc::as_ptr(items) as usize;
                         let store = self.semantic.identity();
-                        if long && container_was_accepted(store, id, address) {
-                            return Ok(true);
+                        if long && let Some(accepted) = self.accepted_list(items, item, store, id, address, depth)? {
+                            return Ok(accepted);
                         }
                         for element in items.iter() {
                             if !self.element_fits(ValueView::Lowered(element), item, depth + 1)? {
@@ -314,8 +478,8 @@ impl SemanticFit<'_> {
                             let remember = Arc::strong_count(entries) > 1 && entries.len() >= ACCEPTED_SEMANTIC_MIN_LEN;
                             let address = Arc::as_ptr(entries) as usize;
                             let store = self.semantic.identity();
-                            if remember && container_was_accepted(store, id, address) {
-                                return Ok(true);
+                            if remember && let Some(accepted) = self.accepted_map(entries, key, item, store, id, address, depth)? {
+                                return Ok(accepted);
                             }
                             for (found, entry) in entries.iter() {
                                 if !self.fits(ValueView::Key(found.as_ref()), key, depth + 1)?
@@ -371,9 +535,31 @@ impl SemanticFit<'_> {
                 if !value.is_record() {
                     return Ok(false);
                 }
+                let shared = match value {
+                    ValueView::Lowered(LoweredValue::RecordVec(fields))
+                        if fields.len() >= ACCEPTED_SEMANTIC_MIN_LEN
+                            && Arc::strong_count(fields) > 1 =>
+                    {
+                        let address = Arc::as_ptr(fields) as *const (Name, LoweredValue) as usize;
+                        let store = self.semantic.identity();
+                        if container_was_accepted(store, id, address) {
+                            return Ok(true);
+                        }
+                        Some((fields, address, store))
+                    }
+                    _ => None,
+                };
+                let remember = |shared: Option<(&Arc<[(Name, LoweredValue)]>, usize, u64)>| {
+                    if let Some((fields, address, store)) = shared {
+                        remember_accepted(store, id, address, CheckedRecord::Indexed(Arc::downgrade(fields)));
+                    }
+                };
                 if let ValueView::Lowered(LoweredValue::RecordVec(fields)) = value
                     && let Some(accepted) = self.record_fits_fields(fields, names, types, depth)?
                 {
+                    if accepted && !self.unsupported.get() {
+                        remember(shared);
+                    }
                     return Ok(accepted);
                 }
                 for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
@@ -382,6 +568,9 @@ impl SemanticFit<'_> {
                     if !self.element_fits(field, field_type, depth + 1)? {
                         return Ok(false);
                     }
+                }
+                if !self.unsupported.get() {
+                    remember(shared);
                 }
                 Ok(true)
             }
@@ -503,6 +692,78 @@ impl SemanticFit<'_> {
             next += 1;
         }
         Ok(Some(true))
+    }
+
+    /// Answers a `SharedList` from its accepted entry. `None` asks the caller
+    /// to walk the list; a restored entry with one changed item is validated
+    /// there and made clean once the item fits.
+    fn accepted_list(
+        &self,
+        items: &Arc<Vec<LoweredValue>>,
+        item: TypeId,
+        store: u64,
+        id: TypeId,
+        address: usize,
+        depth: usize,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        let Some(pending) = accepted_pending(store, id, address) else { return Ok(None); };
+        match pending {
+            PendingCheck::Clean => Ok(Some(true)),
+            PendingCheck::Index(index) => {
+                let Some(element) = items.get(index) else {
+                    remove_accepted(store, id, address);
+                    return Ok(None);
+                };
+                if self.element_fits(ValueView::Lowered(element), item, depth + 1)? {
+                    clear_accepted_pending(store, id, address);
+                    Ok(Some(true))
+                } else {
+                    remove_accepted(store, id, address);
+                    Ok(Some(false))
+                }
+            }
+            PendingCheck::Key(_) | PendingCheck::Dirty => {
+                remove_accepted(store, id, address);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Answers a `Map` from its accepted entry, validating the one key a
+    /// restored write changed before trusting it.
+    fn accepted_map(
+        &self,
+        entries: &Arc<std::collections::BTreeMap<crate::map_key::MapKey, LoweredValue>>,
+        key: TypeId,
+        item: TypeId,
+        store: u64,
+        id: TypeId,
+        address: usize,
+        depth: usize,
+    ) -> Result<Option<bool>, IrVerifyError> {
+        let Some(pending) = accepted_pending(store, id, address) else { return Ok(None); };
+        match pending {
+            PendingCheck::Clean => Ok(Some(true)),
+            PendingCheck::Key(changed) => {
+                let Some(entry) = entries.get(&changed) else {
+                    remove_accepted(store, id, address);
+                    return Ok(None);
+                };
+                let key_fits = self.fits(ValueView::Key(changed.as_ref()), key, depth + 1)?;
+                let fits = key_fits && self.element_fits(ValueView::Lowered(entry), item, depth + 1)?;
+                if fits {
+                    clear_accepted_pending(store, id, address);
+                    Ok(Some(true))
+                } else {
+                    remove_accepted(store, id, address);
+                    Ok(Some(false))
+                }
+            }
+            PendingCheck::Index(_) | PendingCheck::Dirty => {
+                remove_accepted(store, id, address);
+                Ok(None)
+            }
+        }
     }
 
     #[inline]
@@ -760,6 +1021,38 @@ mod tests {
     }
 
     #[test]
+    fn shared_records_remember_a_check_until_a_write_moves_them() {
+        let owner = SymbolOwner::new();
+        owner.with_current(|| {
+            let mut pools = SemanticPools::default();
+            let mut builder = SemanticPoolBuilder::default();
+            let names: Vec<Name> = (0..12).map(|index| Name::intern(format!("field_{index:02}"))).collect();
+            let ty = record_type(&names.iter().map(|name| (*name, Type::Int)).collect::<Vec<_>>());
+            let record_id = builder.intern_type(&mut pools, &ty).unwrap();
+            pools.verify().unwrap();
+            let fields = record_fields_from_vec(names.iter().map(|name| (*name, LoweredValue::Int(1))).collect::<Vec<_>>());
+            let mut value = LoweredValue::RecordVec(Arc::clone(&fields));
+            let keep = value.clone();
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&value), &pools, record_id).unwrap(), Some(true));
+            let LoweredValue::RecordVec(records) = &mut value else { unreachable!() };
+            Arc::make_mut(records)[0].1 = LoweredValue::Bool(false);
+            assert!(!Arc::ptr_eq(&fields, records));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&value), &pools, record_id).unwrap(), Some(false));
+            drop(keep);
+            // A lone record is not pinned: checking it leaves its only allocation in place.
+            let mut lone = LoweredValue::RecordVec(record_fields_from_vec(
+                names.iter().map(|name| (*name, LoweredValue::Int(2))).collect::<Vec<_>>(),
+            ));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&lone), &pools, record_id).unwrap(), Some(true));
+            let LoweredValue::RecordVec(records) = &mut lone else { unreachable!() };
+            let before = Arc::as_ptr(records) as *const (Name, LoweredValue) as usize;
+            Arc::make_mut(records)[0].1 = LoweredValue::Int(3);
+            assert_eq!(Arc::as_ptr(records) as *const (Name, LoweredValue) as usize, before);
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&lone), &pools, record_id).unwrap(), Some(true));
+        });
+    }
+
+    #[test]
     fn shared_lists_and_maps_remember_a_check_until_a_write_moves_them() {
         let owner = SymbolOwner::new();
         owner.with_current(|| {
@@ -796,6 +1089,136 @@ mod tests {
             assert_ne!(pools.identity(), other.identity());
             let other_id = SemanticPoolBuilder::default().intern_type(&mut other, &Type::List(Box::new(Type::Str))).unwrap();
             assert_eq!(value_fits_semantic_type(ValueView::Lowered(&same), &other, other_id).unwrap(), Some(false));
+        });
+    }
+
+    #[test]
+    fn a_restored_entry_validates_the_one_changed_item_before_it_is_trusted() {
+        let owner = SymbolOwner::new();
+        owner.with_current(|| {
+            let mut pools = SemanticPools::default();
+            let mut builder = SemanticPoolBuilder::default();
+            let list_id = builder.intern_type(&mut pools, &Type::List(Box::new(Type::Int))).unwrap();
+            pools.verify().unwrap();
+            let mut items = Arc::new(vec![LoweredValue::Int(2); 16]);
+            let address = Arc::as_ptr(&items) as usize;
+            let check = |items: &Arc<Vec<LoweredValue>>| {
+                let value = LoweredValue::SharedList(Arc::clone(items));
+                value_fits_semantic_type(ValueView::Lowered(&value), &pools, list_id).unwrap()
+            };
+            assert_eq!(check(&items), Some(true));
+            assert!(container_was_accepted(pools.identity(), list_id, address));
+            let taken = take_accepted(address);
+            assert_eq!(taken.len(), 1);
+            let (store, ty, pending) = taken[0].clone();
+            assert!(pending == PendingCheck::Clean);
+            assert!(!container_was_accepted(pools.identity(), list_id, address));
+            // A fitting change restored with its index is validated once and clean again.
+            Arc::make_mut(&mut items)[3] = LoweredValue::Int(9);
+            let address = Arc::as_ptr(&items) as usize;
+            remember_restored(store, ty, address, CheckedRecord::List(Arc::downgrade(&items)), pending.merge(PendingCheck::Index(3)));
+            assert!(!container_was_accepted(pools.identity(), list_id, address));
+            assert_eq!(check(&items), Some(true));
+            assert!(container_was_accepted(pools.identity(), list_id, address));
+            // A change that breaks the item type turns the restored entry invalid.
+            let (store, ty, pending) = take_accepted(address)[0].clone();
+            Arc::make_mut(&mut items)[4] = LoweredValue::Bool(false);
+            let address = Arc::as_ptr(&items) as usize;
+            remember_restored(store, ty, address, CheckedRecord::List(Arc::downgrade(&items)), pending.merge(PendingCheck::Index(4)));
+            assert_eq!(check(&items), Some(false));
+            assert!(!container_was_accepted(pools.identity(), list_id, address));
+            // Two distinct unvalidated changes fall back to a walk that answers correctly.
+            Arc::make_mut(&mut items)[4] = LoweredValue::Int(5);
+            assert_eq!(check(&items), Some(true));
+            let (store, ty, pending) = take_accepted(address)[0].clone();
+            Arc::make_mut(&mut items)[1] = LoweredValue::Int(7);
+            remember_restored(store, ty, address, CheckedRecord::List(Arc::downgrade(&items)), pending.merge(PendingCheck::Index(1)));
+            let (store, ty, pending) = take_accepted(address)[0].clone();
+            Arc::make_mut(&mut items)[2] = LoweredValue::Bool(false);
+            let address = Arc::as_ptr(&items) as usize;
+            let pending = pending.merge(PendingCheck::Index(2));
+            assert!(matches!(pending, PendingCheck::Dirty));
+            remember_restored(store, ty, address, CheckedRecord::List(Arc::downgrade(&items)), pending);
+            assert_eq!(check(&items), Some(false));
+        });
+    }
+
+    #[test]
+    fn a_long_list_the_walk_declines_is_remembered_after_the_materialized_check() {
+        let owner = SymbolOwner::new();
+        owner.with_current(|| {
+            let mut pools = SemanticPools::default();
+            let mut builder = SemanticPoolBuilder::default();
+            let list_id = builder.intern_type(&mut pools, &Type::List(Box::new(Type::Int))).unwrap();
+            let rows = Name::intern("rows");
+            let record_id = builder.intern_type(&mut pools, &record_type(&[(rows, Type::List(Box::new(Type::Int)))])).unwrap();
+            pools.verify().unwrap();
+            // The walk counts every list item against its work limit, so this
+            // list cannot finish and the check reports `None` for the fallback.
+            let items = Arc::new(vec![LoweredValue::Int(2); 70_000]);
+            let list = LoweredValue::SharedList(Arc::clone(&items));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&list), &pools, list_id).unwrap(), None);
+            let address = Arc::as_ptr(&items) as usize;
+            assert!(!container_was_accepted(pools.identity(), list_id, address));
+            remember_accepted_value(ValueView::Lowered(&list), &pools, list_id);
+            assert!(container_was_accepted(pools.identity(), list_id, address));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&list), &pools, list_id).unwrap(), Some(true));
+            // A record field that holds the long list is remembered too, so a
+            // check of the record answers without the bounded walk.
+            let record = LoweredValue::RecordVec(record_fields_from_vec(vec![
+                (rows, LoweredValue::SharedList(Arc::clone(&items))),
+            ]));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&record), &pools, record_id).unwrap(), Some(true));
+            let address = Arc::as_ptr(&items) as usize;
+            take_accepted(address);
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&record), &pools, record_id).unwrap(), None);
+            remember_accepted_value(ValueView::Lowered(&record), &pools, record_id);
+            assert!(container_was_accepted(pools.identity(), list_id, address));
+            assert_eq!(value_fits_semantic_type(ValueView::Lowered(&record), &pools, record_id).unwrap(), Some(true));
+        });
+    }
+
+    #[test]
+    fn a_restored_map_entry_validates_the_changed_key_and_value() {
+        let owner = SymbolOwner::new();
+        owner.with_current(|| {
+            let mut pools = SemanticPools::default();
+            let mut builder = SemanticPoolBuilder::default();
+            let map_id = builder.intern_type(&mut pools, &Type::Map(Box::new(Type::Str), Box::new(Type::Int))).unwrap();
+            pools.verify().unwrap();
+            let key = crate::map_key::MapKey::Str("key_00".into());
+            let mut entries = Arc::new((0..16).map(|index| (crate::map_key::MapKey::Str(format!("key_{index:02}").into()), LoweredValue::Int(index))).collect::<BTreeMap<_, _>>());
+            let keep = LoweredValue::Map(Arc::clone(&entries));
+            let check = |entries: &Arc<BTreeMap<crate::map_key::MapKey, LoweredValue>>| {
+                let value = LoweredValue::Map(Arc::clone(entries));
+                value_fits_semantic_type(ValueView::Lowered(&value), &pools, map_id).unwrap()
+            };
+            assert_eq!(check(&entries), Some(true));
+            let address = Arc::as_ptr(&entries) as usize;
+            assert!(container_was_accepted(pools.identity(), map_id, address));
+            let taken = take_accepted(address);
+            assert_eq!(taken.len(), 1);
+            let (store, ty, pending) = taken[0].clone();
+            assert!(pending == PendingCheck::Clean);
+            // The only strong holder writes in place once the entry's weak is gone.
+            drop(keep);
+            Arc::make_mut(&mut entries).insert(key.clone(), LoweredValue::Bool(false));
+            let address = Arc::as_ptr(&entries) as usize;
+            remember_restored(store, ty, address, CheckedRecord::Map(Arc::downgrade(&entries)), pending.merge(PendingCheck::Key(key.clone())));
+            assert_eq!(check(&entries), Some(false));
+            assert!(!container_was_accepted(pools.identity(), map_id, address));
+            // A valid value re-accepted after the failure validates clean when carried across a write.
+            Arc::make_mut(&mut entries).insert(key.clone(), LoweredValue::Int(4));
+            assert_eq!(check(&entries), Some(true));
+            assert!(container_was_accepted(pools.identity(), map_id, address));
+            let taken = take_accepted(address);
+            let (store, ty, pending) = taken[0].clone();
+            Arc::make_mut(&mut entries).insert(key.clone(), LoweredValue::Int(5));
+            let address = Arc::as_ptr(&entries) as usize;
+            remember_restored(store, ty, address, CheckedRecord::Map(Arc::downgrade(&entries)), pending.merge(PendingCheck::Key(key.clone())));
+            assert!(!container_was_accepted(pools.identity(), map_id, address));
+            assert_eq!(check(&entries), Some(true));
+            assert!(container_was_accepted(pools.identity(), map_id, address));
         });
     }
 }

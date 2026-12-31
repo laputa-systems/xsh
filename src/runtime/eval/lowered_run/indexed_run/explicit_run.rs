@@ -4596,7 +4596,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let header = view.header().map_err(|error| indexed_error(error, span))?;
         let slots = match arguments {
             CallArguments::Slots(slots) => slots,
-            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, span)?,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, span, Some(program))?,
         };
         let definition_span = view.definition_span().map_err(|error| indexed_error(error, span))?;
         let name = view.traceback_name().map_err(|error| indexed_error(error, span))?;
@@ -4662,7 +4662,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
         let mut slots = match arguments {
             CallArguments::Slots(slots) => slots,
-            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span, Some(execution.program()))?,
         };
         if !header.captures.is_empty() {
             self.evaluator.hydrate_lowered_captures(header, &mut slots, call_span)?;
@@ -5842,7 +5842,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, call_span))?;
         let slots = self
             .evaluator
-            .bind_lowered_values_owned(header, values, call_span)?;
+            .bind_lowered_values_owned(header, values, call_span, Some(self.program))?;
         let execution = view
             .execution()
             .map_err(|error| indexed_error(error, call_span))?;
@@ -5869,9 +5869,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .function_view_at(resolved.index)
             .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", resolved.function.display_name()).with_span(call_span))?;
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
+        let target_program = resolved.program.program();
         let slots = match arguments {
             CallArguments::Slots(slots) => slots,
-            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span, Some(target_program))?,
         };
         let execution = FullExecution::for_function(resolved.program.clone(), resolved.index)
             .map_err(|error| indexed_error(error, call_span))?;
@@ -8590,7 +8591,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let header = &plan.header;
         if args.len() != header.param_kinds.len()
             || !args.iter().zip(&header.param_kinds).enumerate()
-                .all(|(position, (value, &kind))| crate::runtime::eval::lowered_run::lowered_value_matches_param(header, position, kind, value))
+                .all(|(position, (value, &kind))| crate::runtime::eval::lowered_run::lowered_value_matches_param(header, position, kind, value, Some(program)))
         {
             return Ok(None);
         }
