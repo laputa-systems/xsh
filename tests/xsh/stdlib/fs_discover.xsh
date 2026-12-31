@@ -19,7 +19,7 @@ test test_fs_discover_prefers_names_to_keep_and_keep_to_skip { |ctx|
 
 test test_discover_filtered_walk_preserves_discovery_contract { |ctx|
   let root = test.temp_dir(ctx, name: "discover-ignored")?
-  let same_name = root / Path(root.name())
+  let same_name = root / fp"{root.name()}"
   same_name.mkdir()
   let below = fs.discover(root, [root.name()], ignore_files: true)?
   assert [row.path for row in below] == [same_name]
