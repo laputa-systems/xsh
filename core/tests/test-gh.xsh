@@ -32,6 +32,9 @@ while (my $sock = $server->accept) {
   } elsif ($path eq '/pages?page=2') { $body = '[2]'; }
   elsif ($path =~ m{^/escape}) { $headers = "Link: <http://example.com/steal>; rel=\"next\"\r\n"; $body = '[]'; }
   elsif ($path eq '/retry') { $count++; if ($count < 3) { $status = '503 Unavailable'; } else { $body = 'done'; } }
+  elsif ($path eq '/user') { $body = '{"login":"fixture-user","extra":"private detail"}'; }
+  elsif ($path eq '/invalid/user') { $status = '401 Unauthorized'; $body = '{"message":"private detail"}'; }
+  elsif ($path eq '/echo/user') { $body = '{"login":"dummy-secret"}'; }
   elsif ($path eq '/mutation') { $status = '503 Unavailable'; }
   elsif ($path eq '/api/graphql' && $payload =~ /query Pull\(/) {
     die "missing number" unless $payload =~ /"number":\s*42\b/;
@@ -202,6 +205,28 @@ test test_gh_graphql_branch_variables_and_partial_response { |ctx|
   let client = github.client(fixture.base, null)?
   assert github.graphql(client, query, {}) is Err(github.GithubError.Api {status: 200, ..})
   assert fixture.log.read_text()? == "POST /api/graphql\nPOST /graphql\n"
+}
+
+test test_gh_auth_status_checks_only_selected_host { |ctx|
+  let fixture = github_fixture(ctx)?
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let base = fixture.base
+  let host = github.host(github.client(base, null)?)?
+  let cli = fp"{ctx.core_dir}/gh.xsh"
+  let valid = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $cli -- auth status --hostname $host
+  assert valid.status.ok, valid.stderr
+  assert valid.stdout == f"Logged in to {host} account fixture-user\n" and valid.stderr == ""
+  let wrong = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $cli -- auth status --hostname github.com
+  assert !wrong.status.ok and "dummy-secret" not in wrong.stderr
+  let missing = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN="" GITHUB_ENTERPRISE_TOKEN="" ${ctx.xsh_bin} $cli -- auth status
+  assert !missing.status.ok
+  for suffix in ["/invalid", "/echo"] {
+    let api = base + suffix
+    let denied = run.capture --text GH_HOST="" GITHUB_API_URL=$api GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $cli -- auth status
+    assert !denied.status.ok and denied.stdout == ""
+    assert "dummy-secret" not in denied.stderr and "private detail" not in denied.stderr
+  }
+  assert fixture.log.read_text()? == "GET /user\nGET /invalid/user\nGET /echo/user\n"
 }
 
 test test_gh_pr_watch_reads_only_requested_fields { |ctx|
