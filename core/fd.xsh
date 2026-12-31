@@ -35,7 +35,13 @@ type FdOptions = {
 }
 
 proc emit(prefix: Path?, relative: Path, directory: Bool, nul: Bool) [io, error] {
-  let pathname = if prefix == null { relative } else { prefix / relative }
+  let pathname = if prefix != null {
+    prefix / relative
+  } else if nul or relative.bytes().starts_with(b"-") {
+    p"." / relative
+  } else {
+    relative
+  }
   let suffix = if directory { b"/" } else { b"" }
   let delimiter = if nul { b"\0" } else { b"\n" }
   io.write_stdout_bytes(bytes.concat([pathname.bytes(), suffix, delimiter]))
