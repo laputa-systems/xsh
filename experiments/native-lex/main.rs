@@ -60,7 +60,7 @@ const SQLITE_REFUSED: [(&str, &str); 2] = [
 ];
 
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 10] = [
+const REFUSED: [(&str, &str); 12] = [
     ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
@@ -71,6 +71,8 @@ const REFUSED: [(&str, &str); 10] = [
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
     ("proc f() [fs, error] -> Result[Int] { let root = fs.open_root(p\"/\")?; Ok(1) }", "ExprModuleCall[fs.open_root]"),
     ("proc f() [time, error] -> Result[Int] { let value = time.now()?; Ok(value) }", "ExprModuleCall[time.now]"),
+    ("type Narrow = {a: Int}\npure f(left: Narrow, right: Narrow) -> Narrow { {...left, a: 4, ...right, a: 9} }", "a second record spread"),
+    ("type Narrow = {a: Int}\npure f(row: Narrow) -> Narrow { {a: 4, ...row} }", "a record spread after a field"),
 ];
 
 #[derive(Clone, Copy, Debug)]

@@ -231,7 +231,7 @@ impl RecordFieldSink for crate::runtime::eval::RecordFieldBuffer {
 }
 
 /// Whether a spread operand is a record value this representation can spread.
-pub(super) fn spread_record_supported(value: &LoweredValue) -> bool {
+pub(in crate::runtime::eval) fn spread_record_supported(value: &LoweredValue) -> bool {
     matches!(
         value,
         LoweredValue::Record(_)
@@ -242,12 +242,23 @@ pub(super) fn spread_record_supported(value: &LoweredValue) -> bool {
     )
 }
 
-pub(super) fn spread_record_error(value: &LoweredValue, span: Span) -> RuntimeError {
+pub(in crate::runtime::eval) fn spread_record_error_unlocated(value: &LoweredValue) -> RuntimeError {
     RuntimeError::new(
         "type-error",
         format!("record spread expected Record, found {}", value.type_name()),
     )
-    .with_span(span)
+}
+
+pub(super) fn spread_record_error(value: &LoweredValue, span: Span) -> RuntimeError {
+    spread_record_error_unlocated(value).with_span(span)
+}
+
+pub(in crate::runtime::eval) fn put_record_override(
+    fields: &mut crate::runtime::eval::RecordFieldBuffer,
+    name: Name,
+    value: LoweredValue,
+) {
+    fields.field_put_unsorted(name, lowered_held_record_field_value(value));
 }
 
 /// Builds `{...base, name: value, ...}` from an already sorted `RecordVec`
@@ -308,16 +319,25 @@ fn append_indexed_record_entry<S: RecordFieldSink>(
         fields.field_put_unsorted(name, lowered_held_record_field_value(value));
         return Ok(());
     }
+    append_spread_value(fields, value, remaining_entries, Some(span))
+}
+
+fn append_spread_value<S: RecordFieldSink>(
+    fields: &mut S,
+    value: LoweredValue,
+    remaining_entries: usize,
+    span: Option<Span>,
+) -> Result<(), RuntimeError> {
     let spread_len = match &value {
         LoweredValue::Record(record) | LoweredValue::Module(record) => record.len(),
         LoweredValue::RecordVec(record) => record.len(),
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => 4,
         value => {
-            return Err(RuntimeError::new(
-                "type-error",
-                format!("record spread expected Record, found {}", value.type_name()),
-            )
-            .with_span(span));
+            let error = spread_record_error_unlocated(value);
+            return Err(match span {
+                Some(span) => error.with_span(span),
+                None => error,
+            });
         }
     };
     fields.field_reserve(spread_len + remaining_entries);
@@ -345,6 +365,24 @@ fn append_indexed_record_entry<S: RecordFieldSink>(
         _ => unreachable!("spread source was checked above"),
     }
     Ok(())
+}
+
+/// Finish an already evaluated leading spread using its complete runtime record.
+pub(in crate::runtime::eval) fn finish_leading_spread(
+    base: LoweredValue,
+    overrides: crate::runtime::eval::RecordFieldBuffer,
+    span: Option<Span>,
+) -> Result<LoweredValue, RuntimeError> {
+    let base = match base {
+        LoweredValue::RecordVec(fields) => return Ok(finish_spread_record(fields, overrides)),
+        base => base,
+    };
+    let mut record = crate::runtime::eval::RecordFieldBuffer::new();
+    append_spread_value(&mut record, base, overrides.len(), span)?;
+    for (name, value) in overrides {
+        record.field_put_unsorted(name, value);
+    }
+    Ok(finish_record_field_buffer(record))
 }
 
 /// A formatted string or path being assembled from its parts.
@@ -2161,18 +2199,9 @@ impl Evaluator {
                             ControlFlow::Continue(value) => value,
                             ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                         };
-                        overrides.field_put_unsorted(name, lowered_held_record_field_value(value));
+                        put_record_override(&mut overrides, name, value);
                     }
-                    let base = match base {
-                        LoweredValue::RecordVec(fields) => {
-                            return Ok(ControlFlow::Continue(finish_spread_record(fields, overrides)));
-                        }
-                        base => base,
-                    };
-                    let mut record = crate::runtime::eval::RecordFieldBuffer::new();
-                    append_indexed_record_entry(RecordEntryView::Spread(base_expr), &mut record, base, overrides.len(), call_span)?;
-                    for (name, value) in overrides { record.field_put_unsorted(name, value); }
-                    return Ok(ControlFlow::Continue(finish_record_field_buffer(record)));
+                    return Ok(ControlFlow::Continue(finish_leading_spread(base, overrides, Some(call_span))?));
                 }
                 let mut record = crate::runtime::eval::RecordFieldBuffer::new();
                 if entries.len() > crate::runtime::eval::RECORD_FIELD_BUFFER_INLINE {

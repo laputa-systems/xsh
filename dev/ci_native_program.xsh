@@ -699,6 +699,62 @@ proc stale_import(ctx: Context, sources: Path, plain: Program, native: Program, 
   print "changed import rebuild changes packaged sources, code and static executable"
 }
 
+# Match all externally visible fields and first-fault locations against the
+# ordinary interpreter, then execute the installed program without source files.
+proc width_spread_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
+  let sources = fp"{ctx.work}/width-spread-sources"
+  sources.mkdir()
+  let script = fp"{sources}/width-spread.xsh"
+  fp"{ctx.repo}/{FIXTURES}/width-spread.xsh".copy(to: script)
+  let reference = Program(xsh: ctx.interpreter, script:, artifact: null)
+  let candidate = build_program(ctx, script, "width-spread-program", self_test)?
+  let rows = [
+    {name: "parameter", action: "parameter", n: "5", function: "case_spread_width_parameter", status: 0, stdout: "{\"a\":5,\"b\":3,\"extra\":[1,2],\"z\":\"witness\"}\n", site: ""},
+    {name: "override", action: "override", n: "5", function: "case_spread_hidden_override", status: 0, stdout: "{\"a\":\"witness\",\"b\":4,\"extra\":[1,2],\"z\":\"new\"}\n", site: ""},
+    {name: "join-left", action: "join", n: "5", function: "case_spread_width_join", status: 0, stdout: "{\"a\":5,\"b\":3,\"left\":\"witness\"}\n", site: ""},
+    {name: "join-right", action: "join", n: "0", function: "case_spread_width_join", status: 0, stdout: "{\"a\":0,\"b\":3,\"right\":[1,2]}\n", site: ""},
+    {name: "fault-base", action: "fault", n: "0", function: "case_spread_fault_order", status: 3, stdout: "", site: "36:18-36:24"},
+    {name: "fault-first", action: "fault", n: "1", function: "case_spread_fault_order", status: 3, stdout: "", site: "41:32-41:44"},
+    {name: "fault-second", action: "fault", n: "2", function: "case_spread_fault_order", status: 3, stdout: "", site: "41:49-41:61"},
+    {name: "fault-clear", action: "fault", n: "3", function: "case_spread_fault_order", status: 0, stdout: "{\"a\":7,\"hidden\":11}\n", site: ""},
+  ]
+  var references: Map[Exit] = {}
+  for row in rows {
+    let original = checked_invocation(ctx, reference, [row.action, row.n, "witness"], false)?
+    guard original.status == row.status and original.stdout == bytes.from_text(row.stdout) else {
+      fail f"width spread {row.name}: ordinary result does not match the oracle"
+    }
+    if row.status == 0 {
+      guard original.stderr.is_empty() else { fail f"width spread {row.name}: unexpected ordinary stderr" }
+    } else {
+      let diagnostic = original.stderr as Str
+      guard "division-by-zero" in diagnostic and f"at {script}:{row.site}" in diagnostic else {
+        fail f"width spread {row.name}: ordinary first-fault location changed: {diagnostic}"
+      }
+    }
+    fp"{ctx.work}/width-{row.name}-interp.stdout.txt".write(original.stdout)
+    fp"{ctx.work}/width-{row.name}-interp.stderr".write(original.stderr)
+    references[row.name] = original
+  }
+  if !self_test {
+    guard candidate.artifact != null else { fail "width spread qualification requires an installed native artifact" }
+    sources.remove()
+    guard !script.exists() else { fail "width spread source survived removal" }
+    for row in rows {
+      let actual = checked_invocation(ctx, candidate, [row.action, row.n, "witness"], true)?
+      fp"{ctx.work}/width-{row.name}-native.stdout.txt".write(actual.stdout)
+      fp"{ctx.work}/width-{row.name}-native.stderr".write(actual.stderr)
+      fp"{ctx.work}/width-{row.name}-dispatch.txt".write_lines(actual.dispatch)
+      parity(f"width spread {row.name}", references[row.name], actual)
+      guard saw(actual.dispatch, row.function) else {
+        fail f"width spread {row.name}: {row.function} did not dispatch natively"
+      }
+      measure.write_json(fp"{ctx.work}/width-{row.name}.json", {status: actual.status, stdout_sha256: actual.stdout.sha256().hex(), stderr_sha256: actual.stderr.sha256().hex(), dispatch: actual.dispatch})
+    }
+  }
+  if self_test { print "width spread ordinary oracle: 8 cases" } else { print "installed-width spread parity: 8 cases with named dispatch" }
+}
+
 proc traceback_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
   let sources = fp"{ctx.work}/traceback-sources"
   sources.mkdir()
@@ -1634,7 +1690,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     cargo: {form: "--cargo PATH", default: "cargo"},
     inventory: {form: "--inventory PATH", default: ""},
     xts: {form: "--xts PATH", default: ""},
-    scope: {form: "--scope all|inventory|interruptions|scanner|ratchets", default: "all"},
+    scope: {form: "--scope all|inventory|interruptions|scanner|width|ratchets", default: "all"},
     rounds: {form: "--rounds N", default: 3},
     kit_dir: {form: "--kit-dir PATH", default: ""},
     kit_manifest: {form: "--kit-manifest SHA256", default: ""},
@@ -1670,7 +1726,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   guard options.action in ["self-test", "correctness"] else { fail "unknown qualification mode" }
   let self_test = options.action == "self-test"
   let scope = options.scope
-  guard scope in ["all", "inventory", "interruptions", "scanner", "ratchets"] else { fail "unknown correctness scope" }
+  guard scope in ["all", "inventory", "interruptions", "scanner", "width", "ratchets"] else { fail "unknown correctness scope" }
   guard !self_test or scope == "all" else { fail "self-test exercises all interpreter controls" }
   if self_test { check_budget_control(); check_kit_receipt_control() }
   if !self_test and scope in ["all", "inventory"] { inventory(ctx) }
@@ -1686,5 +1742,6 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     caught_routes(ctx, self_test)
   }
   if !self_test and scope in ["all", "scanner"] { scanner(ctx) }
+  if scope in ["all", "width"] { width_spread_routes(ctx, self_test) }
   if scope in ["all", "ratchets"] { ratchets(ctx, self_test) }
 }
