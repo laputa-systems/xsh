@@ -1,3 +1,19 @@
+test test_rg_prefixes_preserve_path_bytes_and_first_byte_column { |ctx|
+  let root = test.temp_dir(ctx, name: "rg-prefix")?
+  let file = bytes.concat([root.bytes(), b"/file-\xff\n"]) as Path
+  file.write(b"\xc3\xa9foo foo\nnone\n")
+  let cli = fp"{ctx.core_dir}/rg.xsh"
+  let got = run.capture --bytes ${ctx.xsh_bin} $cli -- --column -0 foo $root
+  assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
+  assert got.stdout == bytes.concat([file.bytes(), b"\0", b"1:3:\xc3\xa9foo foo\n"])
+  let count = run.capture --bytes ${ctx.xsh_bin} $cli -- -0c foo $root
+  assert count.status.exit_code()? == 0
+  assert count.stdout == bytes.concat([file.bytes(), b"\0", b"1\n"])
+  let inverted = run.capture --bytes ${ctx.xsh_bin} $cli -- -Iv --column foo $root
+  assert inverted.status.exit_code()? == 0
+  assert inverted.stdout == b"2:none\n"
+}
+
 test test_rg_files_consumers { |ctx|
   let root = test.temp_dir(ctx, name: "rg-books")?
   fp"{root}/.cache".mkdir()

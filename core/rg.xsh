@@ -9,6 +9,7 @@ type RgOptions = {
   line_match: Bool,
   invert: Bool,
   line_numbers: Bool,
+  column: Bool,
   no_line_number: Bool,
   with_filename: Bool,
   no_filename: Bool,
@@ -63,7 +64,8 @@ stream file_chunks(file_path: Path) [fs, error] -> Stream[Bytes] {
 
 proc search_file(input: Input, matcher: search.Matcher, show_file: Bool, options: RgOptions, highlight: Bool) [fs, error, io] -> Result[Bool] {
   let file_path = input.path
-  let name = if let file = file_path { file.display() } else { "<stdin>" }
+  let name = if let file = file_path { file.bytes() } else { b"<stdin>" }
+  let separator = if options.null_output { b"\0" } else { b":" }
   let chunks = if let file = file_path { file_chunks(file) } else { stdin_chunks() }
   var count_matches = 0
   for item in search.matches(chunks, matcher, text: true, invert: options.invert, first_only: !highlight) {
@@ -71,18 +73,18 @@ proc search_file(input: Input, matcher: search.Matcher, show_file: Bool, options
     count_matches += 1
     return true when options.quiet
     if options.list_files {
-      let raw = if let file = file_path { file.bytes() } else { bytes.from_text(name) }
-      io.write_stdout_bytes(bytes.concat([raw, if options.null_output { b"\0" } else { b"\n" }]))
+      io.write_stdout_bytes(bytes.concat([name, if options.null_output { b"\0" } else { b"\n" }]))
       return true
     }
     if !options.count {
       if !options.text and item.first_nul != null {
-        if show_file { io.write_stdout(f"{name}: ") }
+        if show_file { io.write_stdout_bytes(bytes.concat([name, b": "])) }
         io.write_stdout(f"binary file matches (found \"\\0\" byte around offset {item.first_nul})\n")
         return true
       }
-      if show_file { io.write_stdout(f"{name}:") }
-      if options.line_numbers and !options.no_line_number { io.write_stdout(f"{item.line_number}:") }
+      if show_file { io.write_stdout_bytes(bytes.concat([name, separator])) }
+      if (options.line_numbers or options.column) and !options.no_line_number { io.write_stdout(f"{item.line_number}:") }
+      if options.column and !item.spans.is_empty() { io.write_stdout(f"{item.spans[0].start + 1}:") }
       if highlight and !options.invert {
         var last = 0
         for span in item.spans {
@@ -100,7 +102,8 @@ proc search_file(input: Input, matcher: search.Matcher, show_file: Bool, options
     }
   }
   if options.count and count_matches > 0 {
-    if show_file { print f"{name}:{count_matches}" } else { print $count_matches }
+    if show_file { io.write_stdout_bytes(bytes.concat([name, separator])) }
+    print $count_matches
   }
   count_matches > 0
 }
@@ -113,6 +116,7 @@ proc main(...argv: List[Str]) [fs, error, io] {
     line_match: {form: "-x --line-regexp", default: false},
     invert: {form: "-v --invert-match", default: false},
     line_numbers: {form: "-n --line-number", default: false},
+    column: {form: "--column", default: false},
     no_line_number: {form: "--no-line-number", default: false},
     with_filename: {form: "-H --with-filename", default: false},
     no_filename: {form: "-h -I --no-filename", default: false},
