@@ -386,6 +386,6 @@ def exportedDocumentCodes7 : List Nat :=
 def exportedDocumentCodes : List Nat :=
   exportedDocumentCodes0 ++ (exportedDocumentCodes1 ++ (exportedDocumentCodes2 ++ (exportedDocumentCodes3 ++ (exportedDocumentCodes4 ++ (exportedDocumentCodes5 ++ (exportedDocumentCodes6 ++ (exportedDocumentCodes7)))))))
 
-def exportedPointFieldWord : String := "\"000008da\""
+def exportedPointFieldWord : String := "\"000008dc\""
 
 end Xsh.IR.Raw
