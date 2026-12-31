@@ -188,6 +188,10 @@ export enum QueueState: Str {
   Queued = "QUEUED", AwaitingChecks = "AWAITING_CHECKS", Mergeable = "MERGEABLE",
   Unmergeable = "UNMERGEABLE", Locked = "LOCKED",
 }
+## Commit the caller qualified before enqueuing.
+export type QualifiedHead = {oid: Str}
+## Opaque GitHub node identifier for one attempt to enter the queue.
+export type EntryId = {value: Str}
 type Commit = {oid: Str}
 ## The queue commit may be unavailable while the group is rebuilding.
 export type QueueEntry = {id: Str, position: Int, state: QueueState, headCommit: Commit?}
@@ -200,12 +204,12 @@ type WirePull = {
 export enum Integration { Pending, InQueue(QueueEntry), Removed, Replaced, Integrated, Abandoned, Stale }
 
 ## Reconcile the observed entry with the caller's last known queue identity.
-export pure integration(pull: PullRequest, expected_head: Str, previous_entry: Str?) -> Integration {
-  return Stale when pull.headRefOid != expected_head
+export pure integration(pull: PullRequest, expected_head: QualifiedHead, previous_entry: EntryId?) -> Integration {
+  return Stale when pull.headRefOid != expected_head.oid
   return Integrated when pull.state == .Merged
   return Abandoned when pull.state == .Closed
   if let entry = pull.entry {
-    return Replaced when previous_entry != null and previous_entry != entry.id
+    if let prior = previous_entry { return Replaced when prior.value != entry.id }
     return InQueue(entry)
   }
   if previous_entry == null { Pending } else { Removed }

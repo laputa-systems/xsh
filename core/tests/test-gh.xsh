@@ -234,23 +234,24 @@ test test_gh_queue_reconciles_only_the_qualified_head { |ctx|
   defer fixture.handle.cancel(kill_after: 100ms)
   let client = github.client(fixture.base + "/api/v3", null)?
   let pull = github.pull_request(client, "acme", "tool", 42)?
-  let head = "abc123"
+  let head = github.QualifiedHead("abc123")
+  let previous = github.EntryId("q")
   guard let entry = pull.entry else { fail "missing entry" }
   assert entry.id == "q" and entry.position == 2 and entry.headCommit == null
   assert entry.state == .AwaitingChecks
   assert github.integration(pull, head, null) is .InQueue(_)
-  assert github.integration(pull, head, "previous") == .Replaced
+  assert github.integration(pull, head, github.EntryId("previous")) == .Replaced
   let ready: github.QueueEntry = {...entry, state: .Mergeable, headCommit: {oid: "group"}}
-  assert github.integration({...pull, entry: ready}, head, "q") is .InQueue(_)
+  assert github.integration({...pull, entry: ready}, head, previous) is .InQueue(_)
   let failed: github.QueueEntry = {...entry, state: .Unmergeable}
-  assert github.integration({...pull, entry: failed}, head, "q") is .InQueue(_)
+  assert github.integration({...pull, entry: failed}, head, previous) is .InQueue(_)
   let out: github.PullRequest = {...pull, entry: null}
   assert github.integration(out, head, null) == .Pending
-  assert github.integration(out, head, "q") == .Removed
-  assert github.integration({...out, state: .Closed}, head, "q") == .Abandoned
+  assert github.integration(out, head, previous) == .Removed
+  assert github.integration({...out, state: .Closed}, head, previous) == .Abandoned
   let merged: github.PullRequest = {...out, state: .Merged}
-  assert github.integration(merged, head, "q") == .Integrated
-  assert github.integration(merged, "changed", "q") == .Stale
+  assert github.integration(merged, head, previous) == .Integrated
+  assert github.integration(merged, github.QualifiedHead("changed"), previous) == .Stale
   assert fixture.log.read_text()? == "POST /api/graphql\n"
 }
 
