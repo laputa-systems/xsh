@@ -1,6 +1,7 @@
 name: Native runtime kit
 
 on:
+  workflow_dispatch:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
@@ -51,8 +52,7 @@ env:
 
 jobs:
   producer:
-    # No release or default-branch trigger. Normal same-repository draft CI
-    # stages a candidate kit; a future qualified release caller can reuse it.
+    # A manual run takes the selected ref's commit from github.sha and stages only an Actions artifact.
     if: github.repository == 'laputa-systems/xsh' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-26.04
     timeout-minutes: 90
