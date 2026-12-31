@@ -1425,7 +1425,9 @@ output; a ZIP source must be a path or `Bytes`, because ZIP needs random access.
 `archive.compress`, `archive.decompress`, and `archive.decompress_bytes` handle
 single files (`.Gzip`, `.Bzip2`, `.Xz`, `.Lzma`, `.Zstd`). For data already in
 memory, `compression.compress` and `compression.decompress` convert `Bytes` with
-the `.Gzip`, `.Zlib`, or `.Deflate` framing; decompressing requires `max_bytes:`.
+the `.Gzip`, `.Zlib`, `.Deflate`, or `.Zstd` format; decompressing requires `max_bytes:`.
+Pass `.Zstd` a `prefix:` that both sides hold, such as the previous version of a
+file, and the output holds little more than the changes.
 
 ## Rendering Config from a Template
 
