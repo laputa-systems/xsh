@@ -103,7 +103,7 @@ pub(crate) fn list_processes(span: Span) -> Result<StreamValue, RuntimeError> {
 #[cfg(target_os = "linux")]
 pub(crate) fn child_pids(_span: Span) -> std::io::Result<Vec<i32>> {
     listed_children().or_else(|_| {
-        // The kernel can be built without the list.
+        // The kernel can be built without the list, and a thread can end while its list is read.
         let me = i64::from(std::process::id());
         let mut children = Vec::new();
         for entry in std::fs::read_dir("/proc")?.flatten() {
@@ -126,6 +126,11 @@ fn listed_children() -> std::io::Result<Vec<i32>> {
         children.extend(listed.split_whitespace().filter_map(|pid| pid.parse::<i32>().ok()));
     }
     Ok(children)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn child_pids(_span: Span) -> std::io::Result<Vec<i32>> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// The children of this process.

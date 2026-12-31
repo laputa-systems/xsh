@@ -179,7 +179,12 @@ fn first_ended_child() -> io::Result<Option<i32>> {
 }
 
 fn reap_ended_child(pid: i32) -> io::Result<Option<(rprocess::Pid, rprocess::WaitStatus)>> {
-    match rprocess::waitpid(rprocess::Pid::from_raw(pid), rprocess::WaitOptions::NOHANG) {
+    // Without a pid, `waitpid` would take any child.
+    let Some(pid) = rprocess::Pid::from_raw(pid) else {
+        return Ok(None);
+    };
+    match rprocess::waitpid(Some(pid), rprocess::WaitOptions::NOHANG) {
+        // It is no longer a child: something else waited for it.
         Err(rio::Errno::CHILD) => Ok(None),
         waited => waited.map_err(io::Error::from),
     }
