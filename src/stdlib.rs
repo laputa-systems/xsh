@@ -134,14 +134,19 @@ pub struct StdlibLibrary {
 
 const LIBRARIES: &[StdlibLibrary] = &[
     StdlibLibrary {
-        name: "github",
-        key: "<xsh-library:github>",
-        source: include_str!("../stdlib/github.xsh"),
+        name: "fuzzy",
+        key: "<xsh-library:fuzzy>",
+        source: include_str!("../stdlib/fuzzy.xsh"),
     },
     StdlibLibrary {
         name: "git",
         key: "<xsh-library:git>",
         source: include_str!("../stdlib/git.xsh"),
+    },
+    StdlibLibrary {
+        name: "github",
+        key: "<xsh-library:github>",
+        source: include_str!("../stdlib/github.xsh"),
     },
     StdlibLibrary {
         name: "html",
@@ -157,6 +162,16 @@ const LIBRARIES: &[StdlibLibrary] = &[
         name: "search",
         key: "<xsh-library:search>",
         source: include_str!("../stdlib/search.xsh"),
+    },
+    StdlibLibrary {
+        name: "source_count",
+        key: "<xsh-library:source_count>",
+        source: include_str!("../stdlib/source_count.xsh"),
+    },
+    StdlibLibrary {
+        name: "zip",
+        key: "<xsh-library:zip>",
+        source: include_str!("../stdlib/zip.xsh"),
     },
 ];
 

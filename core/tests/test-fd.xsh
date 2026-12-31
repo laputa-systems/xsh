@@ -1,3 +1,17 @@
+test test_fd_glob_matches_the_complete_raw_basename { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-globs")?
+  let raw = bytes.concat([root.bytes(), b"/a-\xff-b3.TXT"]) as Path
+  raw.write("raw")
+  fp"{root}/a-x-b3.txt.tmp".write("extra suffix")
+  fp"{root}/a-x-b5.txt".write("out of range")
+  fp"{root}/a-x-b2.txt".write("excluded")
+  let cli = fp"{ctx.core_dir}/fd.xsh"
+  let output = run.bytes ${ctx.xsh_bin} $cli -- -g -0 -E "*-b2.*" "a-?-b[1-4].txt" $root
+  assert output == bytes.concat([raw.bytes(), b"\0"])
+  let multiple = run.bytes ${ctx.xsh_bin} $cli -- -g -0 -s "a*x*b5.txt" $root
+  assert multiple == bytes.concat([root.bytes(), b"/a-x-b5.txt\0"])
+}
+
 test test_fd_preserves_root_raw_bytes_and_directory_separator { |ctx|
   let root = test.temp_dir(ctx, name: "fd-paths")?
   let folder = fp"{root}/child"
