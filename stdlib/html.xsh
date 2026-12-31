@@ -21,6 +21,15 @@ export enum Namespace {Html, Svg, MathMl}
 ## An attribute of an element, with its references decoded.
 export type Attribute = {name: Str, value: Str}
 
+## The comparison used by a selector attribute.
+export enum AttributeOperator {Presence, Equal, Contains, Prefix, Word}
+
+## An attribute predicate in a selector.
+export type SelectorAttribute = {name: Str, operator: AttributeOperator, value: Str, case_insensitive: Bool}
+
+## The tag, id, classes, and attributes an element must satisfy.
+export type Selector = {tag: Str?, id: Str?, classes: List[Str], attributes: List[SelectorAttribute]}
+
 ## `name` is the tag of an element, the target of an instruction or the name of a doctype, and
 ## `text` is the content of a text, a comment or an instruction. A doctype keeps its identifiers as
 ## the attributes `public` and `system`. The parent of the document is -1.
@@ -592,6 +601,81 @@ export pure attribute(node: Node, name: Str) -> Str? {
 export pure elements(tree: Tree, names: List[Str], node: Int = 0) -> List[Int] {
   let nodes = tree.nodes
   [i for i in range(node + 1, nodes[node].end) if nodes[i].kind == .Element and nodes[i].namespace == .Html and nodes[i].name in names]
+}
+
+## Whether an element satisfies any of these selectors.
+export pure matches(node: Node, selectors: List[Selector]) -> Bool {
+  node.kind == .Element and (selectors |> any selector_matches(node, .))
+}
+
+## The matching elements below `node`, in document order.
+export pure select(tree: Tree, selectors: List[Selector], node = 0) -> List[Int] {
+  let nodes = tree.nodes
+  [i for i in range(node + 1, nodes[node].end) if matches(nodes[i], selectors)]
+}
+
+## The nearest matching element at or above `node`.
+export pure closest(tree: Tree, node: Int, selectors: List[Selector]) -> Int? {
+  let item = tree.nodes[node]
+  return node when matches(item, selectors)
+  return null when item.parent < 0
+  closest(tree, item.parent, selectors)
+}
+
+pure selector_matches(node: Node, selector: Selector) -> Bool {
+  return false when node.kind != .Element
+  if selector.tag != null {
+    return false when node.name.lower() != selector.tag.lower()
+  }
+  if selector.id != null {
+    return false when attribute_value(node, "id") != selector.id
+  }
+  let classes = ascii_words(attribute_value(node, "class") ?? "")
+  for name in selector.classes {
+    return false unless name in classes
+  }
+  for predicate in selector.attributes {
+    return false unless attribute_matches(node, predicate)
+  }
+  true
+}
+
+pure attribute_matches(node: Node, predicate: SelectorAttribute) -> Bool {
+  let actual = attribute_value(node, predicate.name)
+  return actual != null when predicate.operator == .Presence
+  guard let value = actual else { return false }
+  let expected = predicate.value
+  let left = if predicate.case_insensitive { value.lower() } else { value }
+  let right = if predicate.case_insensitive { expected.lower() } else { expected }
+  match predicate.operator {
+    Presence => true
+    Equal => left == right
+    Contains => right in left
+    Prefix => left.starts_with(right)
+    Word => right in ascii_words(left)
+  }
+}
+
+pure attribute_value(node: Node, name: Str) -> Str? {
+  for item in node.attributes {
+    return item.value when item.name.lower() == name.lower()
+  }
+  null
+}
+
+pure ascii_words(value: Str) -> List[Str] {
+  var word = ""
+  collect {
+    for character in value {
+      if character == " " or character == "\t" or character == "\n" or character == "\r" or character == "\u{c}" {
+        yield word unless word == ""
+        word = ""
+      } else {
+        word += character
+      }
+    }
+    yield word unless word == ""
+  }
 }
 
 ## The markup of a node and everything in it. For the document this is the markup of its children.
