@@ -53,6 +53,7 @@ pure shebang(line: Bytes) -> Bool {
   if text.starts_with(b" ") { text = text[1..] }
   var length = 0
   if text.starts_with(b"/usr/bin/env -S xsh") { length = b"/usr/bin/env -S xsh".len() } else if text.starts_with(b"/usr/bin/env xsh") { length = b"/usr/bin/env xsh".len() } else if text.starts_with(b"/bin/xsh") { length = b"/bin/xsh".len() } else { return false }
+  # loc accepts nonalphabetic suffixes, including interpreter versions.
   let following = text.byte_at(length) ?? 0
   !((following >= 65 and following <= 90) or (following >= 97 and following <= 122))
 }
