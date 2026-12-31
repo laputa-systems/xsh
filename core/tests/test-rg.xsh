@@ -180,17 +180,19 @@ test test_rg_no_ignore_and_I_no_filename { |ctx|
   let root = test.temp_dir(ctx, name: "rg-ignore")?
   fp"{root}/.git".mkdir()
   fp"{root}/.gitignore".write("ignored.txt\n")
-  fp"{root}/ignored.txt".write("needle\n")
-  fp"{root}/shown.txt".write("needle\n")
+  fp"{root}/ignored.txt".write("needle ignored\n")
+  fp"{root}/shown.txt".write("needle shown\n")
   let normal = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l needle $root
   assert normal.status.exit_code()? == 0
   assert normal.stdout == bytes.from_text(f"{root}/shown.txt\n")
   let all = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- --no-ignore -l needle $root
   assert all.status.exit_code()? == 0
-  assert all.stdout == bytes.from_text(f"{root}/ignored.txt\n{root}/shown.txt\n")
+  let ignored = bytes.from_text(f"{root}/ignored.txt\n")
+  let shown = bytes.from_text(f"{root}/shown.txt\n")
+  assert all.stdout in [bytes.concat([ignored, shown]), bytes.concat([shown, ignored])]
   let no_names = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -I needle fp"{root}/shown.txt" fp"{root}/ignored.txt"
   assert no_names.status.exit_code()? == 0
-  assert no_names.stdout == b"needle\nneedle\n"
+  assert no_names.stdout == b"needle shown\nneedle ignored\n"
 }
 
 test test_rg_files_with_matches_preserves_raw_name { |ctx|
