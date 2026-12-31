@@ -48,7 +48,7 @@ pure latest(runs: List[Run], path: Str, repository: Str, sha: Str, branch: Str) 
 proc require_other_manual_checks(repository: Str, sha: Str, workflow: Str) {
   let response = run.capture --text gh run list --repo $repository --commit $sha --limit 100 --json name,status,conclusion
   guard response.status.ok else { fail f"cannot query manual CI: {response.stderr.trim()}" }
-  let checks = [check for check in json.decode(response.stdout)?.require(List[Summary])? if check.name not in [workflow, f"{workflow} Darwin"]]
+  let checks = [check for check in json.decode(response.stdout)?.require(List[Summary])? if check.name != workflow]
   guard ! checks.is_empty() else { fail "no CI runs on this commit" }
   for check in checks {
     guard check.status == "completed" and (check.conclusion ?? "") in ["success", "skipped", "neutral"] else { fail f"red or incomplete CI: {check.name}" }
