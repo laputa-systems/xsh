@@ -145,6 +145,21 @@ export proc call(client: Client, method: Str, route: Str, body: Str?, headers: L
   Ok(response)
 }
 
+## Submit a GraphQL operation once. Partial data with errors is not a usable result.
+export proc graphql(client: Client, query: Str, variables: Map[Any], headers: List[Header] = []) -> Result[Response, Error] {
+  let body = json.encode({query: query, variables: variables})?
+  let response = call(client, "POST", "graphql", body, headers: headers + [Header(name: "Content-Type", value: "application/json")])?
+  let envelope = json.decode(response.body)?.require(Map[Any])?
+  if "errors" in envelope {
+    let errors = (envelope.get("errors") ?? null).require(List[Any])?
+    if !errors.is_empty() { return Err(GithubError.Api(status: response.status, message: "GitHub GraphQL operation returned errors")) }
+  }
+  if (envelope.get("data") ?? null).require(Map[Any]) is Err(_) {
+    return Err(GithubError.Permanent("GitHub GraphQL response has no data object"))
+  }
+  Ok(response)
+}
+
 ## Get one successful response.
 export proc get(client: Client, route: Str) -> Result[Response, Error] {
   call(client, "GET", route, null)

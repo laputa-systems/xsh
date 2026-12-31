@@ -15,7 +15,13 @@ my $count = 0;
 while (my $sock = $server->accept) {
   my $line = <$sock>;
   my ($method, $path) = split / /, $line;
-  while (my $header = <$sock>) { last if $header =~ /^\r?\n$/; }
+  my $length = 0;
+  while (my $header = <$sock>) {
+    last if $header =~ /^\r?\n$/;
+    $length = $1 if $header =~ /^Content-Length:\s*(\d+)/i;
+  }
+  my $payload = '';
+  read($sock, $payload, $length) == $length or die "short body" if $length;
   open(my $out, '>>', $log) or die $!;
   print $out "$method $path\n";
   close($out);
@@ -27,6 +33,12 @@ while (my $sock = $server->accept) {
   elsif ($path =~ m{^/escape}) { $headers = "Link: <http://example.com/steal>; rel=\"next\"\r\n"; $body = '[]'; }
   elsif ($path eq '/retry') { $count++; if ($count < 3) { $status = '503 Unavailable'; } else { $body = 'done'; } }
   elsif ($path eq '/mutation') { $status = '503 Unavailable'; }
+  elsif ($path eq '/api/graphql') {
+    $body = '{"data":' . $payload . '}';
+  }
+  elsif ($path eq '/graphql') {
+    $body = '{"data":{"partial":true},"errors":[{"message":"sensitive fixture"}]}';
+  }
   elsif ($path eq '/limit') { $status = '403 Forbidden'; $headers = "X-RateLimit-Remaining: 0\r\n"; }
   elsif ($path eq '/repos/acme/tool') { $body = '{"full_name":"acme/tool","default_branch":"main"}'; }
   print $sock "HTTP/1.1 $status\r\n${headers}Content-Length: ".length($body)."\r\nConnection: close\r\n\r\n$body";
@@ -167,6 +179,25 @@ test test_gh_pages_stay_on_origin_and_get_retries_are_bounded { |ctx|
   assert requests.split("POST /mutation\n").len() == 2
   assert requests.split("GET /limit\n").len() == 2
   assert "example.com" not in requests
+}
+
+test test_gh_graphql_branch_variables_and_partial_response { |ctx|
+  let fixture = github_fixture(ctx)?
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let base = fixture.base + "/api/v3"
+  let query = r"query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } } }"
+  let result = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- api graphql -F owner=acme -F name=tool -F "ref=refs/heads/a=b" -f f"query={query}"
+  assert result.status.exited_with(0), result.stderr
+  let response = json.decode(result.stdout)?.require(Map[Any])?
+  let data = response.get("data")?.require(Map[Any])?
+  assert data.get("query")? == query
+  let variables = data.get("variables")?.require(Map[Any])?
+  assert variables.get("owner")? == "acme"
+  assert variables.get("name")? == "tool"
+  assert variables.get("ref")? == "refs/heads/a=b"
+  let client = github.client(fixture.base, null)?
+  assert github.graphql(client, query, {}) is Err(github.GithubError.Api {status: 200, ..})
+  assert fixture.log.read_text()? == "POST /api/graphql\nPOST /graphql\n"
 }
 
 test test_gh_repo_view_projects_requested_fields { |ctx|
