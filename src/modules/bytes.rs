@@ -112,7 +112,87 @@ pub(crate) fn strings(bytes: &[u8], min_len: i64, span: Span) -> Result<Vec<Valu
     Ok(output)
 }
 
-pub(crate) fn zero_arc(length: i64, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
+// Arc has no fallible zeroed slice constructor. Box owns a fallibly allocated
+// payload, while literals and existing Arc slices keep their original storage.
+#[derive(Clone, Debug)]
+pub(crate) enum SharedBytes {
+    Slice(Arc<[u8]>),
+    Buffer(Arc<Box<[u8]>>),
+}
+
+impl SharedBytes {
+    // The indexed literal codec, map keys and process redirections use Arc slices.
+    pub(crate) fn to_arc(&self) -> Arc<[u8]> {
+        match self {
+            Self::Slice(bytes) => bytes.clone(),
+            Self::Buffer(_) => Arc::from(self.as_ref()),
+        }
+    }
+
+    fn make_mut(&mut self) -> &mut [u8] {
+        #[cfg(feature = "native-lex")]
+        {
+            let shared = match self {
+                Self::Slice(bytes) => Arc::strong_count(bytes) > 1,
+                Self::Buffer(bytes) => Arc::strong_count(bytes) > 1,
+            };
+            if shared {
+                crate::runtime::eval::native_profile::record_cow(
+                    crate::runtime::eval::native_profile::CowKind::BytesCopyOnWrite,
+                    1,
+                    self.len(),
+                );
+            }
+        }
+        match self {
+            Self::Slice(bytes) => Arc::make_mut(bytes),
+            Self::Buffer(bytes) => Arc::make_mut(bytes).as_mut(),
+        }
+    }
+}
+
+impl std::ops::Deref for SharedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Slice(bytes) => bytes,
+            Self::Buffer(bytes) => bytes,
+        }
+    }
+}
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl PartialEq for SharedBytes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl From<Arc<[u8]>> for SharedBytes {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        Self::Slice(bytes)
+    }
+}
+
+impl From<&[u8]> for SharedBytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self::Slice(bytes.into())
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Slice(bytes.into())
+    }
+}
+
+pub(crate) fn zero_arc(length: i64, span: Span) -> Result<SharedBytes, RuntimeError> {
     let out_of_memory = || {
         RuntimeError::host("bytes-zero", &std::io::Error::from_raw_os_error(libc::ENOMEM))
             .with_span(span)
@@ -121,7 +201,10 @@ pub(crate) fn zero_arc(length: i64, span: Span) -> Result<Arc<[u8]>, RuntimeErro
         return Err(RuntimeError::new("bytes-zero", "length cannot be negative").with_span(span));
     }
     let length = usize::try_from(length).map_err(|_| out_of_memory())?;
-    shared_zeroed_arc(length).ok_or_else(out_of_memory)
+    let payload = Box::<[u8]>::try_new_zeroed_slice(length).map_err(|_| out_of_memory())?;
+    // SAFETY: structure(none): the allocation is zeroed and every byte is a valid u8.
+    let bytes = unsafe { payload.assume_init() };
+    Arc::try_new(bytes).map(SharedBytes::Buffer).map_err(|_| out_of_memory())
 }
 
 fn arc_payload_fits(length: usize) -> bool {
@@ -132,31 +215,6 @@ fn arc_payload_fits(length: usize) -> bool {
 
 fn shared_uninit_arc(length: usize) -> Option<Arc<[std::mem::MaybeUninit<u8>]>> {
     arc_payload_fits(length).then(|| Arc::<[u8]>::new_uninit_slice(length))
-}
-
-fn shared_zeroed_arc(length: usize) -> Option<Arc<[u8]>> {
-    if !arc_payload_fits(length) {
-        return None;
-    }
-    // `new_zeroed_slice` aborts when the allocator refuses the request, and a
-    // refused `bytes.zero` is the host ENOMEM error its callers report (for
-    // example `split -a` failing with "memory exhausted"). Probe the same byte
-    // count through the C allocator first and release it: the probe is outside
-    // the counted global allocator, and the zeroed buffer stays one allocation.
-    if length > 0 {
-        // SAFETY: calloc returns either null or a freeable allocation; a
-        // non-null result is freed before returning.
-        unsafe {
-            let probe = libc::calloc(1, length);
-            if probe.is_null() {
-                return None;
-            }
-            libc::free(probe);
-        }
-    }
-    // SAFETY: structure(none): reads no prepared IR; zero is a valid u8,
-    // and new_zeroed_slice initializes the entire allocation to zero.
-    Some(unsafe { Arc::<[u8]>::new_zeroed_slice(length).assume_init() })
 }
 
 pub(crate) fn concat(chunks: &[&[u8]]) -> Arc<[u8]> {
@@ -322,20 +380,20 @@ pub(crate) fn unpack_int_be(
 }
 
 pub(crate) fn with_int_le_arc(
-    data: Arc<[u8]>,
+    data: SharedBytes,
     value: i64,
     width: i64,
     offset: i64,
-) -> Result<Arc<[u8]>, Arc<[u8]>> {
+) -> Result<SharedBytes, SharedBytes> {
     with_int_arc(data, value, width, offset, true)
 }
 
 pub(crate) fn with_int_be_arc(
-    data: Arc<[u8]>,
+    data: SharedBytes,
     value: i64,
     width: i64,
     offset: i64,
-) -> Result<Arc<[u8]>, Arc<[u8]>> {
+) -> Result<SharedBytes, SharedBytes> {
     with_int_arc(data, value, width, offset, false)
 }
 
@@ -360,25 +418,15 @@ pub(crate) fn with_int_be_vec(
 }
 
 pub(crate) fn with_bytes_arc(
-    mut data: Arc<[u8]>,
+    mut data: SharedBytes,
     offset: i64,
     patch: &[u8],
-) -> Result<Arc<[u8]>, Arc<[u8]>> {
+) -> Result<SharedBytes, SharedBytes> {
     let Some(range) = patch_range(data.len(), offset, patch.len()) else {
         return Err(data);
     };
-    #[cfg(feature = "native-lex")]
-    let shared = Arc::strong_count(&data) > 1;
-    let slice = Arc::make_mut(&mut data);
+    let slice = data.make_mut();
     slice[range].copy_from_slice(patch);
-    #[cfg(feature = "native-lex")]
-    if shared {
-        crate::runtime::eval::native_profile::record_cow(
-            crate::runtime::eval::native_profile::CowKind::BytesCopyOnWrite,
-            1,
-            data.len(),
-        );
-    }
     Ok(data)
 }
 
@@ -391,27 +439,17 @@ pub(crate) fn with_bytes_vec(data: Vec<u8>, offset: i64, patch: &[u8]) -> Option
 }
 
 fn with_int_arc(
-    mut data: Arc<[u8]>,
+    mut data: SharedBytes,
     value: i64,
     width: i64,
     offset: i64,
     little_endian: bool,
-) -> Result<Arc<[u8]>, Arc<[u8]>> {
+) -> Result<SharedBytes, SharedBytes> {
     let Some(write) = int_write(data.len(), value, width, offset, little_endian) else {
         return Err(data);
     };
-    #[cfg(feature = "native-lex")]
-    let shared = Arc::strong_count(&data) > 1;
-    let slice = Arc::make_mut(&mut data);
+    let slice = data.make_mut();
     slice[write.offset..write.offset + write.width].copy_from_slice(&write.bytes[..write.width]);
-    #[cfg(feature = "native-lex")]
-    if shared {
-        crate::runtime::eval::native_profile::record_cow(
-            crate::runtime::eval::native_profile::CowKind::BytesCopyOnWrite,
-            1,
-            data.len(),
-        );
-    }
     Ok(data)
 }
 
@@ -727,7 +765,7 @@ pub(crate) fn read_at(
     length: i64,
     regular: bool,
     span: Span,
-) -> Result<Arc<[u8]>, RuntimeError> {
+) -> Result<Vec<u8>, RuntimeError> {
     let kind = "bytes-read-at";
     if offset < 0 {
         return Err(RuntimeError::new(kind, "offset cannot be negative").with_span(span));
@@ -742,15 +780,11 @@ pub(crate) fn read_at(
     guard_regular_file(&file, regular, kind, span)?;
     file.seek(SeekFrom::Start(offset as u64))
         .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
-    let Some(mut data) = shared_zeroed_arc(length) else {
-        let message = Vec::<u8>::new()
-            .try_reserve_exact(length)
-            .err()
-            .map_or_else(|| std::io::Error::from_raw_os_error(libc::ENOMEM).to_string(), |error| error.to_string());
-        return Err(RuntimeError::new(kind, message).with_span(span));
-    };
-    let buffer = Arc::get_mut(&mut data).expect("new Arc has no aliases");
-    file.read_exact(buffer)
+    let mut data = Vec::new();
+    data.try_reserve_exact(length)
+        .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))?;
+    data.resize(length, 0);
+    file.read_exact(&mut data)
         .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
     Ok(data)
 }
@@ -1330,7 +1364,7 @@ mod tests {
 
     #[test]
     fn in_place_byte_writes_match_pack_and_splice() {
-        let data: Arc<[u8]> = Arc::from(&b"\x80\xff\x7f\0\x01\x02\x03\x04"[..]);
+        let data = SharedBytes::from(&b"\x80\xff\x7f\0\x01\x02\x03\x04"[..]);
         for value in [
             0,
             1,
@@ -1390,45 +1424,45 @@ mod tests {
 
     #[test]
     fn in_place_byte_writes_copy_only_on_shared_storage_and_leave_failures_untouched() {
-        let unique: Arc<[u8]> = Arc::from(&b"\0\0\0\0"[..]);
+        let unique = SharedBytes::from(&b"\0\0\0\0"[..]);
         let pointer = unique.as_ptr();
         let patched = with_int_le_arc(unique, 0x1122_3344, 4, 0).expect("valid write");
         assert_eq!(patched.as_ptr(), pointer);
         assert_eq!(&*patched, b"\x44\x33\x22\x11");
 
-        let shared: Arc<[u8]> = Arc::from(&b"\0\0\0\0"[..]);
-        let alias = Arc::clone(&shared);
+        let shared = SharedBytes::from(&b"\0\0\0\0"[..]);
+        let alias = shared.clone();
         let pointer = shared.as_ptr();
         let patched = with_int_be_arc(shared, 65535, 2, 1).expect("valid write");
         assert_ne!(patched.as_ptr(), pointer);
         assert_eq!(&*patched, b"\0\xff\xff\0");
         assert_eq!(&*alias, b"\0\0\0\0");
 
-        let unique: Arc<[u8]> = Arc::from(&b"abcd"[..]);
+        let unique = SharedBytes::from(&b"abcd"[..]);
         let pointer = unique.as_ptr();
         let patched = with_bytes_arc(unique, 1, b"XY").expect("valid patch");
         assert_eq!(patched.as_ptr(), pointer);
         assert_eq!(&*patched, b"aXYd");
 
-        let shared: Arc<[u8]> = Arc::from(&b"abcd"[..]);
-        let alias = Arc::clone(&shared);
+        let shared = SharedBytes::from(&b"abcd"[..]);
+        let alias = shared.clone();
         let pointer = shared.as_ptr();
         let patched = with_bytes_arc(shared, 1, b"XY").expect("valid patch");
         assert_ne!(patched.as_ptr(), pointer);
         assert_eq!(&*patched, b"aXYd");
         assert_eq!(&*alias, b"abcd");
 
-        let original: Arc<[u8]> = Arc::from(&b"\x01\x02"[..]);
+        let original = SharedBytes::from(&b"\x01\x02"[..]);
         let pointer = original.as_ptr();
         let failed = with_int_le_arc(original, 1, 4, 0).expect_err("short buffer");
         assert_eq!(failed.as_ptr(), pointer);
         assert_eq!(&*failed, b"\x01\x02");
-        let failed = with_int_be_arc(Arc::clone(&failed), 256, 1, 0).expect_err("value too wide");
+        let failed = with_int_be_arc(failed.clone(), 256, 1, 0).expect_err("value too wide");
         assert_eq!(&*failed, b"\x01\x02");
-        let failed = with_bytes_arc(Arc::clone(&failed), 1, b"xyz").expect_err("patch too long");
+        let failed = with_bytes_arc(failed.clone(), 1, b"xyz").expect_err("patch too long");
         assert_eq!(&*failed, b"\x01\x02");
 
-        let unique: Arc<[u8]> = Arc::from(b"abc".as_slice());
+        let unique = SharedBytes::from(b"abc".as_slice());
         let pointer = unique.as_ptr();
         let unchanged = with_bytes_arc(unique, 3, b"").expect("empty patch at end");
         assert_eq!(unchanged.as_ptr(), pointer);

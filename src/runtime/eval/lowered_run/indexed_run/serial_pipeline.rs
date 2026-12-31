@@ -516,7 +516,7 @@ fn indexed_bytes_chunks_with_poll(
         if index & 1023 == 0 {
             poll()?;
         }
-        chunks.push(LoweredValue::Bytes(Arc::from(chunk)));
+        chunks.push(LoweredValue::Bytes(chunk.into()));
     }
     Ok(chunks)
 }

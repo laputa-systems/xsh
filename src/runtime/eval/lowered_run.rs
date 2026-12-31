@@ -2942,7 +2942,7 @@ fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<Lo
         let LoweredValue::Int(value) = item else { unreachable!("validated integer list") };
         *value
     });
-    Ok(bytes_module::from_ints(ints, span).map(LoweredValue::Bytes))
+    Ok(bytes_module::from_ints(ints, span).map(|bytes| LoweredValue::Bytes(bytes.into())))
 }
 
 fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Arc<[u8]>, RuntimeError> {
@@ -3026,7 +3026,7 @@ fn lowered_bytes_with_int(
             }
         }
         LoweredValue::BytesView(view) => {
-            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            let owned = view.as_slice().into();
             let patched = if little_endian {
                 bytes_module::with_int_le_arc(owned, value, width, offset)
             } else {
@@ -3071,7 +3071,7 @@ fn lowered_bytes_with_patch(
             }
         },
         LoweredValue::BytesView(view) => {
-            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            let owned = view.as_slice().into();
             match bytes_module::with_bytes_arc(owned, offset, patch) {
                 Ok(bytes) => LoweredValue::Bytes(bytes),
                 Err(_) => {
@@ -3115,20 +3115,20 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
             error_constructor("validation", text(0, "error.failure")?.to_owned()),
             span,
         )?),
-        (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?))),
+        (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?).into())),
         (RuntimeOp::BytesConcat, 1) => Converted::Value(LoweredValue::Bytes(
-            lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?,
+            lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?.into(),
         )),
         (RuntimeOp::BytesFromInts, 1) => {
             Converted::Result(lowered_bytes_from_ints(values[0].as_ref().expect("checked value length"), span)?)
         }
         (RuntimeOp::BytesPackLe, 2) => Converted::Result(
             bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span)
-                .map(LoweredValue::Bytes),
+                .map(|bytes| LoweredValue::Bytes(bytes.into())),
         ),
         (RuntimeOp::BytesPackBe, 2) => Converted::Result(
             bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span)
-                .map(LoweredValue::Bytes),
+                .map(|bytes| LoweredValue::Bytes(bytes.into())),
         ),
         (RuntimeOp::BytesUnpackLe, 2 | 3) => {
             let offset = if values.len() == 3 { int(2, "bytes.unpack_le")? } else { 0 };
@@ -3186,7 +3186,7 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
         (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
             bytes_module::pack_signed(
                 int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
-            ).map(LoweredValue::Bytes),
+            ).map(|bytes| LoweredValue::Bytes(bytes.into())),
         ),
         (RuntimeOp::BytesUnpackSigned, 4) => Converted::Result(
             bytes_module::unpack_signed(
@@ -3209,7 +3209,7 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
             };
             Converted::Result(
                 bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span)
-                    .map(LoweredValue::Bytes),
+                    .map(|bytes| LoweredValue::Bytes(bytes.into())),
             )
         }
         (RuntimeOp::BytesUnpackFloat, 4) => Converted::Result(
@@ -3464,7 +3464,7 @@ fn lowered_command_redirections(
 
     if let Some(value) = stdin {
         match value {
-            LoweredValue::Bytes(bytes) => redirections.push(CommandRedirection::Input { bytes }),
+            LoweredValue::Bytes(bytes) => redirections.push(CommandRedirection::Input { bytes: bytes.to_arc() }),
             // A child owns its stdin bytes after the evaluator frame ends.
             LoweredValue::BytesView(view) => redirections.push(CommandRedirection::Input {
                 bytes: Arc::from(view.as_slice()),
@@ -4790,7 +4790,7 @@ enum LoweredScalarCursor {
         end: usize,
     },
     Bytes {
-        bytes: Arc<[u8]>,
+        bytes: super::SharedBytes,
         position: usize,
         end: usize,
     },
@@ -6498,7 +6498,7 @@ impl Evaluator {
                     span,
                 )?;
                 match read_host_path_bytes(&self.host_path(&path), span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -7881,7 +7881,7 @@ impl Evaluator {
                     span,
                 )?;
                 match bytes_module::squeeze(data, byte, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -7921,7 +7921,7 @@ impl Evaluator {
                     span,
                 )?;
                 match bytes_module::read_at(self.host_path(&path), offset, length, regular, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -10553,7 +10553,7 @@ mod bytes_argument_tests {
         let first: Arc<[u8]> = Arc::from(&[b'a'; 4096][..]);
         let second: Arc<[u8]> = Arc::from(&[b'b'; 8192][..]);
         let total = first.len() + second.len();
-        let items = vec![LoweredValue::Bytes(first), LoweredValue::Bytes(second)];
+        let items = vec![LoweredValue::Bytes(first.into()), LoweredValue::Bytes(second.into())];
         let concat = evaluator
             .eval_lowered_module_call_values(
                 RuntimeOp::BytesConcat,
@@ -10954,7 +10954,7 @@ mod scalar_cursor_tests {
         );
         assert!(cursor.next().is_none());
         let source: Arc<[u8]> = Arc::from([7, 0, 128, 255, 8]);
-        let view = crate::runtime::eval::lowered_bytes_view_value(source.clone(), 1, 4);
+        let view = crate::runtime::eval::lowered_bytes_view_value(source.clone().into(), 1, 4);
         let mut cursor = LoweredScalarCursor::try_new(view).ok().unwrap();
         assert_eq!(Arc::strong_count(&source), 2);
         assert!(matches!(cursor.next(), Some(LoweredValue::Int(0))));

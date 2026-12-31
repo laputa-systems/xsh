@@ -112,7 +112,7 @@ impl Evaluator {
                 )
                 .with_span(span));
             }
-            return Ok(ProcessRedirection::Input { bytes });
+            return Ok(ProcessRedirection::Input { bytes: bytes.to_arc() });
         }
         let value = value.into_value();
         let target = match mode {
