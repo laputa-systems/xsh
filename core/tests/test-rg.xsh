@@ -150,7 +150,7 @@ test test_rg_files_with_matches_preserves_raw_name { |ctx|
   let raw = bytes.concat([root.bytes(), b"/bad-\xff"])
   let file = raw as Path
   file.write(b"needle\n")
-  let got = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l --null needle $root
+  let got = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l -0 needle $root
   assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
   assert got.stdout == bytes.concat([raw, b"\0"])
 }

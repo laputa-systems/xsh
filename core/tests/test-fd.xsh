@@ -4,7 +4,7 @@ test test_fd_preserves_root_raw_bytes_and_directory_separator { |ctx|
   folder.mkdir()
   let raw = bytes.concat([folder.bytes(), b"/file-\xff\n"]) as Path
   raw.write("raw")
-  let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -H -I --print0 "" $root
+  let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -H -I -0 "" $root
   assert output == bytes.concat([folder.bytes(), b"/\0", raw.bytes(), b"\0"])
 }
 
