@@ -28,12 +28,12 @@ export proc client(api_url: Str, token: Str?) -> Result[Client, Error] {
   if parts.scheme != "https" and !(parts.scheme == "http" and parts.host in ["127.0.0.1", "[::1]", "localhost"]) {
     return Err(GithubError.Permanent("GitHub API URL must use HTTPS or loopback HTTP"))
   }
-  Ok(Client(api_url: base, token: token, attempts: ATTEMPTS))
+  Ok(Client(api_url: base, token:, attempts: ATTEMPTS))
 }
 
 ## The host selected by the client, including a nondefault port.
 export proc host(client: Client) -> Result[Str, Error] {
-  if client.api_url == API_URL { return Ok("github.com") }
+  return Ok("github.com") when client.api_url == API_URL
   let url = net.parse_url(client.api_url)?
   guard let origin = url.origin else { return Err(GithubError.Permanent("invalid API origin")) }
   Ok(origin.byte_slice(url.scheme.byte_len() + 3))
@@ -79,7 +79,7 @@ proc send(connection: Client, method: Str, route: Str, body: Str?, extra: List[H
     {name: "X-GitHub-Api-Version", value: "2022-11-28"},
   ] + extra
   let token = connection.token
-  if token != null { headers = headers.push({name: "Authorization", value: "Bearer " + token}) }
+  if token != null { headers += [{name: "Authorization", value: "Bearer " + token}] }
   var path = route
   while path.starts_with("/") { path = path.byte_slice(1) }
   var base = connection.api_url
@@ -97,9 +97,10 @@ proc send(connection: Client, method: Str, route: Str, body: Str?, extra: List[H
         let key = header.name.lower()
         if key in table { table = table.set(key, (table.get(key) ?? "") + ", " + header.value) } else { table = table.set(key, header.value) }
       }
-      match found.body.utf8() {
-        Ok(text) => Ok(Response(status: found.status, headers: table, body: text))
-        Err(_) => Err(GithubError.Permanent("GitHub response is not UTF-8"))
+      if let Ok(text) = found.body.utf8() {
+        Ok(Response(found.status, table, text))
+      } else {
+        Err(GithubError.Permanent("GitHub response is not UTF-8"))
       }
     }
     Err(NetError.Connect {message, ..}) => Err(GithubError.Transient(redact.text(message, secrets: if token == null { [] } else { [token] })))
@@ -115,37 +116,31 @@ export proc request(client: Client, method: Str, route: Str, body: Str?, headers
   if client.attempts < 1 or client.attempts > ATTEMPTS { return Err(GithubError.Permanent("GitHub retry budget must be between one and three")) }
   for attempt in range(client.attempts) {
     let final = attempt == client.attempts - 1 or method != "GET"
+    var delay = 0.25
+    for _ in range(attempt) { delay = delay * 2.0 }
     match send(client, method, route, body, headers) {
       Ok(response) => {
         let retryable = response.status in [500, 502, 503, 504] or (response.status in [403, 429] and "retry-after" in response.headers)
-        if final or !retryable { return Ok(response) }
+        return Ok(response) when final or ! retryable
         let retry_after = response.headers.get("retry-after") ?? ""
-        var delay = 0.25
-        for step in range(attempt) { delay = delay * 2.0 }
         if retry_after != "" {
-          match retry_after.parse_float() {
-            Ok(value) => { delay = value }
-            Err(_) => { return Ok(response) }
-          }
+          if let Ok(value) = retry_after.parse_float() { delay = value } else { return Ok(response) }
         }
-        if delay < 0.0 or delay > 60.0 { return Ok(response) }
-        time.sleep(time.millis((delay * 1000.0).round()?))
+        return Ok(response) when delay < 0.0 or delay > 60.0
       }
       Err(GithubError.Transient {message}) => {
-        if final { return Err(GithubError.Transient(message)) }
-        var delay = 0.25
-        for step in range(attempt) { delay = delay * 2.0 }
-        time.sleep(time.millis((delay * 1000.0).round()?))
+        return Err(GithubError.Transient(message)) when final
       }
       Err(failure) => { return Err(failure) }
     }
+    time.sleep(time.millis((delay * 1000.0).round()?))
   }
   Err(GithubError.Permanent("GitHub request made no attempt"))
 }
 
 ## Send a request and require a successful HTTP status.
 export proc call(client: Client, method: Str, route: Str, body: Str?, headers: List[Header] = []) -> Result[Response, Error] {
-  let response = request(client, method, route, body, headers: headers)?
+  let response = request(client, method, route, body, headers:)?
   if !response_ok(response) { return Err(GithubError.Api(status: response.status, message: f"GitHub returned HTTP {response.status}")) }
   Ok(response)
 }
@@ -158,7 +153,7 @@ export proc get(client: Client, route: Str) -> Result[Response, Error] {
 proc next_path(link: Str, api_url: Str) -> Result[Str?, Error] {
   let pattern = regex.compile("<([^>]+)>\\s*;\\s*rel=\"next\"")?
   let found = pattern.captures(link)
-  if found.len() < 2 { return Ok(null) }
+  return Ok(null) when found.len() < 2
   let target = net.parse_url(found[1])?
   let base = net.parse_url(api_url)?
   let prefix = if base.path == "/" { "/" } else { base.path + "/" }
@@ -176,8 +171,8 @@ export proc pages(client: Client, route: Str, headers: List[Header] = []) -> Res
   var responses: List[Response] = []
   while current != null {
     if responses.len() == MAX_PAGES { return Err(GithubError.Permanent("GitHub pagination exceeded 100 pages")) }
-    let response = call(client, "GET", current, null, headers: headers)?
-    responses = responses.push(response)
+    let response = call(client, "GET", current, null, headers:)?
+    responses += [response]
     current = next_path(response.headers.get("link") ?? "", client.api_url)?
   }
   Ok(responses)

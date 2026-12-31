@@ -27,7 +27,7 @@ export proc compile(patterns: List[Str], fixed = false, insensitive = false, wor
   if patterns.is_empty() { return Err(SearchError.Unsupported("at least one pattern is required")) }
   for pattern in patterns {
     if "\n" in pattern { return Err(SearchError.Unsupported("multiline patterns are unsupported")) }
-    if !fixed and [part for part in ["(?=", "(?!", "(?<=", "(?<!"] if part in pattern].len() > 0 {
+    if !fixed and ! [part for part in ["(?=", "(?!", "(?<=", "(?<!"] if part in pattern].is_empty() {
       return Err(SearchError.Unsupported("look-around is unsupported"))
     }
   }
@@ -44,7 +44,7 @@ pure fixed_spans(line: Bytes, patterns: List[Bytes], first_only: Bool) -> List[S
   var spans: List[Span] = []
   var offset = 0
   while offset <= line.len() {
-    var first: Int? = null
+    var first = null
     var length = 0
     for pattern in patterns {
       if let at = line.find(pattern, start: offset) {
@@ -55,8 +55,8 @@ pure fixed_spans(line: Bytes, patterns: List[Bytes], first_only: Bool) -> List[S
       }
     }
     if let start = first {
-      spans = spans.push(Span(start: start, end: start + length))
-      if first_only { return spans }
+      spans += [Span(start:, end: start + length)]
+      return spans when first_only
       offset = start + (if length == 0 { 1 } else { length })
     } else {
       break
@@ -69,7 +69,7 @@ pure spans_for(matcher: Matcher, line: Bytes, first_only: Bool) -> Result[List[S
   match matcher {
     Fixed(patterns) => Ok(fixed_spans(line, patterns, first_only))
     Regular(expression) => {
-      let text = line.utf8()?
+      let text = line as Str
       let spans = [Span(start: item.start, end: item.end) for item in expression.find(text)]
       Ok(if first_only and !spans.is_empty() { spans[0..1] } else { spans })
     }
@@ -77,7 +77,7 @@ pure spans_for(matcher: Matcher, line: Bytes, first_only: Bool) -> Result[List[S
 }
 
 pure validate(line: Bytes, text: Bool) -> Result[Unit, Error] {
-  if line.len() > MAX_LINE { return Err(SearchError.Limit("search line exceeds 8 MiB")) }
+  return Err(SearchError.Limit("search line exceeds 8 MiB")) when line.len() > MAX_LINE
   if !text and line.find(b"\0") != null { return Err(SearchError.Unsupported("binary input requires --text")) }
   Ok()
 }
@@ -91,7 +91,7 @@ export stream matches(chunks: Stream[Bytes], matcher: Matcher, text = false, inv
   var scanned = 0
   var line_number = 1
   var offset = 0
-  var first_nul: Int? = null
+  var first_nul = null
   for chunk in chunks {
     if first_nul == null {
       if let index = chunk.find(b"\0") { first_nul = offset + pending.len() + index }
@@ -101,10 +101,10 @@ export stream matches(chunks: Stream[Bytes], matcher: Matcher, text = false, inv
     for index in range(scanned, pending.len()) {
       if pending.byte_at(index) == 10 {
         let content = pending[start..index]
-        validate(content, text)?
+        validate(content, text)
         let spans = spans_for(matcher, content, first_only)?
         let line = pending[start..index + 1]
-        if spans.is_empty() == invert { yield Match(line: line, line_number: line_number, absolute_offset: offset, spans: spans, first_nul: first_nul) }
+        if spans.is_empty() == invert { yield Match(line:, line_number:, absolute_offset: offset, spans:, first_nul:) }
         line_number += 1
         offset += line.len()
         start = index + 1
@@ -112,11 +112,11 @@ export stream matches(chunks: Stream[Bytes], matcher: Matcher, text = false, inv
     }
     pending = pending[start..]
     scanned = pending.len()
-    validate(pending, text)?
+    validate(pending, text)
   }
   if !pending.is_empty() {
-    validate(pending, text)?
+    validate(pending, text)
     let spans = spans_for(matcher, pending, first_only)?
-    if spans.is_empty() == invert { yield Match(line: pending, line_number: line_number, absolute_offset: offset, spans: spans, first_nul: first_nul) }
+    if spans.is_empty() == invert { yield Match(line: pending, line_number:, absolute_offset: offset, spans:, first_nul:) }
   }
 }

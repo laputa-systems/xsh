@@ -15,7 +15,7 @@ test test_rg_files_consumers { |ctx|
   assert empty.status.exit_code()? == 1
   assert empty.stdout.is_empty()
   let argv = [ctx.xsh_bin.display(), f"{ctx.core_dir}/rg.xsh", "--", "--files", "--null"]
-  let listing = process.capture(process.command_argv(ctx.xsh_bin.display(), argv, cwd: root))?
+  let listing = process.capture(process.command_argv(ctx.xsh_bin, argv, cwd: root))?
   assert listing.status.exit_code()? == 0
   assert listing.stdout.split(b"\0").to_set() == [b"readme.txt", b"book-optimized.epub", b"one\ntwo.ePuB", b""].to_set()
 }
@@ -86,7 +86,7 @@ test test_rg_session_scan_fixed_patterns_and_stdin { |ctx|
   assert actual.status.exit_code()? == 0
   assert actual.stdout == b"needle one\nother two\n\xff needle\n"
   let input = b"one\r\nneedle\nlast"
-  let got_stdin = process.capture(process.command_argv(ctx.xsh_bin.display(), [ctx.xsh_bin.display(), f"{ctx.core_dir}/rg.xsh", "--", "--text", "-F", "-e", "needle"], stdin: input))?
+  let got_stdin = process.capture(process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, f"{ctx.core_dir}/rg.xsh", "--", "--text", "-F", "-e", "needle"], stdin: input))?
   assert got_stdin.stdout == b"needle\n"
   assert got_stdin.status.exit_code()? == 0
 }
@@ -96,7 +96,7 @@ test test_rg_invalid_pattern_and_no_match_status { |ctx|
   let invalid = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- "(" $file
   assert invalid.status.exit_code()? == 2
   assert invalid.stdout == b""
-  assert invalid.stderr.len() > 0
+  assert ! invalid.stderr.is_empty()
   let missing = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- absent $file
   assert missing.status.exit_code()? == 1
   assert missing.stdout == b""
@@ -130,10 +130,10 @@ test test_rg_preserves_nul_input_and_reports_unsupported_inputs { |ctx|
 
 test test_rg_no_ignore_and_I_no_filename { |ctx|
   let root = test.temp_dir(ctx, name: "rg-ignore")?
-  fp"{root}/.git".mkdir()?
-  fp"{root}/.gitignore".write("ignored.txt\n")?
-  fp"{root}/ignored.txt".write("needle\n")?
-  fp"{root}/shown.txt".write("needle\n")?
+  fp"{root}/.git".mkdir()
+  fp"{root}/.gitignore".write("ignored.txt\n")
+  fp"{root}/ignored.txt".write("needle\n")
+  fp"{root}/shown.txt".write("needle\n")
   let normal = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l needle $root
   assert normal.status.exit_code()? == 0
   assert normal.stdout == bytes.from_text(f"{root}/shown.txt\n")
@@ -148,8 +148,8 @@ test test_rg_no_ignore_and_I_no_filename { |ctx|
 test test_rg_files_with_matches_preserves_raw_name { |ctx|
   let root = test.temp_dir(ctx, name: "rg-raw-path")?
   let raw = bytes.concat([root.bytes(), b"/bad-\xff"])
-  let file = Path.parse_bytes(raw)?
-  file.write(b"needle\n")?
+  let file = raw as Path
+  file.write(b"needle\n")
   let got = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l --null needle $root
   assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
   assert got.stdout == bytes.concat([raw, b"\0"])

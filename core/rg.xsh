@@ -1,6 +1,6 @@
 #!/bin/xsh
-use stdlib.search
 use core.lib.find_match as match_name
+use stdlib.search
 
 type RgOptions = {
   ignore_case: Bool,
@@ -32,7 +32,7 @@ type RgOptions = {
 
 pure selected_by_glob(globs: List[Str], file_path: Path, type_glob: Bytes?) -> Bool {
   let name = match_name.basename(file_path.bytes())
-  if type_glob != null and !match_name.glob_bytes(type_glob, name) { return false }
+  return false when type_glob != null and ! match_name.glob_bytes(type_glob, name)
   var selected = true
   var matched = false
   for glob in globs {
@@ -49,7 +49,7 @@ pure selected_by_glob(globs: List[Str], file_path: Path, type_glob: Bytes?) -> B
 stream stdin_chunks() [io, error] -> Stream[Bytes] {
   loop {
     let chunk = io.stdin_read(65536)?
-    if chunk.is_empty() { return }
+    return when chunk.is_empty()
     yield chunk
   }
 }
@@ -67,36 +67,36 @@ proc search_file(input: Input, matcher: search.Matcher, show_file: Bool, options
   let chunks = if let file = file_path { file_chunks(file) } else { stdin_chunks() }
   var count_matches = 0
   for item in search.matches(chunks, matcher, text: true, invert: options.invert, first_only: !highlight) {
-    if !options.text and input.discovered and item.first_nul != null { break }
+    break when ! options.text and input.discovered and item.first_nul != null
     count_matches += 1
     return true when options.quiet
     if options.list_files {
       let raw = if let file = file_path { file.bytes() } else { bytes.from_text(name) }
-      io.write_stdout_bytes(bytes.concat([raw, if options.null_output { b"\0" } else { b"\n" }]))?
+      io.write_stdout_bytes(bytes.concat([raw, if options.null_output { b"\0" } else { b"\n" }]))
       return true
     }
     if !options.count {
       if !options.text and item.first_nul != null {
-        if show_file { io.write_stdout(f"{name}: ")? }
-        io.write_stdout(f"binary file matches (found \"\\0\" byte around offset {item.first_nul})\n")?
+        if show_file { io.write_stdout(f"{name}: ") }
+        io.write_stdout(f"binary file matches (found \"\\0\" byte around offset {item.first_nul})\n")
         return true
       }
-      if show_file { io.write_stdout(f"{name}:")? }
-      if options.line_numbers and !options.no_line_number { io.write_stdout(f"{item.line_number}:")? }
+      if show_file { io.write_stdout(f"{name}:") }
+      if options.line_numbers and !options.no_line_number { io.write_stdout(f"{item.line_number}:") }
       if highlight and !options.invert {
         var last = 0
         for span in item.spans {
-          io.write_stdout_bytes(item.line[last..span.start])?
-          io.write_stdout_bytes(b"\x1b[1;31m")?
-          io.write_stdout_bytes(item.line[span.start..span.end])?
-          io.write_stdout_bytes(b"\x1b[0m")?
+          io.write_stdout_bytes(item.line[last..span.start])
+          io.write_stdout_bytes(b"\x1b[1;31m")
+          io.write_stdout_bytes(item.line[span.start..span.end])
+          io.write_stdout_bytes(b"\x1b[0m")
           last = span.end
         }
-        io.write_stdout_bytes(item.line[last..])?
+        io.write_stdout_bytes(item.line[last..])
       } else {
-        io.write_stdout_bytes(item.line)?
+        io.write_stdout_bytes(item.line)
       }
-      if !item.line.ends_with(b"\n") { io.write_stdout("\n")? }
+      if !item.line.ends_with(b"\n") { io.write_stdout("\n") }
     }
   }
   if options.count and count_matches > 0 {
@@ -135,7 +135,7 @@ proc main(...argv: List[Str]) [fs, error, io] {
   })?
   let highlight = opts.color == "always"
   match execute(opts, highlight) {
-    Ok(found) => { if !found { exit 1 } }
+    Ok(found) => { guard found else { exit 1 } }
     Err(failure) => { eprint f"rg: {failure.message}"; exit 2 }
   }
 }
@@ -143,7 +143,7 @@ proc main(...argv: List[Str]) [fs, error, io] {
 proc execute(opts: RgOptions, highlight: Bool) [fs, error, io] -> Result[Bool] {
   let has_patterns = !opts.pattern_option.is_empty()
   if !opts.files and !has_patterns and opts.operands.is_empty() { fail "missing pattern" }
-  var type_glob: Bytes? = null
+  var type_glob = null
   if opts.type_add != "" or opts.file_type != "" {
     let parts = opts.type_add.split(":")
     if opts.file_type == "" or parts.len() != 2 or parts[0] != opts.file_type or parts[1] == "" or "/" in parts[1] {
@@ -161,7 +161,7 @@ proc execute(opts: RgOptions, highlight: Bool) [fs, error, io] -> Result[Bool] {
     for file in files {
       if let path = file.path {
         found = true
-        io.write_stdout_bytes(bytes.concat([path.bytes(), if opts.null_output { b"\0" } else { b"\n" }]))?
+        io.write_stdout_bytes(bytes.concat([path.bytes(), if opts.null_output { b"\0" } else { b"\n" }]))
       }
     }
     return found
@@ -171,7 +171,7 @@ proc execute(opts: RgOptions, highlight: Bool) [fs, error, io] -> Result[Bool] {
   var any_match = false
   for file in files {
     let show_file = !opts.no_filename and (opts.with_filename or paths.len() > 1 or file.discovered)
-    if search_file(file, matcher, show_file, opts, highlight)? {
+    if search_file(file, matcher, show_file, opts, highlight) {
       any_match = true
       return true when opts.quiet
     }
@@ -192,20 +192,20 @@ proc directory(file: Path) [fs, error] -> Result[Bool] {
 stream inputs(paths: List[Str], implicit_root: Bool, opts: RgOptions, type_glob: Bytes?) [fs, error] -> Stream[Input] {
   for target in paths {
     if target == "-" and !opts.files {
-      yield Input(path: null, discovered: false)
+      yield Input(null, false)
       continue
     }
     let file = fp"{target}"
-    if directory(file)? {
+    if directory(file) {
       let base = path.absolute(file)?
       for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? {
         continue when entry.kind != "file"
         continue when !selected_by_glob(opts.globs, entry.path, type_glob)
         let relative = entry.path.relative_to(base)
-        yield Input(path: if implicit_root { relative } else { file / relative }, discovered: true)
+        yield Input(if implicit_root { relative } else { file / relative }, true)
       }
     } else {
-      yield Input(path: file, discovered: false)
+      yield Input(file, false)
     }
   }
 }

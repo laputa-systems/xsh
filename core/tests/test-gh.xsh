@@ -1,5 +1,38 @@
-use stdlib.github
 use core.tests.support.http_loopback
+use stdlib.github
+
+const GITHUB_FIXTURE = r"""
+use strict;
+use warnings;
+use IO::Socket::INET;
+my ($port_file, $log) = @ARGV;
+my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 10, ReuseAddr => 1) or die $!;
+open(my $p, '>', "$port_file.tmp") or die $!;
+print $p $server->sockport;
+close($p) or die $!;
+rename("$port_file.tmp", $port_file) or die $!;
+my $count = 0;
+while (my $sock = $server->accept) {
+  my $line = <$sock>;
+  my ($method, $path) = split / /, $line;
+  while (my $header = <$sock>) { last if $header =~ /^\r?\n$/; }
+  open(my $out, '>>', $log) or die $!;
+  print $out "$method $path\n";
+  close($out);
+  my ($status, $headers, $body) = ('200 OK', '', '{}');
+  if ($path =~ m{^/pages\?per_page=100$}) {
+    $headers = 'Link: <http://127.0.0.1:' . $server->sockport . '/pages?page=2>; rel="next"' . "\r\n";
+    $body = '[1]';
+  } elsif ($path eq '/pages?page=2') { $body = '[2]'; }
+  elsif ($path =~ m{^/escape}) { $headers = "Link: <http://example.com/steal>; rel=\"next\"\r\n"; $body = '[]'; }
+  elsif ($path eq '/retry') { $count++; if ($count < 3) { $status = '503 Unavailable'; } else { $body = 'done'; } }
+  elsif ($path eq '/mutation') { $status = '503 Unavailable'; }
+  elsif ($path eq '/limit') { $status = '403 Forbidden'; $headers = "X-RateLimit-Remaining: 0\r\n"; }
+  elsif ($path eq '/repos/acme/tool') { $body = '{"full_name":"acme/tool","default_branch":"main"}'; }
+  print $sock "HTTP/1.1 $status\r\n${headers}Content-Length: ".length($body)."\r\nConnection: close\r\n\r\n$body";
+  close($sock);
+}
+"""
 
 test test_gh_client_sends_only_explicit_credential_and_headers { |ctx|
   let server = http_loopback.start(ctx)?
@@ -47,7 +80,7 @@ test test_gh_rejects_authority_and_auth_headers_before_network { |ctx|
   defer fixture.handle.cancel(kill_after: 100ms)
   let client = github.client(fixture.base, "dummy-secret")?
   for name in ["Host", "hOSt", " Host ", "Authorization", "authorization", "Proxy-Authorization"] {
-    assert github.call(client, "GET", "echo", null, headers: [github.Header(name: name, value: "dummy")]) is Err(_)
+    assert github.call(client, "GET", "echo", null, headers: [github.Header(name:, value: "dummy")]) is Err(_)
   }
   assert !fixture.log.exists()?
 }
@@ -95,39 +128,6 @@ test test_gh_cli_get_and_unsupported_method { |ctx|
   assert "dummy-secret" not in unsupported.stderr
 }
 
-const GITHUB_FIXTURE = r"""
-use strict;
-use warnings;
-use IO::Socket::INET;
-my ($port_file, $log) = @ARGV;
-my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 10, ReuseAddr => 1) or die $!;
-open(my $p, '>', "$port_file.tmp") or die $!;
-print $p $server->sockport;
-close($p) or die $!;
-rename("$port_file.tmp", $port_file) or die $!;
-my $count = 0;
-while (my $sock = $server->accept) {
-  my $line = <$sock>;
-  my ($method, $path) = split / /, $line;
-  while (my $header = <$sock>) { last if $header =~ /^\r?\n$/; }
-  open(my $out, '>>', $log) or die $!;
-  print $out "$method $path\n";
-  close($out);
-  my ($status, $headers, $body) = ('200 OK', '', '{}');
-  if ($path =~ m{^/pages\?per_page=100$}) {
-    $headers = 'Link: <http://127.0.0.1:' . $server->sockport . '/pages?page=2>; rel="next"' . "\r\n";
-    $body = '[1]';
-  } elsif ($path eq '/pages?page=2') { $body = '[2]'; }
-  elsif ($path =~ m{^/escape}) { $headers = "Link: <http://example.com/steal>; rel=\"next\"\r\n"; $body = '[]'; }
-  elsif ($path eq '/retry') { $count++; if ($count < 3) { $status = '503 Unavailable'; } else { $body = 'done'; } }
-  elsif ($path eq '/mutation') { $status = '503 Unavailable'; }
-  elsif ($path eq '/limit') { $status = '403 Forbidden'; $headers = "X-RateLimit-Remaining: 0\r\n"; }
-  elsif ($path eq '/repos/acme/tool') { $body = '{"full_name":"acme/tool","default_branch":"main"}'; }
-  print $sock "HTTP/1.1 $status\r\n${headers}Content-Length: ".length($body)."\r\nConnection: close\r\n\r\n$body";
-  close($sock);
-}
-"""
-
 type Fixture = {base: Str, log: Path, handle: ProcessHandle}
 
 proc github_fixture(ctx: TestContext) -> Result[Fixture, Error] {
@@ -145,7 +145,7 @@ proc github_fixture(ctx: TestContext) -> Result[Fixture, Error] {
     }
     time.sleep(20ms)
   }
-  Ok(Fixture(base: "http://127.0.0.1:" + port.read_text()?.trim(), log: log, handle: handle))
+  Ok(Fixture(base: "http://127.0.0.1:" + port.read_text()?.trim(), log:, handle:))
 }
 
 test test_gh_pages_stay_on_origin_and_get_retries_are_bounded { |ctx|
@@ -175,10 +175,10 @@ test test_gh_repo_view_projects_requested_fields { |ctx|
   let base = fixture.base
   let result = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- repo view acme/tool --json defaultBranchRef,nameWithOwner
   assert result.status.exited_with(0), result.stderr
-  let value = (json.decode(result.stdout)?).require(Map[Any])?
+  let value = json.decode(result.stdout)?.require(Map[Any])?
   let branch = (value.get("defaultBranchRef") ?? null).require(Map[Any])?
-  assert (branch.get("name")?) == "main"
-  assert (value.get("nameWithOwner")?) == "acme/tool"
+  assert branch.get("name")? == "main"
+  assert value.get("nameWithOwner")? == "acme/tool"
   let unicode = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} fp"{ctx.core_dir}/gh.xsh" -- repo view "acme/café" --json nameWithOwner
   assert unicode.status.exited_with(0), unicode.stderr
   assert "GET /repos/acme/caf%C3%A9\n" in fixture.log.read_text()?
