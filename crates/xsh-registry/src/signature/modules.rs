@@ -2100,6 +2100,7 @@ fn fs_module() -> ModuleSig {
                     default_param("gitignore", Type::Bool),
                     default_param("stat", Type::Bool),
                     default_param("hidden", Type::Bool),
+                    default_param("ignore_names", Type::List(Box::new(Type::Str))),
                 ],
                 result(fs_entry_stream()),
                 false,

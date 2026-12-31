@@ -26,6 +26,26 @@ test test_rg_column_without_line_and_binary_diagnostic { |ctx|
   assert binary.stdout == bytes.concat([file.bytes(), b": binary file matches (found \"\\0\" byte around offset 3)\n"])
 }
 
+test test_rg_uses_nested_rgignore_instead_of_fdignore { |ctx|
+  let root = test.temp_dir(ctx, name: "rg-ignore")?
+  let folder = root / "sub"
+  folder.mkdir()
+  (root / ".rgignore").write("gone\n")
+  (root / ".fdignore").write("visible\n")
+  (root / ".ignore").write("common\n")
+  (folder / ".rgignore").write("!gone\nlocal\n")
+  let files = [root / "gone", root / "visible", root / "common", folder / "gone", folder / "local"]
+  for file in files { file.write("needle\n") }
+  let cli = ctx.core_dir / "rg.xsh"
+  let listing = run.bytes ${ctx.xsh_bin} $cli -- --files --null $root
+  let expected = [(root / "visible").bytes(), (folder / "gone").bytes(), b""].to_set()
+  assert listing.split(b"\0").to_set() == expected
+  let matches = run.bytes ${ctx.xsh_bin} $cli -- -l -0 needle $root
+  assert matches.split(b"\0").to_set() == expected
+  let all = run.bytes ${ctx.xsh_bin} $cli -- --files --null --no-ignore $root
+  assert all.split(b"\0").to_set() == [@[file.bytes() for file in files], b""].to_set()
+}
+
 test test_rg_files_consumers { |ctx|
   let root = test.temp_dir(ctx, name: "rg-books")?
   fp"{root}/.cache".mkdir()

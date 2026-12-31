@@ -6340,6 +6340,7 @@ impl Evaluator {
                         hidden,
                         fs_module::WalkEmit::Dirs,
                         Vec::new(),
+                        None,
                         span,
                     ),
                     span,
