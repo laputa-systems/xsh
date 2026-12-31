@@ -37,7 +37,7 @@ pure spread_fault_base(n: Int) -> SpreadNarrow {
   wide
 }
 
-pure case_spread_fault_order(n: Int, text: Str) -> SpreadNarrow {
+pure case_spread_fault_order(n: Int, _: Str) -> SpreadNarrow {
   {...spread_fault_base(n), a: 20 / (n - 1), a: 30 / (n - 2), a: 7}
 }
 
