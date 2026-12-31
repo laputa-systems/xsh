@@ -212,3 +212,19 @@ test test_compression_in_memory_failures_are_typed {
   assert inflate(RAW_HELLO, 5) is Err(.Corrupt {..})
   assert compression.compress(b"x", .Zlib, level: 10) is Err(.Options {..})
 }
+
+test test_compression_in_memory_zstd_refers_back_into_a_prefix {
+  let old = bytes.from_text([f"{n}" for n in range(40000)].join(" "))
+  let new = bytes.concat([old[..100000], b"changed", old[100000..]])
+  let alone = compression.compress(new, .Zstd, level: 19)?
+  let packed = compression.compress(new, .Zstd, prefix: old)?
+  assert alone.len() > 10KiB
+  assert packed.len() < 1KiB
+  assert compression.decompress(alone, .Zstd, max_bytes: new.len())? == new
+  assert compression.decompress(packed, .Zstd, max_bytes: new.len(), prefix: old)? == new
+  assert compression.decompress(packed, .Zstd, max_bytes: new.len()) is Err(.Corrupt {..})
+  assert compression.decompress(packed, .Zstd, max_bytes: new.len() - 1, prefix: old) is Err(.Limit {..})
+  assert compression.decompress(packed[..packed.len() - 1], .Zstd, max_bytes: new.len(), prefix: old) is Err(.Truncated {..})
+  assert compression.compress(b"x", .Gzip, prefix: old) is Err(.Options {..})
+  assert compression.compress(b"x", .Zstd, level: 23) is Err(.Options {..})
+}
