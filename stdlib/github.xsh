@@ -10,7 +10,7 @@ const MAX_PAGES = 100
 const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number state isDraft headRefName headRefOid baseRefName baseRefOid title url isCrossRepository
+      number state isDraft headRefOid
     }
   }
 }"""
@@ -167,11 +167,21 @@ export proc graphql(client: Client, query: Str, variables: Map[Any], headers: Li
   Ok(response)
 }
 
-## A pull request identity and its branch tips. This does not attest to checks or merge readiness.
-export type PullRequest = {
-  number: Int, state: Str, isDraft: Bool, headRefName: Str, headRefOid: Str,
-  baseRefName: Str, baseRefOid: Str, title: Str, url: Str, isCrossRepository: Bool,
+## GitHub pull request lifecycle.
+export enum PullState { Open, Merged, Closed }
+
+## GraphQL and CLI spelling of a lifecycle state.
+export pure pull_state_name(state: PullState) -> Str {
+  match state {
+    Open => "OPEN"
+    Merged => "MERGED"
+    Closed => "CLOSED"
+  }
 }
+
+## Identity and head commit, independent of checks and merge readiness.
+export type PullRequest = {number: Int, state: PullState, isDraft: Bool, headRefOid: Str}
+type WirePull = {number: Int, state: Str, isDraft: Bool, headRefOid: Str}
 
 ## Look up one numbered pull request without interpolating caller input into GraphQL.
 export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> Result[PullRequest, Error] {
@@ -180,11 +190,15 @@ export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> 
   }
   let variables: Map[Any] = {owner: owner, name: name, number: number}
   let response = graphql(client, PULL_QUERY, variables)?
-  let pull = json.get(json.decode(response.body)?, ["data", "repository", "pullRequest"])?.require(PullRequest)?
-  if pull.number != number or pull.state not in ["OPEN", "MERGED", "CLOSED"] {
-    return Err(GithubError.Permanent("unexpected pull request identity or state"))
+  let pull = json.get(json.decode(response.body)?, ["data", "repository", "pullRequest"])?.require(WirePull)?
+  if pull.number != number { return Err(GithubError.Permanent("unexpected pull request number")) }
+  let state: PullState = match pull.state {
+    "OPEN" => Open
+    "CLOSED" => Closed
+    "MERGED" => Merged
+    else => { return Err(GithubError.Permanent("unexpected pull request state")) }
   }
-  Ok(pull)
+  Ok(PullRequest(number:, state:, isDraft: pull.isDraft, headRefOid: pull.headRefOid))
 }
 
 ## Get one successful response.

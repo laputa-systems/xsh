@@ -146,6 +146,7 @@ proc repo_view(argv: List[Str]) {
 }
 
 type PullOptions = {repo: Str, fields: Str, operands: List[Str]}
+enum PullField { Number, State, Draft, HeadOid }
 
 proc pr_view(argv: List[Str]) {
   let opts: PullOptions = cli.applet(argv, {
@@ -157,15 +158,29 @@ proc pr_view(argv: List[Str]) {
   if parts.len() != 2 or opts.operands.len() != 1 or !rx"^[1-9][0-9]{0,9}$".matches(opts.operands[0]) {
     return Err(GhError.Usage("pr view requires NUMBER --repo OWNER/NAME --json FIELDS"))
   }
-  let fields = opts.fields.split(",")
-  for field in fields {
-    guard field in ["number", "state", "isDraft", "headRefName", "headRefOid", "baseRefName", "baseRefOid", "title", "url", "isCrossRepository"] else {
-      return Err(GhError.Unsupported(f"unsupported pull request field: {field}"))
+  var fields: List[PullField] = []
+  for field in opts.fields.split(",") {
+    let key: PullField = match field {
+      "number" => Number
+      "state" => State
+      "isDraft" => Draft
+      "headRefOid" => HeadOid
+      else => { return Err(GhError.Unsupported(f"unsupported pull request field: {field}")) }
     }
+    fields += [key]
   }
   let pull = github.pull_request(github.default_client()?, parts[0], parts[1], opts.operands[0] as Int)?
   var result: Map[Any] = {}
-  for field in fields { result = result.set(field, json.get(pull, [field])?) }
+  for field in fields {
+    match field {
+      Number => { result = result.set("number", pull.number) }
+      Draft => { result = result.set("isDraft", pull.isDraft) }
+      HeadOid => { result = result.set("headRefOid", pull.headRefOid) }
+      State => {
+        result = result.set("state", github.pull_state_name(pull.state))
+      }
+    }
+  }
   gnu.write_text(json.encode(result)? + "\n")
   Ok(())
 }
