@@ -550,11 +550,46 @@ fn try_prepare_program(
     try_prepare_program_observed(options, None, CliLowering::SelectedEntry, || {})
 }
 
+/// An in-memory witness of the static import resolution used by the very same
+/// load that supplied a native package. Cwd and module search are sampled on
+/// either side of that load. Project config probes record the actual discovery
+/// walk; the selected config's contents are not captured or revalidated.
+/// The observed entry records the opened file's path identity, not a stable
+/// file handle or a snapshot of all runtime state. In particular, ordinary
+/// manifest replay without ModuleSourceReads checks alias path/inode identity
+/// but does not independently compare an alias row's bytes.
+/// This is not a cache key or an eligibility decision: aliases, dynamic loads,
+/// CLI projections and non-UTF8 paths need separate qualification or refusal.
+#[cfg_attr(not(feature = "native-lex"), allow(dead_code))]
+#[derive(Debug)]
+pub struct EntryManifestWitness {
+    pub schema: u32,
+    pub operand: PathBuf,
+    pub canonical: PathBuf,
+    pub importer: PathBuf,
+    pub cwd: PathBuf,
+    pub module_search: Option<OsString>,
+    pub module_roots: Vec<PathBuf>,
+    pub project_config: crate::project::ProjectConfigDiscovery,
+    pub manifest: Vec<u8>,
+    pub source_digests: Vec<(String, [u8; 32])>,
+}
+
 fn try_prepare_program_observed(
     options: &RunOptions,
     phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
     parsed_entry: impl FnOnce(),
+) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
+    try_prepare_program_observed_with_manifest(options, phase_times, cli_lowering, parsed_entry, None)
+}
+
+fn try_prepare_program_observed_with_manifest(
+    options: &RunOptions,
+    phase_times: Option<&mut RuntimePhaseTimes>,
+    cli_lowering: CliLowering,
+    parsed_entry: impl FnOnce(),
+    manifest_capture: Option<&mut Option<EntryManifestWitness>>,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
     let route_witness_context =
         match crate::runtime::eval::route_witness::ChildCaptureContext::from_inherited_descriptor()
@@ -579,7 +614,10 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = crate::loader::entry_source_from_path(Path::new(&options.script), bytes);
-    Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
+    // The research capture is deliberately unavailable to the inherited
+    // route-witness and ordinary selected-entry execution paths.
+    let manifest_capture = if route_witness.is_none() { manifest_capture } else { None };
+    Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry, manifest_capture).map(|mut prepared| {
         if let Some(capture) = &route_witness {
             prepared.evaluator.install_route_witness_sink(capture.sink());
         }
@@ -654,6 +692,7 @@ fn prepare_entry_source(
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
     parsed_entry: impl FnOnce(),
+    mut manifest_capture: Option<&mut Option<EntryManifestWitness>>,
 ) -> Result<PreparedRun, RunAttempt> {
     let source_id = entry_source.source_id;
     if !entry_source.diagnostics.is_empty() {
@@ -666,12 +705,18 @@ fn prepare_entry_source(
             ),
         }));
     }
+    let mut project_config = (manifest_capture.is_some()
+        && cli_lowering == CliLowering::EveryEntry && phase_times.is_none())
+        .then(crate::project::ProjectConfigDiscovery::default);
     let (module_roots, unread_config) = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
             |times| &mut times.project_parse_load_exclusive,
             |allocation| &mut allocation.project_parse_load_exclusive,
         )),
-        || crate::project::runnable_project_module_roots(Path::new(&options.script)),
+        || match project_config.as_mut() {
+            Some(discovery) => crate::project::runnable_project_module_roots_observed(Path::new(&options.script), discovery),
+            None => crate::project::runnable_project_module_roots(Path::new(&options.script)),
+        },
     ).map_err(|message| RunAttempt::Output(ScriptOutput {
         status: 2,
         stdout: Vec::new(),
@@ -700,6 +745,24 @@ fn prepare_entry_source(
         None => EntryOperand::uncached(script),
     };
     let operand = &operand;
+    // Keep the original operand used for loading. The file-backed operand is
+    // only an observation of the already opened entry, never a second load.
+    let capture_context = if manifest_capture.is_some()
+        && cli_lowering == CliLowering::EveryEntry
+        && phase_times.is_none()
+        && coverage_trace_dir.is_none()
+        && unread_config.is_none()
+        && matches!(requested, EntryScope::Complete)
+    {
+        let observed = EntryOperand::from_file(script, file);
+        observed.cache_path().filter(|_| observed.importer == operand.importer)
+            .and_then(|canonical| Some((
+                canonical.to_owned(), std::env::current_dir().ok()?,
+                std::env::var_os("XSH_MODULE_PATH"),
+            )))
+    } else {
+        None
+    };
     let mut prepare = |requested| {
         receipt::begin_entry(receipt_preparation_kind(requested));
         let locator = cache.as_ref().and_then(|cache| {
@@ -728,7 +791,8 @@ fn prepare_entry_source(
             }
         }
         receipt::entry_lookup(lookup);
-        let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
+        let mut probes = (locator.is_some() || capture_context.is_some())
+            .then(crate::loader::EntryProbes::default);
         let (sources, parsed, scope) = observe_phase_time(
             phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
                 |times| &mut times.project_parse_load_exclusive,
@@ -740,12 +804,49 @@ fn prepare_entry_source(
             receipt::entry_loaded(receipt_preparation_kind(scope), Proof::Absent, cache.is_some());
             return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
         }
+        let witness = capture_context.as_ref().and_then(|(canonical, cwd, module_search)| {
+            let probes = probes.as_ref()?;
+            let project_config = project_config.as_ref()?;
+            // Discovery for a relative entry used its own earlier cwd sample.
+            // Do not attach a witness combining two different cwd samples.
+            if !project_config.matches_capture_cwd(script, cwd) {
+                return None;
+            }
+            // The observed loader keys file winners by their UTF-8 canonical
+            // spelling. Do not return package metadata when that is lossy.
+            if !matches!(scope, EntryScope::Complete)
+                || !probes.consistent_winner_contents()
+                || probes.found.iter().any(|item| item.path.to_str().is_none() || item.canonical.to_str().is_none())
+                || std::env::current_dir().ok().as_ref() != Some(cwd)
+                || std::env::var_os("XSH_MODULE_PATH").as_ref() != module_search.as_ref()
+            {
+                return None;
+            }
+            let manifest = crate::prepared_cache::entry_manifest(&sources, &parsed.arena, probes, scope)?;
+            Some(EntryManifestWitness {
+                schema: 1,
+                operand: script.to_owned(),
+                canonical: canonical.clone(),
+                importer: operand.importer.clone(),
+                cwd: cwd.clone(),
+                module_search: module_search.clone(),
+                module_roots: module_roots.clone(),
+                project_config: project_config.clone(),
+                manifest,
+                source_digests: crate::runtime::eval::source_digests(&sources),
+            })
+        });
         let store = locator.zip(probes).and_then(|(locator, probes)| {
             locator.prepare_store(&sources, &parsed.arena, &probes, scope, stored.as_deref())
         });
         let result = prepare_parsed_entry(options, sources, source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(),
             cli_lowering, cache.clone(), coverage_trace_dir.clone(), store);
         receipt::entry_loaded(receipt_preparation_kind(scope), Proof::Absent, cache.is_some());
+        if result.is_ok()
+            && let (Some(capture), Some(witness)) = (manifest_capture.as_deref_mut(), witness)
+        {
+            *capture = Some(witness);
+        }
         (scope, true, result)
     };
     let (scope, mut parsed, mut result) = prepare(requested);
