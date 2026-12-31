@@ -158,6 +158,11 @@ const LIBRARIES: &[StdlibLibrary] = &[
         key: "<xsh-library:source_count>",
         source: include_str!("../stdlib/source_count.xsh"),
     },
+    StdlibLibrary {
+        name: "zip",
+        key: "<xsh-library:zip>",
+        source: include_str!("../stdlib/zip.xsh"),
+    },
 ];
 
 /// The library an import path names, if XSH ships it.
