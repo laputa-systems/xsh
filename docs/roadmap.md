@@ -30,8 +30,14 @@ The 110,540,912-byte archive installed with Buildlib `7a613f95`. All 616
 member hashes and the four payload checksums from #1856 matched. In the
 pinned Linux x86-64 image with networking disabled, #1847 built
 `experiments/native-kit/probe.xsh` as a static PIE. It and the installed
-interpreter both printed `6`. That package used full verification. The
-release still needs the embedded proof, ratchets and XTS qualification.
+interpreter both printed `6`. A wrong manifest digest stopped compilation
+before output. That package used full verification.
+
+Keep #1858 and #1859 open for composed source and installed comparisons,
+embedded proof and width parity, and a same-run producer feeding two
+independent fresh consumers. Verify canonical offline installation, actual
+dispatch, ratchets and XTS qualification before claiming deployment parity.
+The diagnostics in #1861 do not change those gates.
 
 For #1849 and #1857, the Stuff #815 pin passed fleet policy. Refresh the
 branches with the calendar repair and check Test and Lint again. For
