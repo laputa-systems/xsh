@@ -1016,9 +1016,23 @@ export pure generated_route(units: List[ForgeUnit], cold: Bool) -> Result[Str, E
 
 type CacheMember = {size: Int, inode: Int, mtime_ns: Int, mode: Int, sha256: Str}
 type CacheEntryReceipt = {lookup: Str, store: Str, proof: Str}
-type CachePhase = {count: Int, ns: Int}
-type CachePhases = {decode: CachePhase, structure: CachePhase, proof: CachePhase, full: CachePhase}
-type CacheReceipt = {receipt: Str, version: Int, policy: Str, entry: CacheEntryReceipt, phases: CachePhases}
+type CacheReceipt = {receipt: Str, version: Int, policy: Str, entry: CacheEntryReceipt, phases: ImagePhases}
+enum CacheObservation { ColdStore, ProofPromotion, TrustedHit }
+
+pure cache_observation(line: Str) -> Result[CacheObservation, Error] {
+  let row = json.decode(line)?.require(CacheReceipt)?
+  guard row.receipt == "xsh-prepared-cache" and row.version == 1 and row.policy == "directory" else {
+    fail "unexpected prepared-cache receipt identity"
+  }
+  let entry = row.entry
+  return ColdStore when entry.lookup == "miss" and entry.store == "stored" and entry.proof == "none"
+  guard entry.lookup == "hit" and entry.store == "none" and row.phases.decode.count > 0 and row.phases.structure.count > 0 else {
+    fail "unexpected prepared-cache lookup, store or verification phases"
+  }
+  return ProofPromotion when entry.proof == "promoted" and row.phases.full.count > 0
+  return TrustedHit when entry.proof == "trusted" and row.phases.proof.count > 0 and row.phases.full.count == 0
+  fail "unexpected prepared-cache proof or verification phases"
+}
 
 # All cache files stay private; evidence contains only exact names, metadata and digests.
 proc cache_snapshot(cache: Path) -> Result[Map[CacheMember], Error] {
@@ -1079,7 +1093,12 @@ proc cache_policy_witness(ctx: Context, script: Path) -> Result[Arm, Error] {
   var cold: Map[CacheMember] = {}
   var promoted: Map[CacheMember] = {}
   let arms: List[Arm] = collect {
-    for phase in ["cold", "promotion", "warm"] {
+    for expected in [ColdStore, ProofPromotion, TrustedHit] {
+      let phase = match expected {
+        ColdStore => "cold"
+        ProofPromotion => "promotion"
+        TrustedHit => "warm"
+      }
       let report = fp"{ctx.work}/cache-witness-{phase}.json"
       let receipt = fp"{ctx.work}/cache-witness-{phase}.receipt.json"
       let launched = timing_invoke(ctx, program, ["check", "--root", ctx.repo.display(), "--report", report.display()], cache.display(), receipt)?
@@ -1090,25 +1109,20 @@ proc cache_policy_witness(ctx: Context, script: Path) -> Result[Arm, Error] {
       }
       let lines = receipt.read_lines()?
       guard lines.len() == 1 else { fail f"prepared cache witness {phase} has no unique receipt" }
-      let row = json.decode(lines[0])?.require(CacheReceipt)?
-      guard row.receipt == "xsh-prepared-cache" and row.version == 1 and row.policy == "directory" else { fail "unexpected prepared-cache receipt identity" }
+      guard cache_observation(lines[0])? == expected else { fail f"unexpected prepared cache transition for {phase}" }
       let snapshot = cache_snapshot(cache)?
       measure.write_json(fp"{ctx.work}/cache-witness-{phase}.members.json", snapshot)
-      if phase == "cold" {
+      if expected == ColdStore {
         cold = snapshot
-        guard row.entry.lookup == "miss" and row.entry.store == "stored" and row.entry.proof == "none" else { fail "cold prepared cache witness did not miss and store" }
-      } else if phase == "promotion" {
+      } else if expected == ProofPromotion {
         let added = validate_promotion(cold, snapshot)?
-        guard row.entry.lookup == "hit" and row.entry.store == "none" and row.entry.proof == "promoted" and
-          (added |> any PROOF_FILE.matches(.)) and row.phases.decode.count > 0 and row.phases.structure.count > 0 and
-          row.phases.full.count > 0 else {
+        guard added |> any PROOF_FILE.matches(.) else {
           fail "first hit did not promote a verified proof for an unchanged cold image"
         }
         promoted = snapshot
         measure.write_json(fp"{ctx.work}/cache-witness-promotion-added.json", added)
       } else {
-        guard snapshot == promoted and row.entry.lookup == "hit" and row.entry.store == "none" and row.entry.proof == "trusted" and
-          row.phases.decode.count > 0 and row.phases.structure.count > 0 and row.phases.proof.count > 0 and row.phases.full.count == 0 else { fail "steady warm prepared hit was not stable and trusted" }
+        guard snapshot == promoted else { fail "steady warm prepared hit changed cache members" }
       }
       yield Arm(wall_ns: launched.wall_ns, cpu_ns: launched.user_ns + launched.system_ns, build_wall_ns: 0, build_cpu_ns: 0, stdout: launched.stdout as Str,
         report_sha256: measure.sha256_file(report)?, artifact_sha256: null, package_sha256: null)
@@ -1496,6 +1510,22 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
 
 # Exercise strict proof-only promotion accounting without a cache or process.
 pure check_cache_transition_control() -> Result[Unit, Error] {
+  let ran = ImagePhase(count: 1, ns: 1)
+  let idle = ImagePhase(count: 0, ns: 0)
+  let cold_row = CacheReceipt(receipt: "xsh-prepared-cache", version: 1, policy: "directory",
+    entry: CacheEntryReceipt(lookup: "miss", store: "stored", proof: "none"), phases: ImagePhases(decode: idle, structure: idle, proof: idle, full: idle))
+  let first: CacheReceipt = {...cold_row, entry: {lookup: "hit", store: "none", proof: "promoted"},
+    phases: {decode: ran, structure: ran, proof: idle, full: ran}}
+  let steady: CacheReceipt = {...first, entry.proof: "trusted", phases.proof: ran, phases.full: idle}
+  guard cache_observation(json.encode(cold_row)?)? == ColdStore and cache_observation(json.encode(first)?)? == ProofPromotion and
+    cache_observation(json.encode(steady)?)? == TrustedHit else { fail "prepared cache receipt misclassified" }
+  for invalid in [
+    {...steady, policy: "off"}, {...first, phases: steady.phases}, {...steady, phases: first.phases},
+    {...steady, entry.store: "stored"}, {...steady, entry.proof: "unknown"}, {...cold_row, entry.lookup: "hit"},
+  ] {
+    if let Ok(_) = cache_observation(json.encode(invalid)?) { fail "invalid prepared cache receipt was accepted" }
+  }
+
   let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let image = f"{digest}.whole.xshprep"
