@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-762"
+  },
+  "title": "Accept an optional function chosen between null and a named function",
+  "priority": "P2",
+  "state": "open",
+  "problem": "`xsht check` refuses a valid program with `indexed IR could not encode full_ir_verification: ground producer value disagrees with its checked contract`, and points at line 1, not at the cause. The program is `type Move = pure(n: Int) -> Int`, `pure move(n: Int) -> Int { n }` and `pure make(firm: Bool) -> Move? { if firm { null } else { move } }`. The type checker accepts it. The same choice between `null` and an `Int` works, as does `null` or `move` alone. It fails for `pure` and `proc`, as a result, in a typed `let` and in a record field. Seen at e9147045 and a8516f74.",
+  "recommendation": "Let the ground producer proof join a function reference with `null` when the contract is an optional function type, as it does for data. Report the source position of the refused value.",
+  "done_when": [
+    "A native test runs that program and gets both results.",
+    "A function of another type in the same place is still refused."
+  ],
+  "scope": [
+    "src/runtime/eval/indexed/full/verify_schemes/producers.rs",
+    "tests"
+  ]
+}
