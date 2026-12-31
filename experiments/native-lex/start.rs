@@ -20,6 +20,40 @@ pub struct Package {
     pub functions: Vec<read::Function>,
 }
 
+/// Optional wall-clock attribution for the checked package preparation.
+/// Preparation subphases reuse the runner's existing exclusive slots.
+#[derive(Debug, deser::Serialize)]
+pub struct PackagePreparationTiming {
+    total_wall_ns: u128,
+    project_parse_load_ns: Option<u128>,
+    check_solve_fact_build_ns: Option<u128>,
+    declaration_publication_ns: Option<u128>,
+    lower_verify_install_ns: Option<u128>,
+    residual_ns: u128,
+}
+
+/// Disjoint package construction phases; nested preparation slots are not
+/// counted again in the top-level total. Unobserved proof phases are null.
+#[derive(Debug, deser::Serialize)]
+pub struct PackageTiming {
+    pub total_wall_ns: u128,
+    preparation: PackagePreparationTiming,
+    native_parts_ns: u128,
+    sources_pack_restore_ns: u128,
+    proof_digests_ns: Option<u128>,
+    proof_load_verify_ns: Option<u128>,
+    residual_ns: u128,
+}
+
+fn elapsed(start: Option<std::time::Instant>) -> u128 {
+    start.map_or(0, |start| start.elapsed().as_nanos())
+}
+
+fn residual(total: u128, parts: impl IntoIterator<Item = u128>) -> Result<u128, String> {
+    parts.into_iter().try_fold(total, u128::checked_sub)
+        .ok_or_else(|| "native package phases exceed observed wall time".into())
+}
+
 /// The program that an executable carries, with the functions compiled from it.
 #[derive(Debug)]
 pub struct Embedded<I: 'static> {
@@ -66,20 +100,36 @@ pub fn package(script: &str) -> Result<Package, String> {
     package_for(script, embedded_proof_identity().as_deref())
 }
 
+/// The same checked package route with optional non-semantic timing.
+pub fn package_observed(script: &str, observe: bool) -> Result<(Package, Option<PackageTiming>), String> {
+    package_for_observed(script, embedded_proof_identity().as_deref(), observe)
+}
+
 /// Coverage only needs the checked functions, not a persisted startup proof.
 pub fn functions_for_coverage(script: &str) -> Result<Vec<read::Function>, String> {
     package_for(script, None).map(|package| package.functions)
 }
 
 fn package_for(script: &str, identity: Option<&str>) -> Result<Package, String> {
+    package_for_observed(script, identity, false).map(|(package, _)| package)
+}
+
+fn package_for_observed(script: &str, identity: Option<&str>, observe: bool) -> Result<(Package, Option<PackageTiming>), String> {
+    let total_started = observe.then(std::time::Instant::now);
     let options = RunOptions { script: script.into(), args: Vec::new(), coverage_trace_dir: None };
     let failed = |output: ScriptOutput| String::from_utf8_lossy(&output.stderr).into_owned();
-    let prepared = match try_prepare_program_observed(&options, None, CliLowering::EveryEntry, || {}) {
+    let prepare_started = observe.then(std::time::Instant::now);
+    let mut preparation = observe.then(crate::runtime_stats::RuntimePhaseTimes::default);
+    let prepared = match try_prepare_program_observed(&options, preparation.as_mut(), CliLowering::EveryEntry, || {}) {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(attempt)) => return Err(failed(finish_run_attempt(&options, attempt))),
         Err(error) => return Err(failed(read_error_output(&options, error))),
     };
+    let preparation_ns = elapsed(prepare_started);
+    let native_started = observe.then(std::time::Instant::now);
     let (image, functions) = prepared.evaluator.native_parts(&prepared.plan)?;
+    let native_parts_ns = elapsed(native_started);
+    let sources_started = observe.then(std::time::Instant::now);
     let sources = prepared.evaluator.into_sources();
     let mut bytes = Vec::new();
     for source in sources.files() {
@@ -89,22 +139,47 @@ fn package_for(script: &str, identity: Option<&str>) -> Result<Package, String> 
     let restored = restore(&bytes).ok_or_else(|| format!("{script}: the sources of the program cannot be restored\n"))?;
     let same = restored.files().iter().map(|file| file.id()).eq(sources.files().iter().map(|file| file.id()));
     if !same { return Err(format!("{script}: the sources of the program cannot be restored\n")); }
+    let sources_pack_restore_ns = elapsed(sources_started);
+    let mut proof_digests_ns = None;
+    let mut proof_load_verify_ns = None;
     let proof = match identity {
         Some(identity) => {
             let entry = restored.files().first().ok_or_else(|| format!("{script}: no source\n"))?.id();
+            let digest_started = observe.then(std::time::Instant::now);
             let digests = source_digests(&restored);
+            let image_digest = *blake3::hash(&image).as_bytes();
+            proof_digests_ns = observe.then(|| elapsed(digest_started));
+            let verify_started = observe.then(std::time::Instant::now);
             let (_, outcome) = PreparedImage::load(
-                &image, *blake3::hash(&image).as_bytes(), None, &Arc::new(restored), &digests, entry,
+                &image, image_digest, None, &Arc::new(restored), &digests, entry,
                 ProofPolicy::Trust { executable: identity.as_bytes(), oracle: true },
             ).ok_or_else(|| format!("{script}: the packaged image does not verify\n"))?;
             let ImageProof::Derived(proof) = outcome else {
                 return Err(format!("{script}: the packaged image did not derive a semantic proof\n"));
             };
+            proof_load_verify_ns = observe.then(|| elapsed(verify_started));
             proof
         }
         None => Vec::new(),
     };
-    Ok(Package { image, proof, proof_identity: identity.map(str::to_owned), sources: bytes, functions })
+    let package = Package { image, proof, proof_identity: identity.map(str::to_owned), sources: bytes, functions };
+    let timing = if let Some(preparation) = preparation {
+        let wall = preparation.wall_time_ns;
+        let subphases = [wall.project_parse_load_exclusive, wall.check_solve_fact_build_exclusive,
+            wall.declaration_publication_exclusive, wall.lower_verify_install_exclusive];
+        let preparation = PackagePreparationTiming {
+            total_wall_ns: preparation_ns,
+            project_parse_load_ns: subphases[0], check_solve_fact_build_ns: subphases[1],
+            declaration_publication_ns: subphases[2], lower_verify_install_ns: subphases[3],
+            residual_ns: residual(preparation_ns, subphases.into_iter().flatten())?,
+        };
+        let total_wall_ns = elapsed(total_started);
+        let parts = [preparation_ns, native_parts_ns, sources_pack_restore_ns,
+            proof_digests_ns.unwrap_or(0), proof_load_verify_ns.unwrap_or(0)];
+        Some(PackageTiming { total_wall_ns, preparation, native_parts_ns, sources_pack_restore_ns,
+            proof_digests_ns, proof_load_verify_ns, residual_ns: residual(total_wall_ns, parts)? })
+    } else { None };
+    Ok((package, timing))
 }
 
 impl<I: Send + Sync> Embedded<I> {
@@ -268,6 +343,40 @@ mod tests {
             ..embedded(&package, package.proof.clone(), Some(REVISION))
         };
         assert!(damaged.verify_image(&sources, Some(REVISION), false, false).is_err());
+    }
+
+    #[test]
+    fn observation_preserves_package_and_accounts_for_wall() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let script = directory.path().join("probe.xsh");
+        std::fs::write(&script, "proc twice(n: Int) -> Int { n * 2 }\nprint (twice(21))\n").expect("write script");
+        let script = script.to_str().expect("utf8 path");
+        for identity in [Some(REVISION), None] {
+            let (plain, disabled) = package_for_observed(script, identity, false).expect("plain package");
+            let (observed, enabled) = package_for_observed(script, identity, true).expect("observed package");
+            assert!(disabled.is_none());
+            assert_eq!(plain.image, observed.image);
+            assert_eq!(plain.sources, observed.sources);
+            assert_eq!(plain.proof, observed.proof);
+            assert_eq!(plain.proof_identity, observed.proof_identity);
+            assert_eq!(plain.functions.iter().map(|function| (function.index, &function.name)).collect::<Vec<_>>(),
+                observed.functions.iter().map(|function| (function.index, &function.name)).collect::<Vec<_>>());
+            let timing = enabled.expect("observed timing");
+            let p = timing.preparation;
+            assert_eq!(p.total_wall_ns, p.residual_ns + [p.project_parse_load_ns, p.check_solve_fact_build_ns,
+                p.declaration_publication_ns, p.lower_verify_install_ns].into_iter().flatten().sum::<u128>());
+            assert_eq!(timing.total_wall_ns, timing.residual_ns + p.total_wall_ns + timing.native_parts_ns
+                + timing.sources_pack_restore_ns + timing.proof_digests_ns.unwrap_or(0) + timing.proof_load_verify_ns.unwrap_or(0));
+            assert_eq!(timing.proof_digests_ns.is_some(), identity.is_some());
+            assert_eq!(timing.proof_load_verify_ns.is_some(), identity.is_some());
+        }
+        assert!(residual(2, [1, 2]).is_err());
+        assert!(residual(u128::MAX, [u128::MAX, 1]).is_err());
+        assert_eq!(residual(2, [1, 1]), Ok(0));
+        std::fs::write(script, "let bad: Int = \"no\"\n").expect("write invalid script");
+        let plain_error = package_for_observed(script, Some(REVISION), false).err().expect("plain refusal");
+        let observed_error = package_for_observed(script, Some(REVISION), true).err().expect("observed refusal");
+        assert_eq!(plain_error, observed_error);
     }
 
     #[test]

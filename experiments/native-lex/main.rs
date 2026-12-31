@@ -225,19 +225,50 @@ fn translate_function(path: &str, function: &str) -> Result<String, String> {
     if refusals.is_empty() { Ok(code) } else { Err(refusals.join("\n")) }
 }
 
+#[derive(deser::Serialize)]
+struct PackageCommandTiming<'a> {
+    schema: &'static str,
+    proof_identity: Option<&'a str>,
+    hybrid: bool,
+    functions: usize,
+    covered_functions: usize,
+    total_wall_ns: u128,
+    checked_package_call_ns: u128,
+    checked_package: xsh::native_program::PackageTiming,
+    translation_ns: u128,
+    boundary_verify_ns: u128,
+    report_ns: u128,
+    member_digest_ns: u128,
+    member_write_ns: u128,
+    residual_ns: u128,
+}
+
+fn package_elapsed(start: Option<Instant>) -> u128 {
+    start.map_or(0, |start| start.elapsed().as_nanos())
+}
+
 /// Writes what the executable of a program is built from: its image, its sources and its compiled functions.
 fn package(script: &str, directory: &str, hybrid: bool) -> Result<(), String> {
-    let package = xsh::native_program::package(script)?;
+    let observe = std::env::var_os("XSH_NATIVE_PACKAGE_PHASES").is_some_and(|value| value == "1");
+    let total_started = observe.then(Instant::now);
+    let package_started = observe.then(Instant::now);
+    let (package, checked_timing) = xsh::native_program::package_observed(script, observe)?;
+    let checked_package_call_ns = package_elapsed(package_started);
+    let translate_started = observe.then(Instant::now);
     let every: Vec<usize> = (0..package.functions.len()).collect();
     let translation = if hybrid {
         translate::translate_hybrid(&package.functions, &every)?
     } else {
         translate::translate(&package.functions, &every)?
     };
+    let translation_ns = package_elapsed(translate_started);
+    let boundary_started = observe.then(Instant::now);
     let groups: Vec<(usize, &[xsh::native_lex::Boundary])> = translation.boundaries.iter()
         .map(|(caller, boundaries)| (*caller, boundaries.as_slice()))
         .collect();
     xsh::native_lex::verify_boundaries(&package.functions, &groups)?;
+    let boundary_verify_ns = package_elapsed(boundary_started);
+    let report_started = observe.then(Instant::now);
     for (index, construct) in &translation.refusals {
         println!("interpreted: {}: {construct}", package.functions[*index].name);
     }
@@ -247,13 +278,32 @@ fn package(script: &str, directory: &str, hybrid: bool) -> Result<(), String> {
         let sites: usize = translation.boundaries.iter().map(|(_, boundaries)| boundaries.len()).sum();
         println!("boundaries: {sites} sites in {} functions", translation.boundaries.len());
     }
+    let report_ns = package_elapsed(report_started);
+    let member_digest_started = observe.then(Instant::now);
     let mut code = translation.code;
     let _ = writeln!(code, "\npub const EMBEDDED_IMAGE_DIGEST: [u8; 32] = {:?};", blake3::hash(&package.image).as_bytes());
     let _ = writeln!(code, "pub const EMBEDDED_PROOF_DIGEST: [u8; 32] = {:?};", blake3::hash(&package.proof).as_bytes());
     let _ = writeln!(code, "pub const EMBEDDED_PROOF_IDENTITY: Option<&str> = {:?};", package.proof_identity.as_deref());
+    let member_digest_ns = package_elapsed(member_digest_started);
+    let write_started = observe.then(Instant::now);
     for (name, bytes) in [("image", &package.image[..]), ("proof", &package.proof), ("sources", &package.sources), ("compiled.rs", code.as_bytes())] {
         let path = std::path::Path::new(directory).join(name);
         std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    let member_write_ns = package_elapsed(write_started);
+    if let Some(checked_package) = checked_timing {
+        let total_wall_ns = package_elapsed(total_started);
+        if checked_package.total_wall_ns > checked_package_call_ns {
+            return Err("checked package observation exceeds its caller".into());
+        }
+        let parts = [checked_package_call_ns, translation_ns, boundary_verify_ns, report_ns, member_digest_ns, member_write_ns];
+        let residual_ns = parts.into_iter().try_fold(total_wall_ns, u128::checked_sub)
+            .ok_or_else(|| "native package command phases exceed observed wall time".to_string())?;
+        let timing = PackageCommandTiming { schema: "xsh-native-package-phases/1",
+            proof_identity: package.proof_identity.as_deref(), hybrid, functions: package.functions.len(),
+            covered_functions: translation.covered, total_wall_ns, checked_package_call_ns, checked_package,
+            translation_ns, boundary_verify_ns, report_ns, member_digest_ns, member_write_ns, residual_ns };
+        println!("native-package-phases\t{}", deser_json::to_string(&timing).map_err(|_| "cannot serialize native package phase receipt".to_string())?);
     }
     Ok(())
 }
