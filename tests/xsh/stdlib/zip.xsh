@@ -4,6 +4,31 @@ pure fixture() -> Result[Bytes, Error] {
   "UEsDBAoAAAAAABwEn10gMDo2BgAAAAYAAAAFAAAAYS50eHRoZWxsbwpQSwMECgAAAAAAHASfXahhON0GAAAABgAAAAUAAABiLnR4dHdvcmxkClBLAQIeAwoAAAAAABwEn10gMDo2BgAAAAYAAAAFAAAAAAAAAAAAAACkgQAAAABhLnR4dFBLAQIeAwoAAAAAABwEn12oYTjdBgAAAAYAAAAFAAAAAAAAAAAAAACkgSkAAABiLnR4dFBLBQYAAAAAAgACAGYAAABSAAAAAAA=".base64_decode()
 }
 
+test test_stored_member_matches_rawzip_with_a_byte_budget { |ctx|
+  let data = fixture()?
+  let destination = test.temp_path(ctx, name: "reference")
+  archive.extract(data, destination, .Zip)
+  assert zip.stored_member(data, 0, 6)? == (destination / "a.txt").read_bytes()?
+  assert zip.stored_member(bytes.concat([b"stub", data]), 1, 6)? == (destination / "b.txt").read_bytes()?
+  assert zip.stored_member(data, 0, 5) is Err(zip.ZipError.Limit {..})
+  assert zip.stored_member(data, -1, 6) is Err(zip.ZipError.Limit {..})
+  assert zip.stored_member(data, 2, 6) is Err(zip.ZipError.Limit {..})
+}
+
+test test_stored_member_rejects_corrupt_and_unsupported_payloads {
+  let data = fixture()?
+  for offset in [0, 6, 8, 14, 18, 22, 26, 28, 30, 35, 40] {
+    let changed = bytes.with_bytes(data, offset, b"\xff") ?? b""
+    assert zip.stored_member(changed, 0, 6) is Err(zip.ZipError.Corrupt {..})
+  }
+  for offset in [90, 92] {
+    let changed = bytes.with_bytes(data, offset, b"\x08") ?? b""
+    assert zip.stored_member(changed, 0, 6) is Err(zip.ZipError.Unsupported {..})
+  }
+  let alias = bytes.with_le(data, 0, 4, offset: 133 + 42) ?? b""
+  assert zip.stored_member(alias, 0, 6) is Err(zip.ZipError.Corrupt {..})
+}
+
 test test_classic_directory_matches_rawzip_listing {
   let data = fixture()?
   let directory = zip.directory(data)?
