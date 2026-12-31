@@ -935,6 +935,43 @@ options:
   -h, --help  show this help"""
 }
 
+test test_cli_applet_accepts_declared_numeric_short_options {
+  let zero = cli.applet(["-0"], {zero: {short: "0", kind: "Bool"}}, "demo")?
+  assert zero.zero
+
+  let negative = cli.applet(
+    ["-1"],
+    {zero: {short: "0", kind: "Bool"}, value: {positional: true}},
+    "demo",
+  )?
+  assert negative.value == "-1"
+
+  let after_separator = cli.applet(
+    ["--", "-0"],
+    {zero: {short: "0", kind: "Bool"}, value: {positional: true}},
+    "demo",
+  )?
+  assert after_separator.value == "-0"
+  assert !after_separator.zero
+
+  let consumed = cli.applet(["-0", "17"], {zero: {short: "0", kind: "Int"}}, "demo")?
+  assert consumed.zero == 17
+
+  let numeric = cli.applet(
+    ["-12v"],
+    {
+      gnu: {prog: "demo"},
+      lines: {form: "-n --lines N", kind: "Int", numeric: true},
+      verbose: {form: "-v", kind: "Bool"},
+    },
+    "demo",
+  )?
+  assert numeric.lines == 12
+  assert numeric.verbose
+
+  test.error_kind(cli.parse(["-0"], {zero: {short: "0", kind: "Bool"}}, "demo"), "cli-parse")
+}
+
 test test_cli_parse_names_the_program_and_presents_at_the_boundary { |ctx|
   # The usage label defaults to the name the program was invoked under, read
   # when the entry is called: the nested script is named for the label, so its

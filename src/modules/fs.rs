@@ -4165,7 +4165,7 @@ pub(crate) enum IgnoreWalkStream {
 impl LiveStream for IgnoreWalkStream {
     fn next(&mut self, _span: Span) -> Result<Option<Value>, RuntimeError> {
         if let Self::Pending(spec) = self {
-            let builder = ignore_walk_builder(spec);
+            let builder = ignore_walk_builder(&spec.root, spec.hidden, spec.gitignore, spec.gitignore);
             *self = Self::Running {
                 iter: Box::new(builder.build()),
                 spec: spec.clone(),
@@ -4193,17 +4193,17 @@ impl LiveStream for IgnoreWalkStream {
     }
 }
 
-fn ignore_walk_builder(spec: &WalkSpec) -> ignore::WalkBuilder {
-    let mut builder = ignore::WalkBuilder::new(&spec.root);
+fn ignore_walk_builder(root: &Path, hidden: bool, ignore_files: bool, gitignore: bool) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(root);
     builder
-        .hidden(!spec.hidden)
-        .ignore(spec.gitignore)
-        .parents(spec.gitignore)
-        .git_ignore(spec.gitignore)
-        .git_global(spec.gitignore)
-        .git_exclude(spec.gitignore)
+        .hidden(!hidden)
+        .ignore(ignore_files)
+        .parents(ignore_files || gitignore)
+        .git_ignore(gitignore)
+        .git_global(gitignore)
+        .git_exclude(gitignore)
         .require_git(false);
-    if spec.gitignore {
+    if ignore_files {
         builder.add_custom_ignore_filename(".fdignore");
     }
     builder
