@@ -145,8 +145,8 @@ fn filtered_rows(
     decide: impl Fn(&[u8], bool, bool) -> Verdict + Send + Sync + 'static,
 ) -> Result<Vec<Row>, RuntimeError> {
     let root = &search.root;
-    let metadata = std::fs::symlink_metadata(root).map_err(|error| walk_error(&error, "fs.discover", CODE, span))?;
-    if !metadata.is_dir() {
+    let kind = super::walk_root_type(root).map_err(|error| walk_error(&error, "fs.discover", CODE, span))?;
+    if !kind.is_dir() {
         return Err(walk_error(&io::ErrorKind::NotADirectory.into(), "fs.discover", CODE, span));
     }
     let mut builder = super::ignore_walk_builder(root, search.hidden, search.ignore_files, search.gitignore);

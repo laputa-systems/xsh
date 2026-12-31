@@ -73,6 +73,13 @@ test test_fs_discover_reports_an_unreadable_directory_and_continues { |ctx|
 test test_fs_discover_rejects_a_missing_root_and_a_path_as_a_pattern { |ctx|
   let root = test.temp_dir(ctx, name: "discover-invalid")?
   assert fs.discover(fp"{root}/missing", ["wanted"]) is Err(is NotFound)
+  assert fs.discover(fp"{root}/missing", ["wanted"], ignore_files: true) is Err(is NotFound)
+  let file = fp"{root}/file"
+  file.write("content")
+  assert fs.discover(file, ["wanted"], ignore_files: true) is Err(_)
+  let link = fp"{root}/link"
+  link.symlink(to: root)
+  assert fs.discover(link, ["wanted"], ignore_files: true) is Err(_)
   for pattern in ["", "a/b", "/wanted"] {
     assert fs.discover(root, [pattern]) is Err(_)
   }
