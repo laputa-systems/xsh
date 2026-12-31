@@ -116,6 +116,7 @@ test test_profile_shared_cache_requires_same_observed_identity { |ctx|
     rustc_version: "rustc version",
     linker_sha256: "linker",
     rustflags: "flags",
+    build_profile: "profiling",
     profiling_rustflags: "flags -C force-frame-pointers=yes",
   )
   receipt.verify_cache(cache, identity)
@@ -125,6 +126,8 @@ test test_profile_shared_cache_requires_same_observed_identity { |ctx|
   assert fp"{cache}/qualification-cache-identity.json".read_text()? == saved
   let changed = {...identity, cargo_sha256: "different cargo"}
   if let Ok(_) = receipt.verify_cache(cache, changed) { fail "foreign tool cache accepted" }
+  if let Ok(_) = receipt.verify_cache(cache, {...identity, build_profile: "debug"}) { fail "wrong build profile cache accepted" }
+  if let Ok(_) = receipt.verify_cache(cache, {...identity, profiling_rustflags: "flags"}) { fail "wrong profiling flags cache accepted" }
   let stale = fp"{root}/stale"
   stale.mkdir()
   fp"{stale}/partial-build".write("unidentified preexisting output")

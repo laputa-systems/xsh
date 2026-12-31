@@ -141,6 +141,7 @@ proc main(...argv: List[Str]) {
     rustc_version:,
     linker_sha256: linker_hash,
     rustflags: target_flags,
+    build_profile: "profiling",
     profiling_rustflags: target_flags + " -C force-frame-pointers=yes",
   )
   validate.verify_cache(target, cache_identity)
@@ -176,7 +177,7 @@ proc main(...argv: List[Str]) {
   capture_profile([xsht.display(), "profile", "--" + mode, "--quiet", "--json", report.display(), script.display(), "--", "long"],
     fixture, overlay, sampling_unset, stdout, stderr)
   guard report.exists(follow_symlinks: false) else { fail "native profile collection produced no report" }
-  let translator = fp"{target}/{TARGET}/debug/native-lex"
+  let translator = fp"{target}/{TARGET}/profiling/native-lex"
   let binary = fp"{target}/{TARGET}/profiling/native-program"
   guard translator.exists(follow_symlinks: false) and binary.exists(follow_symlinks: false) else {
     fail "current native wrapper did not create its expected isolated target artifacts"
@@ -224,6 +225,7 @@ proc main(...argv: List[Str]) {
     target_rustflags: target_flags,
     inherited_generic_rustflags: inherited_generic_flags,
     cargo_encoded_rustflags_present: false,
+    build_profile: "profiling",
     requested_profile_rustflags: target_flags + " -C force-frame-pointers=yes",
     xsht_sha256: original_xsht,
     interpreter_sha256: original_interpreter,

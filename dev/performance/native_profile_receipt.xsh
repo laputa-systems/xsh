@@ -26,6 +26,7 @@ export type CacheIdentity = {
   rustc_version: Str,
   linker_sha256: Str,
   rustflags: Str,
+  build_profile: Str,
   profiling_rustflags: Str,
 }
 

@@ -139,7 +139,17 @@ fn built_executable(stdout: &[u8], name: &str, root: &Path, target_dir: &Path) -
     let target = root.join(target_dir).canonicalize().map_err(|error| format!("cannot resolve Cargo target directory: {error}"))?;
     if candidates.len() != 1 { return Err(format!("Cargo did not report exactly one executable for {name}")); }
     let path = candidates.pop_first().expect("one executable");
-    if !path.starts_with(&target) || !path.is_file() { return Err(format!("Cargo reported an executable outside its target directory for {name}")); }
+    let relative = path.strip_prefix(&target).map_err(|_| format!("Cargo reported an executable outside its target directory for {name}"))?;
+    if !path.is_file() { return Err(format!("Cargo did not report a regular executable for {name}")); }
+    // A debug/release artifact, even if freshly reported, is not the shared
+    // profiling build. Cargo places host and explicit-target binaries at
+    // <target>/profiling/<name> or <target>/<triple>/profiling/<name>.
+    if !matches!(relative.components().count(), 2 | 3)
+        || relative.parent().and_then(Path::file_name) != Some(std::ffi::OsStr::new("profiling"))
+        || relative.file_name() != Some(std::ffi::OsStr::new(name))
+    {
+        return Err(format!("Cargo reported an executable outside the profiling profile for {name}"));
+    }
     Ok(path)
 }
 
@@ -203,18 +213,41 @@ fn capture_command(command: &mut Command, receipt: Option<&StageReceipt>, stage:
     }
 }
 
-fn run_build(cargo: &str, root: &Path, target_dir: &Path, args: &[&str], env: &[(&str, String)], revision: Option<&str>, name: &str, receipt: Option<&StageReceipt>) -> Result<PathBuf, String> {
+fn profiling_build_args(name: &str) -> [&str; 8] {
+    ["--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin", name]
+}
+
+fn profiling_rustflags(inherited: Option<&str>, encoded_present: bool) -> Result<String, &'static str> {
+    // Cargo gives encoded flags precedence over RUSTFLAGS; neither build
+    // may silently lose the requested frame pointers or diverge in flags.
+    if encoded_present { return Err("CARGO_ENCODED_RUSTFLAGS supersedes profiling RUSTFLAGS"); }
+    Ok(match inherited {
+        Some(existing) if !existing.trim().is_empty() => format!("{existing} -C force-frame-pointers=yes"),
+        _ => "-C force-frame-pointers=yes".to_string(),
+    })
+}
+
+fn profiling_build_command(cargo: &str, root: &Path, target_dir: &Path, rustflags: &str, package: Option<&Path>, revision: Option<&str>, name: &str) -> Command {
     let mut command = Command::new(cargo);
     command.current_dir(root).arg("build").arg("--locked").arg("--target-dir").arg(target_dir);
-    command.args(args).arg("--message-format=json-render-diagnostics");
+    command.args(profiling_build_args(name)).arg("--message-format=json-render-diagnostics");
     if let Some(path) = child_path(cargo) {
         command.env("PATH", path);
     }
-    for (name, value) in env {
-        command.env(name, value);
+    command.env("RUSTFLAGS", rustflags).env_remove("CARGO_ENCODED_RUSTFLAGS");
+    if let Some(package) = package {
+        command.env("XSH_NATIVE_PROGRAM", package);
+    } else {
+        command.env_remove("XSH_NATIVE_PROGRAM");
     }
     // Override an inherited label even for dirty or exported source trees.
     command.env("XSH_SOURCE_REVISION", revision.unwrap_or("")).env("XSH_SOURCE_DIRTY", "");
+    command
+}
+
+fn run_build(cargo: &str, root: &Path, target_dir: &Path, rustflags: &str, package: Option<&Path>, revision: Option<&str>, name: &str, receipt: Option<&StageReceipt>) -> Result<PathBuf, String> {
+    let args = profiling_build_args(name);
+    let mut command = profiling_build_command(cargo, root, target_dir, rustflags, package, revision, name);
     let output = capture_command(&mut command, receipt, name).map_err(|error| format!("failed to run `{cargo} build {}`: {error}", args.join(" ")))?;
     if output.status.success() {
         return built_executable(&output.stdout, name, root, target_dir);
@@ -414,8 +447,18 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     if let Err(error) = fs::create_dir_all(&package) {
         return failure(2, format!("xsht profile: cannot create {}: {error}\n", package.display()));
     }
-    // 1. The translator binary, built once and cached in the normal target directory.
-    let translator = match run_build(&cargo, &root, &target_dir, &["-p", "xsh", "--features", "native-lex", "--bin", "native-lex"], &[], revision.as_deref(), "native-lex", stage_receipt.as_ref()) {
+    let rustflags = match std::env::var("RUSTFLAGS") {
+        Ok(existing) => profiling_rustflags(Some(&existing), std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some()),
+        Err(std::env::VarError::NotPresent) => profiling_rustflags(None, std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some()),
+        Err(std::env::VarError::NotUnicode(_)) => Err("RUSTFLAGS is not Unicode"),
+    };
+    let rustflags = match rustflags {
+        Ok(flags) => flags,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
+    };
+    // 1. Build the translator in the same profiling profile and with the
+    // same flags as the generated executable, so dependencies can be reused.
+    let translator = match run_build(&cargo, &root, &target_dir, &rustflags, None, revision.as_deref(), "native-lex", stage_receipt.as_ref()) {
         Ok(path) => path,
         Err(error) => return failure(2, format!("xsht profile: {error}\n")),
     };
@@ -454,15 +497,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     }
     // 3. The executable under the profiling profile: frame pointers for unwinding, line tables
     //    and symbols kept for symbolization.
-    let rustflags = match std::env::var("RUSTFLAGS") {
-        Ok(existing) if !existing.trim().is_empty() => format!("{existing} -C force-frame-pointers=yes"),
-        _ => "-C force-frame-pointers=yes".to_string(),
-    };
-    let build_env = [
-        ("XSH_NATIVE_PROGRAM", package.display().to_string()),
-        ("RUSTFLAGS", rustflags),
-    ];
-    let binary = match run_build(&cargo, &root, &target_dir, &["--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin", "native-program"], &build_env, revision.as_deref(), "native-program", stage_receipt.as_ref()) {
+    let binary = match run_build(&cargo, &root, &target_dir, &rustflags, Some(&package), revision.as_deref(), "native-program", stage_receipt.as_ref()) {
         Ok(path) => path,
         Err(error) => return failure(2, format!("xsht profile: {error}\n")),
     };
@@ -1060,19 +1095,63 @@ mod tests {
     }
 
     #[test]
+    fn profile_builds_share_profile_and_flags() {
+        let translator = profiling_build_args("native-lex");
+        let executable = profiling_build_args("native-program");
+        assert_eq!(&translator[..7], &["--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin"]);
+        assert_eq!(&translator[..7], &executable[..7]);
+        assert_eq!(translator[7], "native-lex");
+        assert_eq!(executable[7], "native-program");
+        assert_eq!(profiling_rustflags(None, false).unwrap(), "-C force-frame-pointers=yes");
+        assert_eq!(profiling_rustflags(Some("  "), false).unwrap(), "-C force-frame-pointers=yes");
+        assert_eq!(profiling_rustflags(Some("-C target-feature=+crt-static"), false).unwrap(), "-C target-feature=+crt-static -C force-frame-pointers=yes");
+        assert!(profiling_rustflags(None, true).is_err());
+        assert!(profiling_rustflags(Some("-C target-feature=+crt-static"), true).is_err());
+
+        let flags = profiling_rustflags(Some("-C target-feature=+crt-static"), false).unwrap();
+        let root = Path::new("/source");
+        let target = Path::new("/target");
+        let package = Path::new("/package");
+        let translator = profiling_build_command("cargo", root, target, &flags, None, Some("revision"), "native-lex");
+        let executable = profiling_build_command("cargo", root, target, &flags, Some(package), Some("revision"), "native-program");
+        let command_args = |command: &Command| command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let command_env = |command: &Command| command.get_envs().map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|v| v.to_string_lossy().into_owned()))).collect::<std::collections::BTreeMap<_, _>>();
+        let ta = command_args(&translator);
+        let ea = command_args(&executable);
+        assert_eq!(ta, ["build", "--locked", "--target-dir", "/target", "--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin", "native-lex", "--message-format=json-render-diagnostics"]);
+        assert_eq!(&ta[..11], &ea[..11]);
+        assert_eq!(ea[11], "native-program");
+        assert_eq!(ta[12], ea[12]);
+        let mut te = command_env(&translator);
+        let mut ee = command_env(&executable);
+        assert_eq!(te.get("RUSTFLAGS"), Some(&Some(flags)));
+        assert_eq!(te.get("CARGO_ENCODED_RUSTFLAGS"), Some(&None));
+        assert_eq!(te.remove("XSH_NATIVE_PROGRAM"), Some(None));
+        assert_eq!(ee.remove("XSH_NATIVE_PROGRAM"), Some(Some("/package".to_string())));
+        assert_eq!(te, ee);
+    }
+
+    #[test]
     fn cargo_artifact_selection_ignores_stale_files_and_refuses_ambiguous_or_foreign_artifacts() {
         let temp = tempfile::tempdir().expect("tempdir");
         let target = temp.path().join("target");
-        let direct = target.join("debug/native-lex");
-        let built = target.join("x86_64-unknown-linux-musl/debug/native-lex");
+        let direct = target.join("profiling/native-lex");
+        let built = target.join("x86_64-unknown-linux-musl/profiling/native-lex");
+        let stale = target.join("x86_64-unknown-linux-musl/debug/native-lex");
+        let wrong_profile = target.join("x86_64-unknown-linux-musl/verification/native-lex");
+        let wrong_name = target.join("x86_64-unknown-linux-musl/profiling/native-program");
         let outside = temp.path().join("native-lex");
-        for path in [&direct, &built, &outside] {
+        for path in [&direct, &built, &stale, &wrong_profile, &wrong_name, &outside] {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "fixture").unwrap();
         }
         let message = |path: &Path| format!(r#"{{"reason":"compiler-artifact","target":{{"name":"native-lex"}},"executable":{:?}}}"#, path.display().to_string());
         assert_eq!(built_executable(message(&built).as_bytes(), "native-lex", temp.path(), &target).unwrap(), built.canonicalize().unwrap());
         assert!(built_executable(format!("{}\n{}", message(&built), message(&direct)).as_bytes(), "native-lex", temp.path(), &target).is_err());
+        assert!(built_executable(message(&stale).as_bytes(), "native-lex", temp.path(), &target).is_err());
+        assert!(built_executable(message(&wrong_profile).as_bytes(), "native-lex", temp.path(), &target).is_err());
+        assert!(built_executable(message(&wrong_name).as_bytes(), "native-lex", temp.path(), &target).is_err());
+        assert_eq!(built_executable(message(&direct).as_bytes(), "native-lex", temp.path(), &target).unwrap(), direct.canonicalize().unwrap());
         assert!(built_executable(message(&outside).as_bytes(), "native-lex", temp.path(), &target).is_err());
         assert!(built_executable(b"", "native-lex", temp.path(), &target).is_err());
     }
