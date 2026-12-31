@@ -55,7 +55,7 @@ test test_regex_searches_stop_at_a_deadline_inside_one_call {
   let text = "a".repeat(4000000)?
   let search = rx"(?:a|b)*c"
   let backtracking = rx"(?=a)(?:a|b)*c"
-  let nothing = rx"(b)|c"
+  let nothing = rx"(b)|(?:a|b)*c"
   # A body that ends with one call has no later checkpoint, so only the search
   # itself can notice the deadline.
   for result in [

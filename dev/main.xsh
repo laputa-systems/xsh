@@ -44,6 +44,7 @@ enum ReleaseOperation {
     Validate,
     Archive,
     Receipts,
+    AddDarwin,
     TestRunner,
     Portable,
     PublishPortable,
@@ -74,6 +75,7 @@ pure release_operation(value: Str) -> Result[ReleaseOperation] {
     "validate" => Validate
     "archive" => Archive
     "receipts" => Receipts
+    "add-darwin" => AddDarwin
     "test-runner" => TestRunner
     "portable" => Portable
     "publish-portable" => PublishPortable
@@ -137,7 +139,7 @@ usage: cargo dev COMMAND [OPTIONS]
 commands:
   build
   pr-batch [PR...] [--base REF] [--exclude N...] [--skip-label LABEL] [--push]
-  native PROGRAM.xsh [--out FILE]  build one program as a static executable (default .work/native/bin/PROGRAM)
+  native PROGRAM.xsh [--out FILE] [--kit-dir DIR --kit-manifest SHA --kit-envelope SHA --kit-revision REV --kit-translator SHA]\n    build one static executable (default .work/native/bin/PROGRAM); an explicit kit never falls back to Cargo
   image build  build the Linux OCI layout under .work/ (cargo dev image build)
   profile  build xsh and xsht with line tables and frame pointers
   test-health [--record]  rank the timings of the latest full test run
@@ -154,7 +156,7 @@ commands:
   bench --tier TIER | --workload NAME [--full] | --fast | --syscalls
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
-  release smoke|package|core|validate|archive|receipts|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
+  release smoke|package|core|validate|archive|receipts|add-darwin|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
   release portable|publish-portable --tag release-SHA  xsh and xsht of a release for x86-64 processors older than v3
 
 internal container commands are intentionally omitted from public help.
@@ -212,10 +214,23 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
       return images.build(ctx.root)
     }
     "native" => {
-      let options = cli.parse(args, {program: {form: "PROGRAM", default: ""}, out: {form: "--out FILE", default: ""}})?
+      let options = cli.parse(args, {program: {form: "PROGRAM", default: ""}, out: {form: "--out FILE", default: ""},
+        kit_dir: {form: "--kit-dir DIR", default: ""}, kit_manifest: {form: "--kit-manifest SHA", default: ""},
+        kit_envelope: {form: "--kit-envelope SHA", default: ""}, kit_revision: {form: "--kit-revision REV", default: ""},
+        kit_translator: {form: "--kit-translator SHA", default: ""}})?
       return Err(usage("native requires a program")) when options.program == ""
       let program = fp"{options.program}"
       let out = if options.out == "" { fp"{ctx.root}/.work/native/bin/{program.with_ext("").name()}" } else { fp"{options.out}" }
+      let kit_fields = [options.kit_dir, options.kit_manifest, options.kit_envelope, options.kit_revision, options.kit_translator]
+      let selected = [field for field in kit_fields if field != ""].len()
+      let kit_flags = ["--kit-dir", "--kit-manifest", "--kit-envelope", "--kit-revision", "--kit-translator"]
+      let requested = args |> any { |word| word in kit_flags or (kit_flags |> any { |flag| word.starts_with(f"{flag}=") }) }
+      if requested or selected != 0 {
+        guard selected == kit_fields.len() else { return Err(usage("native kit requires all five kit options")) }
+        return native.build_prebuilt(ctx, program, out, fp"{options.kit_dir}", {runtime_revision: options.kit_revision,
+          target: ctx.target.triple, profile: "verification", manifest_sha256: options.kit_manifest,
+          toolchain_envelope: options.kit_envelope, translator_sha256: options.kit_translator})
+      }
       return native.build(ctx, program, out)
     }
     "build" => {
@@ -409,6 +424,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         Validate => return releases.validate_artifacts(ctx, options.tag, triples)
         Archive => return releases.package_archives(ctx.artifact_dir, options.tag, triples)
         Receipts => return releases.write_crabc_receipts(ctx, options.tag, triples)
+        AddDarwin => return releases.add_darwin(ctx, options.tag, env.get("GITHUB_REPOSITORY")?)
         Portable => return portable.build(ctx.root, options.tag)
         PublishPortable => return portable.publish(ctx.root, options.tag)
         TestRunner => {

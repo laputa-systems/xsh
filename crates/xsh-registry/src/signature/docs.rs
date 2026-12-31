@@ -371,6 +371,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "file", "dynamic"],
         )),
+        ("json", "project") => Some((
+            "Reads selected top-level fields of a JSON object from bytes.",
+            "Missing fields stay absent. Selected values follow json.decode, including its integer range and UTF-8 rules. Unselected values must obey JSON grammar and decoder limits, but their string bytes need not be UTF-8 and their numbers need not fit XSH. Top-level keys are strict and must be unique. This is not whole-document validation.",
+            &["json", "bytes", "projection"],
+        )),
         ("json", "decode") => Some((
             "Parses one JSON document from UTF-8 text.",
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
@@ -483,7 +488,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "files" | "walk") => Some((
             "Produces lazy structured filesystem entries.",
-            "Honors .gitignore files even outside a Git checkout. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",
+            "Honors .gitignore files even outside a Git checkout. On fs.walk, ignore_names replaces the additional per-directory ignore filenames (default [\".fdignore\"]). An empty list retains only the standard ignore rules. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "dirs") => Some((
@@ -503,7 +508,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "discover") => Some((
             "Finds entries by name below a directory, in byte order, without looking inside the ones it finds.",
-            "Each pattern matches one whole entry name with the *, ? and [...] of Path.glob; unlike Path.glob, * also matches a leading dot. An entry matching names is returned and not entered, even when skip also matches it. A directory matching skip is not entered unless keep matches it too; a skip pattern that starts with / applies only directly inside path. Hidden and ignored entries are searched, symbolic links are returned but never followed, and one_file_system, true by default, keeps the search on path's filesystem. A directory that cannot be read is returned with its error set, and the search continues; an unreadable path fails the call. A stop signal ends the search with a canceled error, and one captured by unix.signal_setup stays pending for unix.take_signals. Only names and kinds are read, so use fs.stat on a result for anything else.",
+            "Each pattern matches one whole entry name with the *, ? and [...] of Path.glob; unlike Path.glob, * also matches a leading dot. An entry matching names is returned and not entered, even when skip also matches it. A directory matching skip is not entered unless keep matches it too; a skip pattern that starts with / applies only directly inside path. An optional nonempty pattern also matches entry names by regular expression, decoding malformed UTF-8 with replacement. Directories matching exclude_dirs are omitted before matching. By default hidden and ignored entries are searched. Set hidden to false to omit hidden entries, ignore_files to true to honor .ignore and .fdignore, and gitignore to true for repository Git rules. Symbolic links are returned but never followed, and one_file_system, true by default, keeps the search on path's filesystem. A directory that cannot be read is returned with its error set, and the search continues; an unreadable path fails the call. A stop signal ends the search with a canceled error, and one captured by unix.signal_setup stays pending for unix.take_signals. Only names and kinds are returned, so use fs.stat on a result for anything else.",
             &["filesystem", "search", "names"],
         )),
         ("fs", "tree_is_stale") => Some((
@@ -945,6 +950,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Encodes a signed integer as two's complement.",
             "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
             &["bytes", "encoding", "integer", "endian"],
+        )),
+        ("bytes", "mix_signed") => Some((
+            "Adds blocks of signed samples and multiplies the sum by a gain.",
+            "Samples are 1, 2, or 4 bytes wide in little or big endian order. Each result is rounded to the nearest sample, and one outside the signed range becomes the nearest end of it. Blocks of different lengths, a length that is no multiple of the width, and a gain that is not finite return an error. An empty list gives no bytes.",
+            &["bytes", "samples", "sound", "integer", "endian"],
         )),
         ("bytes", "unpack_signed") => Some((
             "Reads a two's complement integer from a byte offset.",
@@ -1858,8 +1868,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["regex", "bytes", "search"],
         )),
         ("compression", "transform") => Some(("Compresses or decompresses a byte stream.", "Null source/destination select standard input/output. Explicit zlib (RFC 1950) and deflate-raw (RFC 1951) each take one complete stream with no trailing input, levels 0..9 and no pass_through. Raw DEFLATE has no checksum. Neither format participates in detection. For gzip, bzip2, xz, lzma and zstd, decoding also accepts \"auto\" or a comma-separated list such as \"xz,lzma\": the codec is then chosen from the first bytes of the input, which are replayed so a pipe is read once. Input that matches no listed format fails as unrecognized. Level defaults to 6, metadata to true; test requires decode and no destination. pass_through requires decoding, test false and null destination, and copies input that is not in the named (or any listed) format; a raw lzma stream is recognized by its header, strictly when the format was detected and leniently when lzma was named. gzip/xz/lzma levels are 0..9; bzip2 levels are 1..9; zstd levels are -131072..22, with 0 selecting the codec default. Named destinations publish through a temporary file; failures preserve the existing destination. Standard output may contain a partial stream. File mode and times are preserved; gzip header timestamps are used only with metadata true.", &["compression", "io", "filesystem"])),
-        ("compression", "compress") => Some(("Compresses bytes in memory.", "format is .Gzip, .Zlib or .Deflate (raw). level is 0..9 and defaults to 6; another level fails with ArchiveError.Options. A gzip header carries no name and no time, so equal input gives equal output.", &["compression", "bytes"])),
-        ("compression", "decompress") => Some(("Decompresses bytes in memory, up to a limit.", "format is named, never detected. max_bytes has no default: longer output fails with ArchiveError.Limit, and the output buffer never grows past the limit. A decode that would exceed it stops there instead of running to the end of the input. Damaged input and trailing bytes fail with ArchiveError.Corrupt, a stream that ends early with ArchiveError.Truncated. .Gzip accepts concatenated members; .Zlib and .Deflate take one stream. .Deflate has no checksum.", &["compression", "bytes", "limit"])),
+        ("compression", "compress") => Some(("Compresses bytes in memory.", "format is .Gzip, .Zlib, .Deflate (raw) or .Zstd. level is 0..9, or -131072..22 for .Zstd, and defaults to 6; another level fails with ArchiveError.Options. A gzip header carries no name and no time, so equal input gives equal output. With .Zstd, prefix is data the reader already holds: the output refers back into it, up to 128 MiB before the current position, so a new version of a file compresses to little more than its changes. Decompressing then needs the same prefix. Another format with a prefix fails with ArchiveError.Options.", &["compression", "bytes"])),
+        ("compression", "decompress") => Some(("Decompresses bytes in memory, up to a limit.", "format is named, never detected. max_bytes has no default: longer output fails with ArchiveError.Limit, and the output buffer never grows past the limit. A decode that would exceed it stops there instead of running to the end of the input. Damaged input and trailing bytes fail with ArchiveError.Corrupt, a stream that ends early with ArchiveError.Truncated. .Gzip accepts concatenated members; .Zlib and .Deflate take one stream, .Zstd one frame. .Deflate has no checksum. prefix is the one given to compress, for .Zstd only; a different prefix fails with ArchiveError.Corrupt.", &["compression", "bytes", "limit"])),
         ("compression", "gzip_name") => Some(("Reads a gzip header filename.", "Returns only a safe filename component, or null when the header has no usable filename.", &["compression", "filesystem"])),
         ("linux", "sample") => Some(("Samples Linux CPU, memory, process and disk counters.", "Cross-file snapshots are not atomic. Times use milliseconds; disk sectors are 512 bytes, paging counters use KiB and swap counters use host pages. PID and start_ticks identify a process. proc_root selects a fixture root; missing or malformed required counters fail.", &["linux", "sampling"])),
         ("linux", name) if super::linux_storage::function_doc(name).is_some() => {
@@ -2315,7 +2325,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "reap_child_events") => Some((
             "Reaps available Unix child events.",
-            "Reaping consumes wait status from the host and must be coordinated with the process owner that spawned the child.",
+            "Reaps every child that has ended, such as one from unix.spawn_process_group or an orphan that a subreaper adopted. A child that a live process handle still waits for is left to that handle.",
             &["unix", "process", "reaping"],
         )),
         ("unix", "wait_pid1_event") => Some((
