@@ -12,7 +12,7 @@ export type Entry = {
 export type Directory = {entries: List[Entry], offset: Int, size: Int, base_offset: Int, comment: Bytes, end_offset: Int}
 
 ## Invalid data or a ZIP feature outside the single-disk reader.
-export error ZipError = Corrupt | Unsupported
+export error ZipError = Corrupt | Unsupported | Limit
 
 const END_SIGNATURE = b"PK\x05\x06"
 const CENTRAL_SIGNATURE = b"PK\x01\x02"
@@ -218,4 +218,43 @@ export pure directory(data: Bytes) -> Result[Directory, Error] {
   if at != limit { return Err(ZipError.Corrupt("ZIP directory size or entry count disagrees")) }
   Ok(Directory(entries:, offset:, size:, base_offset: base,
                comment: data[end + 22..end + 22 + comment_size], end_offset: end + 22 + comment_size))
+}
+
+## Read one stored member by central-directory index, without resolving its name
+## on disk. Only unencrypted entries with inline sizes and CRC are supported.
+export pure stored_member(data: Bytes, index: Int, max_bytes: Int) -> Result[Bytes, Error] {
+  let catalog = directory(data)?
+  if index < 0 or index >= catalog.entries.len() { return Err(ZipError.Limit("member index outside ZIP directory")) }
+  let member = catalog.entries[index]
+  if member.method != 0 or member.flags not in [0, 2048] {
+    return Err(ZipError.Unsupported("expected a stored member with inline sizes"))
+  }
+  if member.uncompressed_size > max_bytes { return Err(ZipError.Limit("ZIP member exceeds byte budget")) }
+  let at = member.local_header_offset
+  var limit = catalog.offset
+  for i in range(catalog.entries.len()) {
+    continue when i == index
+    let offset = catalog.entries[i].local_header_offset
+    return Err(ZipError.Corrupt("duplicate local ZIP offset")) when offset == at
+    if offset > at and offset < limit { limit = offset }
+  }
+  if at > limit - 30 or !signature_at(data, at, b"PK\x03\x04") {
+    return Err(ZipError.Corrupt("invalid local ZIP header"))
+  }
+  let name = at + 30
+  let extra = name + u16(data, at + 26)?
+  let start = extra + u16(data, at + 28)?
+  if start > limit or member.compressed_size > limit - start or data[name..extra] != member.name {
+    return Err(ZipError.Corrupt("invalid local ZIP name or bounds"))
+  }
+  if u16(data, at + 6)? != member.flags or u16(data, at + 8)? != member.method or u32(data, at + 14)? != member.crc32 {
+    return Err(ZipError.Corrupt("local ZIP header disagrees with directory"))
+  }
+  let sizes = zip64_extra(data[extra..start], u32(data, at + 22)?, u32(data, at + 18)?, 0, 0)?
+  if sizes[0] != member.uncompressed_size or sizes[1] != member.compressed_size or sizes[0] != sizes[1] {
+    return Err(ZipError.Corrupt("stored ZIP sizes disagree"))
+  }
+  let body = data[start..start + member.compressed_size]
+  if hash.crc32(body) != member.crc32 { return Err(ZipError.Corrupt("ZIP member CRC mismatch")) }
+  Ok(body)
 }
