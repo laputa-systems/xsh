@@ -520,12 +520,14 @@ mod static_reuse_characterization_tests {
 
     #[test]
     fn literal_screen_does_not_change_ordinary_package_or_execution() {
-        let (_directory, script, package, image) = prepared("print \"ok\"\n", false, None);
+        // A parenthesized string is a typed expression, not a command word.
+        let (_directory, script, package, image) = prepared("print (\"ok\")\n", false, None);
         let report = image.characterize_static_reuse();
         assert!(report.refusals.is_empty(), "{report:?}");
         assert!(report.runtime_operations.is_empty());
         assert_eq!(report.retained_functions, 0);
-        assert!(!report.instruction_tags.is_empty());
+        assert_eq!(report.instruction_tags.get("ExprStr"), Some(&1), "{report:?}");
+        assert_eq!(report.instruction_tags.get("StmtPrint"), Some(&1), "{report:?}");
         assert!(!report.driver_tags.is_empty());
         let again = package_for(script.to_str().expect("path"), None).expect("same ordinary package");
         assert_eq!(again.image, package.image);
@@ -538,6 +540,15 @@ mod static_reuse_characterization_tests {
         assert_eq!(output.status, 0);
         assert_eq!(output.stdout, b"ok\n");
         assert!(output.stderr.is_empty());
+
+        // Command words lower through the format-string instruction, even
+        // when the word has no interpolation. Neither form is admitted.
+        for source in ["print \"ok\"\n", "print \"ok${1}\"\n"] {
+            let (_directory, _script, _package, image) = prepared(source, false, None);
+            let report = image.characterize_static_reuse();
+            assert_eq!(report.instruction_tags.get("ExprFmtString"), Some(&1), "{source}: {report:?}");
+            assert!(report.refusals.contains("unsupported-instruction"), "{source}: {report:?}");
+        }
     }
 
     #[test]
@@ -590,12 +601,14 @@ mod static_reuse_characterization_tests {
 
     #[test]
     fn static_screen_is_independent_of_project_config_eligibility() {
-        let (_directory, script, _package, image) = prepared("print \"ok\"\n", true, None);
+        let (_directory, script, _package, image) = prepared("print (\"ok\")\n", true, None);
         let report = image.characterize_static_reuse();
         assert_eq!(crate::project::nearest_project_config_dir(&script), script.parent().map(|root| root.to_owned()));
         // The literal structural screen can pass while a project config is
         // present. A future admission decision must separately refuse or
         // completely observe that configuration; this report cannot admit it.
         assert!(report.refusals.is_empty(), "{report:?}");
+        assert_eq!(report.instruction_tags.get("ExprStr"), Some(&1), "{report:?}");
+        assert_eq!(report.instruction_tags.get("StmtPrint"), Some(&1), "{report:?}");
     }
 }
