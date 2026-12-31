@@ -1,0 +1,26 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-759"
+  },
+  "title": "Apple Silicon HVF: XSH exposes a Hypervisor.framework capability for macOS virtualization",
+  "priority": "P1",
+  "state": "open",
+  "problem": "XSH has no Hypervisor.framework (HVF) binding. Linux virtualization in XSH goes through the linux.kvm_* primitives (kvm_set_memory, kvm_dirty_log, kvm_map_vcpu, kvm_exit_fd, kvm_run, kvm_take_exit, kvm_stop over an /dev/kvm fd, with VM/vCPU creation via linux ioctls), so an in-process VMM can be written in XSH on Linux; on Apple Silicon there is nothing equivalent. The owner's steering (XVMM review, 2026-12-30): Apple Silicon hardware is available, so macOS virtualization development must not be serialized behind unavailable Linux ARM64 KVM hardware - XSH should establish the generic native HVF interface and XVMM implements its macOS backend on it. XVMM is currently booting a macOS backend and is blocked on this capability. Without it, a macOS VMM either shells out or cannot run guests in-process at all.",
+  "recommendation": "Add a built-in capability module (name per registry conventions, e.g. `darwin.hv` or `hyp`) as direct Hypervisor.framework FFI on aarch64-darwin, fail-closed with a clear unsupported error elsewhere. Shape confirmed with the xvmm captain (2026-12-30): opaque Int handles (Vm, Vcpu); XSH owns the real hv_vm_t/hv_vcpu_t and one host thread per vCPU (hv_vcpu_run must run on the creating thread). Errors: Denied (no hypervisor entitlement / HV_DENIED), Unsupported (feature absent, e.g. no GIC), Invalid (bad alignment, size, overlap or register id). Async like linux.kvm: resume(vcpu) non-blocking, exited(vcpu) -> readable fd when the vCPU has an exit, take_exit(vcpu) -> Exit (Canceled | Exception{syndrome, virtual_address, physical_address}), stop(vm) via hv_vcpus_exit. Primitives: vm_create/vm_destroy, max_vcpu_count, page_size (16 KiB); vm_map(vm, SharedMap, offset, length, ipa, perms) / vm_unmap; vcpu_create/vcpu_destroy; typed get/set for GPR and SYS register enums (enumerable list; read-only sysregs error on set) and SIMD/FP Q regs; set_pending_interrupt; vtimer mask/offset; get_exec_time (optional); GIC config/create/destroy + set_spi/set_irq (Unsupported when unavailable). Fail-closed rules: 16 KiB-aligned non-overlapping IPAs, no wrap; unknown register ids error; resume with an untaken exit errors; destroy while running stops first. Declare ops under an effect so the checker and native-lex gate them (SqliteDb pattern); native-lex admits a hybrid function driving a vCPU. Tests: validation and fail-closed on other platforms; an Apple Silicon smoke runs a minimal AArch64 stub and observes the exit; XVMM's macOS backend boots its first guest.",
+  "done_when": [
+    "XSH exposes the HVF primitives XVMM's macOS backend needs first (list agreed with the xvmm captain) on aarch64-darwin, and every one of them fails closed with a clear error on other platforms.",
+    "Handles are typed/owned per the documented rules (no raw foreign pointers), and the operations are declared as an effect so the checker and native-lex gate them.",
+    "Unit tests cover argument validation and the fail-closed path; an Apple Silicon end-to-end smoke boots a minimal guest stub through the module and reports the expected exit.",
+    "XVMM's macOS backend can run its first guest on the module without any XSH-side patch (their acceptance), and native-lex can compile a hybrid function that drives a vCPU."
+  ],
+  "scope": [
+    "crates/xsh-registry",
+    "src/modules",
+    "src/runtime/eval/lowered_run",
+    "experiments/native-lex",
+    "tests"
+  ]
+}

@@ -90,6 +90,7 @@ struct BoundarySite {
 struct SessionState {
     functions: Vec<FunctionInfo>,
     source_names: Vec<String>,
+    source_bundle_sha256: String,
     mode: String,
     out_path: String,
     rate_hz: u32,
@@ -370,6 +371,7 @@ pub(in crate::runtime::eval) fn install_functions<I: Send + Sync + 'static>(prog
     }
     let sources = program.shared_sources();
     let source_names: Vec<String> = sources.files().iter().map(|file| file.name().to_string()).collect();
+    let source_bundle_sha256 = crate::runtime_stats::profile_source_bundle_sha256(sources.as_ref());
     let count = program.function_identities().map(|identities| identities.len()).unwrap_or(0);
     let compiled: std::collections::BTreeSet<usize> = natives.iter().map(|native| native.index).collect();
     let mut functions = Vec::with_capacity(count);
@@ -400,7 +402,7 @@ pub(in crate::runtime::eval) fn install_functions<I: Send + Sync + 'static>(prog
         });
     }
     if let Ok(mut state) = STATE.lock() {
-        *state = Some(SessionState { functions, source_names, mode: String::new(), out_path: String::new(), rate_hz: 0 });
+        *state = Some(SessionState { functions, source_names, source_bundle_sha256, mode: String::new(), out_path: String::new(), rate_hz: 0 });
     }
 }
 
@@ -481,12 +483,38 @@ struct RawBoundary<'a> {
 }
 
 #[derive(deser::Serialize)]
+struct LinuxExecutableIdentity { device: u64, inode: u64, size: u64 }
+
+#[derive(deser::Serialize)]
+struct RawProfileIdentity<'a> {
+    source_bundle_sha256: &'a str,
+    runtime_source_revision: Option<&'static str>,
+    linux_executable: Option<LinuxExecutableIdentity>,
+}
+
+/// Linux's process-executable link is the object actually mapped into this
+/// process, not the caller's build path after it may have been replaced.
+fn running_linux_executable() -> Option<LinuxExecutableIdentity> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata("/proc/self/exe").ok()?;
+        Some(LinuxExecutableIdentity { device: metadata.dev(), inode: metadata.ino(), size: metadata.len() })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[derive(deser::Serialize)]
 struct RawReport<'a> {
     format: &'static str,
     mode: &'a str,
     rate_hz: u32,
     samples: u64,
     dropped: u64,
+    identity: RawProfileIdentity<'a>,
     functions: Vec<RawFunction<'a>>,
     stacks: Vec<RawStack>,
     allocations: RawAllocations,
@@ -719,6 +747,11 @@ pub(crate) fn finish() -> bool {
         rate_hz: state.rate_hz,
         samples: samples.recorded,
         dropped: samples.dropped,
+        identity: RawProfileIdentity {
+            source_bundle_sha256: &state.source_bundle_sha256,
+            runtime_source_revision: crate::version::source_revision(),
+            linux_executable: running_linux_executable(),
+        },
         functions,
         stacks,
         allocations: RawAllocations { alloc_count, alloc_bytes, live_bytes, peak_live_bytes, by_function },
