@@ -243,7 +243,7 @@ proc container_produce(pin: Str, crabc_sha: Str, crabc_size: Str, crabc_revision
            "/opt/forge/lib/librustc_codegen_forge.so", BOOT, envelope, lld.display(), pin, crabc_sha, crabc_size, crabc_revision])
   capture_file(["env", "XSH_MODULE_PATH=/buildlib", BOOT, "/proof/transit.xsh", "--", "pack", "/kit-producer/work/kit",
                 "/handoff/runtime-kit.tar.xz", pin], p"/handoff/pack.txt")
-  checked(["cp", "/kit-producer/work/kit/manifest.json", "/handoff/manifest.json"]) 
+  checked(["cp", "/kit-producer/work/kit/manifest.json", "/handoff/manifest.json"])
 }
 
 pure mount(src: Path, destination: Str, readonly: Bool) -> List[Str] {
@@ -304,8 +304,11 @@ proc produce(p: Paths, pin: Str) {
   guard ([item.name for item in files] |> sort |> collect()) ==
     ["descriptor.json", "envelope.sha256", "envelope.txt", "manifest.json", "pack.txt", "runtime-kit.tar.xz"] and
     [item.name for item in files if item.kind != "file"].is_empty() else { fail "native-kit handoff inventory differs" }
-  output(f"runtime_revision={pin}\ntranslator_sha256={translator[0].sha256}\nproducer_descriptor_sha256={file_hash(descriptor)?}\n" +
-         f"archive_sha256={sha}\narchive_size={size}\nmanifest_sha256={manifest_sha}\nenvelope_sha256={envelope}\n")
+  let pins = f"runtime_revision={pin}\ntranslator_sha256={translator[0].sha256}\nproducer_descriptor_sha256={file_hash(descriptor)?}\n" +
+         f"archive_sha256={sha}\narchive_size={size}\nmanifest_sha256={manifest_sha}\nenvelope_sha256={envelope}\n"
+  # A workflow_dispatch run has no caller to receive the step outputs.
+  (p.receipts / "producer-pins.txt").write(pins)
+  output(pins)
 }
 
 ## Name the immutable attempt-specific transport.
