@@ -167,7 +167,8 @@ test test_rg_no_ignore_and_I_no_filename { |ctx|
   assert normal.stdout == bytes.from_text(f"{root}/shown.txt\n")
   let all = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- --no-ignore -l needle $root
   assert all.status.exit_code()? == 0
-  assert all.stdout == bytes.from_text(f"{root}/ignored.txt\n{root}/shown.txt\n")
+  # The walk reports files in the order that the directory gives them.
+  assert (all.stdout.utf8()?.lines() |> sort) == [f"{root}/ignored.txt", f"{root}/shown.txt"]
   let no_names = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -I needle fp"{root}/shown.txt" fp"{root}/ignored.txt"
   assert no_names.status.exit_code()? == 0
   assert no_names.stdout == b"needle\nneedle\n"

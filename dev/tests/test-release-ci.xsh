@@ -110,6 +110,7 @@ test test_manual_release_keeps_its_other_checks_and_requires_the_exact_pair { |c
     {name: "Test", status: "completed", conclusion: "success"},
     {name: "Lint", status: "completed", conclusion: "success"},
     {name: "Release", status: "queued", conclusion: "pending"},
+    {name: "Release Darwin", status: "queued", conclusion: "pending"},
   ]
   let early = gate(ctx, [test_run], event: "workflow_dispatch", summaries:, later: [test_run, row(LINT)], attempts: 2)?
   assert ! early.status.ok and early.stdout == ""

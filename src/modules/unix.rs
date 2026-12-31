@@ -1,8 +1,8 @@
-use crate::modules::process::{list_processes, signal_info};
+use crate::modules::process::{child_pids, list_processes, signal_info};
 use crate::runtime::process::{
     CancellationPolicy, ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
     ProcessStatus, RedirectionStream, apply_redirections, resolve_executable, validate_input_sources,
-    retain_child_status, set_sigchld_action, wait_any_child_nohang,
+    reap_unowned_children, retain_child_status, set_sigchld_action, wait_any_child_nohang,
 };
 use crate::runtime::spawn::{
     Child as SpawnChild, ChildStdio, Command as SpawnCommand, SignalReset,
@@ -225,7 +225,12 @@ pub(crate) fn reap_child_events(span: Span) -> Result<Value, RuntimeError> {
     Ok(Value::ok(Value::stream(StreamValue::from_live(
         "unix.reap_child_events",
         ChildEventStream {
-            events: drain_child_events_native(span)?.into_iter(),
+            events: reap_unowned_children(|| child_pids(span))
+                .map_err(|error| RuntimeError::host("unix-waitpid", &error).with_span(span))?
+                .into_iter()
+                .map(|(pid, status)| child_event(pid, status))
+                .collect::<Vec<_>>()
+                .into_iter(),
         },
     ))))
 }
@@ -1102,11 +1107,15 @@ fn wait_one_child_event(span: Span) -> Result<Option<ChildEvent>, RuntimeError> 
     }) else {
         return Ok(None);
     };
+    Ok(Some(child_event(pid, status)))
+}
+
+fn child_event(pid: rprocess::Pid, status: rprocess::WaitStatus) -> ChildEvent {
     let pid = pid.as_raw_pid() as i64;
-    Ok(Some(ChildEvent {
+    ChildEvent {
         pid,
         status: child_status_from_wait(pid, status),
-    }))
+    }
 }
 
 pub(crate) fn drain_child_events_native(span: Span) -> Result<Vec<ChildEvent>, RuntimeError> {
