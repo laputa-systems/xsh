@@ -67,7 +67,7 @@ ignore = { package = "laputa-ignore", version = "=0.4.33", registry = "mycrates"
 md-5 = "0.11"
 memchr = "2"
 deser = { package = "laputa-deser", version = "=0.10.3", registry = "mycrates", features = ["derive"] }
-deser-json = { package = "laputa-deser-json", version = "=0.10.3", registry = "mycrates" }
+deser-json = { package = "laputa-deser-json", version = "=0.10.4", registry = "mycrates" }
 deser-yaml = { package = "laputa-deser-yaml", version = "=0.10.4", registry = "mycrates" }
 deser-toml = { package = "laputa-deser-toml", version = "=0.10.3", registry = "mycrates" }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
@@ -224,9 +224,9 @@ strip = true
 laputa-graviola = { path = "crates/oxish-client/vendor/graviola" }
 regex-lite = { path = "third_party/regex-lite" }
 
-laputa-deser-core = { version = "=0.10.3", registry = "mycrates" }
+laputa-deser-core = { version = "=0.10.4", registry = "mycrates" }
 laputa-deser-derive = { version = "=0.10.3", registry = "mycrates" }
-laputa-deser-json = { version = "=0.10.3", registry = "mycrates" }
+laputa-deser-json = { version = "=0.10.4", registry = "mycrates" }
 laputa-deser-value = { version = "=0.10.3", registry = "mycrates" }
 laputa-globset = { version = "=0.4.20", registry = "mycrates" }
 laputa-async-executor = { version = "=0.4.0", registry = "mycrates" }

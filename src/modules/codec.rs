@@ -101,6 +101,24 @@ pub(crate) fn decode_json_into<T: DecodeValue>(text: &str, span: Span) -> Result
     decode_json_driver(text, span)
 }
 
+pub(crate) fn project_json<T: DecodeValue>(data: &[u8], fields: Vec<String>, span: Span) -> Result<T, RuntimeError> {
+    if data.len() > INPUT_LIMIT {
+        return Err(failure("Limit", "json", "codec input exceeds 64 MiB", span));
+    }
+    let config = deser_json::DeserializerConfig::builder().context(decode_context(Format::Json)).build();
+    let mut decoder = deser_json::Deserializer::from_slice_with_config(data, config);
+    let mut selection = Selection { fields: fields.into_iter().collect(), skipped: Default::default() };
+    let mut out = None;
+    let mut driver = DeserializeDriver::from_fn(|state| {
+        SinkHandle::arena(DecodeSink {
+            out: &mut out, value: None, key: None, slot: None, selection: Some(&mut selection),
+        }, state)
+    });
+    decoder.drive(&mut driver).and_then(|()| decoder.end()).map_err(|error| runtime_error(error, "json", span))?;
+    drop(driver);
+    out.map(|decoded: Decoded<T>| decoded.0).ok_or_else(|| failure("Syntax", "json", "missing object", span))
+}
+
 pub(crate) fn decode_json_driver<T: DecodeValue>(text: &str, span: Span) -> Result<T, RuntimeError> {
     deser_json::DeserializerConfig::builder().context(decode_context(Format::Json)).build()
         .from_str::<Decoded<T>>(text).map(|v| v.0).map_err(|e| runtime_error(e, "json", span))
@@ -294,7 +312,13 @@ enum DecodeContainer<T> {
     Record(std::collections::BTreeMap<Arc<str>, T>, Vec<Arc<str>>),
 }
 
+struct Selection {
+    fields: std::collections::BTreeSet<String>,
+    skipped: std::collections::BTreeSet<Arc<str>>,
+}
+
 struct DecodeSink<'a, T: DecodeValue> {
+    selection: Option<&'a mut Selection>,
     out: &'a mut Option<Decoded<T>>,
     value: Option<DecodeContainer<T>>,
     key: Option<MapKey>,
@@ -345,12 +369,15 @@ impl<T: DecodeValue> DecodeSink<'_, T> {
 
 impl<'de, T: DecodeValue> Deserialize<'de> for Decoded<T> {
     fn deserialize_into<'out>(out: &'out mut Option<Self>, state: &mut State) -> SinkHandle<'out, 'de> {
-        SinkHandle::arena(DecodeSink { out, value: None, key: None, slot: None }, state)
+        SinkHandle::arena(DecodeSink { out, value: None, key: None, slot: None, selection: None }, state)
     }
 }
 
 impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
     fn atom(&mut self, atom: Atom, state: &mut State) -> Result<(), Error> {
+        if self.selection.is_some() {
+            return Err(Error::new(ErrorKind::UnsupportedType, "json.project expects an object"));
+        }
         let format = *state.get::<Format>().expect("codec decode format");
         let atom = match atom { Atom::Implicit(value) => value.value().to_atom(), other => other };
         let value = match atom {
@@ -379,17 +406,24 @@ impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
         self.value = Some(DecodeContainer::Atom(T::atom(value)));
         Ok(())
     }
-    fn seq(&mut self, _: &mut State) -> Result<(), Error> { self.value = Some(DecodeContainer::List(Vec::new())); Ok(()) }
+    fn seq(&mut self, _: &mut State) -> Result<(), Error> {
+        if self.selection.is_some() {
+            return Err(Error::new(ErrorKind::UnsupportedType, "json.project expects an object"));
+        }
+        self.value = Some(DecodeContainer::List(Vec::new()));
+        Ok(())
+    }
     fn map(&mut self, _: &mut State) -> Result<(), Error> {
         self.value = Some(DecodeContainer::Record(std::collections::BTreeMap::new(), Vec::new()));
         Ok(())
     }
     fn next_key(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
         self.flush()?;
-        Ok(SinkHandle::arena(KeySink { out: &mut self.key }, state))
+        Ok(SinkHandle::arena(KeySink { out: &mut self.key, selection: self.selection.as_deref_mut() }, state))
     }
     fn next_value(&mut self, state: &mut State) -> Result<SinkHandle<'_, 'de>, Error> {
         self.flush()?;
+        if self.selection.is_some() && self.key.is_none() { return Ok(SinkHandle::null()); }
         Ok(Decoded::deserialize_into(&mut self.slot, state))
     }
     fn finish(&mut self, state: &mut State) -> Result<(), Error> {
@@ -404,13 +438,24 @@ impl<'de, T: DecodeValue> Sink<'de> for DecodeSink<'_, T> {
     }
 }
 
-struct KeySink<'a> { out: &'a mut Option<MapKey> }
+struct KeySink<'a> {
+    out: &'a mut Option<MapKey>,
+    selection: Option<&'a mut Selection>,
+}
 
 impl<'de> Sink<'de> for KeySink<'_> {
-    fn atom(&mut self, atom: Atom, _: &mut State) -> Result<(), Error> {
+    fn atom(&mut self, atom: Atom, state: &mut State) -> Result<(), Error> {
         let atom = match atom { Atom::Implicit(value) => value.value().to_atom(), other => other };
         *self.out = Some(match atom {
-            Atom::Str(value) | Atom::Lexical(value) => MapKey::Str(Arc::from(value.as_ref())),
+            Atom::Str(value) | Atom::Lexical(value) => {
+                if let Some(selection) = &mut self.selection && !selection.fields.contains(value.as_ref()) {
+                    if !selection.skipped.insert(Arc::from(value.as_ref())) {
+                        return Err(Error::new(ErrorKind::DuplicateKey, "duplicate unselected object key"));
+                    }
+                    return deser_json::IgnoredJson::request(state);
+                }
+                MapKey::Str(Arc::from(value.as_ref()))
+            }
             _ => return Err(Error::new(ErrorKind::UnsupportedType, "unsupported map key")),
         });
         Ok(())

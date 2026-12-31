@@ -6340,6 +6340,7 @@ impl Evaluator {
                         hidden,
                         fs_module::WalkEmit::Dirs,
                         Vec::new(),
+                        None,
                         span,
                     ),
                     span,
@@ -8080,6 +8081,16 @@ impl Evaluator {
                     (Arc::from("findings"), LoweredValue::List(findings)),
                     (Arc::from("diagnostics"), LoweredValue::List(diagnostics)),
                 ])))
+            }
+            callable; RuntimeOp::JsonProject if values.len() == 2 => {
+                let fields = lowered_str_list_runtime_arg(values.remove(1), "json.project", span)?;
+                let Some(data) = lowered_bytes_value(&values[0]) else {
+                    return Err(RuntimeError::new("type-error", "json.project expected Bytes").with_span(span));
+                };
+                match crate::modules::codec::project_json(data, fields, span) {
+                    Ok(value) => lowered_result_ok(value),
+                    Err(error) => lowered_result_err_value(error),
+                }
             }
             callable; RuntimeOp::JsonDecode if values.len() == 1 => {
                 let Some(text) = lowered_str_value(&values[0]) else {

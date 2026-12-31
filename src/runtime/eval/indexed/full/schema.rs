@@ -1153,7 +1153,7 @@ instruction_schema! {
             gitignore: Option<BuildExprId>,
             stat: Option<BuildExprId>,
             hidden: Option<BuildExprId>,
-            exts: Option<BuildExprId>,
+            ignore_names: Option<BuildExprId>,
             result_wrapped: bool,
             span: Span,
         } => ExprFsWalk = 79 [EFFECT_PROPAGATE | EFFECT_TRACE; Scheduled; FrameApply];
