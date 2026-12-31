@@ -438,6 +438,18 @@ test test_native_program_cold_reset_preserves_runtime_units { |ctx|
   fp"{generated}/out/native_program".write("generated")
   fp"{profile}/native-program".write("generated")
   fp"{profile}/native-program.d".write("generated depfile")
+  assert gate.reset_generated(profile) is Err(_)
+  let ids = fp"{generated}/out/.forge-ids"
+  let stamp = fp"{ids}/native_program"
+  ids.symlink(to: fp"{runtime}/out")
+  assert gate.reset_generated(profile) is Err(_)
+  ids.remove()
+  ids.mkdir()
+  assert gate.reset_generated(profile) is Err(_)
+  stamp.symlink(to: fp"{runtime}/out/libxsh.rlib")
+  assert gate.reset_generated(profile) is Err(_)
+  stamp.remove()
+  stamp.write("generated identity")
   # A mixed fingerprint is a hard refusal before any target deletion.
   let mixed = fp"{generated}/fingerprint/lib-xsh"
   mixed.write("unexpected runtime")
@@ -445,6 +457,13 @@ test test_native_program_cold_reset_preserves_runtime_units { |ctx|
   assert fp"{profile}/native-program".exists()?
   assert generated.exists()?
   mixed.remove()
+  let foreign = fp"{ids}/libxsh.rlib"
+  foreign.write("runtime identity")
+  assert gate.reset_generated(profile) is Err(_)
+  assert foreign.read_text()? == "runtime identity"
+  assert fp"{profile}/native-program".exists()?
+  assert generated.exists()?
+  foreign.remove()
   assert gate.reset_generated(profile)? == ["1234567890abcdef"]
   assert !generated.exists()?
   assert !fp"{profile}/native-program".exists()?
