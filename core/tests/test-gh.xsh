@@ -33,6 +33,10 @@ while (my $sock = $server->accept) {
   elsif ($path =~ m{^/escape}) { $headers = "Link: <http://example.com/steal>; rel=\"next\"\r\n"; $body = '[]'; }
   elsif ($path eq '/retry') { $count++; if ($count < 3) { $status = '503 Unavailable'; } else { $body = 'done'; } }
   elsif ($path eq '/mutation') { $status = '503 Unavailable'; }
+  elsif ($path eq '/api/graphql' && $payload =~ /query Pull\(/) {
+    die "missing number" unless $payload =~ /"number":\s*42\b/;
+    $body = '{"data":{"repository":{"pullRequest":{"number":42,"state":"OPEN","isDraft":false,"headRefName":"branch","headRefOid":"abc123","baseRefName":"main","baseRefOid":"def456","title":"example","url":"https://example.com/acme/tool/pull/42","isCrossRepository":false}}}}';
+  }
   elsif ($path eq '/api/graphql') {
     $body = '{"data":' . $payload . '}';
   }
@@ -198,6 +202,22 @@ test test_gh_graphql_branch_variables_and_partial_response { |ctx|
   let client = github.client(fixture.base, null)?
   assert github.graphql(client, query, {}) is Err(github.GithubError.Api {status: 200, ..})
   assert fixture.log.read_text()? == "POST /api/graphql\nPOST /graphql\n"
+}
+
+test test_gh_pr_watch_reads_only_requested_fields { |ctx|
+  let fixture = github_fixture(ctx)?
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let base = fixture.base + "/api/v3"
+  let cli = fp"{ctx.core_dir}/gh.xsh"
+  let watch = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $cli -- pr view 42 --repo acme/tool --json headRefOid
+  assert watch.status.exited_with(0), watch.stderr
+  assert watch.stdout == "{\"headRefOid\":\"abc123\"}\n"
+  let state = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $cli -- pr view 42 -R acme/tool --json state,isDraft
+  assert state.status.exited_with(0), state.stderr
+  assert state.stdout == "{\"isDraft\":false,\"state\":\"OPEN\"}\n"
+  let checks = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-secret ${ctx.xsh_bin} $cli -- pr view 42 --repo acme/tool --json statusCheckRollup
+  assert !checks.status.ok and checks.stdout == ""
+  assert fixture.log.read_text()? == "POST /api/graphql\nPOST /api/graphql\n"
 }
 
 test test_gh_repo_view_projects_requested_fields { |ctx|
