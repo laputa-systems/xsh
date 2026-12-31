@@ -14,6 +14,18 @@ test test_rg_prefixes_preserve_path_bytes_and_first_byte_column { |ctx|
   assert inverted.stdout == b"2:none\n"
 }
 
+test test_rg_column_without_line_and_binary_diagnostic { |ctx|
+  let file = test.temp_file(ctx, name: "column.txt", contents: b"abcfoo\n")?
+  let cli = fp"{ctx.core_dir}/rg.xsh"
+  let got = run.capture --bytes ${ctx.xsh_bin} $cli -- --column --no-line-number foo $file
+  assert got.status.exit_code()? == 0
+  assert got.stdout == b"4:abcfoo\n"
+  file.write(b"abc\0blah\n")
+  let binary = run.capture --bytes ${ctx.xsh_bin} $cli -- -H0 abc $file
+  assert binary.status.exit_code()? == 0
+  assert binary.stdout == bytes.concat([file.bytes(), b": binary file matches (found \"\\0\" byte around offset 3)\n"])
+}
+
 test test_rg_files_consumers { |ctx|
   let root = test.temp_dir(ctx, name: "rg-books")?
   fp"{root}/.cache".mkdir()
