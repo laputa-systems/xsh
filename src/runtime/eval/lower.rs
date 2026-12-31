@@ -2565,7 +2565,7 @@ fn lower_prepared_literal_with_purpose(
         C::Float(value) => LoweredValue::Float(crate::runtime::value::FloatValue::new(f64::from_bits(*value))),
         C::Duration(millis) => LoweredValue::Duration(DurationValue { millis: *millis }),
         C::Str(value) => LoweredValue::Str(value.clone()),
-        C::Bytes(value) => LoweredValue::Bytes(value.clone()),
+        C::Bytes(value) => LoweredValue::Bytes(value.clone().into()),
         C::Path(value) => LoweredValue::Path(PathValue::from_text(value).ok()?),
         C::EmptyMap => LoweredValue::Map(Arc::new(BTreeMap::new())),
         C::Map(entries) => {

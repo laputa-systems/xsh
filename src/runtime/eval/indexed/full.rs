@@ -25776,8 +25776,8 @@ lowered_value_schema! {
         }
         Bytes = 7 {
             fields { value: Arc<[u8]> }
-            encode { Self::Bytes(value) => {} }
-            decode Self::Bytes(value)
+            encode { Self::Bytes(value) => { let value = value.to_arc(); } }
+            decode Self::Bytes(value.into())
         }
         Regex = 8 {
             fields { value: RegexValue }
