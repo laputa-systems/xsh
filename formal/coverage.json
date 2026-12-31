@@ -2641,7 +2641,6 @@
         "BytesPackSigned",
         "BytesUnpackSigned",
         "BytesPackFloat",
-        "BytesMixSigned",
         "IntWordAnd",
         "IntWordOr",
         "IntWordXor",
@@ -2655,7 +2654,8 @@
         "ProcessCapture",
         "ProcessWithCgroup",
         "ProcessWithConfinement",
-        "ProcessWithCredentials"
+        "ProcessWithCredentials",
+        "BytesMixSigned"
       ]
     },
     "types.callable_contract": {
