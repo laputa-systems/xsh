@@ -1,4 +1,6 @@
 #!/bin/xsh
+use core.lib.find_match as match_name
+
 error AppletError = Usage : Usage
 
 type FdOptions = {
@@ -16,22 +18,6 @@ type FdOptions = {
   ext: Str,
   excludes: List[Str],
   operands: List[Str],
-}
-
-pure glob_match(pattern: Str, text: Str) -> Bool {
-  return true when pattern == "*"
-
-  let parts = pattern.split("*")
-
-  return text == pattern when parts.len() == 1
-
-  return parts[1] in text when pattern.starts_with("*") and pattern.ends_with("*")
-
-  return text.ends_with(parts[1]) when pattern.starts_with("*")
-
-  return text.starts_with(parts[0]) when pattern.ends_with("*")
-
-  text.starts_with(parts[0]) and text.ends_with(parts[1])
 }
 
 proc emit(prefix: Path?, relative: Path, directory: Bool, nul: Bool) [io, error] {
@@ -114,7 +100,8 @@ proc main(...argv: List[Str]) [fs, error, io] {
   }
 
   let fold = opts.ignore_case or (!opts.case_sensitive and pattern.lower() == pattern)
-  let match_pattern = if fold { pattern.lower() } else { pattern }
+  let match_pattern = bytes.from_text(if fold { pattern.lower() } else { pattern })
+  let excluded = [bytes.from_text(glob) for glob in excludes]
   let extension = ext.lower()
   let expression = if opts.glob or pattern == "" { "" } else if fold { "(?i)" + pattern } else { pattern }
   let re = if opts.prune or expression == "" { rx".*" } else { regex.compile(expression)? }
@@ -153,10 +140,15 @@ proc main(...argv: List[Str]) [fs, error, io] {
       continue when (kind == "l" or kind == "symlink") and entry.kind != "symlink"
       continue when (kind == "x" or kind == "executable") and (entry.kind != "file" or ! entry.path.executable())
       continue when extension != "" and entry.ext.lower() != extension
-      let name = entry.path.name()
-      continue when excludes |> any glob_match(., name)
-      continue when opts.glob and ! glob_match(match_pattern, if fold { name.lower() } else { name })
-      continue when ! opts.glob and ! re.matches(name)
+      let name = match_name.basename(rel.bytes())
+      continue when excluded |> any match_name.glob_bytes(., name)
+      if opts.glob and pattern != "" {
+        let candidate = if fold {
+          if let Ok(text) = name.utf8() { bytes.from_text(text.lower()) } else { name }
+        } else { name }
+        continue unless match_name.glob_bytes(match_pattern, candidate, insensitive: fold)
+      }
+      continue when !opts.glob and pattern != "" and !re.matches(entry.path.name())
       emit(prefix, rel, entry.kind == "dir", opts.print0)
     }
   }
