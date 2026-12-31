@@ -1,0 +1,192 @@
+name: Native kit installed qualification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/native-kit-ratchets-qualification.yml'
+      - 'dev/ci-native-kit-qualification/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-kit-ratchets-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  kit:
+    if: github.repository == 'laputa-systems/xsh' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: laputa-systems/xsh/.github/workflows/native-kit.yml@76791c8f4908c6d862d947d1896b830af888cb31
+    with:
+      revision: 76791c8f4908c6d862d947d1896b830af888cb31
+
+  installed:
+    needs: kit
+    if: github.repository == 'laputa-systems/xsh' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    env:
+      KIT_DISTRIBUTION: '1'
+      KIT_REVISION: 76791c8f4908c6d862d947d1896b830af888cb31
+      INSTALLER_REVISION: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
+      KIT_HOST: ${{ github.workspace }}/native-kit
+      KIT_SOURCE: ${{ github.workspace }}/source
+      KIT_PROOF: ${{ github.workspace }}/source/experiments/native-kit
+      KIT_BUILDLIB: ${{ github.workspace }}/transport-buildlib
+      INSTALLER_BUILDLIB: ${{ github.workspace }}/installer-buildlib
+      QUAL_DRIVER: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification
+      XSH_MODULE_PATH: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification:${{ github.workspace }}/source/dev:${{ github.workspace }}/installer-buildlib/src/buildlib/xsh
+      KIT_ARTIFACT: ${{ needs.kit.outputs.artifact }}
+      KIT_PRODUCER_REVISION: ${{ needs.kit.outputs.runtime_revision }}
+      KIT_TRANSLATOR_SHA: ${{ needs.kit.outputs.translator_sha256 }}
+      KIT_DESCRIPTOR_SHA: ${{ needs.kit.outputs.producer_descriptor_sha256 }}
+      KIT_SHA: ${{ needs.kit.outputs.archive_sha256 }}
+      KIT_SIZE: ${{ needs.kit.outputs.archive_size }}
+      KIT_MANIFEST_SHA: ${{ needs.kit.outputs.manifest_sha256 }}
+      KIT_ENVELOPE: ${{ needs.kit.outputs.envelope_sha256 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: driver
+          sparse-checkout: dev/ci-native-kit-qualification
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 76791c8f4908c6d862d947d1896b830af888cb31
+          path: source
+          lfs: true
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15befa75a744f5b6f6e3b48de2b0691a8894096
+          path: transport-buildlib
+          sparse-checkout: src/buildlib/xsh
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
+          path: installer-buildlib
+          sparse-checkout: |
+            src/buildlib/xsh
+            bootstrap
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: forge
+          lock: source/.github/tools.lock.json
+      - name: Require rootful Docker on the independent runner
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- preflight
+      - name: Independently provision the locked producer envelope
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- prepare
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ needs.kit.outputs.artifact }}
+          path: ${{ env.KIT_HOST }}/handoff
+      - name: Verify transport, install offline, and qualify the installed public ratchets route
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/ratchets-host.xsh"
+      - name: Preserve qualification receipts
+        if: always()
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- receipts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-kit-installed-ratchets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/receipts
+          if-no-files-found: error
+          retention-days: 7
+
+  xts:
+    needs: kit
+    if: github.repository == 'laputa-systems/xsh' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      KIT_DISTRIBUTION: '1'
+      KIT_REVISION: 76791c8f4908c6d862d947d1896b830af888cb31
+      INSTALLER_REVISION: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
+      XTS_REVISION: fa2478fc55aa738b2ec7901eb3ff415002ec4037
+      XTS_SOURCE: ${{ github.workspace }}/xts
+      KIT_HOST: ${{ github.workspace }}/native-kit
+      KIT_SOURCE: ${{ github.workspace }}/source
+      KIT_PROOF: ${{ github.workspace }}/source/experiments/native-kit
+      KIT_BUILDLIB: ${{ github.workspace }}/transport-buildlib
+      INSTALLER_BUILDLIB: ${{ github.workspace }}/installer-buildlib
+      QUAL_DRIVER: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification
+      XSH_MODULE_PATH: ${{ github.workspace }}/driver/dev/ci-native-kit-qualification:${{ github.workspace }}/source/dev:${{ github.workspace }}/installer-buildlib/src/buildlib/xsh
+      KIT_ARTIFACT: ${{ needs.kit.outputs.artifact }}
+      KIT_PRODUCER_REVISION: ${{ needs.kit.outputs.runtime_revision }}
+      KIT_TRANSLATOR_SHA: ${{ needs.kit.outputs.translator_sha256 }}
+      KIT_DESCRIPTOR_SHA: ${{ needs.kit.outputs.producer_descriptor_sha256 }}
+      KIT_SHA: ${{ needs.kit.outputs.archive_sha256 }}
+      KIT_SIZE: ${{ needs.kit.outputs.archive_size }}
+      KIT_MANIFEST_SHA: ${{ needs.kit.outputs.manifest_sha256 }}
+      KIT_ENVELOPE: ${{ needs.kit.outputs.envelope_sha256 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: driver
+          sparse-checkout: dev/ci-native-kit-qualification
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 76791c8f4908c6d862d947d1896b830af888cb31
+          path: source
+          lfs: true
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15befa75a744f5b6f6e3b48de2b0691a8894096
+          path: transport-buildlib
+          sparse-checkout: src/buildlib/xsh
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15fe0ec5c933e6bb6af0c03b110bbe3c1a557c8
+          path: installer-buildlib
+          sparse-checkout: |
+            src/buildlib/xsh
+            bootstrap
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/xts
+          ref: fa2478fc55aa738b2ec7901eb3ff415002ec4037
+          path: xts
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: forge
+          lock: source/.github/tools.lock.json
+      - name: Require rootful Docker on the independent runner
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- preflight
+      - name: Independently provision the locked producer envelope
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- prepare
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ needs.kit.outputs.artifact }}
+          path: ${{ env.KIT_HOST }}/handoff
+      - name: Check installed XTS receipt controls
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/xts_receipt_test.xsh"
+      - name: Verify transport and qualify the existing installed XTS emit-project row
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/xts_host.xsh"
+      - name: Preserve qualification receipts
+        if: always()
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock "$QUAL_DRIVER/host-control.xsh" -- receipts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-kit-installed-xts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/receipts
+          if-no-files-found: error
+          retention-days: 7
