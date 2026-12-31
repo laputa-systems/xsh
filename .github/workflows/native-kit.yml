@@ -1,0 +1,113 @@
+name: Native runtime kit
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/native-kit.yml'
+      - 'experiments/native-kit/**'
+  workflow_call:
+    inputs:
+      revision:
+        description: Exact clean XSH source revision to package
+        required: true
+        type: string
+    outputs:
+      artifact:
+        description: Immutable Actions transport name, not a published release
+        value: ${{ jobs.producer.outputs.artifact }}
+      archive_sha256:
+        value: ${{ jobs.producer.outputs.archive_sha256 }}
+      archive_size:
+        value: ${{ jobs.producer.outputs.archive_size }}
+      manifest_sha256:
+        value: ${{ jobs.producer.outputs.manifest_sha256 }}
+      envelope_sha256:
+        value: ${{ jobs.producer.outputs.envelope_sha256 }}
+      runtime_revision:
+        description: Exact clean runtime revision used by the producer
+        value: ${{ jobs.producer.outputs.runtime_revision }}
+      translator_sha256:
+        description: SHA256 of the unique verified translator member
+        value: ${{ jobs.producer.outputs.translator_sha256 }}
+      producer_descriptor_sha256:
+        description: SHA256 of the original producer descriptor, not a procurement pin
+        value: ${{ jobs.producer.outputs.producer_descriptor_sha256 }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-kit-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  KIT_DISTRIBUTION: '1'
+  KIT_REVISION: ${{ inputs.revision || github.sha }}
+  KIT_HOST: ${{ github.workspace }}/native-kit
+  KIT_PROOF: ${{ github.workspace }}/source/experiments/native-kit
+  KIT_SOURCE: ${{ github.workspace }}/source
+  KIT_BUILDLIB: ${{ github.workspace }}/buildlib
+
+jobs:
+  producer:
+    # A manual run takes the selected ref's commit from github.sha and stages only an Actions artifact.
+    if: github.repository == 'laputa-systems/xsh' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    outputs:
+      artifact: ${{ steps.artifact-name.outputs.name }}
+      archive_sha256: ${{ steps.produce.outputs.archive_sha256 }}
+      archive_size: ${{ steps.produce.outputs.archive_size }}
+      manifest_sha256: ${{ steps.produce.outputs.manifest_sha256 }}
+      envelope_sha256: ${{ steps.produce.outputs.envelope_sha256 }}
+      runtime_revision: ${{ steps.produce.outputs.runtime_revision }}
+      translator_sha256: ${{ steps.produce.outputs.translator_sha256 }}
+      producer_descriptor_sha256: ${{ steps.produce.outputs.producer_descriptor_sha256 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.KIT_REVISION }}
+          path: source
+          lfs: true
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15befa75a744f5b6f6e3b48de2b0691a8894096
+          path: buildlib
+          persist-credentials: false
+          sparse-checkout: src/buildlib/xsh
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: forge
+          lock: source/.github/tools.lock.json
+      - name: Resolve locked source, host envelope and toolchain
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- prepare
+      - name: Produce one revision-bound runtime kit
+        id: produce
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- produce
+      - name: Name revision-bound artifact
+        id: artifact-name
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- name
+      - name: Upload staged distribution candidate
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.artifact-name.outputs.name }}
+          path: ${{ env.KIT_HOST }}/handoff
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Preserve producer receipts
+        if: always()
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- receipts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-kit-producer-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/receipts
+          if-no-files-found: warn
+          retention-days: 7
