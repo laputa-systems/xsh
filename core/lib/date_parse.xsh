@@ -240,11 +240,11 @@ pure civil_from_days(days: Int) -> Civil {
   {year: year + (if month <= 2 { 1 } else { 0 }), month: month, day: day}
 }
 
-## The first midnight in local time after the instant NS.
-export proc next_midnight_ns(ns: Int) [time, error] -> Result[Int, Error] {
+## The first instant of the local day after the one that holds `ns`.
+export proc next_midnight(ns: Int) -> Result[Int, Error] {
   let today = time.to_calendar(ns, false)?
   let next = civil_from_days(days_from_civil(today.year, today.month, today.day) + 1)
-  time.from_calendar(next.year, next.month, next.day, 0, 0, 0, utc: false, normalize: true)
+  time.from_calendar(next.year, next.month, next.day, utc: false, normalize: true)
 }
 
 # Whole Gregorian cycles to subtract so that the instant converts natively. An

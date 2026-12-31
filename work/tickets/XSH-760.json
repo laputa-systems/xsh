@@ -1,0 +1,27 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-760"
+  },
+  "title": "Checking the xts parser-bench closure peaks at 1.29 GB live in check/solve and leaves xsht at 1.5-1.7 GB RSS",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The owner noticed xsht processes using 1.5-1.7 GB RSS. They are one-shot `xsht runtime-stats --json OUT <xts dev/perf/xsh-parser-bench.xsh driver> -- ...` runs from the XSH-752 parser-wall lane: the stats JSON reports construction.peak_bytes 1,287,341,835 (1.29 GB) with construction.live_bytes only 45.7 MB after preparation, construction.alloc_count 45.3M / alloc_bytes 8.33 GB; execution.peak_bytes is 4.0 MB and controller peak 45.7 MB. Phase breakdown: check_solve_fact_build_exclusive 7.52 GB / 40.2M allocs (90% of the prep traffic), lower_verify_install_exclusive 0.77 GB / 5.0M, project_parse_load 0.02 GB. The numbers are identical on a master b6ee2f88f build and on the lane's WIP build (45,332,242 vs 45,332,239 allocs), so this is not a regression from the lane: it is the preparation cost of the bench driver's closure (510-line driver importing src.core.model, src.parser.parser and src.scanner.scanner from xts; the xts src tree is 47,449 lines and the reachable closure is a subset). peak_bytes is the thread-local live-bytes high-water (src/mem_track.rs (Checker::check_arena_with_sources_options_and_type_program in src/sema/check, bracketed in src/runner.rs prepare_parsed_entry)), so the checker/solver/fact-build phase holds on the order of 1.29 GB of live data at its peak for this closure and then drops to 45.7 MB; the process RSS stays at 1.5-1.7 GB because the allocator (mimalloc) retains the freed pages, so a single measurement run looks like a 1.5 GB leak when it is a prep high-water plus retention.",
+  "recommendation": "Attribute the check_solve_fact_build phase for this closure by allocation owner (fact database, solver tables, per-function types/constraints, instantiation copies) and find whether the 1.29 GB peak is inherent to the closure size, superlinear/transient (copies, rehashes, retained solver state), or concentrated in one structure; cut the dominant generic owner. Separately, consider releasing retained pages after preparation (an explicit purge or the allocator purge-delay setting, cf. the ~65 MB `MIMALLOC_PURGE_DELAY=0` win in XSH-741) so one-shot xsht processes (runtime-stats, xsht test) return freed prep memory instead of holding 1.5+ GB RSS. Do not change the bench or the measurement; keep outputs identical.",
+  "done_when": [
+    "A measured attribution says which structure(s) own the ~1.29 GB check/solve/fact-build peak for the xts parser-bench driver closure.",
+    "The dominant generic owner is cut, or the peak is shown to be inherent to the closure's size (with the evidence recorded in docs/measurements/).",
+    "xsht runtime-stats (and one-shot xsht) RSS after preparation is near the tracked live set plus modest overhead, or the remaining retention is explained and bounded.",
+    "Parser-bench and test outputs are byte-identical; cargo test --locked -p xsh --lib passes."
+  ],
+  "scope": [
+    "src/sema",
+    "src/sema/check",
+    "src/loader",
+    "src/project.rs",
+    "src/runner.rs",
+    "src/mem_track.rs"
+  ]
+}

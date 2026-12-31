@@ -475,7 +475,7 @@ proc primary(args: List[Str], parsed: Parsed) [fs, io, process, env, error, time
     "-warn" => { opts.warn = true; node.kind = "true" }
     "-nowarn" => { opts.warn = false; node.kind = "true" }
     "-daystart" => {
-      opts.day_start_ns = dates.next_midnight_ns(opts.start_ns)?
+      opts.day_start_ns = dates.next_midnight(opts.start_ns)?
       node.kind = "true"
     }
     "-maxdepth" | "-mindepth" => {
