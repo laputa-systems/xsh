@@ -186,7 +186,7 @@ proc check_imports(xsht: Path, installer_root: Path, transport_root: Path, recei
       fp"{receipts}/{row.name}-{action}.status".write(f"{result.status}\n")
       print result.stdout.utf8()?
       print result.stderr.utf8()?
-      let summary = (result.stderr.utf8()?.lines() |> where .starts_with(f"xsht {action}: 1 file in ") |> collect())
+      let summary = result.stderr.utf8()?.lines() |> where .starts_with(f"xsht {action}: 1 file in ") |> collect()
       guard result.status == 0 and summary.len() == 1 else { fail f"dependency-aware {action} failed or skipped {row.file}" }
     }
   }
