@@ -15,6 +15,10 @@ const TARGET = "x86_64-unknown-linux-musl"
 const XTS_REVISION = "7f12fb213ae291620fe7fce193a1c1f7b1031a40"
 const DISPATCH = "xsh-native-dispatch\t"
 const KIT_RECEIPT = "native-kit-receipt\t"
+const PROOF_FILE = rx"^[0-9a-f]{64}\.proof-(whole|command-none|command-[0-9]+|module|unit)\.xshprep$"
+const MEMO_FILE = rx"^[0-9a-f]{64}\.xshexe$"
+const IMAGE_FILE = rx"^[0-9a-f]{64}\.(whole|command-none|command-[0-9]+|module|unit)\.xshprep$"
+const OTHER_FILE = rx"^[0-9a-f]{64}\.(manifest|cli)\.xshprep$"
 const ISOLATE = [
   "XSH_MODULE_PATH",
   "XSH_PREPARED_CACHE_RECEIPT",
@@ -938,6 +942,111 @@ export pure generated_route(units: List[ForgeUnit], cold: Bool) -> Result[Str, E
   fail "native-program did not produce the required cold or warm strict Forge receipt"
 }
 
+type CacheMember = {size: Int, inode: Int, mtime_ns: Int, mode: Int, sha256: Str}
+type CacheEntryReceipt = {lookup: Str, store: Str, proof: Str}
+type CachePhase = {count: Int, ns: Int}
+type CachePhases = {decode: CachePhase, structure: CachePhase, proof: CachePhase, full: CachePhase}
+type CacheReceipt = {receipt: Str, version: Int, policy: Str, entry: CacheEntryReceipt, phases: CachePhases}
+
+# All cache files stay private; evidence contains only exact names, metadata and digests.
+proc cache_snapshot(cache: Path) -> Result[Map[CacheMember], Error] {
+  var members: Map[CacheMember] = {}
+  for member in fs.children(cache)? {
+    let kind = fs.stat(member.path, follow_symlinks: false)?
+    guard kind.kind == "file" and kind.mode % 512 == 0o600 and member.path.resolve()? == member.path and
+      (PROOF_FILE.matches(member.name) or MEMO_FILE.matches(member.name) or IMAGE_FILE.matches(member.name) or OTHER_FILE.matches(member.name)) else {
+      fail f"unexpected prepared cache member: {member.name}"
+    }
+    guard kind.size > 0 else { fail f"empty prepared cache member: {member.name}" }
+    members[member.name] = CacheMember(size: kind.size, inode: kind.ino, mtime_ns: kind.mtime_ns, mode: kind.mode % 512, sha256: measure.sha256_file(member.path)?)
+  }
+  members
+}
+
+# The current revision writes the first-hit proof in a separate sealed file.
+# Neither an existing proof nor its image/manifest may be rewritten; only one
+# executable fingerprint memo may be introduced by the fixed interpreter.
+pure validate_promotion(cold: Map[CacheMember], promoted: Map[CacheMember]) -> Result[List[Str], Error] {
+  guard cold.keys() |> any IMAGE_FILE.matches(.) else { fail "cold interpreter did not store a prepared image" }
+  guard promoted.values() |> all .mode == 0o600 and .size > 0 and rx"^[0-9a-f]{64}$".matches(.sha256) else { fail "invalid promoted cache metadata" }
+  for name in cold.keys() {
+    guard name in promoted and promoted[name] == cold[name] else { fail f"first interpreted hit removed or changed cold member: {name}" }
+  }
+  let added = promoted.keys() |> where { |name| !(name in cold) } |> sort |> collect
+  for name in added {
+    if PROOF_FILE.matches(name) {
+      let image = name.replace(".proof-", with: ".")
+      guard image in cold and IMAGE_FILE.matches(image) else { fail f"proof has no unchanged cold image: {name}" }
+      guard promoted[name].size > 64 else { fail f"proof is not a nonempty sealed section: {name}" }
+    } else {
+      guard MEMO_FILE.matches(name) and promoted[name].size == 64 else { fail f"unexpected first-hit cache addition: {name}" }
+    }
+  }
+  let memos = promoted.keys() |> where MEMO_FILE.matches(.) |> count()
+  guard memos <= 1 else { fail "multiple executable fingerprint memos for one interpreter" }
+  guard added |> any PROOF_FILE.matches(.) else { fail "fresh prepared cache hit did not add a proof for an unchanged cold image" }
+  added
+}
+
+# Only timing and its receipt witness use the explicit default trust policy.
+# The separate embedded proof forced-full/oracle fixtures retain their options.
+proc timing_invoke(ctx: Context, program: Program, argv: List[Str], cache: Str, receipt: Path? = null, observed = false) -> Result[measure.Launch, Error] {
+  var overlay: Map[Str] = {LC_ALL: "C", XSH_PREPARED_CACHE: cache, XSH_NATIVE_TEST_DISPATCH: if observed { "1" } else { "0" }}
+  if let path = receipt { overlay["XSH_PREPARED_CACHE_RECEIPT"] = path.display() }
+  let remove = ISOLATE |> where . != "XSH_NATIVE_TEST_DISPATCH" and (receipt == null or . != "XSH_PREPARED_CACHE_RECEIPT") |> collect
+  measure.launch(command(program, argv), ctx.work, overlay, [@remove, "XSH_PREPARED_CACHE_VERIFY", "XSH_PREPARED_CACHE_ORACLE"], 180s, ctx.work)
+}
+
+# Opt-in receipts are an untimed same-workload witness; no timed arm has their
+# additional bookkeeping. Keep its raw streams, phase receipt and exact cache snapshots.
+proc cache_policy_witness(ctx: Context, script: Path) -> Result[Arm, Error] {
+  let cache = fp"{ctx.work}/cache-witness-cache"
+  cache.mkdir()
+  cache.chmod(0o700)
+  let program = Program(xsh: ctx.interpreter, script:, artifact: null)
+  var cold: Map[CacheMember] = {}
+  var promoted: Map[CacheMember] = {}
+  let arms: List[Arm] = collect {
+    for phase in ["cold", "promotion", "warm"] {
+      let report = fp"{ctx.work}/cache-witness-{phase}.json"
+      let receipt = fp"{ctx.work}/cache-witness-{phase}.receipt.json"
+      let launched = timing_invoke(ctx, program, ["check", "--root", ctx.repo.display(), "--report", report.display()], cache.display(), receipt)?
+      fp"{ctx.work}/cache-witness-{phase}.stdout.txt".write(launched.stdout)
+      fp"{ctx.work}/cache-witness-{phase}.stderr".write(launched.stderr)
+      guard launched.status == 0 and launched.stderr.is_empty() and !launched.stdout.is_empty() and report.exists() and receipt.exists() else {
+        fail f"prepared cache witness {phase} failed"
+      }
+      let lines = receipt.read_lines()?
+      guard lines.len() == 1 else { fail f"prepared cache witness {phase} has no unique receipt" }
+      let row = json.decode(lines[0])?.require(CacheReceipt)?
+      guard row.receipt == "xsh-prepared-cache" and row.version == 1 and row.policy == "directory" else { fail "unexpected prepared-cache receipt identity" }
+      let snapshot = cache_snapshot(cache)?
+      measure.write_json(fp"{ctx.work}/cache-witness-{phase}.members.json", snapshot)
+      if phase == "cold" {
+        cold = snapshot
+        guard row.entry.lookup == "miss" and row.entry.store == "stored" and row.entry.proof == "none" else { fail "cold prepared cache witness did not miss and store" }
+      } else if phase == "promotion" {
+        let added = validate_promotion(cold, snapshot)?
+        guard row.entry.lookup == "hit" and row.entry.store == "none" and row.entry.proof == "promoted" and
+          (added |> any PROOF_FILE.matches(.)) and row.phases.decode.count > 0 and row.phases.structure.count > 0 and
+          row.phases.full.count > 0 else {
+          fail "first hit did not promote a verified proof for an unchanged cold image"
+        }
+        promoted = snapshot
+        measure.write_json(fp"{ctx.work}/cache-witness-promotion-added.json", added)
+      } else {
+        guard snapshot == promoted and row.entry.lookup == "hit" and row.entry.store == "none" and row.entry.proof == "trusted" and
+          row.phases.decode.count > 0 and row.phases.structure.count > 0 and row.phases.proof.count > 0 and row.phases.full.count == 0 else { fail "steady warm prepared hit was not stable and trusted" }
+      }
+      yield Arm(wall_ns: launched.wall_ns, cpu_ns: launched.user_ns + launched.system_ns, build_wall_ns: 0, build_cpu_ns: 0, stdout: launched.stdout as Str,
+        report_sha256: measure.sha256_file(report)?, artifact_sha256: null, package_sha256: null)
+    }
+  }
+  guard report_equal(arms[0], arms[1]) and report_equal(arms[0], arms[2]) else { fail "prepared cache witness outputs differ" }
+  measure.write_json(fp"{ctx.work}/cache-witness-timing.json", {instrumented: true, cold_wall_ns: arms[0].wall_ns, promotion_wall_ns: arms[1].wall_ns, warm_wall_ns: arms[2].wall_ns})
+  arms[2]
+}
+
 proc measure_arm(
   ctx: Context,
   script: Path,
@@ -961,9 +1070,11 @@ proc measure_arm(
     store.chmod(0o700)
     guard (fs.children(store)? |> count()) == 0 else { fail "the per-round Forge store was not empty" }
   }
-  var cold_cache: Map[measure.Entry] = {}
+  var cold_cache: Map[CacheMember] = {}
+  var promoted_cache: Map[CacheMember] = {}
+  let phase_names = if compiled { ["cold", "warm"] } else { ["cold", "promotion", "warm"] }
   let phases: List[Arm] = collect {
-    for phase in ["cold", "warm"] {
+    for phase in phase_names {
       let report = fp"{directory}/{phase}.json"
       let build_time = if compiled {
         let receipt = fp"{directory}/{phase}.build.log"
@@ -1027,17 +1138,23 @@ proc measure_arm(
         {wall: 0, cpu: 0}
       }
       let argv = ["check", "--root", ctx.repo.display(), "--report", report.display()]
-      let launched = invoke(ctx, program, argv, if compiled { "off" } else { cache.display() }, false)?
+      let launched = timing_invoke(ctx, program, argv, if compiled { "off" } else { cache.display() })?
       guard launched.status == 0 and launched.stderr.is_empty() and !launched.stdout.is_empty() and report.exists() else {
         fail f"timed {phase} ratchets failed: {launched.stderr.utf8() ?? "<bytes>"}"
       }
       if !compiled {
-        let entries = measure.entries(cache)?
+        let entries = cache_snapshot(cache)?
+        measure.write_json(fp"{directory}/cache-{phase}.json", entries)
         if phase == "cold" {
-          guard !entries.is_empty() else { fail "interpreter did not store its cold prepared image" }
+          guard entries.keys() |> any IMAGE_FILE.matches(.) else { fail "interpreter did not store its cold prepared image" }
           cold_cache = entries
+        } else if phase == "promotion" {
+          let added = validate_promotion(cold_cache, entries)?
+          guard added |> any PROOF_FILE.matches(.) else { fail "fresh timed interpreter did not promote a proof for an unchanged cold image" }
+          promoted_cache = entries
+          measure.write_json(fp"{directory}/cache-promotion-added.json", added)
         } else {
-          guard entries == cold_cache else { fail "unchanged interpreted rerun changed the prepared image" }
+          guard entries == promoted_cache else { fail "steady interpreted rerun changed the verified prepared cache" }
         }
       }
       yield Arm(
@@ -1059,7 +1176,7 @@ proc measure_arm(
     let witness = fp"{directory}/witness.json"
     let before = measure.sha256_file(binary)?
     guard before == cold_image else { fail "measured binary changed before dispatch witness" }
-    let launched = invoke(ctx, program, ["check", "--root", ctx.repo.display(), "--report", witness.display()], "off", true)?
+    let launched = timing_invoke(ctx, program, ["check", "--root", ctx.repo.display(), "--report", witness.display()], "off", observed: true)?
     fp"{directory}/native-dispatch.stderr".write(launched.stderr)
     let observed = result(program, launched.status, launched.stdout, launched.stderr, true)?
     let package_after = if ctx.kit != null {
@@ -1071,7 +1188,11 @@ proc measure_arm(
       fail "measured native artifact did not dispatch the ratchets lexer with exact output"
     }
   }
-  Work(cold: phases[0], warm: phases[1])
+  if !compiled {
+    guard report_equal(phases[0], phases[1]) and report_equal(phases[0], phases[2]) else { fail "cold, first-hit and steady interpreted reports differ" }
+    measure.write_json(fp"{directory}/first-hit-promotion-timing.json", {instrumented: false, wall_ns: phases[1].wall_ns, cpu_ns: phases[1].cpu_ns, report_sha256: phases[1].report_sha256})
+  }
+  Work(cold: phases[0], warm: phases[-1])
 }
 
 pure wall(arm: Arm) -> Int { arm.wall_ns + arm.build_wall_ns }
@@ -1147,11 +1268,13 @@ proc kit_invalidation(ctx: Context) [fs, process, env, time, error, io] {
     let increment = if phase == "original" { 1 } else { 2 }
     let multiplier = if phase == "import" { 3 } else { 2 }
     if phase != "import" {
-      entry.write("use part\n" + f"pure fixture_value(n: Int) -> Int {{ n + {increment} }}\n" +
+      entry.write("use part\npure fixture_value(n: Int) -> Int {\n  var total = 0\n  for i in range(n) { total = i + 1 }\n" +
+        f"  total + {increment}\n" + "}\n" +
         "proc main() [io] { print fixture_value(part.answer(3)) }\n")
     }
     if phase != "entry" {
-      imported.write("## Value from the independently changed import.\n" + f"export pure answer(n: Int) -> Int {{ n * {multiplier} }}\n")
+      imported.write("##! Independently changed import fixture.\n## Value from the independently changed import.\n" +
+        f"export pure answer(n: Int) -> Int {{ n * {multiplier} }}\n")
     }
     let receipt = fp"{root}/{phase}.build.log"
     let _ = build(ctx, entry, artifact, fp"{root}/cache", receipt)?
@@ -1228,6 +1351,7 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
     kit_refusals(ctx, kit, script)
     kit_invalidation(ctx)
   }
+  let trusted_witness = cache_policy_witness(ctx, script)?
   let samples: List[Pair] = collect {
     for round in range(rounds) {
       let order = [
@@ -1260,6 +1384,7 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
     fail "ratchet source or matched interpreter changed during measurement"
   }
   let row0 = samples[0].interp
+  guard report_equal(trusted_witness, row0) else { fail "timed workload differs from the prepared cache policy witness" }
   for pair in samples {
     guard report_equal(row0, pair.interp) else { fail "input report changed across rounds" }
   }
@@ -1283,6 +1408,8 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
     acquisition: if ctx.kit == null { "not-applicable" } else { "not-measured-installed-runtime-only" },
     kit: if let kit = ctx.kit { {manifest_sha256: kit.manifest, toolchain_envelope: kit.envelope, translator_sha256: kit.translator, require_proof: kit.require_proof} } else { null },
     cpu_affinity,
+    interpreted_warm_policy: "steady-trusted-hit",
+    first_hit_promotion: "separately-measured-excluded-from-speed-ratio",
     cold,
     warm,
     samples: samples,
@@ -1294,7 +1421,54 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
 }
 
 
+# Exercise strict proof-only promotion accounting without a cache or process.
+pure check_cache_transition_control() -> Result[Unit, Error] {
+  let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let image = f"{digest}.whole.xshprep"
+  let locator = f"{other}.manifest.xshprep"
+  let proof = f"{digest}.proof-whole.xshprep"
+  let memo = f"{digest}.xshexe"
+  let original = CacheMember(size: 100, inode: 1, mtime_ns: 1, mode: 0o600, sha256: digest)
+  var cold: Map[CacheMember] = {}
+  cold[image] = original
+  cold[locator] = CacheMember(size: 120, inode: 2, mtime_ns: 1, mode: 0o600, sha256: other)
+  var good = cold
+  good[proof] = CacheMember(size: 80, inode: 3, mtime_ns: 2, mode: 0o600, sha256: digest)
+  good[memo] = CacheMember(size: 64, inode: 4, mtime_ns: 2, mode: 0o600, sha256: other)
+  guard validate_promotion(cold, good)? == [proof, memo] else { fail "proof-only cache promotion control rejected a legitimate transition" }
+  var mutants: List[Map[CacheMember]] = []
+  for changed in [
+    {...original, size: 101}, {...original, inode: 9}, {...original, mtime_ns: 9}, {...original, mode: 0o644}, {...original, sha256: other},
+  ] {
+    var mutation = good
+    mutation[image] = changed
+    mutants += [mutation]
+  }
+  mutants += [good.remove(locator)]
+  var orphan = good
+  orphan[f"{other}.proof-module.xshprep"] = original
+  mutants += [orphan]
+  var unknown = good
+  unknown["unexpected.xshprep"] = original
+  mutants += [unknown]
+  var multiple = good
+  multiple[f"{other}.xshexe"] = good[memo]
+  mutants += [multiple]
+  var bad_size = good
+  bad_size[memo] = original
+  mutants += [bad_size]
+  var short_proof = good
+  short_proof[proof] = {...original, size: 64}
+  mutants += [short_proof, cold, good.remove(proof)]
+  for mutation in mutants {
+    if let Ok(_) = validate_promotion(cold, mutation) { fail "proof-only cache promotion oracle accepted a mutation" }
+  }
+  Ok(())
+}
+
 pure check_budget_control() -> Result[Unit, Error] {
+  check_cache_transition_control()
   let original = Arm(wall_ns: 100, cpu_ns: 70, build_wall_ns: 0, build_cpu_ns: 0, stdout: "ok", report_sha256: "same", artifact_sha256: null, package_sha256: null)
   let control = Arm(wall_ns: 110, cpu_ns: 75, build_wall_ns: 0, build_cpu_ns: 0, stdout: "ok", report_sha256: "same", artifact_sha256: null, package_sha256: null)
   let candidate = Arm(wall_ns: 40, cpu_ns: 30, build_wall_ns: 10, build_cpu_ns: 10, stdout: "ok", report_sha256: "same", artifact_sha256: null, package_sha256: null)
