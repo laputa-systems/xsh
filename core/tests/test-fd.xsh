@@ -1,3 +1,68 @@
+test test_fd_preserves_root_raw_bytes_and_directory_separator { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-paths")?
+  let folder = fp"{root}/child"
+  folder.mkdir()
+  let raw = bytes.concat([folder.bytes(), b"/file-\xff\n"]) as Path
+  raw.write("raw")
+  let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -H -I -0 "" $root
+  assert output == bytes.concat([folder.bytes(), b"/\0", raw.bytes(), b"\0"])
+}
+
+test test_fd_pruned_glob_stops_at_a_matching_directory { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-pruned")?
+  fp"{root}/src/Cache/inner/Cache".mkdir()
+  fp"{root}/.nested".mkdir()
+  fp"{root}/.nested/Cache".write("cache")
+  let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune --print0 -H -I -g Cache $root
+  assert output == bytes.from_text(f"{root}/.nested/Cache\0{root}/src/Cache/\0")
+  let all = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune -H -I -g "*" $root
+  assert all == f"{root}/.nested/\n{root}/src/\n"
+  let unsupported = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune -H -I -i -g CACHE $root
+  assert !unsupported.status.ok
+  assert "case-sensitive glob" in unsupported.stderr
+  assert unsupported.stdout == ""
+}
+
+test test_fd_interactive_aliases_prune_after_ignore_rules { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-aliases")?
+  fp"{root}/.git".mkdir()
+  fp"{root}/.git/target".write("metadata")
+  fp"{root}/Target/target".mkdir()
+  fp"{root}/hidden".mkdir()
+  fp"{root}/nested".mkdir()
+  fp"{root}/private".mkdir()
+  fp"{root}/hidden/.target".write("hidden")
+  fp"{root}/.gitignore".write("vcs/\n")
+  fp"{root}/vcs/target".mkdir()
+  fp"{root}/nested/.ignore".write("target\n")
+  fp"{root}/nested/target".write("ignored")
+  fp"{root}/.fdignore".write("private/\n")
+  fp"{root}/private/target".mkdir()
+  let normal = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune target $root
+  assert normal == f"{root}/Target/\n"
+  let hidden = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune --no-ignore-vcs -H -E ".git/" target $root
+  assert hidden == f"{root}/Target/\n{root}/hidden/.target\n{root}/vcs/target/\n"
+}
+
+test test_fd_relative_root_depth_case_and_ignore { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-depth")?
+  fp"{root}/src/deep".mkdir()
+  fp"{root}/src/.ignore".write("omit.txt\n")
+  for name in ["Note.TXT", "omit.txt", "deep/Note.txt"] {
+    fp"{root}/src/{name}".write("content")
+  }
+  cd (root) {
+    let observed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -e txt -d 1 note src
+    assert observed == "src/Note.TXT\n"
+    let omitted = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- omit src
+    assert omitted == ""
+    let included = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -I omit src
+    assert included == "src/omit.txt\n"
+    let implicit = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -s Note
+    assert implicit == "src/Note.TXT\nsrc/deep/Note.txt\n"
+  }
+}
+
 test test_fd_finds_by_name_extension_and_type { |ctx|
   let root = test.temp_dir(ctx, name: "fd")?
   fp"{root}/alpha.txt".write("a")

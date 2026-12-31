@@ -6385,7 +6385,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDiscover if (2..=5).contains(&values.len()) => {
+            callable; RuntimeOp::FsDiscover if (2..=10).contains(&values.len()) => {
                 let operation = "fs.discover";
                 let one_file_system =
                     lowered_bool_arg_or(values.get(4).cloned(), true, operation, span)?;
@@ -6394,8 +6394,16 @@ impl Evaluator {
                     None => Ok(Vec::new()),
                 };
                 let (names, skip, keep) = (patterns(1)?, patterns(2)?, patterns(3)?);
+                let ignore_files = lowered_bool_arg_or(values.get(5).cloned(), false, operation, span)?;
+                let gitignore = lowered_bool_arg_or(values.get(6).cloned(), false, operation, span)?;
+                let hidden = lowered_bool_arg_or(values.get(7).cloned(), true, operation, span)?;
+                let exclude_dirs = patterns(8)?;
+                let pattern = lowered_str_arg_owned(values.get(9).cloned(), "", operation, span)?;
                 let path = lowered_path_arg(values.remove(0), operation, span)?;
-                let search = fs_module::Search { root: self.host_path(&path), names, skip, keep, one_file_system };
+                let search = fs_module::Search {
+                    root: self.host_path(&path), names, skip, keep, one_file_system,
+                    ignore_files, gitignore, hidden, exclude_dirs, pattern,
+                };
                 match fs_module::discover_filesystem(&search, span) {
                     Ok(found) => lowered_result_ok(lowered_value_from_runtime_any(&found).ok_or_else(|| {
                         RuntimeError::new("type-error", "fs.discover produced an unsupported value").with_span(span)

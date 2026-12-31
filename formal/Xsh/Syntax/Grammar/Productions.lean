@@ -698,7 +698,7 @@ def «cli_entry» : Rule where
         .term ⟨.tag .ident, false⟩),
       .seq [
         .term ⟨.tag .lParen, false⟩,
-        .rule "declared_parameters",
+        .rule "inferred_parameters",
         .term ⟨.tag .rParen, false⟩
       ],
       .opt (
@@ -841,13 +841,6 @@ def «declared_parameter» : Rule where
         ]
       ]
     ]
-
-def «declared_parameters» : Rule where
-  section_ := .declarations
-  name := "declared_parameters"
-  body :=
-    .list true false (
-      .rule "declared_parameter")
 
 def «effects» : Rule where
   section_ := .declarations
@@ -4555,7 +4548,7 @@ def productions : List Rule := [
   Production.«nominal_type_declaration», Production.«record_schema», Production.«schema_field», Production.«module_contract»,
   Production.«contract_entry», Production.«enum_declaration», Production.«error_declaration», Production.«error_variant»,
   Production.«proc_declaration», Production.«pure_declaration», Production.«stream_declaration», Production.«cli_entry»,
-  Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter», Production.«declared_parameter», Production.«declared_parameters»,
+  Production.«test_declaration», Production.«inferred_parameters», Production.«parameters», Production.«parameter», Production.«declared_parameter»,
   Production.«effects», Production.«signal_hook», Production.«assignment», Production.«postfix_guard», Production.«if_guard»,
   Production.«guarded_value», Production.«return_statement», Production.«yield_statement», Production.«break_statement»,
   Production.«exit_statement», Production.«fail_statement», Production.«wait_until_statement», Production.«continue_statement»,
