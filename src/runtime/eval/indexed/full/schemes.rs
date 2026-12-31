@@ -891,15 +891,15 @@ impl FullBuilder {
         let callable_kind = scheme.kind();
         let id = FullSchemeId::new(self.store.schemes.len())?;
         let parameter_range = params.bounds(self.store.scheme_params.len()).ok_or_else(|| IrBuildError::format("scheme_parameter_range", None, 0, 0))?;
-        for (slot, parameter) in self.store.scheme_params[parameter_range].iter().enumerate() {
-            if let Some(schema) = parameter.schema {
-                let root = &mut self.store.scheme_schema_expectations[schema.index()];
-                root.scheme_owner = id.0;
-                root.scheme_parameter = u32::try_from(slot).map_err(|_| IrBuildError::format("scheme_parameter_overflow", None, 0, slot))?;
-            }
+        let parameter_schemas = self.store.scheme_params[parameter_range].iter().enumerate()
+            .filter_map(|(slot, parameter)| parameter.schema.map(|schema| (slot, schema))).collect::<Vec<_>>();
+        for (slot, schema) in parameter_schemas {
+            let root = &mut self.store.scheme_schema_expectations_mut()[schema.index()];
+            root.scheme_owner = id.0;
+            root.scheme_parameter = u32::try_from(slot).map_err(|_| IrBuildError::format("scheme_parameter_overflow", None, 0, slot))?;
         }
         if let Some(schema) = return_schema {
-            self.store.scheme_schema_expectations[schema.index()].scheme_owner = id.0;
+            self.store.scheme_schema_expectations_mut()[schema.index()].scheme_owner = id.0;
         }
         self.store.schemes.push(FullScheme {
             type_parameters: type_parameters_range,
@@ -1742,10 +1742,10 @@ impl FullBuilder {
         effect_parameters: &BTreeMap<SchemeEffectParameterId, u32>,
     ) -> Result<FullSchemeSchemaExpectationId, IrBuildError> {
         let id = FullSchemeSchemaExpectationId::new(
-            self.store.scheme_schema_expectations.len(),
+            self.store.scheme_schema_expectations_len(),
         )?;
         self.store
-            .scheme_schema_expectations
+            .scheme_schema_expectations_mut()
             .push(FullSchemeSchemaExpectation {
                 instances: IrRange::default(),
                 children: IrRange::default(),
@@ -1762,24 +1762,20 @@ impl FullBuilder {
         let mut instances = Vec::with_capacity(expectation.instances.len());
         for instance in &expectation.instances {
             let arguments = instance.arguments.iter().map(|ty| self.intern_scheme_type(ty, type_parameters, row_parameters, effect_parameters)).collect::<Result<Vec<_>, _>>()?;
-            let arguments_start = self.store.scheme_schema_arguments.len();
-            self.store.scheme_schema_arguments.extend(arguments);
+            let arguments_start = self.store.scheme_schema_arguments_mut().len();
+            self.store.scheme_schema_arguments_mut().extend(arguments);
+            let arguments_end = self.store.scheme_schema_arguments_mut().len();
             instances.push(FullSchemeSchemaInstance {
                 definition: u32::try_from(instance.definition.index()).map_err(|_| {
                     IrBuildError::format("scheme_schema_definition", None, 0, 0)
                 })?,
-                arguments: super::table_range(
-                    arguments_start,
-                    self.store.scheme_schema_arguments.len(),
-                )?,
+                arguments: super::table_range(arguments_start, arguments_end)?,
             });
         }
-        let instances_start = self.store.scheme_schema_instances.len();
-        self.store.scheme_schema_instances.extend(instances);
-        let instances = super::table_range(
-            instances_start,
-            self.store.scheme_schema_instances.len(),
-        )?;
+        let instances_start = self.store.scheme_schema_instances_mut().len();
+        self.store.scheme_schema_instances_mut().extend(instances);
+        let instances_end = self.store.scheme_schema_instances_mut().len();
+        let instances = super::table_range(instances_start, instances_end)?;
         let mut children = Vec::with_capacity(expectation.children.len());
         for (component, child) in expectation.children.iter() {
             let (component, name) = match component {
@@ -1807,23 +1803,22 @@ impl FullBuilder {
                 expectation: self.intern_scheme_schema(child, type_parameters, row_parameters, effect_parameters)?,
             });
         }
-        let children_start = self.store.scheme_schema_children.len();
-        self.store.scheme_schema_children.extend(children);
-        self.store.scheme_schema_expectations[id.index()] = FullSchemeSchemaExpectation {
+        let children_start = self.store.scheme_schema_children_mut().len();
+        self.store.scheme_schema_children_mut().extend(children);
+        let children_end = self.store.scheme_schema_children_mut().len();
+        let children = super::table_range(children_start, children_end)?;
+        self.store.scheme_schema_expectations_mut()[id.index()] = FullSchemeSchemaExpectation {
             instances,
             constructor_instruction: IR_NONE,
-                ground_return_function: None,
-                ground_parameter_function: None,
-                ground_parameter_slot: IR_NONE,
-                scheme_owner: IR_NONE,
-                scheme_parameter: IR_NONE,
-                requirement_owner: IR_NONE,
-                constructor_template: IR_NONE,
-                constructor_defaults: Arc::default(),
-            children: super::table_range(
-                children_start,
-                self.store.scheme_schema_children.len(),
-            )?,
+            ground_return_function: None,
+            ground_parameter_function: None,
+            ground_parameter_slot: IR_NONE,
+            scheme_owner: IR_NONE,
+            scheme_parameter: IR_NONE,
+            requirement_owner: IR_NONE,
+            constructor_template: IR_NONE,
+            constructor_defaults: Arc::default(),
+            children,
         };
         Ok(id)
     }
@@ -1833,9 +1828,10 @@ impl FullBuilder {
         let types = self.scheme_type_parameter_map(owner)?;
         let rows = self.scheme_row_parameter_map(owner)?;
         let effects = self.scheme_effect_parameter_map(owner)?;
-        let template = match self.store.scheme_schema_definitions.iter().position(|template| template.definition as usize == constructor.template.schema.definition.index()) {
+        let template = match self.store.scheme_schema_definitions().expect("builder schema columns are live")
+            .iter().position(|template| template.definition as usize == constructor.template.schema.definition.index()) {
             Some(index) => {
-                let existing = &self.store.scheme_schema_definitions[index];
+                let existing = &self.store.scheme_schema_definitions().expect("builder schema columns are live")[index];
                 if existing.parameters.len() != constructor.template.schema.callable.params().len() || existing.defaults.len() != constructor.template.defaults.len()
                     || constructor.template.defaults.iter().any(|(name, value)| existing.defaults.get(name)
                         .and_then(|index| self.store.prepared_constants.get(*index as usize)).is_none_or(|constant| &constant.0 != value))
@@ -1850,7 +1846,7 @@ impl FullBuilder {
                     self.store.prepared_constants.push(super::super::super::PreparedConstantValue(value.clone(), None));
                     defaults.insert(name, index);
                 }
-                let index = self.store.scheme_schema_definitions.len();
+                let index = self.store.scheme_schema_definitions().expect("builder schema columns are live").len();
                 let callable = &constructor.template.schema.callable;
                 if !callable.row_parameters().is_empty() || !callable.requirements().effect_parameters.is_empty() {
                     return Err(IrBuildError::format("record_constructor_template_scope", None, 0, 0));
@@ -1870,12 +1866,12 @@ impl FullBuilder {
                     .ok_or_else(|| IrBuildError::format("record_constructor_definition", None, 0, 0))?;
                 let context = callable.return_schema().ok_or_else(|| IrBuildError::format("record_constructor_template_context", None, 0, 0))?;
                 let context = self.intern_scheme_schema(context, &types, &BTreeMap::new(), &BTreeMap::new())?;
-                self.store.scheme_schema_definitions.push(FullSchemeSchemaDefinition { definition, parameters, result, context, defaults });
+                self.store.scheme_schema_definitions_mut().push(FullSchemeSchemaDefinition { definition, parameters, result, context, defaults });
                 index
             }
         };
         let root = self.intern_scheme_schema(&constructor.schema, &types, &rows, &effects)?;
-        let row = &mut self.store.scheme_schema_expectations[root.index()];
+        let row = &mut self.store.scheme_schema_expectations_mut()[root.index()];
         row.constructor_template = u32::try_from(template).ok().filter(|id| *id != IR_NONE).ok_or_else(|| IrBuildError::format("record_constructor_definition", None, 0, 0))?;
         row.constructor_defaults = Arc::clone(&constructor.defaults);
         Ok(root)
@@ -1887,7 +1883,7 @@ impl FullBuilder {
         let payload = self.store.payload(self.store.data[instruction].range()).map_err(|_| failure())?;
         if payload.get(1) != Some(&(super::decode::ValueCheckTag::RecordConstructor as u32)) { return Ok(()); }
         let id = *payload.get(2).ok_or_else(failure)?;
-        let root = self.store.scheme_schema_expectations.get_mut(id as usize).ok_or_else(failure)?;
+        let root = self.store.scheme_schema_expectations_mut().get_mut(id as usize).ok_or_else(failure)?;
         if root.constructor_instruction != IR_NONE { return Err(failure()); }
         root.constructor_instruction = u32::try_from(instruction).ok().filter(|id| *id != IR_NONE).ok_or_else(failure)?;
         Ok(())
