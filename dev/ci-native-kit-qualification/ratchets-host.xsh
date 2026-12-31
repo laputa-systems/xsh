@@ -136,8 +136,85 @@ proc stage_installed(ctx: transport_host.Context, installer: Path, install_cache
   print "verified actual staged kit and exactly three portable receipts; no release publication"
 }
 
+## Explicit, dependency-aware source check for the two proof-path helpers.
+## The caller supplies the actual source-built checker, not a downloaded
+## substitute. This is an untimed check and never publishes any asset.
+proc check_imports(xsht: Path, installer_root: Path, transport_root: Path, receipts: Path) {
+  let source = fs.cwd()?.resolve()?
+  let revision = e"XSH_SOURCE_REVISION"?
+  let installer_revision = "83de3dcef95196aa90ced1ea041a0f56108113cb"
+  let transport_revision = "c15befa75a744f5b6f6e3b48de2b0691a8894096"
+  guard rx"^[a-f0-9]{40}$".matches(revision) else { fail "invalid release-helper source revision" }
+  let built_xsht = fp"{source}/target/x86_64-unknown-linux-musl/release/xsht"
+  let packaged_xsht = fp"{source}/dist/xsht-release-{revision}-x86_64-linux-musl"
+  guard xsht in [built_xsht, packaged_xsht] and xsht.resolve()? == xsht and fs.stat(xsht, follow_symlinks: false)?.kind == "file" and
+    fs.stat(xsht, follow_symlinks: false)?.mode.bit_and(0o111) != 0 else { fail "expected an actual source-built executable checker" }
+  let checkouts = [
+    {path: source, revision: revision},
+    {path: installer_root, revision: installer_revision},
+    {path: transport_root, revision: transport_revision},
+  ]
+  for checkout in checkouts {
+    verify_helper_checkout(checkout.path, checkout.revision)
+  }
+  mkdir_private(receipts)
+  let checker_sha = measure.sha256_file(xsht)?
+  if xsht == packaged_xsht {
+    let sidecar = fp"{xsht}.sha256"
+    guard fs.stat(sidecar, follow_symlinks: false)?.kind == "file" and sidecar.resolve()? == sidecar and
+      sidecar.read_text()? == f"{checker_sha}  {xsht.name}\n" else { fail "packaged checker checksum differs" }
+  }
+  let version = measure.launch([xsht.display(), "--version"], source, {}, [], 120s, receipts)?
+  let lines = version.stdout.utf8()?.lines()
+  guard version.status == 0 and lines.len() == 1 and lines[0].starts_with("xsht ") and lines[0].ends_with(f" ({revision})") and lines[0].split(" ").len() == 3 else {
+    fail "checker does not report the exact clean source revision"
+  }
+  fp"{receipts}/checker-version.txt".write(version.stdout)
+  for row in [
+    {name: "install", file: fp"{source}/experiments/native-kit/install-kit.xsh", modules: fp"{installer_root}/src/buildlib/xsh"},
+    {name: "inventory", file: fp"{source}/experiments/native-kit/fetch-inventory.xsh", modules: fp"{transport_root}/src/buildlib/xsh"},
+  ] {
+    guard fs.stat(row.file, follow_symlinks: false)?.kind == "file" and row.file.resolve()? == row.file and
+      fs.stat(row.modules, follow_symlinks: false)?.kind == "dir" and row.modules.resolve()? == row.modules else {
+      fail "helper source or pinned dependency directory differs"
+    }
+    for action in ["check", "lint"] {
+      let result = measure.launch([xsht.display(), action, row.file.display()], source,
+        {XSH_MODULE_PATH: row.modules.display(), XSH_PREPARED_CACHE: "off"}, [], 120s, receipts)?
+      fp"{receipts}/{row.name}-{action}.stdout".write(result.stdout)
+      fp"{receipts}/{row.name}-{action}.stderr".write(result.stderr)
+      fp"{receipts}/{row.name}-{action}.status".write(f"{result.status}\n")
+      print result.stdout.utf8()?
+      print result.stderr.utf8()?
+      let summary = (result.stderr.utf8()?.lines() |> where .starts_with(f"xsht {action}: 1 file in ") |> collect())
+      guard result.status == 0 and summary.len() == 1 else { fail f"dependency-aware {action} failed or skipped {row.file}" }
+    }
+  }
+  guard measure.sha256_file(xsht)? == checker_sha else { fail "release helper checker changed during checks" }
+  for checkout in checkouts {
+    verify_helper_checkout(checkout.path, checkout.revision)
+  }
+  fp"{receipts}/identity.txt".write(f"source_revision={revision}\ninstaller_revision={installer_revision}\ntransport_revision={transport_revision}\nxsht_sha256={checker_sha}\nchecked=2\nlinted=2\n")
+  print "both exact dependency-aware release helper checks and lints passed"
+}
+
+proc verify_helper_checkout(path: Path, revision: Str) {
+  guard path.resolve()? == path and fs.stat(path, follow_symlinks: false)?.kind == "dir" else {
+    fail "helper checkout is not a canonical directory"
+  }
+  let head = run.capture --text git -C $path rev-parse HEAD
+  let status = run.capture --text git -C $path status --porcelain --untracked-files=all
+  guard head.status.ok and status.status.ok and head.stdout == revision + "\n" and status.stdout.is_empty() else {
+    fail f"release helper checkout identity mismatch: {path}"
+  }
+}
+
 proc main(...args: List[Str]) {
-  guard args.is_empty() or args == ["release-stage"] else { fail "expected no argument or release-stage" }
+  if args.len() == 5 and args[0] == "check-imports" {
+    check_imports(fp"{args[1]}", fp"{args[2]}", fp"{args[3]}", fp"{args[4]}")
+    return
+  }
+  guard args.is_empty() or args == ["release-stage"] else { fail "expected no argument, release-stage, or check-imports XSHT INSTALLER TRANSPORT RECEIPTS" }
   let release_stage = args == ["release-stage"]
   let ctx = transport_host.verify()?
   if release_stage {
@@ -149,7 +226,7 @@ proc main(...args: List[Str]) {
   let installer = install_bootstrap(ctx)?
   let inventory = fp"{ctx.inputs}/real-xsh.json"
   let inventory_lock = fp"{ctx.source}/dev/ci-native-lex-sources.lock.json"
-  let preload = transport_host.checked([fp"{ctx.inputs}/xsh".display(), fp"{ctx.driver}/fetch-inventory.xsh".display(), "--", inventory_lock.display(), inventory.display()],
+  let preload = transport_host.checked([fp"{ctx.inputs}/xsh".display(), fp"{ctx.source}/experiments/native-kit/fetch-inventory.xsh".display(), "--", inventory_lock.display(), inventory.display()],
     overlay: {XSH_PREPARED_CACHE: "off", XSH_MODULE_PATH: fp"{ctx.transport_buildlib}/src/buildlib/xsh".display()})?
   fp"{ctx.receipts}/inventory-fetch.txt".write(preload.stdout)
   fp"{ctx.receipts}/inventory-identities.txt".write(f"{measure.sha256_file(inventory_lock)?}  {inventory_lock}\n{measure.sha256_file(inventory)?}  {inventory}\n")
@@ -193,7 +270,7 @@ proc main(...args: List[Str]) {
   let install_argv = [@common,
     @bound(installer, "/installer-xsh"),
     @bound(fp"{ctx.installer_buildlib}/src/buildlib/xsh", "/installer-modules"),
-    @bound(fp"{ctx.driver}/install-kit.xsh", "/install-kit.xsh"),
+    @bound(fp"{ctx.source}/experiments/native-kit/install-kit.xsh", "/install-kit.xsh"),
     @bound(fp"{ctx.driver}/isolated-ratchets.xsh", "/isolated-ratchets.xsh"),
     @bound(fp"{ctx.inputs}/kit-pin.json", "/kit-pin.json"),
     @bound(fp"{ctx.inputs}/expected-identity.json", "/expected-identity.json"),

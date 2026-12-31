@@ -5,8 +5,8 @@ use ci_image
 use transport_host as transport
 
 const TARGET = "x86_64-unknown-linux-musl"
-const SOURCE_REVISION = "9552c1274628426ae9f74d8fd2e61f4fa15424ad"
-const SOURCE_TREE = "99b6f4bd55554de63325e262463729532e07990e"
+const SOURCE_REVISION = "7066b28085c9bfaf38b095ec2875b7ee7384221a"
+const SOURCE_TREE = "f350f6a9a6bfbe1cc90f121f4d58bd862c73dd50"
 const INSTALLER_REVISION = "83de3dcef95196aa90ced1ea041a0f56108113cb"
 const TRANSPORT_REVISION = "c15befa75a744f5b6f6e3b48de2b0691a8894096"
 const DEV_MODULES = "/xsh-ci-checkout/dev:/xsh-ci-checkout/dev/ci-native-kit-qualification"
@@ -80,9 +80,10 @@ proc host(source: Path, driver: Path, installer: Path, transport_source: Path) [
   let actual_platform = transport.checked(["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image])?
   guard actual_platform.stdout.utf8()?.trim() == "linux/amd64" else { fail "pinned image architecture differs" }
   let argv = [@base[..-5], "-v", f"{driver}:/qualification-driver:ro",
-    "-v", f"{installer}/src/buildlib/xsh:/installer-modules:ro",
-    "-v", f"{transport_source}/src/buildlib/xsh:/transport-modules:ro",
+    "-v", f"{installer}:/installer-checkout:ro",
+    "-v", f"{transport_source}:/transport-checkout:ro",
     "-e", f"XSH_MODULE_PATH={DEV_MODULES}",
+    "-e", f"XSH_SOURCE_REVISION={SOURCE_REVISION}", "-e", "GIT_OPTIONAL_LOCKS=0",
     "-e", "GIT_CONFIG_COUNT=1", "-e", "GIT_CONFIG_KEY_0=safe.directory", "-e", f"GIT_CONFIG_VALUE_0={ci.CONTAINER_ROOT}",
     "-e", f"HELPER_UID={uid}", "-e", f"HELPER_GID={gid}", "-e", f"HELPER_CALLER={caller}", "-e", f"HELPER_IMAGE={image}",
     image, ci.CONTAINER_XSH, "/qualification-driver/release-helper-qualification.xsh", "--", "container"]
@@ -186,13 +187,26 @@ proc inside() [fs, process, env, time, error, io] {
   let ids = [f"{TEST_FILE}::{name}" for name in TEST_NAMES]
   let filters = collect { for id in ids { yield @["--exact-id", id] } }
   env ({HOME: home.display(), TMPDIR: tmp.display(), XDG_CACHE_HOME: cache.display()}) {
-    # Observe the default project module context separately. Its result is not a
-    # substitute for either pinned-context check; a failure must be reviewed as
-    # a normal-CI blocker before promoting the source stack.
+    # Ordinary discovery of the five dev helpers is a hard check. Explicit
+    # moved proof-helper paths still need their pinned dependency context;
+    # preserve the default explicit-path observations separately.
     env ({XSH_MODULE_PATH: ""}) {
+      for action in ["check", "lint"] {
+        let result = transport.launch([@as_host, xsht.display(), action, "dev/ci-native-kit-qualification"])?
+        fp"{work}/default-project-{action}.stdout".write(result.stdout)
+        fp"{work}/default-project-{action}.stderr".write(result.stderr)
+        fp"{work}/default-project-{action}.status".write(f"{result.status}\n")
+        print result.stdout.utf8()?
+        print result.stderr.utf8()?
+        guard result.status == 0 else { fail f"ordinary dev helper {action} failed" }
+        if action == "check" {
+          let summary = (result.stderr.utf8()?.lines() |> where .starts_with("xsht check: 5 files in ") |> collect())
+          guard summary.len() == 1 else { fail "ordinary dev helper discovery differs" }
+        }
+      }
       for row in [
-        {name: "install", path: "dev/ci-native-kit-qualification/install-kit.xsh"},
-        {name: "inventory", path: "dev/ci-native-kit-qualification/fetch-inventory.xsh"},
+        {name: "install", path: "experiments/native-kit/install-kit.xsh"},
+        {name: "inventory", path: "experiments/native-kit/fetch-inventory.xsh"},
       ] {
         let result = transport.launch([@as_host, xsht.display(), "check", row.path])?
         fp"{work}/default-context-{row.name}.stdout".write(result.stdout)
@@ -201,17 +215,11 @@ proc inside() [fs, process, env, time, error, io] {
         print f"default project context ({row.name}) status: {result.status}"
       }
     }
-    env ({XSH_MODULE_PATH: "/installer-modules"}) {
-      checked([@as_host, xsht.display(), "check", "dev/ci-native-kit-qualification/install-kit.xsh"])
-      checked([@as_host, xsht.display(), "lint", "dev/ci-native-kit-qualification/install-kit.xsh"])
-    }
-    env ({XSH_MODULE_PATH: "/transport-modules"}) {
-      checked([@as_host, xsht.display(), "check", "dev/ci-native-kit-qualification/fetch-inventory.xsh"])
-      checked([@as_host, xsht.display(), "lint", "dev/ci-native-kit-qualification/fetch-inventory.xsh"])
-    }
     env ({XSH_MODULE_PATH: DEV_MODULES, XSH_TEST_XSH_BIN: xsh.display()}) {
       checked([@as_host, xsht.display(), "check", @OWNED])
       checked([@as_host, xsht.display(), "lint", @OWNED])
+      checked([@as_host, xsh.display(), "dev/ci-native-kit-qualification/ratchets-host.xsh", "--", "check-imports", xsht.display(),
+        "/installer-checkout", "/transport-checkout", fp"{work}/dependency-checks".display()])
       let list = transport.checked([@as_host, xsht.display(), "test", "--list-json", @filters])?
       let discovered = json.decode(list.stdout.utf8()?)?.require(List[Str])?
       guard (discovered |> sort |> collect()) == (ids |> sort |> collect()) else { fail "exact eight fixture IDs not discovered" }

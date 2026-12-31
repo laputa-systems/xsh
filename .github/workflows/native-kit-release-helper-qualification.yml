@@ -17,7 +17,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft &&
       github.event.pull_request.head.ref == 'test/native-kit-release-helper-qualification' &&
-      github.event.pull_request.base.sha == '9552c1274628426ae9f74d8fd2e61f4fa15424ad' &&
+      github.event.pull_request.base.sha == '7066b28085c9bfaf38b095ec2875b7ee7384221a' &&
       contains(github.event.pull_request.body, '<!-- xsh-native-kit-release-helper-qualification -->')
     name: Check and test the exact release helpers
     runs-on: ubuntu-26.04
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 9552c1274628426ae9f74d8fd2e61f4fa15424ad
+          ref: 7066b28085c9bfaf38b095ec2875b7ee7384221a
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
@@ -75,5 +75,13 @@ jobs:
             .work/native-kit-release-helpers/default-context-*.stdout
             .work/native-kit-release-helpers/default-context-*.stderr
             .work/native-kit-release-helpers/default-context-*.status
+            .work/native-kit-release-helpers/default-project-*.stdout
+            .work/native-kit-release-helpers/default-project-*.stderr
+            .work/native-kit-release-helpers/default-project-*.status
+            .work/native-kit-release-helpers/dependency-checks/*.stdout
+            .work/native-kit-release-helpers/dependency-checks/*.stderr
+            .work/native-kit-release-helpers/dependency-checks/*.status
+            .work/native-kit-release-helpers/dependency-checks/checker-version.txt
+            .work/native-kit-release-helpers/dependency-checks/identity.txt
           if-no-files-found: warn
           retention-days: 7
