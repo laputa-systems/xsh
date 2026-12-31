@@ -211,7 +211,7 @@ esac""")
         yield @[f"{product}-{tag}-{suffix}", f"{product}-{tag}-{suffix}.sha256"]
       }
     }
-    assert uploaded == [@programs, f"xsh-{tag}-{darwin}.tar.xz", "SHA256SUMS"], f"{calls[0]}"
+    assert uploaded == [@programs, f"xsh-{tag}-{darwin}.tar.xz", "SHA256SUMS"], calls[0]
     assert calls[1].starts_with(f"release edit {tag} ")
 
     log.write("")
