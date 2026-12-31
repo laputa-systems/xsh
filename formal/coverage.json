@@ -2655,7 +2655,8 @@
         "ProcessWithCgroup",
         "ProcessWithConfinement",
         "ProcessWithCredentials",
-        "JsonProject"
+        "JsonProject",
+        "BytesMixSigned"
       ]
     },
     "types.callable_contract": {

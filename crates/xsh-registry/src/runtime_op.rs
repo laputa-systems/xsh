@@ -920,4 +920,5 @@ pub enum RuntimeOp {
     ProcessWithConfinement,
     ProcessWithCredentials,
     JsonProject,
+    BytesMixSigned,
 }
