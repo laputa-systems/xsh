@@ -7,8 +7,6 @@ use stdlib.redact
 export const API_URL = "https://api.github.com"
 const ATTEMPTS = 3
 const MAX_PAGES = 100
-const SAFE_QUOTE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~"
-const HEX = "0123456789ABCDEF"
 
 ## API, transient transport, and permanent failures.
 export error GithubError = Api(status: Int, message: Str) | Transient | Permanent
@@ -19,73 +17,26 @@ export type Response = {status: Int, headers: Map[Str], body: Str}
 ## An HTTP request header.
 export type Header = {name: Str, value: Str}
 
-type UrlParts = {scheme: Str, authority: Str, hostname: Str, route: Str, query: Str}
-
-proc split_url(url: Str) -> UrlParts {
-  var rest = url
-  var scheme = ""
-  let marker = rest.find("://")
-  if marker != null {
-    scheme = rest.byte_slice(0, marker).lower()
-    rest = rest.byte_slice(marker + 3)
-  }
-  let fragment = rest.find("#")
-  if fragment != null { rest = rest.byte_slice(0, fragment) }
-  var end = rest.byte_len()
-  for mark in ["/", "?"] {
-    let found = rest.find(mark)
-    if found != null and found < end { end = found }
-  }
-  let authority = rest.byte_slice(0, end)
-  let remainder = rest.byte_slice(end)
-  let query_at = remainder.find("?")
-  var route = remainder
-  var query = ""
-  if query_at != null {
-    route = remainder.byte_slice(0, query_at)
-    query = remainder.byte_slice(query_at + 1)
-  }
-  var hostname = authority
-  if authority.starts_with("[") {
-    let close = authority.find("]")
-    if close != null { hostname = authority.byte_slice(1, close - 1) }
-  } else {
-    let colon = authority.find(":")
-    if colon != null { hostname = authority.byte_slice(0, colon) }
-  }
-  UrlParts(scheme: scheme, authority: authority, hostname: hostname.lower(), route: route, query: query)
-}
-
-## Percent-encode one URL path segment.
-export pure quote(text: Str) -> Str {
-  var out = ""
-  for position in range(text.byte_len()) {
-    let code = text.byte_at(position) ?? 0
-    let char = text.byte_slice(position, 1)
-    if code < 128 and char in SAFE_QUOTE { out += char } else {
-      out += "%" + HEX.byte_slice(code / 16, 1) + HEX.byte_slice(code % 16, 1)
-    }
-  }
-  out
-}
-
 ## Create a client, requiring HTTPS except on loopback.
 export proc client(api_url: Str, token: Str?) -> Result[Client, Error] {
   var base = api_url
   while base.ends_with("/") { base = base.byte_slice(0, base.byte_len() - 1) }
-  let parts = split_url(base)
-  if parts.authority == "" or "@" in parts.authority or parts.query != "" or "#" in base {
+  let parts = net.parse_url(base)?
+  if parts.host == null or "@" in base or parts.query != null or parts.fragment != null or !base.starts_with(parts.scheme + "://") {
     return Err(GithubError.Permanent("invalid GitHub API URL"))
   }
-  if parts.scheme != "https" and !(parts.scheme == "http" and parts.hostname in ["127.0.0.1", "::1", "localhost"]) {
+  if parts.scheme != "https" and !(parts.scheme == "http" and parts.host in ["127.0.0.1", "[::1]", "localhost"]) {
     return Err(GithubError.Permanent("GitHub API URL must use HTTPS or loopback HTTP"))
   }
   Ok(Client(api_url: base, token: token, attempts: ATTEMPTS))
 }
 
 ## The host selected by the client, including a nondefault port.
-export proc host(client: Client) -> Str {
-  if client.api_url == API_URL { "github.com" } else { split_url(client.api_url).authority.lower() }
+export proc host(client: Client) -> Result[Str, Error] {
+  if client.api_url == API_URL { return Ok("github.com") }
+  let url = net.parse_url(client.api_url)?
+  guard let origin = url.origin else { return Err(GithubError.Permanent("invalid API origin")) }
+  Ok(origin.byte_slice(url.scheme.byte_len() + 3))
 }
 
 ## Select an API and matching environment credential.
@@ -209,14 +160,14 @@ proc next_path(link: Str, api_url: Str) -> Result[Str?, Error] {
   let pattern = regex.compile("<([^>]+)>\\s*;\\s*rel=\"next\"")?
   let found = pattern.captures(link)
   if found.len() < 2 { return Ok(null) }
-  let target = split_url(found[1])
-  let base = split_url(api_url)
-  let prefix = base.route + "/"
-  if target.scheme != base.scheme or target.authority != base.authority or !target.route.starts_with(prefix) or "#" in found[1] {
+  let target = net.parse_url(found[1])?
+  let base = net.parse_url(api_url)?
+  let prefix = if base.path == "/" { "/" } else { base.path + "/" }
+  if target.origin != base.origin or !target.path.starts_with(prefix) or target.fragment != null or target.username != "" or target.password != "" {
     return Err(GithubError.Permanent("GitHub pagination link is outside the API origin"))
   }
-  let rest = target.route.byte_slice(prefix.byte_len())
-  if target.query != "" { Ok(rest + "?" + target.query) } else { Ok(rest) }
+  let rest = target.path.byte_slice(prefix.byte_len())
+  if let query = target.query { Ok(rest + "?" + query) } else { Ok(rest) }
 }
 
 ## Get all pages, rejecting links outside the configured API origin.

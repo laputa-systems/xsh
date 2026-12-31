@@ -21,11 +21,12 @@ test test_gh_configuration_matches_explicit_host_and_uses_nonempty_credential {
     let public = github.default_client()?
     assert public.api_url == "https://api.github.com"
     assert public.token == "dummy-secondary"
-    assert github.host(public) == "github.com"
+    assert github.host(public)? == "github.com"
   }
   env ({GH_HOST: "forge.example", GITHUB_API_URL: "https://forge.example/api/v3/", GH_TOKEN: "dummy-public", GITHUB_TOKEN: "dummy-secondary", GH_ENTERPRISE_TOKEN: "", GITHUB_ENTERPRISE_TOKEN: "dummy-enterprise-secondary"}) {
     let enterprise = github.default_client()?
     assert enterprise.token == "dummy-enterprise-secondary"
+    assert github.host(enterprise)? == "forge.example"
   }
 }
 

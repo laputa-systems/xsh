@@ -3,6 +3,7 @@
 
 use stdlib.github
 use core.lib.gnu
+use core.lib.http_transfer
 
 error GhError = Usage : Usage | Unsupported : Usage
 
@@ -56,7 +57,7 @@ proc render_body(body: Str, query: Str?) -> Result[Str, Error] {
 proc api(argv: List[Str]) -> Result[Unit, Error] {
   let opts = parse_api(argv)?
   let client = github.default_client()?
-  if opts.hostname != null and opts.hostname.lower() != github.host(client) { return Err(GhError.Unsupported("--hostname must match the selected API host")) }
+  if opts.hostname != null and opts.hostname.lower() != github.host(client)? { return Err(GhError.Unsupported("--hostname must match the selected API host")) }
   let responses = if opts.paginate { github.pages(client, opts.route, headers: opts.headers)? } else { [github.call(client, "GET", opts.route, null, headers: opts.headers)?] }
   for response in responses {
     gnu.write_text(render_body(response.body, opts.query)?)
@@ -72,7 +73,8 @@ proc repo_view(argv: List[Str]) -> Result[Unit, Error] {
   for field in fields {
     if !(field in ["defaultBranchRef", "nameWithOwner"]) { return Err(GhError.Unsupported(f"unsupported repository field: {field}")) }
   }
-  let response = github.get(github.default_client()?, "repos/" + github.quote(parts[0]) + "/" + github.quote(parts[1]))?
+  let segments = [http_transfer.percent_encode(bytes.from_text(part), false) for part in parts]
+  let response = github.get(github.default_client()?, "repos/" + segments.join(separator: "/"))?
   let table = (json.decode(response.body)?).require(Map[Any])?
   var result: Map[Any] = {}
   for field in fields {
