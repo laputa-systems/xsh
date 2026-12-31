@@ -195,6 +195,14 @@ test test_date_grammar_timezone_and_dst { |ctx|
   assert missing.success, missing.stderr
 }
 
+# `find -daystart` asked for day 32 and failed on the last day of a 31-day month.
+test test_next_midnight_crosses_month_and_year_ends { |ctx|
+  let source = "use lib.date_parse\nfor day in [\"2026-12-31\", \"2026-01-31\", \"2024-02-28\", \"2024-03-09\"] { print time.format(date_parse.next_midnight(date_parse.parse(f\"{day} 13:05\")?)?, \"%F %T %z\")? }"
+  let output = test.run_xsh(ctx, source, env: {TZ: "EST5EDT,M3.2.0,M11.1.0", XSH_MODULE_PATH: ctx.core_dir})?
+  assert output.success, output.stderr
+  assert output.stdout == "2027-01-01 00:00:00 -0500\n2026-02-01 00:00:00 -0500\n2024-02-29 00:00:00 -0500\n2024-03-10 00:00:00 -0500\n"
+}
+
 test test_date_grammar_relative_dst_gap_matches_host_calendar { |ctx|
   let source = "use lib.date_parse\nprint time.format(date_parse.parse(\"2024-03-09 02:30:00 1 day\")?, \"%F %T %z\")?\nprint time.format(date_parse.parse(\"2024-03-11 02:30:00 1 day ago\")?, \"%F %T %z\")?"
   let output = test.run_xsh(ctx, source, env: {TZ: "EST5EDT,M3.2.0,M11.1.0", XSH_MODULE_PATH: ctx.core_dir})?
