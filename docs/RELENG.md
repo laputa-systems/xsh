@@ -440,7 +440,10 @@ publish. The prerelease
 publishes as soon as the Linux assets are built, using `cargo dev release
 validate|archive --targets` for the Linux triples. The Darwin assets, their archive and the full `SHA256SUMS` are
 added when the macOS build finishes, after a check that the Linux
-archive checksums are unchanged. Dispatch the workflow to release a master
+archive checksums are unchanged. That build is `.github/workflows/release-darwin.yml`,
+which the release starts. While it waits for a Mac, later Linux releases go on,
+and of the Darwin builds behind it only the newest is kept. Dispatch it with a
+commit in `sha` to add the assets to an older release. Dispatch `release.yml` to release a master
 commit by hand; dispatch requires every other workflow on the commit to be
 green.
 
