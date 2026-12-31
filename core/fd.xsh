@@ -3,6 +3,19 @@ use core.lib.find_match as match_name
 
 error AppletError = Usage : Usage
 
+enum Selection { AllEntries, Files, Directories, Links, Executables }
+
+pure selection(kind: Str) -> Result[Selection, Error] {
+  match kind {
+    "" => Ok(AllEntries)
+    "f" | "file" => Ok(Files)
+    "d" | "dir" | "directory" => Ok(Directories)
+    "l" | "symlink" => Ok(Links)
+    "x" | "executable" => Ok(Executables)
+    else => Err(AppletError.Usage(f"fd: unsupported file type {kind}"))
+  }
+}
+
 type FdOptions = {
   prune: Bool,
   case_sensitive: Bool,
@@ -13,7 +26,8 @@ type FdOptions = {
   ignore_case: Bool,
   absolute: Bool,
   print0: Bool,
-  max_depth: Int,
+  max_depth: List[Int],
+  threads: List[Int],
   kind: Str,
   ext: Str,
   excludes: List[Str],
@@ -21,7 +35,13 @@ type FdOptions = {
 }
 
 proc emit(prefix: Path?, relative: Path, directory: Bool, nul: Bool) [io, error] {
-  let pathname = if prefix == null { relative } else { prefix / relative }
+  let pathname = if prefix != null {
+    prefix / relative
+  } else if nul or relative.bytes().starts_with(b"-") {
+    p"." / relative
+  } else {
+    relative
+  }
   let suffix = if directory { b"/" } else { b"" }
   let delimiter = if nul { b"\0" } else { b"\n" }
   io.write_stdout_bytes(bytes.concat([pathname.bytes(), suffix, delimiter]))
@@ -61,8 +81,9 @@ proc main(...argv: List[Str]) [fs, error, io] {
       max_depth: {
         form: "-d --max-depth N",
         kind: "Int",
-        default: 0,
+        repeated: true,
       },
+      threads: {form: "-j --threads N", kind: "Int", repeated: true},
       kind: {
         form: "-t --type TYPE",
         default: "",
@@ -104,17 +125,27 @@ proc main(...argv: List[Str]) [fs, error, io] {
   let excluded = [bytes.from_text(glob) for glob in excludes]
   let extension = ext.lower()
   let expression = if opts.glob or pattern == "" { "" } else if fold { "(?i)" + pattern } else { pattern }
-  let re = if opts.prune or expression == "" { rx".*" } else { regex.compile(expression)? }
-  if opts.no_ignore_vcs and !opts.prune {
-    return Err(AppletError.Usage("fd: --no-ignore-vcs requires --prune"))
+  let selected = selection(kind)?
+  # Only a matching directory can prune descendants. Non-directory searches must enter matching parents.
+  let prune = opts.prune and (selected == .AllEntries or selected == .Directories)
+  let re = if prune or expression == "" { rx".*" } else { regex.compile(expression)? }
+  if opts.max_depth.len() > 1 or (opts.max_depth |> any . < 0) {
+    return Err(AppletError.Usage("fd: expected one non-negative depth"))
+  }
+  let depth = opts.max_depth.get(0)
+  if !opts.threads.is_empty() and (opts.threads != [1] or prune) {
+    return Err(AppletError.Usage("fd: explicit threads require a single-threaded walk (-j 1)"))
+  }
+  if opts.no_ignore_vcs and !prune and !opts.no_ignore {
+    return Err(AppletError.Usage("fd: --no-ignore-vcs requires a pruned directory search"))
   }
 
   for root in roots {
     let base = path.absolute(root)?
     let prefix = if opts.absolute { base } else if operands.len() > 1 { root } else { null }
-    if opts.prune {
-      if kind != "" or ext != "" or opts.max_depth != 0 or (opts.glob and fold and pattern.upper() != pattern.lower()) {
-        return Err(AppletError.Usage("fd: --prune supports a regex or a case-sensitive glob without type, extension or depth filters"))
+    if prune {
+      if ext != "" or (opts.glob and fold and pattern.upper() != pattern.lower()) {
+        return Err(AppletError.Usage("fd: directory pruning requires a regex or case-sensitive glob without extension filters"))
       }
       let directories = collect {
         for exclude in excludes {
@@ -127,18 +158,21 @@ proc main(...argv: List[Str]) [fs, error, io] {
         gitignore: !opts.no_ignore and !opts.no_ignore_vcs, hidden: opts.hidden, exclude_dirs: directories, pattern: expression)? {
         # fd skips inaccessible child directories unless --show-errors is requested.
         continue when entry.error != null
-        emit(prefix, entry.path.relative_to(base), entry.kind == "dir", opts.print0)
+        continue when selected == .Directories and entry.kind != "dir"
+        let relative = entry.path.relative_to(base)
+        if let Ok(limit) = depth { continue when relative.bytes().split(b"/").len() > limit }
+        emit(prefix, relative, entry.kind == "dir", opts.print0)
       }
       continue
     }
     for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? |> sort-by .path {
       let rel = entry.path.relative_to(base)
       continue when rel == p"."
-      continue when opts.max_depth > 0 and rel.bytes().split(b"/").len() > opts.max_depth
-      continue when (kind == "f" or kind == "file") and entry.kind != "file"
-      continue when (kind == "d" or kind == "dir" or kind == "directory") and entry.kind != "dir"
-      continue when (kind == "l" or kind == "symlink") and entry.kind != "symlink"
-      continue when (kind == "x" or kind == "executable") and (entry.kind != "file" or ! entry.path.executable())
+      if let Ok(limit) = depth { continue when rel.bytes().split(b"/").len() > limit }
+      continue when selected == .Files and entry.kind != "file"
+      continue when selected == .Directories and entry.kind != "dir"
+      continue when selected == .Links and entry.kind != "symlink"
+      continue when selected == .Executables and (entry.kind != "file" or ! entry.path.executable())
       continue when extension != "" and entry.ext.lower() != extension
       let name = match_name.basename(rel.bytes())
       continue when excluded |> any match_name.glob_bytes(., name)

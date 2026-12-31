@@ -25,6 +25,34 @@ test test_signed_fields {
   test.error_kind(bytes.unpack_signed(b"x", 0, 1, "native"), "bytes-unpack")
 }
 
+pure samples(values: List[Int], width: Int, endian: Str) -> Result[Bytes, Error] {
+  Ok(bytes.concat([bytes.pack_signed(value, width, endian)? for value in values]))
+}
+
+test test_mix_signed {
+  for endian in ["little", "big"] {
+    for width in [1, 2, 4] {
+      let first = samples([100, -100, 3, 0], width, endian)?
+      let second = samples([20, -20, -8, 1], width, endian)?
+      assert bytes.mix_signed([first, second], 1.0, width, endian)? == samples([120, -120, -5, 1], width, endian)?
+      assert bytes.mix_signed([first, second], 0.5, width, endian)? == samples([60, -60, -3, 1], width, endian)?
+      assert bytes.mix_signed([first], 1.0, width, endian)? == first
+      assert bytes.mix_signed([first], 0.0, width, endian)? == bytes.zero(4 * width)?
+      let most = if width == 1 { 127 } else if width == 2 { 32767 } else { 2147483647 }
+      let ends = samples([most, -most - 1], width, endian)?
+      assert bytes.mix_signed([ends, ends, ends], 1.0, width, endian)? == ends
+      assert bytes.mix_signed([ends], 4.0, width, endian)? == ends
+    }
+  }
+  assert bytes.mix_signed([], 1.0, 2, "little")? == b""
+  assert bytes.mix_signed([b"x\x01\0y"[1..3], b"\x02\0"], 1.0, 2, "little")? == b"\x03\0"
+  test.error_kind(bytes.mix_signed([b"\0\0", b"\0"], 1.0, 1, "little"), "bytes-mix")
+  test.error_kind(bytes.mix_signed([b"\0\0\0"], 1.0, 2, "little"), "bytes-mix")
+  test.error_kind(bytes.mix_signed([b""], 1.0, 8, "little"), "bytes-mix")
+  test.error_kind(bytes.mix_signed([b""], 1.0, 2, "native"), "bytes-mix")
+  test.error_kind(bytes.mix_signed([b""], 1.0 / 0.0, 2, "little"), "bytes-mix")
+}
+
 test test_unpack_signed_respects_endian_view_bounds {
   let data = b"z\x80\0z"[1..3]
   let big = "  big ".trim()

@@ -74,7 +74,78 @@ In the pinned Stats checkout run `cd packages/xsh-wire && xsht test`.
 The acknowledgment test compares complete frames and checks the reason for
 each rejection. Preserve repeated sequence numbers when comparing a reply
 with a batch. A set would lose the number of times a sequence was sent.
-The separate CPU batch encoder covers only part of the upload format.
+
+Do this only where a value above 2^63 - 1 is real. An ID that another program
+chose needs it. A byte counter or a number of seconds since boot does not:
+keep it as `Int` and have the parser refuse what does not fit, so that it is
+missing rather than wrong. Name the inputs you give up in a test.
+
+## Replace the program's structure, not only its functions
+
+The [Linux agent of Stats](https://github.com/joshuarli/stats/tree/88633c2d607d2e50996b419deb23b195c1320dde/packages/xsh-wire)
+is a complete port of a small Rust daemon. Little of the Rust structure
+survived, because XSH already provides what much of it built.
+
+| In the Rust agent | In the XSH agent |
+| --- | --- |
+| A sampler thread and an upload thread that share `Arc<Mutex<Queue>>` | One loop with a deadline for each job. A slow upload can delay a sample, so bound its timeout. |
+| A pipe, atomics and a signal handler that wake a sleeping thread | `unix.signal_setup`, `unix.take_signals` and `unix.poll_fds([], timeout:)` |
+| `&mut self` on the queue, the backoff and the failure log | `pure` functions that take a record and return the next one |
+| A sender trait, so that tests can replace the network | Policy in a module without effects, and the HTTP exchange tested against the real receiver |
+| `deny_unknown_fields` and default values | `require_exact` on a type whose defaulted fields are optional |
+| `open` with `O_NOFOLLOW`, then checks of the owner, mode and size | `fs.open_root(parent)?.read_regular(name, max_bytes:)`, which reports all of them for the file it read |
+
+This is the loop, reduced to a counter. The signal ends the wait at once,
+and the work after the loop still runs.
+
+```xsh
+type State = {queue: List[Int], limit: Int, dropped: Int, next: Int}
+
+pure sampled(state: State) -> State {
+  let full = state.queue.len() == state.limit
+  let kept = if full { state.queue |> drop(1) } else { state.queue }
+  {...state, queue: [@kept, state.next], dropped: state.dropped + (if full { 1 } else { 0 }), next: state.next + 1}
+}
+
+proc now_ms() [time, error] -> Result[Int, Error] { Ok(time.boottime()? / 1000000) }
+
+unix.signal_setup(["TERM", "INT"])
+var state = State(queue: [], limit: 2, dropped: 0, next: 1)
+var sample_at = 0
+while unix.take_signals()?.is_empty() {
+  if now_ms()? >= sample_at {
+    state = sampled(state)
+    sample_at = now_ms()? + 5
+    # Stands in for the service manager.
+    if state.next == 4 { process.kill(process.current_pid()?, "TERM") }
+  }
+  let idle = sample_at - now_ms()?
+  if idle > 0 { let _ = unix.poll_fds([], timeout: time.millis(idle))? }
+}
+print f"stopped with {state.queue.len()} queued and {state.dropped} dropped"
+```
+
+```text
+stopped with 2 queued and 1 dropped
+```
+
+Reading the same live counters twice gives two answers. Take a reading with
+the Rust program, one with XSH and another with Rust. Names, units and totals
+must be equal in all three, and each XSH counter must lie between the two
+Rust values. Compare encoders on stored inputs instead, where every byte
+must match.
+
+Four errors are common in a first draft:
+
+- A file named after a standard module, such as `linux.xsh`, cannot be
+  imported. The name keeps its standard meaning and the checker reports an
+  unknown API.
+- `run`, `wait`, `backoff` and `with` are reserved words.
+- `Type(name:)` can omit a value named like its field, but `{name: name}`
+  cannot.
+- `{...record, field: value}` takes the type of the new value. Annotate the
+  result when the field is optional, or it will not compare equal to a
+  declared type.
 
 ## Move one responsibility at a time
 
@@ -90,7 +161,12 @@ The separate CPU batch encoder covers only part of the upload format.
 Check the pinned XSH tools on each supported platform. Compare release builds
 on the same input and hardware. Include cold startup, steady throughput,
 peak memory and deployment size. For a daemon, include idle use and restart
-recovery. See the [performance guide](performance-guide.md).
+recovery. An interpreter's memory is mostly its own binary, which every XSH
+process on the host shares: compare private memory as well as the total.
+The Stats agent took 1.6 ms of CPU for one sample where the Rust agent took
+1.1 ms. Its private memory stayed at 7 MB for a 15-minute run, against about
+2 MB for Rust, and its total was 30 MB. See the
+[performance guide](performance-guide.md).
 
 Exercise a real consumer and its rollback before changing the default.
 Once the last caller switches, remove the old dispatch, dependencies, builds

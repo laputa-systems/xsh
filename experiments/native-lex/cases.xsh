@@ -2021,6 +2021,14 @@ pure spread_fault_base(n: Int) -> SpreadNarrow {
   wide
 }
 
-pure case_spread_fault_order(n: Int, text: Str) -> SpreadNarrow {
+pure case_spread_fault_order(n: Int, _: Str) -> SpreadNarrow {
   {...spread_fault_base(n), a: 20 / (n - 1), a: 30 / (n - 2), a: 7}
+}
+
+test test_spread_width_controls {
+  assert json.encode(case_spread_width_parameter(5, "witness"))? == "{\"a\":5,\"b\":3,\"extra\":[1,2],\"z\":\"witness\"}"
+  assert json.encode(case_spread_hidden_override(5, "witness"))? == "{\"a\":\"witness\",\"b\":4,\"extra\":[1,2],\"z\":\"new\"}"
+  assert json.encode(case_spread_width_join(5, "witness"))? == "{\"a\":5,\"b\":3,\"left\":\"witness\"}"
+  assert json.encode(case_spread_width_join(0, "witness"))? == "{\"a\":0,\"b\":3,\"right\":[1,2]}"
+  assert json.encode(case_spread_fault_order(3, "witness"))? == "{\"a\":7,\"hidden\":11}"
 }

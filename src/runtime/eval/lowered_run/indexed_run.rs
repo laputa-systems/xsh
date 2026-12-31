@@ -459,7 +459,7 @@ fn indexed_eager_atom_value<'e>(
         ExprView::Duration(value) => LoweredValue::Duration(value),
         ExprView::Bool(value) => LoweredValue::Bool(value),
         ExprView::Str(value) => LoweredValue::Str(Arc::from(value)),
-        ExprView::Bytes(value) => LoweredValue::Bytes(Arc::from(value)),
+        ExprView::Bytes(value) => LoweredValue::Bytes(value.into()),
         ExprView::PreparedRegex(value) => LoweredValue::Regex(Box::new(value.clone())),
         ExprView::PreparedConstant(value) => value.0.clone(),
         ExprView::Path(value) => LoweredValue::Path(
@@ -835,16 +835,17 @@ pub(super) fn indexed_frame_apply_child(
             )
         }
         ExprView::FsFiles { root, gitignore, stat, hidden, exts, span, .. }
-        | ExprView::FsWalk { root, gitignore, stat, hidden, exts, span, .. } => {
+        | ExprView::FsWalk { root, gitignore, stat, hidden, ignore_names: exts, span, .. } => {
             let operation = if tag == FullTag::ExprFsFiles { "fs.files" } else { "fs.walk" };
-            let ext_operation = if tag == FullTag::ExprFsFiles { "fs.files exts" } else { "fs.walk exts" };
+            let files = tag == FullTag::ExprFsFiles;
             indexed_frame_apply_child_from_fields(
                 [
                     Some((root.raw(), Some(FrameApplyOperand::Path(operation)))),
                     gitignore.map(|id| (id.raw(), Some(FrameApplyOperand::Bool(operation)))),
                     stat.map(|id| (id.raw(), Some(FrameApplyOperand::Bool(operation)))),
-                    exts.map(|id| (id.raw(), Some(FrameApplyOperand::StringList(ext_operation)))),
+                    exts.filter(|_| files).map(|id| (id.raw(), Some(FrameApplyOperand::StringList("fs.files exts")))),
                     hidden.map(|id| (id.raw(), Some(FrameApplyOperand::Bool(operation)))),
+                    exts.filter(|_| !files).map(|id| (id.raw(), Some(FrameApplyOperand::StringList("fs.walk ignore_names")))),
                 ],
                 position,
                 *span,
@@ -1274,17 +1275,19 @@ fn indexed_frame_apply_host_value(
     let mut values = values.into_iter();
     match view {
         ExprView::FsFiles { gitignore, stat, hidden, exts, result_wrapped, span, .. }
-        | ExprView::FsWalk { gitignore, stat, hidden, exts, result_wrapped, span, .. } => {
+        | ExprView::FsWalk { gitignore, stat, hidden, ignore_names: exts, result_wrapped, span, .. } => {
             let root = values.next().expect("filesystem walk root operand").path();
             use xsh_registry::signature::{WALK_GITIGNORE_DEFAULT, WALK_HIDDEN_DEFAULT, WALK_STAT_DEFAULT};
             let gitignore = gitignore.map_or(WALK_GITIGNORE_DEFAULT, |_| values.next().expect("gitignore operand").bool());
             let stat = stat.map_or(WALK_STAT_DEFAULT, |_| values.next().expect("stat operand").bool());
-            let exts = exts.map_or_else(Vec::new, |_| values.next().expect("extensions operand").string_list());
+            let files = tag == FullTag::ExprFsFiles;
+            let extensions = exts.filter(|_| files).map_or_else(Vec::new, |_| values.next().expect("extensions operand").string_list());
             let hidden = hidden.map_or(WALK_HIDDEN_DEFAULT, |_| values.next().expect("hidden operand").bool());
+            let ignore_names = exts.filter(|_| !files).map(|_| values.next().expect("ignore names operand").string_list());
             assert!(values.next().is_none(), "filesystem walk operand count mismatch");
             let emit = if tag == FullTag::ExprFsFiles { fs_module::WalkEmit::Files } else { fs_module::WalkEmit::All };
             let mut stream = match fs_module::walk_filesystem(
-                evaluator.host_path(&root), gitignore, stat, hidden, emit, exts, span,
+                evaluator.host_path(&root), gitignore, stat, hidden, emit, extensions, ignore_names, span,
             ) {
                 Ok(stream) => stream,
                 Err(error) if result_wrapped => return Ok(lowered_result_err_value(error)),

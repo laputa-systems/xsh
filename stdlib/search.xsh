@@ -21,6 +21,30 @@ pure escape_literal(pattern: Str) -> Str {
   result
 }
 
+## Decide smart case once across the alternatives. Shorthand classes and
+## assertions are regex syntax, even when they contain uppercase letters.
+export pure smart_fold(patterns: List[Str], fixed = false) -> Result[Bool, Error] {
+  var fold = false
+  var uppercase = false
+  var non_ascii = false
+  for pattern in patterns {
+    var literals = pattern
+    if !fixed {
+      let plain = pattern.replace("(?:", with: "(")
+      if "(?" in plain or "[[:" in plain or rx"\\[pPxuU\\]".matches(plain) {
+        return Err(SearchError.Unsupported("smart case requires plain regex literals or fixed strings"))
+      }
+      literals = rx"\\[dDsSwWbBAz]|\{[0-9,]+\}|[\^$.*+?()|\[\]{}]".replace(plain, with: "")
+    }
+    if literals.lower() != literals { uppercase = true }
+    if rx"[^\x00-\x7F]".matches(literals) { non_ascii = true }
+    if literals != "" { fold = true }
+  }
+  return Ok(false) when uppercase
+  if non_ascii { return Err(SearchError.Unsupported("smart case cannot fold non-ASCII literals")) }
+  Ok(fold)
+}
+
 ## Compile ordered patterns once. Case-sensitive fixed matching accepts arbitrary bytes;
 ## regular expressions and fixed matching with modifiers require UTF-8 input.
 export proc compile(patterns: List[Str], fixed = false, insensitive = false, word = false, whole = false) -> Result[Matcher, Error] {
@@ -37,7 +61,8 @@ export proc compile(patterns: List[Str], fixed = false, insensitive = false, wor
   let with_word = if word { f"\\b{base}\\b" } else { base }
   let with_line = if whole { f"^{with_word}$" } else { with_word }
   let expression = if insensitive { f"(?i:{with_line})" } else { with_line }
-  Ok(Regular(regex.compile(expression)?))
+  let classes = if rx"\\[wWdDsSbB]".matches(expression) { f"(?u){expression}" } else { expression }
+  Ok(Regular(regex.compile(classes)?))
 }
 
 pure fixed_spans(line: Bytes, patterns: List[Bytes], first_only: Bool) -> List[Span] {

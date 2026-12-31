@@ -11,7 +11,7 @@ use super::{
     LoweredCompQualifier, FullValueTag, FullBlock, BLOCK_LIST, IrData,
     RawFullRows, IR_NONE,
 };
-use crate::runtime::eval::indexed::full::wire_shape::{CustomValueShape, PayloadShape, PayloadWords, WordRole};
+use crate::runtime::eval::indexed::full::wire_shape::{CustomValueShape, PayloadShape, PayloadWords, SimplePayload, WordRole};
 use crate::runtime::eval::indexed::semantic::RawSemanticTables;
 
 fn word(role: WordRole) -> PayloadShape {
@@ -301,25 +301,38 @@ impl<'a> PayloadScan<'a> {
         Ok(())
     }
 
+    #[inline]
+    fn leaf(&mut self, role: WordRole, cursor: &mut usize, end: usize) -> Result<(), String> {
+        let at = *cursor;
+        self.take(cursor, end)?;
+        if role == WordRole::Symbol {
+            self.symbols[at >> 6] |= 1 << (at & 63);
+        }
+        Ok(())
+    }
+
+
+    #[inline]
+    fn field(&mut self, shape: &PayloadShape, cursor: &mut usize, end: usize) -> Result<(), String> {
+        match shape {
+            PayloadShape::Word(role) => self.leaf(*role, cursor, end),
+            other => self.shape(other, cursor, end),
+        }
+    }
+
     fn shape(&mut self, shape: &PayloadShape, cursor: &mut usize, end: usize) -> Result<(), String> {
         match shape {
-            PayloadShape::Word(role) => {
-                let at = *cursor;
-                self.take(cursor, end)?;
-                if *role == WordRole::Symbol {
-                    self.symbols[at >> 6] |= 1 << (at & 63);
-                }
-            }
+            PayloadShape::Word(role) => self.leaf(*role, cursor, end)?,
             PayloadShape::Fields(fields) => {
                 for field in fields {
-                    self.shape(field, cursor, end)?;
+                    self.field(field, cursor, end)?;
                 }
             }
             PayloadShape::Choice(variants) => {
                 let tag = self.take(cursor, end)?;
                 let (_, variant) = variants.iter().find(|(candidate, _)| *candidate == tag)
                     .ok_or_else(|| format!("choice tag {tag} is not declared"))?;
-                self.shape(variant, cursor, end)?;
+                self.field(variant, cursor, end)?;
             }
             PayloadShape::Repeat(element) => {
                 let count = self.take(cursor, end)? as usize;
@@ -327,8 +340,14 @@ impl<'a> PayloadScan<'a> {
                     return Err(format!("{count} repeated elements cannot fit {} words", end - *cursor));
                 }
                 self.charge(count)?;
-                for _ in 0..count {
-                    self.shape(element, cursor, end)?;
+                if let PayloadShape::Word(role) = **element {
+                    for _ in 0..count {
+                        self.leaf(role, cursor, end)?;
+                    }
+                } else {
+                    for _ in 0..count {
+                        self.shape(element, cursor, end)?;
+                    }
                 }
             }
             PayloadShape::Block(flags, element) => {
@@ -370,9 +389,30 @@ impl<'a> PayloadScan<'a> {
         self.charge(end - start).map_err(|error| format!("{}: {error}", row()))?;
         let mut cursor = start;
         for field in fields {
-            self.shape(field, &mut cursor, end).map_err(|error| format!("{}: {error}", row()))?;
+            self.field(field, &mut cursor, end).map_err(|error| format!("{}: {error}", row()))?;
         }
         Self::finish(cursor, end).map_err(|error| format!("{}: {error}", row()))
+    }
+
+    fn row_simple(&mut self, shape: &SimplePayload, data: IrData, row: impl Fn() -> String) -> Result<(), String> {
+        let start = data.lhs as usize;
+        let end = start.checked_add(data.rhs as usize).filter(|end| *end <= self.extra.len())
+            .ok_or_else(|| format!("{} payload leaves the word table", row()))?;
+        self.charge(end - start).map_err(|error| format!("{}: {error}", row()))?;
+        let expected = shape.len as usize;
+        if end - start < expected {
+            return Err(format!("{}: a payload ends before its shape", row()));
+        }
+        if end - start > expected {
+            return Err(format!("{}: words {}..{} follow a complete payload", row(), start + expected, end));
+        }
+        for &(offset, role) in &shape.checks {
+            if role == WordRole::Symbol {
+                let at = start + offset as usize;
+                self.symbols[at >> 6] |= 1 << (at & 63);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -383,7 +423,11 @@ pub(super) fn extra_symbol_positions(rows: &RawFullRows) -> Result<Vec<usize>, S
         return Err("a row table and its payload table differ in length".into());
     }
     for (index, (tag, data)) in rows.tags.iter().zip(&rows.data).enumerate() {
-        scan.row(tag.payload_shape(), *data, || format!("instruction {index} {tag:?}"))?;
+        if let Some(roles) = tag.simple_payload() {
+            scan.row_simple(roles, *data, || format!("instruction {index} {tag:?}"))?;
+        } else {
+            scan.row(tag.payload_shape(), *data, || format!("instruction {index} {tag:?}"))?;
+        }
     }
     for (index, (tag, data)) in rows.patterns.iter().zip(&rows.pattern_data).enumerate() {
         scan.row(tag.payload_shape(), *data, || format!("pattern {index} {tag:?}"))?;
