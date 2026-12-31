@@ -5,7 +5,8 @@
 use super::{
     AllocationReport, AllocationSiteReport, BoundaryKind, BoundaryReport, BoundarySiteReport, Completeness, CowKindReport, CowReport,
     CowSiteReport, CriticalSite, Edge, ExecutionReport, FunctionKind, Location, NativeCowKind, NativeFunction, NativeProfile, PhaseReport,
-    ProfileMode, ProfileOptions, Report, Site, Stage, TimingPhase, PROFILE_FORMAT, write_json_report,
+    LinuxExecutableIdentity, NativeProfileIdentity, NativeProvenance, PackageMember, ProfileMode, ProfileOptions, ProfileProvenance, Report, SampleAccounting,
+    Site, Stage, TimingPhase, PROFILE_FORMAT, SAMPLE_CLOCK, sha256_reader, write_json_report,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -16,6 +17,12 @@ use std::time::Instant;
 
 fn failure(status: u8, message: String) -> super::CliOutput {
     super::CliOutput { status, stdout: Vec::new(), stderr: super::text_bytes(message), trace_text: String::new(), syscall_summary: None }
+}
+
+fn observed_failure(run: std::process::Output, message: &str) -> super::CliOutput {
+    let mut stderr = run.stderr;
+    super::push_text(&mut stderr, &format!("xsht profile: {message}\n"));
+    super::CliOutput { status: 2, stdout: run.stdout, stderr, trace_text: String::new(), syscall_summary: None }
 }
 
 /// The checkout whose `experiments/native-lex` translator and `xsh` crate build the native program.
@@ -91,44 +98,127 @@ fn child_path(cargo: &str) -> Option<std::ffi::OsString> {
     std::env::join_paths(parts).ok()
 }
 
-fn find_binary(target_dir: &Path, profile: &str, name: &str) -> Option<PathBuf> {
-    let direct = target_dir.join(profile).join(name);
-    if direct.is_file() {
-        return Some(direct);
-    }
-    let entries = fs::read_dir(target_dir).ok()?;
-    let mut candidates: Vec<PathBuf> = entries.flatten().map(|entry| entry.path().join(profile).join(name)).filter(|path| path.is_file()).collect();
-    candidates.sort();
-    candidates.into_iter().next()
+/// A clean checkout revision observed from Git itself. A caller-supplied
+/// XSH_SOURCE_REVISION is never accepted as evidence about the compiler.
+fn clean_revision(root: &Path) -> Option<String> {
+    let git = |args: &[&str]| {
+        let output = Command::new("git").current_dir(root).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE").args(args).output().ok()?;
+        if !output.status.success() { return None; }
+        String::from_utf8(output.stdout).ok()
+    };
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    if Path::new(top.trim()).canonicalize().ok()? != root.canonicalize().ok()? { return None; }
+    if !git(&["status", "--porcelain=v1", "--untracked-files=normal"])?.is_empty() { return None; }
+    let revision = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+    (revision.len() == 40 && revision.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then_some(revision)
 }
 
-fn run_build(cargo: &str, root: &Path, target_dir: &Path, args: &[&str], env: &[(&str, String)]) -> Result<(), String> {
+#[derive(deser::Deserialize)]
+struct CargoMessage {
+    reason: String,
+    target: Option<CargoTarget>,
+    executable: Option<String>,
+}
+
+#[derive(deser::Deserialize)]
+struct CargoTarget { name: String }
+
+/// Select the executable Cargo actually reported for this build, never the
+/// first existing file in a target directory (which can be from an older build).
+fn built_executable(stdout: &[u8], name: &str, root: &Path, target_dir: &Path) -> Result<PathBuf, String> {
+    let text = std::str::from_utf8(stdout).map_err(|error| format!("invalid cargo artifact output: {error}"))?;
+    let mut candidates = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        let Ok(message) = deser_json::from_str::<CargoMessage>(line) else { continue };
+        if message.reason != "compiler-artifact" || !message.target.is_some_and(|target| target.name == name) { continue; }
+        if let Some(executable) = message.executable {
+            let path = root.join(executable).canonicalize().map_err(|error| format!("cannot resolve Cargo executable: {error}"))?;
+            candidates.insert(path);
+        }
+    }
+    let target = root.join(target_dir).canonicalize().map_err(|error| format!("cannot resolve Cargo target directory: {error}"))?;
+    if candidates.len() != 1 { return Err(format!("Cargo did not report exactly one executable for {name}")); }
+    let path = candidates.pop_first().expect("one executable");
+    if !path.starts_with(&target) || !path.is_file() { return Err(format!("Cargo reported an executable outside its target directory for {name}")); }
+    Ok(path)
+}
+
+fn run_build(cargo: &str, root: &Path, target_dir: &Path, args: &[&str], env: &[(&str, String)], revision: Option<&str>, name: &str) -> Result<PathBuf, String> {
     let mut command = Command::new(cargo);
     command.current_dir(root).arg("build").arg("--locked").arg("--target-dir").arg(target_dir);
-    command.args(args);
+    command.args(args).arg("--message-format=json-render-diagnostics");
     if let Some(path) = child_path(cargo) {
         command.env("PATH", path);
     }
     for (name, value) in env {
         command.env(name, value);
     }
+    // Override an inherited label even for dirty or exported source trees.
+    command.env("XSH_SOURCE_REVISION", revision.unwrap_or("")).env("XSH_SOURCE_DIRTY", "");
     let output = command.output().map_err(|error| format!("failed to run `{cargo} build {}`: {error}", args.join(" ")))?;
     if output.status.success() {
-        return Ok(());
+        return built_executable(&output.stdout, name, root, target_dir);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut detail = String::new();
-    if !stderr.trim().is_empty() {
-        detail.push_str(stderr.trim_end());
+    Err(format!("`cargo build {}` failed:\n{}", args.join(" "), stderr.trim_end()))
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct FileFingerprint {
+    identity: LinuxExecutableIdentity,
+    sha256: String,
+}
+
+fn file_identity(metadata: &fs::Metadata) -> LinuxExecutableIdentity {
+    use std::os::unix::fs::MetadataExt;
+    LinuxExecutableIdentity { device: metadata.dev(), inode: metadata.ino(), size: metadata.len() }
+}
+
+/// Record bytes through one open file, refusing a file replaced/modified
+/// during hashing. The process inode from the raw report later binds Linux's
+/// actual mapped executable to this observation.
+fn fingerprint(path: &Path) -> Result<FileFingerprint, String> {
+    let read = || -> std::io::Result<FileFingerprint> {
+        let file = fs::File::open(path)?;
+        let before = file.metadata()?;
+        if !before.is_file() { return Err(std::io::Error::other("not a regular file")); }
+        let sha256 = sha256_reader(&file)?;
+        let after = file.metadata()?;
+        let current = fs::metadata(path)?;
+        if file_identity(&before) != file_identity(&after) || file_identity(&after) != file_identity(&current)
+            || before.modified()? != after.modified()? || after.modified()? != current.modified()?
+        { return Err(std::io::Error::other("file changed while measuring its identity")); }
+        Ok(FileFingerprint { identity: file_identity(&after), sha256 })
+    };
+    read().map_err(|error| format!("cannot verify {}: {error}", path.display()))
+}
+
+fn verify_runtime_identity(identity: &NativeProfileIdentity, source_sha256: &str, revision: Option<&str>, binary: LinuxExecutableIdentity, require_linux: bool) -> Result<bool, &'static str> {
+    if identity.source_bundle_sha256 != source_sha256 || identity.runtime_source_revision.as_deref() != revision {
+        return Err("sampled runtime source or revision differs from the built package");
     }
-    if !stdout.trim().is_empty() {
-        if !detail.is_empty() {
-            detail.push('\n');
-        }
-        detail.push_str(stdout.trim_end());
+    let linux_verified = identity.linux_executable == Some(binary);
+    if require_linux && !linux_verified {
+        return Err("sampled process executable differs from Cargo's reported binary");
     }
-    Err(format!("`cargo build {}` failed:\n{detail}", args.join(" ")))
+    Ok(linux_verified)
+}
+
+fn package_members(package: &Path) -> Result<Vec<PackageMember>, String> {
+    let read = fs::read_dir(package).map_err(|error| format!("cannot read package {}: {error}", package.display()))?;
+    let mut members = Vec::new();
+    for entry in read {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry.file_type().map_err(|error| error.to_string())?.is_file() { return Err("nonregular member in generated package".into()); }
+        let f = fingerprint(&entry.path())?;
+        let name = entry.file_name().into_string().map_err(|_| "non-UTF8 package member")?;
+        members.push(PackageMember { name, bytes: f.identity.size, sha256: f.sha256 });
+    }
+    members.sort_by(|left, right| left.name.cmp(&right.name));
+    for name in ["compiled.rs", "image", "sources"] {
+        if !members.iter().any(|member| member.name == name && member.bytes > 0) { return Err(format!("package omitted {name}")); }
+    }
+    Ok(members)
 }
 
 /// Which line of `file` byte offset `offset` sits on, or 0 when the file cannot be read.
@@ -165,6 +255,44 @@ fn read_receipt_phases(path: &Path) -> Option<Vec<PhaseReport>> {
 
 fn parse_xsh_token(token: &str) -> Option<u32> {
     token.strip_prefix("xsh:")?.parse().ok()
+}
+
+/// Validate the raw report before mapping function indices to sites. Periodic
+/// sampling estimates elapsed time, not CPU time; every recorded sample has
+/// exactly one leaf category even if its stack could not be symbolized.
+fn account_samples(raw: &NativeProfile, expected_rate: u32) -> Result<SampleAccounting, &'static str> {
+    if raw.rate_hz == 0 || raw.rate_hz > 10_000 || raw.rate_hz != expected_rate {
+        return Err("native profile sampling rate does not match the requested rate");
+    }
+    let functions: std::collections::BTreeSet<u32> = raw.functions.iter().map(|function| function.index).collect();
+    if functions.len() != raw.functions.len() { return Err("duplicate function index in native profile"); }
+    let known = |token: &str| {
+        parse_xsh_token(token).is_some_and(|index| functions.contains(&index))
+    };
+    let mut result = SampleAccounting::default();
+    for stack in &raw.stacks {
+        if stack.count == 0 || (stack.leaf.is_none() && stack.frames.is_empty()) {
+            return Err("empty stack or zero-count sample in native profile");
+        }
+        if stack.leaf.as_deref().is_some_and(|token| !known(token))
+            || stack.frames.iter().any(|token| token.starts_with("xsh:") && !known(token))
+        { return Err("unknown XSH function index in native profile"); }
+        let category = if stack.leaf.is_some() {
+            &mut result.direct_leaf_samples
+        } else if stack.frames.iter().any(|frame| known(frame)) {
+            &mut result.frame_fallback_samples
+        } else {
+            &mut result.unattributed_samples
+        };
+        *category = category.checked_add(stack.count).ok_or("native profile sample count overflow")?;
+        if stack.frames.iter().any(|frame| frame == "unknown" || frame.starts_with("unknown:")) {
+            result.unresolved_frame_samples = result.unresolved_frame_samples.checked_add(stack.count).ok_or("native profile sample count overflow")?;
+        }
+    }
+    if result.recorded() != Some(raw.samples) || raw.samples.checked_add(raw.dropped).is_none() {
+        return Err("native profile sample totals do not reconcile");
+    }
+    Ok(result)
 }
 
 /// Reads the program's own timing marks: `PHASE\t<name>\t<monotonic_ns>\t<cpu_ticks>\t<rss_kb>\t<hwm_kb>`
@@ -207,12 +335,13 @@ fn read_timing_phases(path: &Path) -> Option<Vec<TimingPhase>> {
 
 pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     let mode: &'static str = options.mode.name();
-    let root = match source_root() {
+    let root = match source_root().and_then(|root| root.canonicalize().map_err(|error| format!("cannot resolve XSH source root: {error}"))) {
         Ok(root) => root,
         Err(error) => return failure(2, format!("xsht profile: {error}\n")),
     };
     let cargo = cargo_path(&root, "cargo");
     let target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
+    let revision = clean_revision(&root);
     let temp = match tempfile::Builder::new().prefix("xsht-profile-").tempdir() {
         Ok(temp) => temp,
         Err(error) => return failure(2, format!("xsht profile: cannot create a private build directory: {error}\n")),
@@ -222,11 +351,13 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         return failure(2, format!("xsht profile: cannot create {}: {error}\n", package.display()));
     }
     // 1. The translator binary, built once and cached in the normal target directory.
-    if let Err(error) = run_build(&cargo, &root, &target_dir, &["-p", "xsh", "--features", "native-lex", "--bin", "native-lex"], &[]) {
-        return failure(2, format!("xsht profile: {error}\n"));
-    }
-    let Some(translator) = find_binary(&target_dir, "debug", "native-lex") else {
-        return failure(2, "xsht profile: the native-lex translator was not produced by cargo\n".into());
+    let translator = match run_build(&cargo, &root, &target_dir, &["-p", "xsh", "--features", "native-lex", "--bin", "native-lex"], &[], revision.as_deref(), "native-lex") {
+        Ok(path) => path,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
+    };
+    let translator_identity = match fingerprint(&translator) {
+        Ok(identity) => identity,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
     };
     if xsh::process::cancellation_requested_signal().is_some() {
         return super::super::cancellation_output().unwrap_or_else(|| failure(1, "xsht profile: interrupted\n".into()));
@@ -250,6 +381,13 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         }
         return failure(2, format!("xsht profile: native packaging failed:\n{}", detail.trim_end()));
     }
+    let packaged_members = match package_members(&package) {
+        Ok(members) => members,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
+    };
+    if fingerprint(&translator).ok().as_ref() != Some(&translator_identity) {
+        return failure(2, "xsht profile: translator changed during packaging\n".into());
+    }
     // 3. The executable under the profiling profile: frame pointers for unwinding, line tables
     //    and symbols kept for symbolization.
     let rustflags = match std::env::var("RUSTFLAGS") {
@@ -260,15 +398,20 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         ("XSH_NATIVE_PROGRAM", package.display().to_string()),
         ("RUSTFLAGS", rustflags),
     ];
-    if let Err(error) = run_build(&cargo, &root, &target_dir, &["--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin", "native-program"], &build_env) {
-        return failure(2, format!("xsht profile: {error}\n"));
-    }
+    let binary = match run_build(&cargo, &root, &target_dir, &["--profile", "profiling", "-p", "xsh", "--features", "native-lex", "--bin", "native-program"], &build_env, revision.as_deref(), "native-program") {
+        Ok(path) => path,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
+    };
     if xsh::process::cancellation_requested_signal().is_some() {
         return super::super::cancellation_output().unwrap_or_else(|| failure(1, "xsht profile: interrupted\n".into()));
     }
-    let Some(binary) = find_binary(&target_dir, "profiling", "native-program") else {
-        return failure(2, "xsht profile: the native program was not produced by cargo\n".into());
+    let binary_identity = match fingerprint(&binary) {
+        Ok(identity) => identity,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
     };
+    if clean_revision(&root) != revision || package_members(&package).ok().as_ref() != Some(&packaged_members) {
+        return failure(2, "xsht profile: checkout or package changed during compilation\n".into());
+    }
     // 4. Run it under the sampler from the caller's working directory.
     let raw_path = temp.path().join("native-profile.json");
     let receipt_path = temp.path().join("receipt.jsonl");
@@ -316,10 +459,37 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     if raw.mode != mode {
         return failure(2, format!("xsht profile: the native profile was written for `{}` mode, not `{mode}`\n", raw.mode));
     }
+    if fingerprint(&binary).ok().as_ref() != Some(&binary_identity)
+        || fingerprint(&translator).ok().as_ref() != Some(&translator_identity)
+        || package_members(&package).ok().as_ref() != Some(&packaged_members)
+        || clean_revision(&root) != revision
+    {
+        return observed_failure(ran, "compiler, executable, package or checkout changed during sampling");
+    }
+    let Some(identity) = raw.identity.as_ref() else {
+        return observed_failure(ran, "sampled runtime did not report its observed source and executable identity");
+    };
+    let embedded_sources = packaged_members.iter().find(|member| member.name == "sources").expect("verified sources");
+    let linux_executable_verified = match verify_runtime_identity(identity, &embedded_sources.sha256, revision.as_deref(), binary_identity.identity, cfg!(target_os = "linux")) {
+        Ok(verified) => verified,
+        Err(error) => return observed_failure(ran, error),
+    };
+    let provenance = ProfileProvenance {
+        source_bundle_kind: "embedded-source-map",
+        source_bundle_sha256: identity.source_bundle_sha256.clone(),
+        runtime_source_revision: identity.runtime_source_revision.clone(),
+        runtime_binary_sha256: Some(binary_identity.sha256),
+        linux_executable_verified,
+        native: Some(NativeProvenance { clean_checkout_revision: revision, translator_sha256: translator_identity.sha256, package_members: packaged_members }),
+    };
+    let sample_accounting = match account_samples(&raw, rate_hz) {
+        Ok(accounting) => accounting,
+        Err(error) => return failure(2, format!("xsht profile: {error}\n")),
+    };
     let phases = read_receipt_phases(&receipt_path);
     let timing_phases = read_timing_phases(&timing_path);
     let mut source_cache: HashMap<String, Option<Vec<u8>>> = HashMap::new();
-    let period_ns = 1_000_000_000u64 / u64::from(raw.rate_hz.max(1));
+    let period_ns = 1_000_000_000u64 / u64::from(raw.rate_hz);
 
     let functions_by_index: HashMap<u32, &NativeFunction> = raw.functions.iter().map(|function| (function.index, function)).collect();
     let allocations_by_index: HashMap<u32, &super::NativeFunctionAllocation> = raw.allocations.by_function.iter().map(|alloc| (alloc.index, alloc)).collect();
@@ -487,7 +657,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
 
     let compiled_functions = raw.functions.iter().filter(|function| function.compiled).count();
     let interpreted_functions = raw.functions.len().saturating_sub(compiled_functions);
-    let complete = raw.dropped == 0;
+    let complete = raw.dropped == 0 && raw.samples > 0;
     let execution = ExecutionReport {
         mode,
         compiled_functions,
@@ -495,6 +665,8 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
         rate_hz: raw.rate_hz,
         samples: raw.samples,
         dropped: raw.dropped,
+        sample_clock: SAMPLE_CLOCK,
+        sample_accounting,
         wall_ns,
         boundary: BoundaryReport { native_calls, native_ns, interpreted_calls, interpreted_ns, sites: boundary_sites },
         prepared_cache_phases: phases,
@@ -544,6 +716,7 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
             "inlined XSH functions are missing from unwound stack frames, though call counts and leaf attribution keep them",
             "cross-thread frees debit the freeing thread's current function",
         ],
+        provenance: Some(provenance),
         execution: Some(execution),
         allocations: Some(allocations),
         cow: Some(cow),
@@ -566,9 +739,10 @@ pub(super) fn profile_native(options: ProfileOptions) -> super::CliOutput {
     }
     let mut stdout = ran.stdout;
     super::push_text(&mut stdout, &format!("profile: mode: {mode} ({compiled_functions} compiled, {interpreted_functions} interpreted functions)\n"));
-    super::push_text(&mut stdout, &format!("profile: samples: {} at {} Hz, dropped {}, wall {}\n", raw.samples, raw.rate_hz, raw.dropped, seconds(wall_ns)));
+    super::push_text(&mut stdout, &format!("profile: elapsed samples: {} at {} Hz, dropped {}, wall {}\n", raw.samples, raw.rate_hz, raw.dropped, seconds(wall_ns)));
+    super::push_text(&mut stdout, &format!("profile: sample accounting: direct leaf {}, frame fallback {}, unattributed {}, unresolved frames {}\n", sample_accounting.direct_leaf_samples, sample_accounting.frame_fallback_samples, sample_accounting.unattributed_samples, sample_accounting.unresolved_frame_samples));
     super::push_text(&mut stdout, &format!("profile: complete: {complete}\n"));
-    super::push_text(&mut stdout, "profile: exclusive ns  samples  calls  site\n");
+    super::push_text(&mut stdout, "profile: estimated elapsed ns  samples  calls  site\n");
     let mut ranked: Vec<&Site> = sites.iter().collect();
     ranked.sort_by_key(|site| std::cmp::Reverse(site.exclusive_ns));
     for site in ranked.iter().take(20) {
@@ -664,6 +838,7 @@ mod tests {
             rate_hz: 100,
             samples: 4,
             dropped: 0,
+            identity: None,
             functions: vec![
                 NativeFunction { index: 0, name: "version/assign.xsh.assign".into(), file: "src/version/assign.xsh".into(), line: 3, start: 10, end: 200, kind: "proc".into(), has_definition: true, compiled: true, calls: 12 },
                 NativeFunction { index: 1, name: "reloc/apply.xsh.relocated".into(), file: "src/reloc/apply.xsh".into(), line: 9, start: 300, end: 500, kind: "pure".into(), has_definition: true, compiled: true, calls: 7 },
@@ -752,4 +927,84 @@ mod tests {
         assert_eq!(report.stacks[0].leaf.as_deref(), Some("xsh:0"));
         assert!(!report.functions[2].compiled);
     }
+    #[test]
+    fn native_sample_accounting_reconciles_direct_fallback_unknown_and_dropped() {
+        let mut profile = sample_profile();
+        let all_direct = account_samples(&profile, 100).unwrap();
+        assert_eq!(all_direct.direct_leaf_samples, 4);
+        assert_eq!(all_direct.recorded(), Some(4));
+        profile.stacks.push(NativeStack { leaf: None, frames: vec!["unknown:1".into(), "xsh:1".into()], count: 2 });
+        profile.stacks.push(NativeStack { leaf: None, frames: vec!["unknown:2".into()], count: 1 });
+        profile.samples = 7;
+        profile.dropped = 1;
+        let accounting = account_samples(&profile, 100).unwrap();
+        assert_eq!(accounting, SampleAccounting { direct_leaf_samples: 4, frame_fallback_samples: 2, unattributed_samples: 1, unresolved_frame_samples: 3 });
+        assert_eq!(accounting.recorded(), Some(profile.samples));
+        assert_eq!(accounting.attributed(), Some(6));
+    }
+
+    #[test]
+    fn native_sample_accounting_rejects_wrong_rate_missing_counts_and_unknown_indices() {
+        let mut profile = sample_profile();
+        assert!(account_samples(&profile, 200).is_err());
+        profile.samples += 1;
+        assert!(account_samples(&profile, 100).is_err());
+        profile.samples -= 1;
+        profile.stacks[0].frames.push("xsh:99".into());
+        assert!(account_samples(&profile, 100).is_err());
+        profile.stacks[0].frames.pop();
+        profile.stacks[0].leaf = Some("xsh:99".into());
+        assert!(account_samples(&profile, 100).is_err());
+        profile.stacks[0].leaf = Some("xsh:0".into());
+        profile.functions[1].index = 0;
+        assert!(account_samples(&profile, 100).is_err());
+        profile.functions[1].index = 1;
+        profile.stacks[0].count = 0;
+        assert!(account_samples(&profile, 100).is_err());
+        profile.stacks[0].count = u64::MAX;
+        assert!(account_samples(&profile, 100).is_err());
+    }
+
+    #[test]
+    fn cargo_artifact_selection_ignores_stale_files_and_refuses_ambiguous_or_foreign_artifacts() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("target");
+        let direct = target.join("debug/native-lex");
+        let built = target.join("x86_64-unknown-linux-musl/debug/native-lex");
+        let outside = temp.path().join("native-lex");
+        for path in [&direct, &built, &outside] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fixture").unwrap();
+        }
+        let message = |path: &Path| format!(r#"{{"reason":"compiler-artifact","target":{{"name":"native-lex"}},"executable":{:?}}}"#, path.display().to_string());
+        assert_eq!(built_executable(message(&built).as_bytes(), "native-lex", temp.path(), &target).unwrap(), built.canonicalize().unwrap());
+        assert!(built_executable(format!("{}\n{}", message(&built), message(&direct)).as_bytes(), "native-lex", temp.path(), &target).is_err());
+        assert!(built_executable(message(&outside).as_bytes(), "native-lex", temp.path(), &target).is_err());
+        assert!(built_executable(b"", "native-lex", temp.path(), &target).is_err());
+    }
+
+    #[test]
+    fn package_and_process_identity_checks_refuse_changed_sources_binaries_and_revision() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for name in ["image", "compiled.rs", "sources"] { fs::write(temp.path().join(name), name).unwrap(); }
+        let members = package_members(temp.path()).unwrap();
+        assert_eq!(members.iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["compiled.rs", "image", "sources"]);
+        let binary = fingerprint(&temp.path().join("compiled.rs")).unwrap();
+        let mut identity = NativeProfileIdentity {
+            source_bundle_sha256: members[2].sha256.clone(),
+            runtime_source_revision: Some("revision".into()),
+            linux_executable: Some(binary.identity),
+        };
+        assert!(verify_runtime_identity(&identity, &members[2].sha256, Some("revision"), binary.identity, true).unwrap());
+        assert!(verify_runtime_identity(&identity, "different", Some("revision"), binary.identity, true).is_err());
+        assert!(verify_runtime_identity(&identity, &members[2].sha256, None, binary.identity, true).is_err());
+        identity.linux_executable = None;
+        assert!(verify_runtime_identity(&identity, &members[2].sha256, Some("revision"), binary.identity, true).is_err());
+        assert!(!verify_runtime_identity(&identity, &members[2].sha256, Some("revision"), binary.identity, false).unwrap());
+        fs::write(temp.path().join("source"), "extra").unwrap();
+        assert_ne!(package_members(temp.path()).unwrap(), members);
+        fs::write(temp.path().join("compiled.rs"), "changed").unwrap();
+        assert_ne!(fingerprint(&temp.path().join("compiled.rs")).unwrap(), binary);
+    }
+
 }
