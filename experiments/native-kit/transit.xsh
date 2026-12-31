@@ -1,4 +1,4 @@
-##! Experimental transport for the prebuilt native kit proof. The admitted
+##! Revision-bound runtime kit archive transport. The admitted
 ##! archive digest and manifest digest are supplied by the independent caller.
 use locks
 use release_assets
@@ -9,12 +9,12 @@ const triple = "x86_64-unknown-linux-musl"
 type Entry = {name: Str, size: Int, sha256: Str, mode: Int}
 type Manifest = {source_revision: Str, target: Str, profile: Str, envelope: Str, members: List[Entry]}
 
-proc external(path: Path, expected: Str) -> Result[Manifest, Error] {
+proc external(path: Path, expected: Str, expected_revision: Str = revision) -> Result[Manifest, Error] {
   guard fs.stat(path, follow_symlinks: false)?.kind == "file" and hash.sha256(path)?.hex() == expected else {
     fail "external manifest digest mismatch"
   }
   let found = json.read(path)?.require(Manifest)?
-  guard found.source_revision == revision and found.target == triple and found.profile == "verification" else {
+  guard found.source_revision == expected_revision and found.target == triple and found.profile == "verification" else {
     fail "external manifest identity mismatch"
   }
   var names: List[Str] = []
@@ -57,8 +57,8 @@ proc accept(members: List[safe_extract.Member]) -> Result[Unit, Error] {
   ()
 }
 
-proc verify_tree(root: Path, path: Path, digest: Str) -> Result[Unit, Error] {
-  let manifest = external(path, digest)?
+proc verify_tree(root: Path, path: Path, digest: Str, expected_revision: Str = revision) -> Result[Unit, Error] {
+  let manifest = external(path, digest, expected_revision)?
   let kit_manifest = fp"{root}/manifest.json"
   guard fs.stat(kit_manifest, follow_symlinks: false)?.kind == "file" and hash.sha256(kit_manifest)?.hex() == digest else {
     fail "embedded manifest differs from external lock"
@@ -85,13 +85,15 @@ proc verify_tree(root: Path, path: Path, digest: Str) -> Result[Unit, Error] {
 }
 
 proc pack(args: List[Str]) -> Result[Unit, Error] {
-  guard args.len() == 2 else { fail "pack KIT OUTPUT_ARCHIVE" }
+  guard args.len() in [2, 3] else { fail "pack KIT OUTPUT_ARCHIVE [REVISION]" }
   let kit = fp"{args[0]}".resolve()?
   let archive = fp"{args[1]}"
   guard !archive.exists(follow_symlinks: false) else { fail "refusing existing archive" }
   let manifest = fp"{kit}/manifest.json"
   let digest = hash.sha256(manifest)?.hex()
-  verify_tree(kit, manifest, digest)?
+  let expected_revision = if args.len() == 3 { args[2] } else { revision }
+  guard rx"^[0-9a-f]{40}$".matches(expected_revision) else { fail "invalid archive source revision" }
+  verify_tree(kit, manifest, digest, expected_revision)?
   let _ = release_assets.create_archive(kit, archive, 0)?
   print f"archive_sha256={hash.sha256(archive)?.hex()} archive_size={fs.stat(archive)?.size} manifest_sha256={digest}"
   ()
