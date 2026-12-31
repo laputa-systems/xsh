@@ -44,6 +44,7 @@ enum ReleaseOperation {
     Validate,
     Archive,
     Receipts,
+    AddDarwin,
     TestRunner,
     Portable,
     PublishPortable,
@@ -74,6 +75,7 @@ pure release_operation(value: Str) -> Result[ReleaseOperation] {
     "validate" => Validate
     "archive" => Archive
     "receipts" => Receipts
+    "add-darwin" => AddDarwin
     "test-runner" => TestRunner
     "portable" => Portable
     "publish-portable" => PublishPortable
@@ -154,7 +156,7 @@ commands:
   bench --tier TIER | --workload NAME [--full] | --fast | --syscalls
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
-  release smoke|package|core|validate|archive|receipts|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
+  release smoke|package|core|validate|archive|receipts|add-darwin|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
   release portable|publish-portable --tag release-SHA  xsh and xsht of a release for x86-64 processors older than v3
 
 internal container commands are intentionally omitted from public help.
@@ -422,6 +424,7 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         Validate => return releases.validate_artifacts(ctx, options.tag, triples)
         Archive => return releases.package_archives(ctx.artifact_dir, options.tag, triples)
         Receipts => return releases.write_crabc_receipts(ctx, options.tag, triples)
+        AddDarwin => return releases.add_darwin(ctx, options.tag, env.get("GITHUB_REPOSITORY")?)
         Portable => return portable.build(ctx.root, options.tag)
         PublishPortable => return portable.publish(ctx.root, options.tag)
         TestRunner => {
