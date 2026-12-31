@@ -185,13 +185,28 @@ proc pr_view(argv: List[Str]) {
   Ok(())
 }
 
+type AuthOptions = {hostname: List[Str]}
+
+proc auth_status(argv: List[Str]) {
+  let client = github.default_client()?
+  let host = github.host(client)?
+  let opts: AuthOptions = cli.applet(argv, {hostname: {form: "--hostname HOST", repeated: true}})?
+  if opts.hostname.len() > 1 or (opts.hostname.len() == 1 and opts.hostname[0].lower() != host) {
+    return Err(GhError.Unsupported("--hostname must match the selected API host"))
+  }
+  let login = github.authenticated_login(client)?
+  gnu.write_text(f"Logged in to {host} account {login}\n")
+  Ok(())
+}
+
 proc main(...argv: List[Str]) {
   if argv == ["--help"] or argv == ["-h"] {
-    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--jq EXPR] ENDPOINT\n       gh api graphql -f query=DOCUMENT [-F NAME=VALUE ...]\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n       gh pr view NUMBER --repo OWNER/NAME --json FIELDS\n")
+    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--jq EXPR] ENDPOINT\n       gh api graphql -f query=DOCUMENT [-F NAME=VALUE ...]\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n       gh pr view NUMBER --repo OWNER/NAME --json FIELDS\n       gh auth status [--hostname HOST]\n")
     return Ok(())
   }
   return api(argv[1..]) when argv.len() >= 1 and argv[0] == "api"
   if argv.len() >= 2 and argv[0] == "repo" and argv[1] == "view" { return repo_view(argv[2..]) }
   return pr_view(argv[2..]) when argv.len() >= 2 and argv[0] == "pr" and argv[1] == "view"
-  Err(GhError.Unsupported("supported commands: api, repo view and pr view"))
+  return auth_status(argv[2..]) when argv.len() >= 2 and argv[0] == "auth" and argv[1] == "status"
+  Err(GhError.Unsupported("supported commands: api, repo view, pr view and auth status"))
 }
