@@ -1,5 +1,5 @@
 #!/bin/xsh
-##! A GitHub CLI for supported API reads.
+##! A GitHub CLI for REST reads and explicit GraphQL requests.
 
 use core.lib.gnu
 use core.lib.http_transfer
@@ -7,13 +7,16 @@ use stdlib.github
 
 error GhError = Usage : Usage | Unsupported : Usage
 
-type Options = {route: Str, paginate: Bool, hostname: Str?, headers: List[github.Header], query: Str?}
+type Options = {route: Str, paginate: Bool, hostname: Str?, headers: List[github.Header], query: Str?, document: Str?, variables: Map[Any]}
 
 proc parse_api(argv: List[Str]) -> Result[Options, Error] {
   var route = ""
   var paginate = false
   var hostname = null
   var query = null
+  var document = null
+  var variables: Map[Any] = {}
+  var explicit_get = false
   var index = 0
   let headers: List[github.Header] = collect {
     while index < argv.len() {
@@ -22,12 +25,38 @@ proc parse_api(argv: List[Str]) -> Result[Options, Error] {
         paginate = true
       } else if arg in ["--include", "-i"] {
         return Err(GhError.Unsupported("--include is not supported"))
+      } else if arg in ["-f", "--raw-field", "-F", "--field"] {
+        index += 1
+        return Err(GhError.Usage(f"{arg} requires a value")) when index >= argv.len()
+        let field = argv[index]
+        let at = field.find("=")
+        return Err(GhError.Usage("expected NAME=VALUE")) when at == null or at == 0
+        let name = field.byte_slice(0, at)
+        let raw = field.byte_slice(at + 1)
+        let typed = arg in ["-F", "--field"]
+        if typed and (raw.starts_with("@") or "{" in raw) {
+          return Err(GhError.Unsupported("field files and placeholders are unsupported"))
+        }
+        if name == "query" {
+          return Err(GhError.Usage("duplicate query")) when document != null
+          document = raw
+        } else {
+          if name in variables or name == "operationName" or !rx"^[_A-Za-z][_A-Za-z0-9]*$".matches(name) {
+            return Err(GhError.Unsupported("expected a unique GraphQL variable name"))
+          }
+          if typed and (raw in ["true", "false", "null"] or rx"^-?[0-9]+$".matches(raw)) {
+            variables = variables.set(name, json.decode(raw)?)
+          } else {
+            variables = variables.set(name, raw)
+          }
+        }
       } else if arg in ["--method", "-X", "--hostname", "-H", "--header", "--jq", "-q"] {
         index += 1
         return Err(GhError.Usage(f"{arg} requires a value")) when index >= argv.len()
         let value = argv[index]
         if arg in ["--method", "-X"] {
           guard value == "GET" else { return Err(GhError.Unsupported("only GET is supported")) }
+          explicit_get = true
         } else if arg == "--hostname" {
           hostname = value
         } else if arg in ["-H", "--header"] {
@@ -58,7 +87,14 @@ proc parse_api(argv: List[Str]) -> Result[Options, Error] {
     }
   }
   return Err(GhError.Usage("expected an API endpoint")) when route == ""
-  Ok(Options(route:, paginate:, hostname:, headers:, query:))
+  if route == "graphql" {
+    if explicit_get or paginate or query != null or document == null or document.trim() == "" {
+      return Err(GhError.Usage("graphql requires a query without GET, pagination or --jq"))
+    }
+  } else if document != null or !variables.is_empty() {
+    return Err(GhError.Unsupported("fields require graphql"))
+  }
+  Ok(Options(route:, paginate:, hostname:, headers:, query:, document:, variables:))
 }
 
 proc render_body(body: Str, query: Str?) -> Result[Str, Error] {
@@ -77,6 +113,11 @@ proc api(argv: List[Str]) {
   let opts = parse_api(argv)?
   let client = github.default_client()?
   if opts.hostname != null and opts.hostname.lower() != github.host(client)? { return Err(GhError.Unsupported("--hostname must match the selected API host")) }
+  if let document = opts.document {
+    let response = github.graphql(client, document, opts.variables, headers: opts.headers)?
+    gnu.write_text(response.body)
+    return Ok(())
+  }
   let responses = if opts.paginate { github.pages(client, opts.route, headers: opts.headers)? } else { [github.call(client, "GET", opts.route, null, headers: opts.headers)?] }
   for response in responses {
     gnu.write_text(render_body(response.body, opts.query)?)
@@ -106,7 +147,7 @@ proc repo_view(argv: List[Str]) {
 
 proc main(...argv: List[Str]) {
   if argv == ["--help"] or argv == ["-h"] {
-    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--jq EXPR] ENDPOINT\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n")
+    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--jq EXPR] ENDPOINT\n       gh api graphql -f query=DOCUMENT [-F NAME=VALUE ...]\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n")
     return Ok(())
   }
   return api(argv[1..]) when argv.len() >= 1 and argv[0] == "api"
