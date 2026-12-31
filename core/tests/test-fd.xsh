@@ -77,6 +77,31 @@ test test_fd_interactive_aliases_prune_after_ignore_rules { |ctx|
   assert hidden == f"{root}/Target/\n{root}/hidden/.target\n{root}/vcs/target/\n"
 }
 
+test test_fd_nul_keeps_the_implicit_dot_prefix { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-nul")?
+  let cli = fp"{ctx.core_dir}/fd.xsh"
+  fp"{root}/-option".write("file")
+  fp"{root}/nested".mkdir()
+  let raw = bytes.concat([root.bytes(), b"/nested/\xff.txt"]) as Path
+  raw.write("raw")
+  cd (root) {
+    let plain = run.bytes ${ctx.xsh_bin} $cli -- option
+    assert plain == b"./-option\n"
+    let nul = run.bytes ${ctx.xsh_bin} $cli -- -0 option
+    assert nul == b"./-option\0"
+    let pruned = run.bytes ${ctx.xsh_bin} $cli -- --prune --print0 -t d nested
+    assert pruned == b"./nested/\0"
+    let implicit = run.bytes ${ctx.xsh_bin} $cli -- -g -0 "?.txt"
+    assert implicit == b"./nested/\xff.txt\0"
+    let lines = run.bytes ${ctx.xsh_bin} $cli -- -g "?.txt"
+    assert lines == b"nested/\xff.txt\n"
+    let explicit = run.bytes ${ctx.xsh_bin} $cli -- -g -0 "?.txt" nested
+    assert explicit == b"nested/\xff.txt\0"
+    let absolute = run.bytes ${ctx.xsh_bin} $cli -- -g -0 -a "?.txt"
+    assert absolute == bytes.concat([raw.bytes(), b"\0"])
+  }
+}
+
 test test_fd_relative_root_depth_case_and_ignore { |ctx|
   let root = test.temp_dir(ctx, name: "fd-depth")?
   fp"{root}/src/deep".mkdir()
