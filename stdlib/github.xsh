@@ -7,7 +7,8 @@ use stdlib.redact
 export const API_URL = "https://api.github.com"
 const ATTEMPTS = 3
 const MAX_PAGES = 100
-const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
+## Read-only operation for transports with their own account selection.
+export const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number state isDraft headRefOid isInMergeQueue
@@ -157,15 +158,20 @@ export proc call(client: Client, method: Str, route: Str, body: Str?, headers: L
 export proc graphql(client: Client, query: Str, variables: Map[Any], headers: List[Header] = []) -> Result[Response, Error] {
   let body = json.encode({query: query, variables: variables})?
   let response = call(client, "POST", "graphql", body, headers: headers + [Header(name: "Content-Type", value: "application/json")])?
-  let envelope = json.decode(response.body)?.require(Map[Any])?
+  let _ = graphql_data(response.body, response.status)?
+  Ok(response)
+}
+
+proc graphql_data(body: Str, status: Int) -> Result[Map[Any], Error] {
+  let envelope = json.decode(body)?.require(Map[Any])?
   if "errors" in envelope {
     let errors = (envelope.get("errors") ?? null).require(List[Any])?
-    if !errors.is_empty() { return Err(GithubError.Api(status: response.status, message: "GitHub GraphQL operation returned errors")) }
+    if !errors.is_empty() { return Err(GithubError.Api(status:, message: "GitHub GraphQL operation returned errors")) }
   }
-  if (envelope.get("data") ?? null).require(Map[Any]) is Err(_) {
-    return Err(GithubError.Permanent("GitHub GraphQL response has no data object"))
+  match (envelope.get("data") ?? null).require(Map[Any]) {
+    Ok(data) => Ok(data)
+    Err(_) => Err(GithubError.Permanent("GitHub GraphQL response has no data object"))
   }
-  Ok(response)
 }
 
 ## GitHub pull request lifecycle.
@@ -222,7 +228,12 @@ export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> 
   }
   let variables: Map[Any] = {owner: owner, name: name, number: number}
   let response = graphql(client, PULL_QUERY, variables)?
-  let pull = json.get(json.decode(response.body)?, ["data", "repository", "pullRequest"])?.require(WirePull)?
+  decode_pull(response.body, number)
+}
+
+## Validate a successful PULL_QUERY response, including partial GraphQL errors.
+export proc decode_pull(body: Str, number: Int) -> Result[PullRequest, Error] {
+  let pull = json.get(graphql_data(body, 200)?, ["repository", "pullRequest"])?.require(WirePull)?
   if pull.number != number { return Err(GithubError.Permanent("unexpected pull request number")) }
   let state: PullState = match pull.state {
     "OPEN" => Open

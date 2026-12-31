@@ -235,6 +235,11 @@ test test_gh_queue_reconciles_only_the_qualified_head { |ctx|
   let client = github.client(fixture.base + "/api/v3", null)?
   let pull = github.pull_request(client, "acme", "tool", 42)?
   let head = github.QualifiedHead("abc123")
+  let wire = {number: 42, state: "OPEN", isDraft: false, headRefOid: "abc123", isInMergeQueue: false, mergeQueueEntry: null}
+  let data = {repository: {pullRequest: wire}}
+  assert github.decode_pull(json.encode({data: data})?, 42)?.entry == null
+  assert github.decode_pull(json.encode({data: data})?, 43) is Err(_)
+  assert github.decode_pull(json.encode({data: data, errors: [{message: "partial"}]})?, 42) is Err(_)
   let previous = github.EntryId("q")
   guard let entry = pull.entry else { fail "missing entry" }
   assert entry.id == "q" and entry.position == 2 and entry.headCommit == null
