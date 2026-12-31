@@ -10,7 +10,8 @@ const MAX_PAGES = 100
 const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number state isDraft headRefOid
+      number state isDraft headRefOid isInMergeQueue
+      mergeQueueEntry { id position state headCommit { oid } }
     }
   }
 }"""
@@ -180,8 +181,35 @@ export pure pull_state_name(state: PullState) -> Str {
 }
 
 ## Identity and head commit, independent of checks and merge readiness.
-export type PullRequest = {number: Int, state: PullState, isDraft: Bool, headRefOid: Str}
-type WirePull = {number: Int, state: Str, isDraft: Bool, headRefOid: Str}
+export type PullRequest = {number: Int, state: PullState, isDraft: Bool, headRefOid: Str, entry: QueueEntry?}
+
+## A mergeable entry still awaits the final pull request disposition.
+export enum QueueState: Str {
+  Queued = "QUEUED", AwaitingChecks = "AWAITING_CHECKS", Mergeable = "MERGEABLE",
+  Unmergeable = "UNMERGEABLE", Locked = "LOCKED",
+}
+type Commit = {oid: Str}
+## The queue commit may be unavailable while the group is rebuilding.
+export type QueueEntry = {id: Str, position: Int, state: QueueState, headCommit: Commit?}
+type WirePull = {
+  number: Int, state: Str, isDraft: Bool, headRefOid: Str,
+  isInMergeQueue: Bool, mergeQueueEntry: QueueEntry?,
+}
+
+## Only a merged pull on the expected head proves integration.
+export enum Integration { Pending, InQueue(QueueEntry), Removed, Replaced, Integrated, Abandoned, Stale }
+
+## Reconcile the observed entry with the caller's last known queue identity.
+export pure integration(pull: PullRequest, expected_head: Str, previous_entry: Str?) -> Integration {
+  return Stale when pull.headRefOid != expected_head
+  return Integrated when pull.state == .Merged
+  return Abandoned when pull.state == .Closed
+  if let entry = pull.entry {
+    return Replaced when previous_entry != null and previous_entry != entry.id
+    return InQueue(entry)
+  }
+  if previous_entry == null { Pending } else { Removed }
+}
 
 ## Look up one numbered pull request without interpolating caller input into GraphQL.
 export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> Result[PullRequest, Error] {
@@ -198,7 +226,16 @@ export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> 
     "MERGED" => Merged
     else => { return Err(GithubError.Permanent("unexpected pull request state")) }
   }
-  Ok(PullRequest(number:, state:, isDraft: pull.isDraft, headRefOid: pull.headRefOid))
+  let entry = pull.mergeQueueEntry
+  if pull.isInMergeQueue != (entry != null) or pull.headRefOid == "" {
+    return Err(GithubError.Permanent("inconsistent pull request identity or queue membership"))
+  }
+  if let found = entry {
+    if found.id == "" or state != .Open or pull.isDraft {
+      return Err(GithubError.Permanent("invalid merge queue entry"))
+    }
+  }
+  Ok(PullRequest(number:, state:, isDraft: pull.isDraft, headRefOid: pull.headRefOid, entry:))
 }
 
 ## Verify the configured credential against the selected host and return its login.
