@@ -1,3 +1,22 @@
+test test_fd_prune_respects_selected_kind_and_depth { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-selection")?
+  let cli = fp"{ctx.core_dir}/fd.xsh"
+  fp"{root}/match/match".mkdir()
+  fp"{root}/match/match/match.txt".write("inner")
+  fp"{root}/other/match".mkdir()
+  fp"{root}/match.txt".write("outer")
+  let files = run.text ${ctx.xsh_bin} $cli -- --prune -j 1 -t f -e txt match $root
+  assert files == f"{root}/match.txt\n{root}/match/match/match.txt\n" or files == f"{root}/match/match/match.txt\n{root}/match.txt\n"
+  let dirs = run.bytes ${ctx.xsh_bin} $cli -- --prune -t d -d 1 -0 match $root
+  assert dirs == bytes.concat([root.bytes(), b"/match/\0"])
+  let empty = run.bytes ${ctx.xsh_bin} $cli -- -d 0 match $root
+  assert empty == b""
+  let invalid = run.capture --text ${ctx.xsh_bin} $cli -- -t unknown match $root
+  assert !invalid.status.ok and invalid.stdout == ""
+  let zero = run.capture --text ${ctx.xsh_bin} $cli -- -j 0 match $root
+  assert !zero.status.ok and zero.stdout == ""
+}
+
 test test_fd_glob_matches_the_complete_raw_basename { |ctx|
   let root = test.temp_dir(ctx, name: "fd-globs")?
   let raw = bytes.concat([root.bytes(), b"/a-\xff-b3.TXT"]) as Path
