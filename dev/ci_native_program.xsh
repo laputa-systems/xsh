@@ -846,6 +846,82 @@ pure builder_receipt(output: Bytes) -> Result[BuildReceipt, Error] {
   BuildReceipt(covered:, functions:)
 }
 
+# A read-only witness for the exact observed Cargo layout. It never follows a
+# symlink or reads an unknown file's contents. The reset still validates its
+# original complete allowlist and refuses any unfamiliar unit before deletion.
+type LayoutMember = {name: Str, kind: Str, mode: Int, size: Int, inode: Int, mtime_ns: Int}
+type LayoutDirectory = {kind: Str, canonical: Bool, mode: Int?, inode: Int?, mtime_ns: Int?, members: List[LayoutMember]}
+
+proc layout_directory(path: Path) -> Result[LayoutDirectory, Error] {
+  guard path.exists(follow_symlinks: false) else { return LayoutDirectory(kind: "missing", canonical: false, mode: null, inode: null, mtime_ns: null, members: []) }
+  let stat = fs.stat(path, follow_symlinks: false)?
+  let canonical = stat.kind == "dir" and path.resolve()? == path
+  let members: List[LayoutMember] = if canonical {
+    collect {
+      for child in fs.children(path)? {
+        let member = fs.stat(child.path, follow_symlinks: false)?
+        yield LayoutMember(name: child.name, kind: member.kind, mode: member.mode.bit_and(0o7777),
+                           size: member.size, inode: member.ino, mtime_ns: member.mtime_ns)
+      }
+    }
+  } else { [] }
+  LayoutDirectory(kind: stat.kind, canonical:, mode: stat.mode.bit_and(0o7777), inode: stat.ino, mtime_ns: stat.mtime_ns,
+                  members: members |> sort-by .name |> collect)
+}
+
+proc layout_marker(root: Path, facts: LayoutDirectory, name: Str) -> Result[Str?, Error] {
+  if !facts.canonical or !(facts.members |> any .name == name and .kind == "file") { return null }
+  let path = fp"{root}/{name}"
+  guard fs.stat(path, follow_symlinks: false)?.kind == "file" and path.resolve()? == path else {
+    fail "generated layout marker changed during read-only observation"
+  }
+  measure.sha256_file(path)
+}
+
+# Forge adds one identity stamp alongside the generated executable and depfile.
+proc generated_output_known(path: Path, output: LayoutDirectory) [fs, error] -> Result[Bool, Error] {
+  guard output.canonical and (output.members |> any .name == "native_program" and .kind == "file") else { return false }
+  for member in output.members {
+    continue if member.name == ".forge-ids" and member.kind == "dir"
+    guard member.name in ["native_program", "native_program.d"] and member.kind == "file" else { return false }
+  }
+  let ids = layout_directory(fp"{path}/.forge-ids")?
+  ids.canonical and ids.members.len() == 1 and ids.members[0].name == "native_program" and
+    ids.members[0].kind == "file"
+}
+
+# Record the exact generated-unit layout and marker identity before any reset.
+proc generated_layout_receipt(profile: Path, receipt: Path) {
+  guard profile.resolve()? == profile and receipt.parent().resolve()? == receipt.parent() and
+    !receipt.starts_with(profile) and !receipt.exists(follow_symlinks: false) else {
+    fail "generated layout receipt must be fresh and outside the canonical target profile"
+  }
+  let root = fp"{profile}/build/xsh"
+  let observed = layout_directory(root)?
+  let candidates = collect {
+    for entry in observed.members {
+      continue unless entry.kind == "dir"
+      let unit = fp"{root}/{entry.name}"
+      let layout = layout_directory(unit)?
+      continue unless layout.canonical
+      let fingerprint = fp"{unit}/fingerprint"
+      let fp_layout = layout_directory(fingerprint)?
+      continue unless fp_layout.canonical and (fp_layout.members |> any .name == "bin-native-program")
+      let output = layout_directory(fp"{unit}/out")?
+      yield {
+        name: entry.name, unit: layout, fingerprint: fp_layout, output: output,
+        marker_sha256: layout_marker(fingerprint, fp_layout, "bin-native-program")?,
+        fingerprint_sha256: layout_marker(fingerprint, fp_layout, "bin-native-program.json")?,
+        output_canonical: output.canonical,
+        output_executable_regular: output.members |> any .name == "native_program" and .kind == "file",
+        output_names_known: generated_output_known(fp"{unit}/out", output)?,
+        unit_names_known: layout.members |> all .name in ["out", "fingerprint"],
+      }
+    }
+  }
+  measure.write_json(receipt, {profile: profile.display(), root: observed, candidates: candidates})
+}
+
 # The pinned Cargo nightly places each target unit under build/PACKAGE/HASH.
 # Identify only the generated binary by its exact Cargo fingerprint. Refuse
 # unfamiliar layouts or mixed units before modifying anything.
@@ -868,16 +944,12 @@ proc generated_units(profile: Path) [fs, error] -> Result[List[Path], Error] {
         fail f"refusing unknown or mixed generated-unit fingerprint {entry.path}"
       }
       let output = fp"{entry.path}/out"
-      guard output.resolve()? == output and fs.stat(fp"{output}/native_program", follow_symlinks: false)?.kind == "file" and
-        (fs.children(output)? |> all .name.starts_with("native_program")) and
+      guard generated_output_known(output, layout_directory(output)?) and
         (fs.children(entry.path)? |> all .name in ["out", "fingerprint"]) else {
         fail f"refusing unknown generated-unit output layout {entry.path}"
       }
       for file in fs.children(fingerprint)? {
         guard fs.stat(file.path, follow_symlinks: false)?.kind == "file" else { fail "generated fingerprint has a non-regular entry" }
-      }
-      for file in fs.children(output)? {
-        guard fs.stat(file.path, follow_symlinks: false)?.kind == "file" else { fail "generated output has a non-regular entry" }
       }
       yield entry.path
     }
@@ -1101,6 +1173,7 @@ proc measure_arm(
           {wall: built.wall_ns, cpu: built.user_ns + built.system_ns}
         } else {
           if phase == "cold" {
+            generated_layout_receipt(profile, fp"{directory}/cold-generated-layout.json")
             let packaging = package_path(ctx, script)?
             if packaging.exists(follow_symlinks: false) { packaging.remove() }
             let reset = reset_generated(profile)?
