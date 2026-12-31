@@ -1,5 +1,6 @@
 #!/bin/xsh
 use stdlib.search
+use core.lib.find_match as match_name
 
 type RgOptions = {
   ignore_case: Bool,
@@ -12,6 +13,9 @@ type RgOptions = {
   with_filename: Bool,
   no_filename: Bool,
   list_files: Bool,
+  files: Bool,
+  type_add: Str,
+  file_type: Str,
   count: Bool,
   quiet: Bool,
   hidden: Bool,
@@ -26,27 +30,20 @@ type RgOptions = {
   operands: List[Str],
 }
 
-pure glob_match(pattern: Str, text: Str) -> Bool {
-  return true when pattern == "*"
-  let parts = pattern.split("*")
-  return text == pattern when parts.len() == 1
-  return parts[1] in text when pattern.starts_with("*") and pattern.ends_with("*")
-  return text.ends_with(parts[1]) when pattern.starts_with("*")
-  return text.starts_with(parts[0]) when pattern.ends_with("*")
-  text.starts_with(parts[0]) and text.ends_with(parts[1])
-}
-
-pure selected_by_glob_at(globs: List[Str], text: Str, index: Int, selected: Bool) -> Bool {
-  return selected when index >= globs.len()
-  let glob = globs[index]
-  return false when glob.starts_with("!") and glob_match(glob.replace("!", with: ""), text)
-  let next_selected = selected or (!glob.starts_with("!") and glob_match(glob, text))
-  selected_by_glob_at(globs, text, index + 1, next_selected)
-}
-
-pure selected_by_glob(globs: List[Str], file_path: Path) -> Bool {
-  return true when globs.is_empty()
-  selected_by_glob_at(globs, file_path.display(), 0, false)
+pure selected_by_glob(globs: List[Str], file_path: Path, type_glob: Bytes?) -> Bool {
+  let name = match_name.basename(file_path.bytes())
+  if type_glob != null and !match_name.glob_bytes(type_glob, name) { return false }
+  var selected = true
+  var matched = false
+  for glob in globs {
+    let exclude = glob.starts_with("!")
+    let pattern = if exclude { glob.byte_slice(1) } else { glob }
+    if match_name.glob_bytes(bytes.from_text(pattern), name) {
+      matched = true
+      selected = !exclude
+    } else if !matched and !exclude { selected = false }
+  }
+  selected
 }
 
 stream stdin_chunks() [io, error] -> Stream[Bytes] {
@@ -113,6 +110,9 @@ proc main(...argv: List[Str]) [fs, error, io] {
     with_filename: {form: "-H --with-filename", default: false},
     no_filename: {form: "-h -I --no-filename", default: false},
     list_files: {form: "-l --files-with-matches", default: false},
+    files: {form: "--files", default: false},
+    type_add: {form: "--type-add DEFINITION", default: ""},
+    file_type: {form: "-t --type TYPE", default: ""},
     count: {form: "-c --count", default: false},
     quiet: {form: "-q --quiet", default: false},
     hidden: {form: "--hidden", default: false},
@@ -127,48 +127,44 @@ proc main(...argv: List[Str]) [fs, error, io] {
     operands: {form: "...ARG"},
   })?
   let has_patterns = !opts.pattern_option.is_empty()
-  if !has_patterns and opts.operands.is_empty() { eprint "rg: missing pattern"; exit 2 }
+  if !opts.files and !has_patterns and opts.operands.is_empty() { eprint "rg: missing pattern"; exit 2 }
   if opts.color not in ["never", "auto", "always"] { eprint "rg: unsupported color mode"; exit 2 }
   if opts.encoding != "none" { eprint "rg: only --encoding none is supported"; exit 2 }
+  var type_glob: Bytes? = null
+  if opts.type_add != "" or opts.file_type != "" {
+    let parts = opts.type_add.split(":")
+    if opts.file_type == "" or parts.len() != 2 or parts[0] != opts.file_type or parts[1] == "" or "/" in parts[1] {
+      eprint "rg: expected --type-add NAME:GLOB and --type NAME with a basename glob"
+      exit 2
+    }
+    type_glob = bytes.from_text(parts[1])
+  }
+  if opts.globs |> any "/" in . { eprint "rg: only basename globs are supported"; exit 2 }
+  let path_args = if opts.files or has_patterns { opts.operands } else { opts.operands |> drop(1) }
+  var paths = path_args
+  if paths.is_empty() { paths = if opts.files or unix.isatty(0) { ["."] } else { ["-"] } }
+  let files = inputs(paths, path_args.is_empty(), opts, type_glob)
+  if opts.files {
+    var found = false
+    for file in files {
+      if let path = file.path {
+        found = true
+        io.write_stdout_bytes(bytes.concat([path.bytes(), if opts.null_output { b"\0" } else { b"\n" }]))?
+      }
+    }
+    if !found { exit 1 }
+    return
+  }
   let patterns = if has_patterns { opts.pattern_option } else { [opts.operands[0]] }
-  let path_args = if has_patterns { opts.operands } else { opts.operands |> drop(1) }
   let compiled = search.compile(patterns, fixed: opts.fixed, insensitive: opts.ignore_case, word: opts.word, whole: opts.line_match)
   let matcher = match compiled {
     Ok(value) => value
     Err(failure) => { eprint f"rg: {failure.message}"; exit 2 }
   }
-  var paths = path_args
-  if paths.is_empty() { paths = if unix.isatty(0) { ["."] } else { ["-"] } }
-  let files: List[Path?] = collect {
-    for target in paths {
-      if target == "-" {
-        yield null
-      } else {
-        let file = Path(target)
-        let meta = match file.metadata() {
-          Ok(value) => value
-          Err(failure) => { eprint f"rg: {failure.message}"; exit 2 }
-        }
-        if meta.kind == "dir" {
-          for entry in fs.walk(file, gitignore: !opts.no_ignore)? |> sort-by .path {
-            continue when entry.kind != "file"
-            continue when !opts.hidden and entry.path.name().starts_with(".")
-            continue when !selected_by_glob(opts.globs, entry.path)
-            yield entry.path
-          }
-        } else if meta.kind == "file" {
-          yield file
-        } else {
-          eprint "rg: only regular files and stdin are supported"
-          exit 2
-        }
-      }
-    }
-  }
-  let show_file = if opts.no_filename { false } else if opts.with_filename { true } else { files.len() > 1 }
   var any_match = false
   for file in files {
-    let outcome = match search_file(file, matcher, show_file, opts) {
+    let show_file = !opts.no_filename and (opts.with_filename or paths.len() > 1 or file.discovered)
+    let outcome = match search_file(file.path, matcher, show_file, opts) {
       Ok(value) => value
       Err(failure) => { eprint f"rg: {failure.message}"; exit 2 }
     }
@@ -178,4 +174,34 @@ proc main(...argv: List[Str]) [fs, error, io] {
     }
   }
   if !any_match { exit 1 }
+}
+
+type Input = {path: Path?, discovered: Bool}
+
+stream inputs(paths: List[Str], implicit_root: Bool, opts: RgOptions, type_glob: Bytes?) [fs, io, error] -> Stream[Input] {
+  for target in paths {
+    if target == "-" and !opts.files {
+      yield Input(path: null, discovered: false)
+      continue
+    }
+    let file = fp"{target}"
+    let meta = match file.metadata() {
+      Ok(value) => value
+      Err(failure) => { eprint f"rg: {failure.message}"; exit 2 }
+    }
+    if meta.kind == "dir" {
+      let base = path.absolute(file)?
+      for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? {
+        continue when entry.kind != "file"
+        continue when !selected_by_glob(opts.globs, entry.path, type_glob)
+        let relative = entry.path.relative_to(base)
+        yield Input(path: if implicit_root { relative } else { file / relative }, discovered: true)
+      }
+    } else if meta.kind == "file" {
+      yield Input(path: file, discovered: false)
+    } else {
+      eprint "rg: only regular files and stdin are supported"
+      exit 2
+    }
+  }
 }

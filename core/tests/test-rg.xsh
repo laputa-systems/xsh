@@ -1,3 +1,25 @@
+test test_rg_files_consumers { |ctx|
+  let root = test.temp_dir(ctx, name: "rg-books")?
+  fp"{root}/.cache".mkdir()
+  fp"{root}/.cache/hidden.epub".write("hidden")
+  fp"{root}/.ignore".write("skip.epub\n")
+  fp"{root}/skip.epub".write("ignored")
+  fp"{root}/book-optimized.epub".write("optimized")
+  fp"{root}/readme.txt".write("other")
+  let book = fp"{root}/one\ntwo.ePuB"
+  book.write("book")
+  let got = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- --files --null --type-add "epub:*.[eE][pP][uU][bB]" --type epub --glob "!*-optimized.epub" -- $root
+  assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
+  assert got.stdout == bytes.concat([book.bytes(), b"\0"])
+  let empty = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- --files -g "*.missing" $root
+  assert empty.status.exit_code()? == 1
+  assert empty.stdout.is_empty()
+  let argv = [ctx.xsh_bin.display(), f"{ctx.core_dir}/rg.xsh", "--", "--files", "--null"]
+  let listing = process.capture(process.command_argv(ctx.xsh_bin.display(), argv, cwd: root))?
+  assert listing.status.exit_code()? == 0
+  assert listing.stdout.split(b"\0").to_set() == [b"readme.txt", b"book-optimized.epub", b"one\ntwo.ePuB", b""].to_set()
+}
+
 test test_rg_reports_matches_with_line_numbers { |ctx|
   let file = test.temp_file(ctx, name: "notes.txt", contents: b"alpha\nbeta\nalphabet\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -n alpha $file
