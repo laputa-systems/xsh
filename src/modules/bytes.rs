@@ -497,6 +497,58 @@ pub(crate) fn pack_signed(
     Ok(encode_bits(value.cast_unsigned(), width, little))
 }
 
+/// Adds blocks of signed samples and scales the sum. A sample outside the
+/// range of its width is held at the nearest end of it.
+pub(crate) fn mix_signed(
+    blocks: &[&[u8]],
+    gain: f64,
+    width: i64,
+    endian: &str,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let refused = |message: &str| RuntimeError::new("bytes-mix", message).with_span(span);
+    // Binary64 holds every sum of samples up to 4 bytes wide exactly.
+    let width = match width {
+        1 | 2 | 4 => width as usize,
+        _ => return Err(refused("sample width must be 1, 2, or 4 bytes")),
+    };
+    let little = is_little_endian(endian, "bytes-mix", span)?;
+    if !gain.is_finite() {
+        return Err(refused("gain must be finite"));
+    }
+    let len = blocks.first().map_or(0, |block| block.len());
+    if blocks.iter().any(|block| block.len() != len) {
+        return Err(refused("blocks must have the same length"));
+    }
+    if len % width != 0 {
+        return Err(refused("blocks must hold whole samples"));
+    }
+    let bits = 8 * width as u32;
+    let (least, most) = (i64::MIN >> (64 - bits), i64::MAX >> (64 - bits));
+    let mut mixed = Vec::with_capacity(len);
+    for at in (0..len).step_by(width) {
+        let sum: i64 = blocks.iter().map(|block| signed_sample(&block[at..at + width], little)).sum();
+        let sample = ((sum as f64 * gain).round() as i64).clamp(least, most);
+        if little {
+            mixed.extend_from_slice(&sample.to_le_bytes()[..width]);
+        } else {
+            mixed.extend_from_slice(&sample.to_be_bytes()[8 - width..]);
+        }
+    }
+    Ok(mixed)
+}
+
+fn signed_sample(sample: &[u8], little: bool) -> i64 {
+    match (sample, little) {
+        (&[only], _) => i64::from(only as i8),
+        (&[a, b], true) => i64::from(i16::from_le_bytes([a, b])),
+        (&[a, b], false) => i64::from(i16::from_be_bytes([a, b])),
+        (&[a, b, c, d], true) => i64::from(i32::from_le_bytes([a, b, c, d])),
+        (&[a, b, c, d], false) => i64::from(i32::from_be_bytes([a, b, c, d])),
+        _ => unreachable!("sample width was checked"),
+    }
+}
+
 pub(crate) fn unpack_signed(
     bytes: &[u8],
     offset: i64,

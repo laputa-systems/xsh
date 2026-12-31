@@ -56,8 +56,13 @@ export proc smoke(ctx: context.Context) [fs, process, error, io] -> Result[Unit,
     ),
   )
   print f"[release-xshi-smoke target={ctx.target.triple}] {xshi} --no-config -c"
+  # xshi opens its history below HOME, and the caller's own history is not part of the product.
+  let scratch = fs.tempdir()?
+  let home = scratch.host_path()?
   cd (p"/") {
-    let ran = run.capture --text $xshi --no-config -c "echo ok"
+    let ran = env ({HOME: home.display()}) {
+      run.capture --text $xshi --no-config -c "echo ok"
+    }
     if ! ran.status.ok or ran.stdout != "ok\n" or ran.stderr != "" {
       let detail = f"xshi did not run a command: {ran.stderr}"
       eprint $detail
