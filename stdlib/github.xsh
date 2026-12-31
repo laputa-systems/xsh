@@ -7,6 +7,13 @@ use stdlib.redact
 export const API_URL = "https://api.github.com"
 const ATTEMPTS = 3
 const MAX_PAGES = 100
+const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number state isDraft headRefName headRefOid baseRefName baseRefOid title url isCrossRepository
+    }
+  }
+}"""
 
 ## API, transient transport, and permanent failures.
 export error GithubError = Api(status: Int, message: Str) | Transient | Permanent
@@ -158,6 +165,26 @@ export proc graphql(client: Client, query: Str, variables: Map[Any], headers: Li
     return Err(GithubError.Permanent("GitHub GraphQL response has no data object"))
   }
   Ok(response)
+}
+
+## A pull request identity and its branch tips. This does not attest to checks or merge readiness.
+export type PullRequest = {
+  number: Int, state: Str, isDraft: Bool, headRefName: Str, headRefOid: Str,
+  baseRefName: Str, baseRefOid: Str, title: Str, url: Str, isCrossRepository: Bool,
+}
+
+## Look up one numbered pull request without interpolating caller input into GraphQL.
+export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> Result[PullRequest, Error] {
+  if owner == "" or name == "" or number < 1 or number > 2147483647 {
+    return Err(GithubError.Permanent("expected a repository and a positive pull request number"))
+  }
+  let variables: Map[Any] = {owner: owner, name: name, number: number}
+  let response = graphql(client, PULL_QUERY, variables)?
+  let pull = json.get(json.decode(response.body)?, ["data", "repository", "pullRequest"])?.require(PullRequest)?
+  if pull.number != number or pull.state not in ["OPEN", "MERGED", "CLOSED"] {
+    return Err(GithubError.Permanent("unexpected pull request identity or state"))
+  }
+  Ok(pull)
 }
 
 ## Get one successful response.

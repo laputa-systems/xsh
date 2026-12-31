@@ -145,12 +145,38 @@ proc repo_view(argv: List[Str]) {
   Ok(())
 }
 
+type PullOptions = {repo: Str, fields: Str, operands: List[Str]}
+
+proc pr_view(argv: List[Str]) {
+  let opts: PullOptions = cli.applet(argv, {
+    repo: {form: "-R --repo REPO", default: ""},
+    fields: {form: "--json FIELDS", default: ""},
+    operands: {form: "...NUMBER"},
+  })?
+  let parts = opts.repo.split("/")
+  if parts.len() != 2 or opts.operands.len() != 1 or !rx"^[1-9][0-9]{0,9}$".matches(opts.operands[0]) {
+    return Err(GhError.Usage("pr view requires NUMBER --repo OWNER/NAME --json FIELDS"))
+  }
+  let fields = opts.fields.split(",")
+  for field in fields {
+    guard field in ["number", "state", "isDraft", "headRefName", "headRefOid", "baseRefName", "baseRefOid", "title", "url", "isCrossRepository"] else {
+      return Err(GhError.Unsupported(f"unsupported pull request field: {field}"))
+    }
+  }
+  let pull = github.pull_request(github.default_client()?, parts[0], parts[1], opts.operands[0] as Int)?
+  var result: Map[Any] = {}
+  for field in fields { result = result.set(field, json.get(pull, [field])?) }
+  gnu.write_text(json.encode(result)? + "\n")
+  Ok(())
+}
+
 proc main(...argv: List[Str]) {
   if argv == ["--help"] or argv == ["-h"] {
-    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--jq EXPR] ENDPOINT\n       gh api graphql -f query=DOCUMENT [-F NAME=VALUE ...]\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n")
+    gnu.write_text("usage: gh api [--method GET] [--header NAME:VALUE] [--paginate] [--jq EXPR] ENDPOINT\n       gh api graphql -f query=DOCUMENT [-F NAME=VALUE ...]\n       gh repo view OWNER/NAME --json defaultBranchRef,nameWithOwner\n       gh pr view NUMBER --repo OWNER/NAME --json FIELDS\n")
     return Ok(())
   }
   return api(argv[1..]) when argv.len() >= 1 and argv[0] == "api"
   if argv.len() >= 2 and argv[0] == "repo" and argv[1] == "view" { return repo_view(argv[2..]) }
-  Err(GhError.Unsupported("supported commands: api and repo view"))
+  return pr_view(argv[2..]) when argv.len() >= 2 and argv[0] == "pr" and argv[1] == "view"
+  Err(GhError.Unsupported("supported commands: api, repo view and pr view"))
 }
