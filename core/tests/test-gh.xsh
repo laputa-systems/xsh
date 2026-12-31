@@ -38,7 +38,7 @@ while (my $sock = $server->accept) {
   elsif ($path eq '/mutation') { $status = '503 Unavailable'; }
   elsif ($path eq '/api/graphql' && $payload =~ /query Pull\(/) {
     die "missing number" unless $payload =~ /"number":\s*42\b/;
-    $body = '{"data":{"repository":{"pullRequest":{"number":42,"state":"OPEN","isDraft":false,"headRefName":"branch","headRefOid":"abc123","baseRefName":"main","baseRefOid":"def456","title":"example","url":"https://example.com/acme/tool/pull/42","isCrossRepository":false}}}}';
+    $body = '{"data":{"repository":{"pullRequest":{"number":42,"state":"OPEN","isDraft":false,"isInMergeQueue":true,"mergeQueueEntry":{"id":"q","position":2,"state":"AWAITING_CHECKS","headCommit":null},"headRefName":"branch","headRefOid":"abc123","baseRefName":"main","baseRefOid":"def456","title":"example","url":"https://example.com/acme/tool/pull/42","isCrossRepository":false}}}}';
   }
   elsif ($path eq '/api/graphql') {
     $body = '{"data":' . $payload . '}';
@@ -227,6 +227,37 @@ test test_gh_auth_status_checks_only_selected_host { |ctx|
     assert "dummy-secret" not in denied.stderr and "private detail" not in denied.stderr
   }
   assert fixture.log.read_text()? == "GET /user\nGET /invalid/user\nGET /echo/user\n"
+}
+
+test test_gh_queue_reconciles_only_the_qualified_head { |ctx|
+  let fixture = github_fixture(ctx)?
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let client = github.client(fixture.base + "/api/v3", null)?
+  let pull = github.pull_request(client, "acme", "tool", 42)?
+  let head = github.QualifiedHead("abc123")
+  let wire = {number: 42, state: "OPEN", isDraft: false, headRefOid: "abc123", isInMergeQueue: false, mergeQueueEntry: null}
+  let data = {repository: {pullRequest: wire}}
+  assert github.decode_pull(json.encode({data: data})?, 42)?.entry == null
+  assert github.decode_pull(json.encode({data: data})?, 43) is Err(_)
+  assert github.decode_pull(json.encode({data: data, errors: [{message: "partial"}]})?, 42) is Err(_)
+  let previous = github.EntryId("q")
+  guard let entry = pull.entry else { fail "missing entry" }
+  assert entry.id == "q" and entry.position == 2 and entry.headCommit == null
+  assert entry.state == .AwaitingChecks
+  assert github.integration(pull, head, null) is .InQueue(_)
+  assert github.integration(pull, head, github.EntryId("previous")) == .Replaced
+  let ready: github.QueueEntry = {...entry, state: .Mergeable, headCommit: {oid: "group"}}
+  assert github.integration({...pull, entry: ready}, head, previous) is .InQueue(_)
+  let failed: github.QueueEntry = {...entry, state: .Unmergeable}
+  assert github.integration({...pull, entry: failed}, head, previous) is .InQueue(_)
+  let out: github.PullRequest = {...pull, entry: null}
+  assert github.integration(out, head, null) == .Pending
+  assert github.integration(out, head, previous) == .Removed
+  assert github.integration({...out, state: .Closed}, head, previous) == .Abandoned
+  let merged: github.PullRequest = {...out, state: .Merged}
+  assert github.integration(merged, head, previous) == .Integrated
+  assert github.integration(merged, github.QualifiedHead("changed"), previous) == .Stale
+  assert fixture.log.read_text()? == "POST /api/graphql\n"
 }
 
 test test_gh_pr_watch_reads_only_requested_fields { |ctx|
