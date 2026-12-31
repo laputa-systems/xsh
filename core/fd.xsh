@@ -1,9 +1,14 @@
 #!/bin/xsh
+use core.lib.find_match as match_name
+
 error AppletError = Usage : Usage
 
 type FdOptions = {
+  prune: Bool,
+  case_sensitive: Bool,
   hidden: Bool,
-  ignore: Bool,
+  no_ignore: Bool,
+  no_ignore_vcs: Bool,
   glob: Bool,
   ignore_case: Bool,
   absolute: Bool,
@@ -15,38 +20,28 @@ type FdOptions = {
   operands: List[Str],
 }
 
-pure glob_match(pattern: Str, text: Str) -> Bool {
-  return true when pattern == "*"
-
-  let parts = pattern.split("*")
-
-  return text == pattern when parts.len() == 1
-
-  return parts[1] in text when pattern.starts_with("*") and pattern.ends_with("*")
-
-  return text.ends_with(parts[1]) when pattern.starts_with("*")
-
-  return text.starts_with(parts[0]) when pattern.ends_with("*")
-
-  text.starts_with(parts[0]) and text.ends_with(parts[1])
-}
-
-pure hidden_path(path_text: Str) -> Bool {
-  path_text.starts_with(".") or "/." in path_text
+proc emit(prefix: Path?, relative: Path, directory: Bool, nul: Bool) [io, error] {
+  let pathname = if prefix == null { relative } else { prefix / relative }
+  let suffix = if directory { b"/" } else { b"" }
+  let delimiter = if nul { b"\0" } else { b"\n" }
+  io.write_stdout_bytes(bytes.concat([pathname.bytes(), suffix, delimiter]))
 }
 
 proc main(...argv: List[Str]) [fs, error, io] {
   let opts: FdOptions = cli.applet(
     argv,
     {
+      prune: {form: "--prune", default: false},
+      case_sensitive: {form: "-s --case-sensitive", default: false},
       hidden: {
         form: "-H --hidden",
         default: false,
       },
-      ignore: {
+      no_ignore: {
         form: "-I --no-ignore",
-        default: true,
+        default: false,
       },
+      no_ignore_vcs: {form: "--no-ignore-vcs", default: false},
       glob: {
         form: "-g --glob",
         default: false,
@@ -104,35 +99,57 @@ proc main(...argv: List[Str]) [fs, error, io] {
     roots = [p"."]
   }
 
-  let match_pattern = if opts.ignore_case { pattern.lower() } else { pattern }
-  let re = if opts.glob or match_pattern == "" { rx".*" } else { regex.compile(match_pattern)? }
+  let fold = opts.ignore_case or (!opts.case_sensitive and pattern.lower() == pattern)
+  let match_pattern = bytes.from_text(if fold { pattern.lower() } else { pattern })
+  let excluded = [bytes.from_text(glob) for glob in excludes]
+  let extension = ext.lower()
+  let expression = if opts.glob or pattern == "" { "" } else if fold { "(?i)" + pattern } else { pattern }
+  let re = if opts.prune or expression == "" { rx".*" } else { regex.compile(expression)? }
+  if opts.no_ignore_vcs and !opts.prune {
+    return Err(AppletError.Usage("fd: --no-ignore-vcs requires --prune"))
+  }
 
-  let walk_options = {gitignore: opts.ignore, hidden: opts.hidden}
   for root in roots {
-    for entry in fs.walk(root, ...walk_options)? |> sort-by .path {
-      let name = entry.path.name()
-      let comparable = if opts.ignore_case { name.lower() } else { name }
-      let rel = entry.path.relative_to(root)
-      let rel_text = rel.display()
-      let depth = rel_text.split("/").len()
-      continue when rel_text == "."
-      continue when ! opts.hidden and hidden_path(rel_text)
-      continue when opts.max_depth > 0 and depth > opts.max_depth
+    let base = path.absolute(root)?
+    let prefix = if opts.absolute { base } else if operands.len() > 1 { root } else { null }
+    if opts.prune {
+      if kind != "" or ext != "" or opts.max_depth != 0 or (opts.glob and fold and pattern.upper() != pattern.lower()) {
+        return Err(AppletError.Usage("fd: --prune supports a regex or a case-sensitive glob without type, extension or depth filters"))
+      }
+      let directories = collect {
+        for exclude in excludes {
+          guard exclude.ends_with("/") else { return Err(AppletError.Usage("fd: --prune exclusions must be directory names ending in /")) }
+          yield exclude.byte_slice(0, exclude.byte_len() - 1)
+        }
+      }
+      let names = if expression != "" { [] } else { [if pattern == "" { "*" } else { pattern }] }
+      for entry in fs.discover(base, names, one_file_system: false, ignore_files: !opts.no_ignore,
+        gitignore: !opts.no_ignore and !opts.no_ignore_vcs, hidden: opts.hidden, exclude_dirs: directories, pattern: expression)? {
+        # fd skips inaccessible child directories unless --show-errors is requested.
+        continue when entry.error != null
+        emit(prefix, entry.path.relative_to(base), entry.kind == "dir", opts.print0)
+      }
+      continue
+    }
+    for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? |> sort-by .path {
+      let rel = entry.path.relative_to(base)
+      continue when rel == p"."
+      continue when opts.max_depth > 0 and rel.bytes().split(b"/").len() > opts.max_depth
       continue when (kind == "f" or kind == "file") and entry.kind != "file"
       continue when (kind == "d" or kind == "dir" or kind == "directory") and entry.kind != "dir"
       continue when (kind == "l" or kind == "symlink") and entry.kind != "symlink"
       continue when (kind == "x" or kind == "executable") and (entry.kind != "file" or ! entry.path.executable())
-      continue when ext != "" and entry.ext != ext
-      continue when excludes |> any glob_match(., name)
-      continue when opts.glob and ! glob_match(match_pattern, name)
-      continue when ! opts.glob and ! re.matches(comparable)
-      let shown = if opts.absolute { entry.path.resolve()?.display() } else { rel_text }
-
-      if opts.print0 {
-        io.write_stdout(f"{shown}\0")
-      } else {
-        print $shown
+      continue when extension != "" and entry.ext.lower() != extension
+      let name = match_name.basename(rel.bytes())
+      continue when excluded |> any match_name.glob_bytes(., name)
+      if opts.glob and pattern != "" {
+        let candidate = if fold {
+          if let Ok(text) = name.utf8() { bytes.from_text(text.lower()) } else { name }
+        } else { name }
+        continue unless match_name.glob_bytes(match_pattern, candidate, insensitive: fold)
       }
+      continue when !opts.glob and pattern != "" and !re.matches(entry.path.name())
+      emit(prefix, rel, entry.kind == "dir", opts.print0)
     }
   }
 }
