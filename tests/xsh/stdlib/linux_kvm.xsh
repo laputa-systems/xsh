@@ -313,11 +313,17 @@ test test_replacing_a_slot_moves_the_pin_to_the_new_mapping { |ctx|
   let kvm = unix.open_fd(p"/dev/kvm", write: true)?
   let vm = integer(kvm, c.KVM_CREATE_VM, bytes.zero(4)?)?
   let first = shared(ctx, "kvm-replace-first", MEMORY)?
-  let second = shared(ctx, "kvm-replace-second", MEMORY)?
+  let rejected = shared(ctx, "kvm-replace-rejected", MEMORY)?
   let pinned = "the mapping holds guest memory registered by a KVM slot"
   linux.kvm_set_memory(vm, 0, 0, first, 0, MEMORY)
   let held_first = first
   test.error_kind(held_first.close(), "fs-map", message: pinned)
+  # KVM rejects changing the host address of a live slot. Delete it before reusing its number.
+  test.error_kind(linux.kvm_set_memory(vm, 0, 0, rejected, 0, MEMORY), "linux-kvm")
+  rejected.close()
+  test.error_kind(held_first.close(), "fs-map", message: pinned)
+  let second = shared(ctx, "kvm-replace-second", MEMORY)?
+  linux.kvm_set_memory(vm, 0, 0, first, 0, 0)
   linux.kvm_set_memory(vm, 0, 0, second, 0, MEMORY)
   first.close()
   let held_second = second

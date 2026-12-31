@@ -99,6 +99,48 @@ pub(crate) fn list_processes(span: Span) -> Result<StreamValue, RuntimeError> {
     list_processes_stream(span)
 }
 
+/// The children of every thread of this process.
+#[cfg(target_os = "linux")]
+pub(crate) fn child_pids(_span: Span) -> std::io::Result<Vec<i32>> {
+    listed_children().or_else(|_| {
+        // The kernel can be built without the list, and a thread can end while its list is read.
+        let me = i64::from(std::process::id());
+        let mut children = Vec::new();
+        for entry in std::fs::read_dir("/proc")?.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
+                continue;
+            };
+            if linux_process_record(i64::from(pid), &entry.path(), 0, 100, 0).is_some_and(|record| record.parent_pid == me) {
+                children.push(pid);
+            }
+        }
+        Ok(children)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn listed_children() -> std::io::Result<Vec<i32>> {
+    let mut children = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task")? {
+        let listed = std::fs::read_to_string(task?.path().join("children"))?;
+        children.extend(listed.split_whitespace().filter_map(|pid| pid.parse::<i32>().ok()));
+    }
+    Ok(children)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn child_pids(_span: Span) -> std::io::Result<Vec<i32>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// The children of this process.
+#[cfg(target_os = "macos")]
+pub(crate) fn child_pids(span: Span) -> std::io::Result<Vec<i32>> {
+    let me = i64::from(std::process::id());
+    let records = macos_process_records(span).map_err(|error| std::io::Error::other(error.message.clone()))?;
+    Ok(records.into_iter().filter(|record| record.parent_pid == me).map(|record| record.pid as i32).collect())
+}
+
 #[cfg(target_os = "linux")]
 fn list_processes_stream(span: Span) -> Result<StreamValue, RuntimeError> {
     let now_ms = now_epoch_ms();
