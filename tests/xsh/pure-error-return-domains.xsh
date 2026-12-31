@@ -15,11 +15,13 @@ pure pure_return_string(flag: Bool, value: Int) -> Result[Int, Str] {
 }
 
 pure propagate_integer(value: Int) -> Result[Int, Int] {
-  return Err(value)?
+  return Err(value)? when value >= 0
+  Ok(value)
 }
 
 test direct_propagation_checks_the_declared_error_payload { |ctx|
   assert if let Err(problem) = propagate_integer(7) { problem == 7 } else { false }
+  assert if let Ok(value) = propagate_integer(-1) { value == -1 } else { false }
   let source = r"""pure attempt(value: Int) -> Result[Int, Str] {
   return Err(value)?
 }
