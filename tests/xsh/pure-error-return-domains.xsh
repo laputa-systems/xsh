@@ -15,7 +15,7 @@ pure pure_return_string(flag: Bool, value: Int) -> Result[Int, Str] {
 }
 
 pure propagate_integer(value: Int) -> Result[Int, Int] {
-  if value >= 0 { return Err(value)? }
+  return Err(value)? when value >= 0
   Ok(value)
 }
 
