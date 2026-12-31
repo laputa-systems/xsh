@@ -55,6 +55,10 @@ test test_native_kit_distribution_asset_and_oci_checks { |ctx|
 }
 
 test test_native_kit_distribution_tree_hash_is_path_independent { |ctx|
+  if system.uname()?.sysname == "Darwin" {
+    test.skip("requires GNU tar: macOS tar is bsdtar and rejects --sort=name")
+    return
+  }
   let root = test.temp_dir(ctx, name: "native-kit-tree")?
   let left = root / "a"
   let right = root / "b"

@@ -30,7 +30,11 @@ test test_rg_smart_case_uses_all_patterns_and_last_case_flag { |ctx|
 test test_rg_prefixes_preserve_path_bytes_and_first_byte_column { |ctx|
   let root = test.temp_dir(ctx, name: "rg-prefix")?
   let file = bytes.concat([root.bytes(), b"/file-\xff\n"]) as Path
-  file.write(b"\xc3\xa9foo foo\nnone\n")
+  let written = file.write(b"\xc3\xa9foo foo\nnone\n")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let cli = fp"{ctx.core_dir}/rg.xsh"
   let got = run.capture --bytes ${ctx.xsh_bin} $cli -- --column -0 foo $root
   assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
@@ -228,7 +232,11 @@ test test_rg_files_with_matches_preserves_raw_name { |ctx|
   let root = test.temp_dir(ctx, name: "rg-raw-path")?
   let raw = bytes.concat([root.bytes(), b"/bad-\xff"])
   let file = raw as Path
-  file.write(b"needle\n")
+  let written = file.write(b"needle\n")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let got = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/rg.xsh" -- -l -0 needle $root
   assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
   assert got.stdout == bytes.concat([raw, b"\0"])

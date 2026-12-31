@@ -20,7 +20,11 @@ test test_fd_prune_respects_selected_kind_and_depth { |ctx|
 test test_fd_glob_matches_the_complete_raw_basename { |ctx|
   let root = test.temp_dir(ctx, name: "fd-globs")?
   let raw = bytes.concat([root.bytes(), b"/a-\xff-b3.TXT"]) as Path
-  raw.write("raw")
+  let written = raw.write("raw")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   fp"{root}/a-x-b3.txt.tmp".write("extra suffix")
   fp"{root}/a-x-b5.txt".write("out of range")
   fp"{root}/a-x-b2.txt".write("excluded")
@@ -36,7 +40,11 @@ test test_fd_preserves_root_raw_bytes_and_directory_separator { |ctx|
   let folder = fp"{root}/child"
   folder.mkdir()
   let raw = bytes.concat([folder.bytes(), b"/file-\xff\n"]) as Path
-  raw.write("raw")
+  let written = raw.write("raw")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let output = run.bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- -H -I -0 "" $root
   assert output == bytes.concat([folder.bytes(), b"/\0", raw.bytes(), b"\0"])
 }
@@ -83,7 +91,11 @@ test test_fd_nul_keeps_the_implicit_dot_prefix { |ctx|
   fp"{root}/-option".write("file")
   fp"{root}/nested".mkdir()
   let raw = bytes.concat([root.bytes(), b"/nested/\xff.txt"]) as Path
-  raw.write("raw")
+  let written = raw.write("raw")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   cd (root) {
     let plain = run.bytes ${ctx.xsh_bin} $cli -- option
     assert plain == b"./-option\n"

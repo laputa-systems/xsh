@@ -49,7 +49,11 @@ test test_discover_filtered_walk_preserves_discovery_contract { |ctx|
   let result = fs.discover(root, ["match"], skip: ["skip"], ignore_files: true, hidden: false)?
   assert [row.path for row in result] == [fp"{root}/level/match"]
   let raw = bytes.concat([root.bytes(), b"/raw-\xff"]) as Path
-  raw.write("data")
+  let written = raw.write("data")
+  if let Err(failure) = written {
+    if system.uname()?.sysname == "Darwin" and failure.errno == 92 { test.skip("filesystem rejects non-UTF-8 names with EILSEQ"); return }
+  }
+  written?
   let bytes_found = fs.discover(root, ["raw-*"], ignore_files: true)?
   assert [row.path for row in bytes_found] == [raw]
   let symbols = fs.discover(root, [], hidden: false, pattern: "^ali")?
