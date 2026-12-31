@@ -154,11 +154,12 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
     },
     BuiltinEnum {
         name: COMPRESSION_FORMAT,
-        summary: "The framing of a DEFLATE stream held in memory.",
+        summary: "The format of a compressed stream held in memory.",
         variants: &[
             variant("Gzip", "RFC 1952: a header and a CRC-32 trailer. Decoding accepts concatenated members."),
             variant("Zlib", "RFC 1950: a two-byte header and an Adler-32 trailer."),
             variant("Deflate", "RFC 1951: raw DEFLATE, without a header or a checksum."),
+            variant("Zstd", "RFC 8878: one Zstandard frame with a content checksum, which can refer back into a prefix both sides hold."),
         ],
     },
     BuiltinEnum {
