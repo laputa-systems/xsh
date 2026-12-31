@@ -177,12 +177,13 @@ pub(crate) fn concat(chunks: &[&[u8]]) -> Arc<[u8]> {
 }
 
 pub(crate) fn from_ints(
-    values: impl ExactSizeIterator<Item = i64>,
+    mut values: impl ExactSizeIterator<Item = i64>,
     span: Span,
 ) -> Result<Arc<[u8]>, RuntimeError> {
     let mut bytes = shared_uninit_arc(values.len()).expect("list length fits an Arc allocation");
     let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");
-    for (index, value) in values.enumerate() {
+    for slot in target {
+        let value = values.next().expect("integer iterator shorter than advertised");
         if !(0..=255).contains(&value) {
             return Err(RuntimeError::new(
                 "bytes-from-ints",
@@ -190,8 +191,9 @@ pub(crate) fn from_ints(
             )
             .with_span(span));
         }
-        target[index].write(value as u8);
+        slot.write(value as u8);
     }
+    assert!(values.next().is_none(), "integer iterator longer than advertised");
     // SAFETY: structure(none): reads no prepared IR; every slot was written above.
     Ok(unsafe { bytes.assume_init() })
 }
@@ -1453,6 +1455,19 @@ mod tests {
         assert_eq!(error.span, Some(span));
         assert_eq!(&*zero_arc(0, span).expect("empty"), b"");
         assert_eq!(&*zero_arc(3, span).expect("small"), b"\0\0\0");
+    }
+
+    #[test]
+    #[should_panic(expected = "integer iterator shorter than advertised")]
+    fn from_ints_rejects_an_incorrect_size_before_assuming_initialization() {
+        struct Short;
+        impl Iterator for Short {
+            type Item = i64;
+            fn next(&mut self) -> Option<i64> { None }
+            fn size_hint(&self) -> (usize, Option<usize>) { (1, Some(1)) }
+        }
+        impl ExactSizeIterator for Short {}
+        let _ = from_ints(Short, test_span());
     }
 
     #[test]
