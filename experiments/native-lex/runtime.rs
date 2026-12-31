@@ -5,6 +5,7 @@
 
 pub mod read;
 pub use super::native_profile::FunctionFrame;
+pub use xsh_registry::RuntimeOp;
 
 use super::indexed::full::PreparedInvocationBindings;
 use super::native_profile;
@@ -73,6 +74,9 @@ pub struct Boundary {
     /// Bits of the effects the calling function permits at this boundary.
     pub effects: u8,
 }
+
+/// Whether the evaluator has a native route for a module call operation.
+pub fn module_call_supported(op: RuntimeOp) -> bool { Evaluator::lowered_module_op_supported(op) }
 
 /// The bit of one effect in a boundary's effect mask, in `Effect::ALL` order.
 pub fn effect_bits(effects: &[Effect]) -> u8 {
@@ -765,6 +769,21 @@ impl<'e> Runtime<'e> {
         }
     }
 
+    /// Runs the evaluator's implementation of one module call on already-evaluated arguments.
+    ///
+    /// `effects` are the operation's required host effect bits; an effect beyond error
+    /// propagation marks the compiled call as effectful, so a caught error never replays it.
+    pub fn module_call(&mut self, op: RuntimeOp, args: Vec<Option<V>>, at: At, effects: u8) -> Result<V, Exit> {
+        if effects & !effect_bits(&[Effect::Error]) != 0 {
+            self.effectful.set(true);
+        }
+        self.checkpoint = 0;
+        let values: Vec<Option<LoweredValue>> = args.into_iter().map(|arg| arg.map(|value| value.0)).collect();
+        let result = self.evaluator.eval_native_module_call(op, values, at.span()).map_err(Exit::fault);
+        self.checkpoint = 0;
+        result.map(V)
+    }
+
     /// Calls the interpreted function that `boundary` names with already-evaluated arguments.
     ///
     /// The callee runs on the evaluator's own call path, on the same state: its frames, defers,
@@ -919,6 +938,22 @@ impl<'e> Runtime<'e> {
         let value = header.param_defaults.get(slot).cloned().flatten()
             .ok_or_else(|| format!("function {function} has no default for parameter {slot}"))?;
         Ok(V(value))
+    }
+
+    /// A sqlite operation on a handle: its `Ok` value, or its `Err` raised to the caller.
+    pub fn sqlite_call(&mut self, op: read::SqliteOp, arguments: Vec<Option<V>>, at: At) -> Result<V, Exit> {
+        self.effectful.set(true);
+        let values = arguments.into_iter().map(|argument| argument.map(|value| value.0)).collect();
+        let result = self.evaluator.native_sqlite_call(op.runtime_op(), values, at.span()).map_err(Exit::fault)?;
+        self.checkpoint = 0;
+        match result {
+            LoweredValue::ResultOk(value) => Ok(V(*value)),
+            LoweredValue::ResultErr(error) => Err(Exit::raised(*error)),
+            other => Err(Exit::fault(RuntimeError::new(
+                "native-sqlite",
+                format!("a sqlite operation returned {}", other.type_name()),
+            ).with_span(at.span()))),
+        }
     }
 
     /// `json.decode(text)`

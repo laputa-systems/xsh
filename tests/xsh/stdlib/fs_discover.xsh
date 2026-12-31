@@ -17,6 +17,30 @@ test test_fs_discover_prefers_names_to_keep_and_keep_to_skip { |ctx|
   assert [row.path for row in found] == [fp"{root}/.cache-a1", fp"{root}/.work/cache", fp"{root}/app/Library/cache"]
 }
 
+test test_discover_filtered_walk_preserves_discovery_contract { |ctx|
+  let root = test.temp_dir(ctx, name: "discover-ignored")?
+  let same_name = root / Path(root.name())
+  same_name.mkdir()
+  let below = fs.discover(root, [root.name()], ignore_files: true)?
+  assert [row.path for row in below] == [same_name]
+  fp"{root}/.hidden/match".mkdir()
+  fp"{root}/.ignore".write("ignored/\n")
+  fp"{root}/ignored/match".mkdir()
+  fp"{root}/skip/match".mkdir()
+  fp"{root}/level/match/match".mkdir()
+  fp"{root}/alias".symlink(to: fp"{root}/level")
+  let result = fs.discover(root, ["match"], skip: ["skip"], ignore_files: true, hidden: false)?
+  assert [row.path for row in result] == [fp"{root}/level/match"]
+  let raw = bytes.concat([root.bytes(), b"/raw-\xff"]) as Path
+  raw.write("data")
+  let bytes_found = fs.discover(root, ["raw-*"], ignore_files: true)?
+  assert [row.path for row in bytes_found] == [raw]
+  let symbols = fs.discover(root, [], hidden: false, pattern: "^ali")?
+  assert symbols.len() == 1 and symbols[0].kind == "symlink"
+  assert fs.discover(fp"{root}/alias", ["match"], hidden: false) is Err(_)
+  assert fs.discover(root, [], pattern: "[") is Err(_)
+}
+
 test test_fs_discover_does_not_follow_symbolic_links { |ctx|
   let root = test.temp_dir(ctx, name: "discover-links")?
   let outside = test.temp_dir(ctx, name: "discover-outside")?
@@ -40,11 +64,22 @@ test test_fs_discover_reports_an_unreadable_directory_and_continues { |ctx|
   assert [row.path for row in found] == [locked, fp"{root}/open/wanted"]
   assert found[0].error != null
   assert found[1].error == null
+  let filtered = fs.discover(root, ["wanted"], ignore_files: true)?
+  assert [row.path for row in filtered] == [locked, fp"{root}/open/wanted"]
+  assert filtered[0].error != null
+  assert filtered[1].error == null
 }
 
 test test_fs_discover_rejects_a_missing_root_and_a_path_as_a_pattern { |ctx|
   let root = test.temp_dir(ctx, name: "discover-invalid")?
   assert fs.discover(fp"{root}/missing", ["wanted"]) is Err(is NotFound)
+  assert fs.discover(fp"{root}/missing", ["wanted"], ignore_files: true) is Err(is NotFound)
+  let file = fp"{root}/file"
+  file.write("content")
+  assert fs.discover(file, ["wanted"], ignore_files: true) is Err(_)
+  let link = fp"{root}/link"
+  link.symlink(to: root)
+  assert fs.discover(link, ["wanted"], ignore_files: true) is Err(_)
   for pattern in ["", "a/b", "/wanted"] {
     assert fs.discover(root, [pattern]) is Err(_)
   }

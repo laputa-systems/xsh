@@ -2219,7 +2219,15 @@ fn parse_values(
             index += consumed + 1;
             continue;
         }
-        if token.starts_with('-') && token.len() > 1 && !looks_negative_number(token) {
+        let declared_numeric_short = policy == ParsePolicy::Applet
+            && token
+                .strip_prefix('-')
+                .and_then(|short| short.chars().next())
+                .is_some_and(|ch| ch.is_ascii_digit() && short_specs.contains_key(&ch.to_string()));
+        if token.starts_with('-')
+            && token.len() > 1
+            && (!looks_negative_number(token) || declared_numeric_short)
+        {
             state.parse_short_options(&mut index)?;
             continue;
         }

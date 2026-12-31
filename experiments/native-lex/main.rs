@@ -53,8 +53,14 @@ const EDITS: [(&str, &str); 22] = [
     ("\"path\": \"u\"", "\"extra\": {}"),
 ];
 
+/// Sqlite constructs that the translator must refuse, even with a handle parameter.
+const SQLITE_REFUSED: [(&str, &str); 2] = [
+    ("use sqlite\nproc f() [fs] -> Result[SqliteDb, Error] { sqlite.memory() }", "a sqlite connection opened in compiled code"),
+    ("use sqlite\nproc f(path: Path) [fs] -> Result[SqliteDb, Error] { sqlite.open(path) }", "a sqlite connection opened in compiled code"),
+];
+
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 8] = [
+const REFUSED: [(&str, &str); 10] = [
     ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
@@ -63,6 +69,8 @@ const REFUSED: [(&str, &str); 8] = [
     ("pure f(n: Int) -> Int { let all: List[UInt] = [n]; all[0] }", "UInt inside another value"),
     ("pure f(n: Int) -> Int { if n < 1 { 0 } else { f(n - 1) } }", "ExprSelfCall"),
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
+    ("proc f() [fs, error] -> Result[Int] { let root = fs.open_root(p\"/\")?; Ok(1) }", "ExprModuleCall[fs.open_root]"),
+    ("proc f() [time, error] -> Result[Int] { let value = time.now()?; Ok(value) }", "ExprModuleCall[time.now]"),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -123,6 +131,19 @@ impl Compiled<generated_inventory::Image> {
     }
 }
 
+fn is_sqlite_case(name: &str) -> bool {
+    name.starts_with("case_sqlite_") || name.starts_with("case_hybrid_sqlite_")
+}
+
+/// A fresh in-memory sqlite handle, opened by the interpreted fixture of the cases module.
+fn sqlite_fixture(program: &mut Program) -> Result<V, RuntimeError> {
+    let value = program.interpret("sqlite_fixture", Vec::new())?;
+    match xsh::native_lex::unwrap(value) {
+        Ok(value) => Ok(value),
+        Err(exit) => Err(RuntimeError::new("sqlite-fixture", format!("{exit:?}"))),
+    }
+}
+
 fn run_case<I>(
     Compiled { program, image }: &mut Compiled<I>,
     engine: Engine,
@@ -130,6 +151,14 @@ fn run_case<I>(
     number: i64,
     text: &str,
 ) -> Outcome {
+    if is_sqlite_case(&case.name) {
+        let fixture = sqlite_fixture(program)?;
+        let arguments = [fixture, V::int(number), V::str(text)];
+        return match engine {
+            Engine::Interpreter => program.interpret(case.name, arguments.to_vec()),
+            Engine::Native => program.native(case, image, &arguments),
+        };
+    }
     match engine {
         Engine::Interpreter => program.interpret(case.name, vec![V::int(number), V::str(text)]),
         Engine::Native => program.native(case, image, &[V::int(number), V::str(text)]),
@@ -218,7 +247,11 @@ fn package(script: &str, directory: &str, hybrid: bool) -> Result<(), String> {
         let sites: usize = translation.boundaries.iter().map(|(_, boundaries)| boundaries.len()).sum();
         println!("boundaries: {sites} sites in {} functions", translation.boundaries.len());
     }
-    for (name, bytes) in [("image", &package.image[..]), ("sources", &package.sources), ("compiled.rs", translation.code.as_bytes())] {
+    let mut code = translation.code;
+    let _ = writeln!(code, "\npub const EMBEDDED_IMAGE_DIGEST: [u8; 32] = {:?};", blake3::hash(&package.image).as_bytes());
+    let _ = writeln!(code, "pub const EMBEDDED_PROOF_DIGEST: [u8; 32] = {:?};", blake3::hash(&package.proof).as_bytes());
+    let _ = writeln!(code, "pub const EMBEDDED_PROOF_IDENTITY: Option<&str> = {:?};", package.proof_identity.as_deref());
+    for (name, bytes) in [("image", &package.image[..]), ("proof", &package.proof), ("sources", &package.sources), ("compiled.rs", code.as_bytes())] {
         let path = std::path::Path::new(directory).join(name);
         std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     }
@@ -483,17 +516,17 @@ fn render_text(analysis: &Analysis) -> String {
 /// compile, weighted by the time they hold. The profile is an `xsht profile --json` report of
 /// `script`; functions match their sites by definition span.
 fn coverage(script: &str, profile_path: &str, top: usize, json: bool) -> Result<(), String> {
-    let package = xsh::native_program::package(script)?;
-    let every: Vec<usize> = (0..package.functions.len()).collect();
-    let translation = translate::translate(&package.functions, &every)?;
-    let mut blockers: Vec<Option<Vec<String>>> = vec![None; package.functions.len()];
+    let functions = xsh::native_program::functions_for_coverage(script)?;
+    let every: Vec<usize> = (0..functions.len()).collect();
+    let translation = translate::translate(&functions, &every)?;
+    let mut blockers: Vec<Option<Vec<String>>> = vec![None; functions.len()];
     for (index, constructs) in translation.required {
         if let Some(slot) = blockers.get_mut(index) {
             *slot = Some(constructs);
         }
     }
     let sites = read_sites(&read(profile_path)?)?;
-    let analysis = analyze(&package.functions, blockers, translation.covered, &sites, top);
+    let analysis = analyze(&functions, blockers, translation.covered, &sites, top);
     if json { print!("{}", render_json(&analysis)); } else { print!("{}", render_text(&analysis)); }
     Ok(())
 }
@@ -663,6 +696,12 @@ fn compare(paths: &[String]) -> Result<(), String> {
             return Err(format!("{source}\nis not refused for {construct}: {refusals:?}"));
         }
     }
+    for (source, construct) in SQLITE_REFUSED {
+        let (_, refusals) = translate_roots("sqlite-refused.xsh", source, |name| name == "f")?;
+        if !refusals.iter().any(|refusal| refusal.contains(construct)) {
+            return Err(format!("{source}\nis not refused for {construct}: {refusals:?}"));
+        }
+    }
     check_coverage()?;
     let functions = Program::load("hybrid.xsh", "pure bad(n: Int) -> Int { n.bit_and(3) }\npure caller(n: Int) -> Int { bad(n) }\n")?.read()?;
     let roots: Vec<usize> = functions.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
@@ -682,6 +721,23 @@ fn compare(paths: &[String]) -> Result<(), String> {
     }
     let groups: Vec<(usize, &[xsh::native_lex::Boundary])> = hybrid.boundaries.iter().map(|(caller, boundaries)| (*caller, boundaries.as_slice())).collect();
     xsh::native_lex::verify_boundaries(&functions, &groups)?;
+    let (unpack_code, unpack_refusals) = translate_roots(
+        "module-call.xsh",
+        "pure f(n: Int) -> Result[Int] { let data = bytes.from_text(\"ab\"); Ok(bytes.unpack_be(data, 2, n)?) }\n",
+        |name| name == "f",
+    )?;
+    if !unpack_refusals.is_empty() || !unpack_code.contains("rt.module_call(RuntimeOp::BytesUnpackBe") {
+        return Err(format!("a pure module call was not admitted: {unpack_refusals:?}"));
+    }
+    let effectful_source = "proc f() [time, error] -> Result[Int] { let value = time.now()?; Ok(value) }\n";
+    let (_, effectful_strict) = translate_roots("effectful.xsh", effectful_source, |name| name == "f")?;
+    if !effectful_strict.iter().any(|refusal| refusal.contains("ExprModuleCall[time.now]")) {
+        return Err(format!("a strict translation admitted an effectful module call: {effectful_strict:?}"));
+    }
+    let (effectful_hybrid, effectful_refusals) = translate_roots_with("effectful.xsh", effectful_source, |name| name == "f", true)?;
+    if !effectful_refusals.is_empty() || !effectful_hybrid.contains("rt.module_call(RuntimeOp::TimeNow") {
+        return Err(format!("hybrid translation refused a gated module call: {effectful_refusals:?}"));
+    }
     let captured = Program::load("captured-hybrid.xsh", "var counter = 0\nproc captured() [] -> Int { counter }\nproc caller() [] -> Int { captured() }\n")?.read()?;
     let captured_roots: Vec<usize> = captured.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
     let refused = translate::translate_hybrid(&captured, &translate::reachable(&captured, &captured_roots))?;

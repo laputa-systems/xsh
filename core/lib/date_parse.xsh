@@ -240,6 +240,13 @@ pure civil_from_days(days: Int) -> Civil {
   {year: year + (if month <= 2 { 1 } else { 0 }), month: month, day: day}
 }
 
+## The first instant of the local day after the one that holds `ns`.
+export proc next_midnight(ns: Int) -> Result[Int, Error] {
+  let today = time.to_calendar(ns, false)?
+  let next = civil_from_days(days_from_civil(today.year, today.month, today.day) + 1)
+  time.from_calendar(next.year, next.month, next.day, utc: false, normalize: true)
+}
+
 # Whole Gregorian cycles to subtract so that the instant converts natively. An
 # instant that already fits the native range keeps the host's zone rules.
 pure cycles_for_instant(instant: Instant) -> Result[Int, Error] {

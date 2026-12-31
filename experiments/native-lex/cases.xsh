@@ -1,3 +1,5 @@
+use sqlite
+
 type Token = {text: Str, at: List[Int], next: Int?}
 
 const names: Map[Str] = {a: "first", ab: "second"}
@@ -1130,6 +1132,121 @@ proc case_hybrid_defer(n: Int, text: Str) [error] -> Result[Int] {
   Ok(hybrid_deferred(n, text)? + 1)
 }
 
+# An in-memory database fixture for the sqlite cases; the driver opens one per engine run.
+proc sqlite_fixture() [fs] -> Result[SqliteDb, Error] {
+  sqlite.memory()
+}
+
+# A SqliteDb parameter passes through compiled code to the evaluator's sqlite operations.
+proc case_sqlite_execute(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let created = db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")?
+  let first = db.execute("INSERT INTO t (name) VALUES (?)", [text])?
+  let second = if n < 0 {
+    db.execute("INSERT INTO t (id, name) VALUES (1, ?)", [text])?
+  } else {
+    db.execute("INSERT INTO t (name) VALUES (?)", [text + "!"])?
+  }
+  let updated = db.execute("UPDATE t SET name = ? WHERE id = 1", [f"{n}:{text}"])?
+  let removed = db.execute("DELETE FROM t WHERE id = 1")?
+  Ok([created, first, second, updated, removed])
+}
+
+# Query returns its columns and cells; a missing cell is null and an empty result keeps its columns.
+proc case_sqlite_query(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (name TEXT, n INTEGER)")?
+  let _ = db.execute("INSERT INTO t (name, n) VALUES (?, ?)", [text, n])?
+  let _ = db.execute("INSERT INTO t (name, n) VALUES (NULL, ?)", [n + 1])?
+  let table = db.query("SELECT name, n FROM t ORDER BY rowid")?
+  let row = table.rows[0]
+  let name = row[0].require(Str)?
+  let number = row[1].require(Int)?
+  let missing = if table.rows[1][0] == null { 1 } else { 0 }
+  let empty = db.query("SELECT name, n FROM t WHERE 0")?
+  Ok([table.columns.len(), table.rows.len(), name.byte_len(), number, missing, empty.columns.len(), empty.rows.len()])
+}
+
+# Default transaction modes, rollback, an explicit immediate mode and a nested begin that fails.
+proc case_sqlite_transaction(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, label TEXT, count INTEGER)")?
+  let before = if db.in_transaction() { 1 } else { 0 }
+  db.begin(.Immediate)
+  let inside = if db.in_transaction() { 1 } else { 0 }
+  let _ = db.execute("INSERT INTO t (label, count) VALUES (?, ?)", [text, n])?
+  db.rollback()
+  let rolled = if db.in_transaction() { 1 } else { 0 }
+  db.begin()
+  let _ = db.execute("INSERT INTO t (label, count) VALUES (?, ?)", [text, n + text.byte_len()])?
+  if n == 7 {
+    db.begin()
+  }
+  db.commit()
+  let after = if db.in_transaction() { 1 } else { 0 }
+  Ok([before, inside, rolled, after])
+}
+
+# A close outcome as an integer: 0 for success, 1 for an error.
+pure sqlite_closed_code(result: Result[Unit, Error]) -> Int {
+  if let Ok(_) = result { 0 } else { 1 }
+}
+
+# Closing a handle closes every alias: later operations and a second close report a closed database.
+proc case_sqlite_close(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (label TEXT, x INTEGER)")?
+  let _ = db.execute("INSERT INTO t (label, x) VALUES (?, ?)", [text, n])?
+  db.close()
+  let executed = db.execute("INSERT INTO t (label, x) VALUES (?, ?)", [text, n]) ?? -1
+  let again = sqlite_closed_code(db.close())
+  let closed = if db.in_transaction() ?? true { 1 } else { 0 }
+  Ok([executed, again, closed])
+}
+
+# A deferred rollback runs on an early error return and is skipped after a commit.
+proc case_sqlite_defer(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (x INTEGER)")?
+  db.begin(.Immediate)
+  defer { if db.in_transaction() ?? false { let _ = db.rollback() } }
+  let _ = db.execute("INSERT INTO t (x) VALUES (?)", [n])?
+  return Err(Case.Failed(message: text, code: n)) when n < 0
+  db.commit()
+  Ok([if db.in_transaction() { 1 } else { 0 }, n])
+}
+
+# A handle passes through a compiled function and back to its caller without copying a capability.
+proc sqlite_alias(db: SqliteDb) -> SqliteDb {
+  db
+}
+
+proc case_sqlite_identity(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (x INTEGER)")?
+  let alias = sqlite_alias(db)
+  let first = alias.execute("INSERT INTO t (x) VALUES (?)", [n])?
+  let second = db.execute("INSERT INTO t (x) VALUES (?)", [n + text.byte_len()])?
+  Ok([first, second])
+}
+
+# A callee refused by the default translator; hybrid callers pass handles through a boundary.
+proc hybrid_sqlite_count(db: SqliteDb, text: Str) [fs, error] -> Result[Int, Error] {
+  let table = db.query("SELECT name FROM t WHERE name = ? AND length(name) = ?", [text, text.byte_len()])?
+  table.rows.len() + text.lines().len()
+}
+
+proc hybrid_sqlite_pick(db: SqliteDb, other: SqliteDb, text: Str) [fs, error] -> Result[SqliteDb, Error] {
+  let _ = db.query("SELECT 1")?
+  let _ = db.execute("INSERT INTO t (name) VALUES (?)", [text])?
+  let _ = text.lines().len()
+  Ok(other)
+}
+
+proc case_hybrid_sqlite_boundary(db: SqliteDb, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let _ = db.execute("CREATE TABLE t (name TEXT)")?
+  let _ = db.execute("INSERT INTO t (name) VALUES (?)", [text])?
+  let matched = hybrid_sqlite_count(db, text)?
+  let missing = hybrid_sqlite_count(db, "missing")?
+  let alias = hybrid_sqlite_pick(db, db, text)?
+  let inserted = alias.execute("INSERT INTO t (name) VALUES (?)", ["alias"])?
+  let direct = db.execute("INSERT INTO t (name) VALUES (?)", ["direct"])?
+  Ok([matched, missing, inserted, direct, n, text.byte_len()])
+}
 
 # `let _ = value` evaluates and drops a value, whether or not it is a Result.
 pure case_let_discard(n: Int, text: Str) -> Result[Int] {
@@ -1501,6 +1618,130 @@ proc case_defer_taken(n: Int, text: Str) [] -> Result[Int] {
   defer_box_copy(box, text.byte_len())
 }
 
+# Pure module calls: bytes.unpack_be/le, crypto helpers, json.encode, hash, Path.parse_bytes and linux.net_constants.
+pure case_module_unpack(n: Int, text: Str) -> Result[List[Int], Error] {
+  let data = bytes.from_text(text)
+  let width = if n < 1 { 2 } else if n > 8 { 8 } else { n }
+  let offset = if n < 0 { 0 } else if n > 3 { 3 } else { n }
+  let big = bytes.unpack_be(data, width, offset)?
+  let little = bytes.unpack_le(data, 2, offset)?
+  let defaulted = bytes.unpack_be(data, 2)?
+  Ok([big, little, defaulted, width, offset, data.len()])
+}
+
+pure case_module_crypto(n: Int, text: Str) -> List[Bool] {
+  let seed = b"0123456789abcdef0123456789abcdef"
+  let message = bytes.from_text(text)
+  let public = crypto.ed25519_public(seed) ?? b""
+  let signature = crypto.ed25519_sign(seed, message) ?? b""
+  let verified = crypto.ed25519_verify(message, public, signature) ?? false
+  let tampered = crypto.ed25519_verify(bytes.concat([message, b"!"]), public, signature) ?? false
+  let invalid = crypto.ed25519_verify(message, b"short", signature) ?? false
+  let xpublic = crypto.x25519_public(seed) ?? b""
+  let key = bytes.from_ints([11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11]) ?? b""
+  let tag = bytes.from_ints([176, 52, 76, 97, 216, 219, 56, 83, 92, 168, 175, 206, 175, 11, 241, 43, 136, 29, 194, 0, 201, 131, 61, 167, 38, 233, 55, 108, 46, 50, 207, 247]) ?? b""
+  let hmac_ok = crypto.hmac_sha256_verify(key, b"Hi There", tag) ?? false
+  let hmac_bad = crypto.hmac_sha256_verify(key, b"Hi There!", tag) ?? false
+  [verified, tampered, invalid, xpublic.len() == 32, hmac_ok, hmac_bad, n < 0]
+}
+
+pure case_module_hmac(n: Int, text: Str) -> Result[List[Bool], Error] {
+  let key = bytes.from_ints([11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11])?
+  let digest = crypto.hmac_sha256(key, bytes.from_text(text))?
+  let _ = digest
+  let tag = bytes.from_ints([176, 52, 76, 97, 216, 219, 56, 83, 92, 168, 175, 206, 175, 11, 241, 43, 136, 29, 194, 0, 201, 131, 61, 167, 38, 233, 55, 108, 46, 50, 207, 247])?
+  let hmac_ok = crypto.hmac_sha256_verify(key, b"Hi There", tag)?
+  let hmac_bad = crypto.hmac_sha256_verify(key, bytes.from_text(text), tag)?
+  Ok([hmac_ok, hmac_bad, text == "Hi There", n < 0])
+}
+
+pure case_module_json(n: Int, text: Str) -> Result[List[Str], Error] {
+  let value = {count: n, text: text, empty: text == "", flags: [n > 0, n < 3]}
+  let plain = json.encode(value)?
+  let pretty = json.encode(value, pretty: true)?
+  let ascii = json.encode(value, pretty: true, ensure_ascii: true)?
+  let spaced = json.encode(value, spaced: true)?
+  let ordered = json.encode(value, field_order: ["text", "count"])?
+  Ok([plain, pretty, ascii, spaced, ordered])
+}
+
+pure case_module_hash(n: Int, text: Str) -> List[Int] {
+  let data = bytes.from_text(text)
+  let _ = hash.sha256(data)
+  let crc = hash.crc32(data)
+  [crc, data.len(), n]
+}
+
+pure case_module_net_constants(n: Int, text: Str) -> List[Int] {
+  let constants = linux.net_constants()
+  [constants.AF_INET, constants.AF_INET6, constants.SOCK_STREAM, constants.SOCK_DGRAM,
+   constants.SOL_SOCKET, constants.SO_RCVTIMEO, constants.NETLINK_ROUTE, constants.NETLINK_NETFILTER,
+   if n < 0 { 0 } else { n }, text.byte_len()]
+}
+
+pure case_module_path(n: Int, text: Str) -> Result[List[Int], Error] {
+  let raw = bytes.from_text(text)
+  var out = []
+  match Path.parse_bytes(raw) {
+    Ok(path) => { out += [1, path.display().byte_len()] }
+    Err(error) => { out += [0, error.message.byte_len()] }
+  }
+  let nul = bytes.from_ints([97, 0, 98])?
+  if let Ok(path) = Path.parse_bytes(nul) {
+    out += [2, path.display().byte_len()]
+  } else {
+    out += [3]
+  }
+  let empty = b"" as Path
+  out += [empty.display().byte_len(), if n < 0 { 0 } else { n }]
+  Ok(out)
+}
+
+# Effectful module calls are admitted in hybrid translation when the caller's effect contract allows them.
+proc case_hybrid_module_time(n: Int, text: Str) [time, error] -> Result[List[Int], Error] {
+  let zero = n - n
+  time.sleep(time.millis(zero))
+  Ok([n, text.byte_len()])
+}
+
+proc case_hybrid_module_path_kind(n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let cwd = fs.cwd()?
+  let kind = cwd.kind() ?? "none"
+  Ok([if kind == "dir" { 1 } else { 0 }, n, text.byte_len()])
+}
+
+proc case_hybrid_module_io(n: Int, text: Str) [io, error] -> Result[List[Int], Error] {
+  io.flush_stdout()
+  Ok([n, text.byte_len()])
+}
+
+proc case_hybrid_module_process(n: Int, text: Str) [process, error] -> Result[List[Int], Error] {
+  let pid = process.current_pid()?
+  Ok([if pid > 0 { 1 } else { 0 }, n, text.byte_len()])
+}
+
+test test_module_calls {
+  let unpacked = case_module_unpack(0, "ab") ?? [-1]
+  assert unpacked == [24930, 25185, 24930, 2, 0, 2]
+  let crypto_bits = case_module_crypto(0, "")
+  assert crypto_bits[0] and !crypto_bits[1] and !crypto_bits[2] and crypto_bits[3] and crypto_bits[4] and !crypto_bits[5]
+  let hmac = case_module_hmac(0, "Hi There") ?? [false]
+  assert hmac[0] and !hmac[1] and hmac[2]
+  let encoded = case_module_json(0, "ab") ?? []
+  assert encoded.len() == 5 and !encoded[0].is_empty()
+  assert case_module_hash(0, "ab").len() == 3
+  let constants = case_module_net_constants(0, "ab")
+  assert constants[0] == 2 and constants[1] == 10 and constants[4] == 1 and constants[7] == 12
+  let paths = case_module_path(0, "ab") ?? [-1]
+  assert paths == [1, 2, 3, 0, 0]
+  assert case_hybrid_module_time(0, "ab")? == [0, 2]
+  let kind = case_hybrid_module_path_kind(1, "ab")?
+  assert kind.len() == 3 and kind[1] == 1 and kind[2] == 2
+  assert case_hybrid_module_io(2, "ab")? == [2, 2]
+  let process_values = case_hybrid_module_process(3, "ab")?
+  assert process_values.len() == 3 and process_values[0] == 1 and process_values[1] == 3 and process_values[2] == 2
+}
+
 test test_generic_constructs {
   assert case_list_build(2, "ab") == [2, 2, 9, 3, 4, 2, 2]
   assert case_list_build_shared(2, "ab") == ["ab", "2", "b", "ab", "2", "c"]
@@ -1731,4 +1972,14 @@ test test_long_list_emission_semantic_controls {
   assert case_error_patterns(7, "xy") == [10, 71, -1, 14, 214, -7, 7, 27, 5, 2]
   assert case_error_patterns(11, "z") == [13, 111, -1, 22, 222, -7, 11, 39, 3, 2]
   assert case_error_patterns(13, "wxyz") == [18, 131, -1, 26, 226, -7, 13, 45, 9, 2]
+}
+
+test test_sqlite_handles {
+  assert case_sqlite_execute(sqlite_fixture()?, 2, "ab")? == [0, 1, 1, 1, 1]
+  assert case_sqlite_query(sqlite_fixture()?, 2, "ab")? == [2, 2, 2, 2, 1, 2, 0]
+  assert case_sqlite_transaction(sqlite_fixture()?, 2, "ab")? == [0, 1, 0, 0]
+  assert case_sqlite_close(sqlite_fixture()?, 2, "ab")? == [-1, 1, 1]
+  assert case_sqlite_defer(sqlite_fixture()?, 2, "ab")? == [0, 2]
+  assert case_sqlite_identity(sqlite_fixture()?, 2, "ab")? == [1, 1]
+  assert case_hybrid_sqlite_boundary(sqlite_fixture()?, 2, "ab")? == [2, 1, 1, 1, 2, 2]
 }
