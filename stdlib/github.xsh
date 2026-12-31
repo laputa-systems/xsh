@@ -42,8 +42,7 @@ export proc host(client: Client) -> Result[Str, Error] {
 ## Select an API and matching environment credential.
 export proc default_client() -> Result[Client, Error] {
   let configured_host = (env.get("GH_HOST") ?? "").lower()
-  let host = if configured_host == "" { "github.com" } else { configured_host }
-  let base = if host == "github.com" { API_URL } else { "https://" + host + "/api/v3" }
+  let base = if configured_host in ["", "github.com"] { API_URL } else { "https://" + configured_host + "/api/v3" }
   var override = env.get("GITHUB_API_URL") ?? ""
   while override.ends_with("/") { override = override.byte_slice(0, override.byte_len() - 1) }
   if override != "" and configured_host != "" and override != base {
