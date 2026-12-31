@@ -6,6 +6,7 @@ type FdOptions = {
   case_sensitive: Bool,
   hidden: Bool,
   no_ignore: Bool,
+  no_ignore_vcs: Bool,
   glob: Bool,
   ignore_case: Bool,
   absolute: Bool,
@@ -54,6 +55,7 @@ proc main(...argv: List[Str]) [fs, error, io] {
         form: "-I --no-ignore",
         default: false,
       },
+      no_ignore_vcs: {form: "--no-ignore-vcs", default: false},
       glob: {
         form: "-g --glob",
         default: false,
@@ -114,18 +116,28 @@ proc main(...argv: List[Str]) [fs, error, io] {
   let fold = opts.ignore_case or (!opts.case_sensitive and pattern.lower() == pattern)
   let match_pattern = if fold { pattern.lower() } else { pattern }
   let extension = ext.lower()
-  let re = if opts.glob or pattern == "" { rx".*" } else { regex.compile(if fold { "(?i)" + pattern } else { pattern })? }
+  let expression = if opts.glob or pattern == "" { "" } else if fold { "(?i)" + pattern } else { pattern }
+  let re = if opts.prune or expression == "" { rx".*" } else { regex.compile(expression)? }
+  if opts.no_ignore_vcs and !opts.prune {
+    return Err(AppletError.Usage("fd: --no-ignore-vcs requires --prune"))
+  }
 
   for root in roots {
     let base = path.absolute(root)?
     let prefix = if opts.absolute { base } else if operands.len() > 1 { root } else { null }
     if opts.prune {
-      if !opts.no_ignore or !opts.hidden or kind != "" or ext != "" or !excludes.is_empty() or opts.max_depth != 0
-        or (pattern != "" and (!opts.glob or (fold and pattern.upper() != pattern.lower()))) {
-        return Err(AppletError.Usage("fd: --prune currently supports -H -I with no pattern or a case-sensitive glob, without filters"))
+      if kind != "" or ext != "" or opts.max_depth != 0 or (opts.glob and fold and pattern.upper() != pattern.lower()) {
+        return Err(AppletError.Usage("fd: --prune supports a regex or a case-sensitive glob without type, extension or depth filters"))
       }
-      let names = [if pattern == "" { "*" } else { pattern }]
-      for entry in fs.discover(base, names, one_file_system: false)? {
+      let directories = collect {
+        for exclude in excludes {
+          guard exclude.ends_with("/") else { return Err(AppletError.Usage("fd: --prune exclusions must be directory names ending in /")) }
+          yield exclude.byte_slice(0, exclude.byte_len() - 1)
+        }
+      }
+      let names = if expression != "" { [] } else { [if pattern == "" { "*" } else { pattern }] }
+      for entry in fs.discover(base, names, one_file_system: false, ignore_files: !opts.no_ignore,
+        gitignore: !opts.no_ignore and !opts.no_ignore_vcs, hidden: opts.hidden, exclude_dirs: directories, pattern: expression)? {
         # fd skips inaccessible child directories unless --show-errors is requested.
         continue when entry.error != null
         emit(prefix, entry.path.relative_to(base), entry.kind == "dir", opts.print0)

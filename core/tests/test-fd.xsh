@@ -23,6 +23,27 @@ test test_fd_pruned_glob_stops_at_a_matching_directory { |ctx|
   assert unsupported.stdout == ""
 }
 
+test test_fd_interactive_aliases_prune_after_ignore_rules { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-aliases")?
+  fp"{root}/.git".mkdir()
+  fp"{root}/.git/target".write("metadata")
+  fp"{root}/Target/target".mkdir()
+  fp"{root}/hidden".mkdir()
+  fp"{root}/nested".mkdir()
+  fp"{root}/private".mkdir()
+  fp"{root}/hidden/.target".write("hidden")
+  fp"{root}/.gitignore".write("vcs/\n")
+  fp"{root}/vcs/target".mkdir()
+  fp"{root}/nested/.ignore".write("target\n")
+  fp"{root}/nested/target".write("ignored")
+  fp"{root}/.fdignore".write("private/\n")
+  fp"{root}/private/target".mkdir()
+  let normal = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune target $root
+  assert normal == f"{root}/Target/\n"
+  let hidden = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune --no-ignore-vcs -H -E ".git/" target $root
+  assert hidden == f"{root}/Target/\n{root}/hidden/.target\n{root}/vcs/target/\n"
+}
+
 test test_fd_relative_root_depth_case_and_ignore { |ctx|
   let root = test.temp_dir(ctx, name: "fd-depth")?
   fp"{root}/src/deep".mkdir()
