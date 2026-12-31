@@ -55,9 +55,7 @@ test test_regex_searches_stop_at_a_deadline_inside_one_call {
   let text = "a".repeat(4000000)?
   let search = rx"(?:a|b)*c"
   let backtracking = rx"(?=a)(?:a|b)*c"
-  # A plain scan passes 4 MB in about the time of the deadline.
-  let long = text.repeat(10)?
-  let nothing = rx"(b)|c"
+  let nothing = rx"(b)|(?:a|b)*c"
   # A body that ends with one call has no later checkpoint, so only the search
   # itself can notice the deadline.
   for result in [
@@ -65,7 +63,7 @@ test test_regex_searches_stop_at_a_deadline_inside_one_call {
     within 1ms { search.find(text).is_empty() },
     within 1ms { search.captures(text).is_empty() },
     within 1ms { search.replace(text, with: "") == text },
-    within 1ms { nothing.replace(long, with: "$1") == long },
+    within 1ms { nothing.replace(text, with: "$1") == text },
     within 1ms { rx"a".replace(text, with: "b") == text },
     within 1ms { backtracking.matches(text) },
   ] {

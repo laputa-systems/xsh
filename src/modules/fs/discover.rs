@@ -149,7 +149,7 @@ fn filtered_rows(
     if !kind.is_dir() {
         return Err(walk_error(&io::ErrorKind::NotADirectory.into(), "fs.discover", CODE, span));
     }
-    let mut builder = super::ignore_walk_builder(root, search.hidden, search.ignore_files, search.gitignore);
+    let mut builder = super::ignore_walk_builder(root, search.hidden, search.ignore_files, search.gitignore, None);
     let rows = Arc::new(Mutex::new(Vec::new()));
     let output = rows.clone();
     builder.same_file_system(search.one_file_system).require_git(true).filter_entry(move |entry| {

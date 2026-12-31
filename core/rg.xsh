@@ -202,7 +202,7 @@ stream inputs(paths: List[Str], implicit_root: Bool, opts: RgOptions, type_glob:
     let file = fp"{target}"
     if directory(file) {
       let base = path.absolute(file)?
-      for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? {
+      for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false, ignore_names: [".rgignore"])? {
         continue when entry.kind != "file"
         continue when !selected_by_glob(opts.globs, entry.path, type_glob)
         let relative = entry.path.relative_to(base)

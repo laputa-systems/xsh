@@ -1,3 +1,20 @@
+test test_walk_ignore_basenames_are_explicit_and_local { |ctx|
+  let root = test.temp_dir(ctx, name: "ignore-policy")?
+  (root / ".fdignore").write("first\n")
+  (root / ".other").write("second\n")
+  (root / ".ignore").write("third\n")
+  for name in ["first", "second", "third"] { (root / name).write("data") }
+  let default_files = [row.path for row in fs.walk(root)? if row.kind == "file"]
+  assert default_files == [root / "second"]
+  let custom = [row.path for row in fs.walk(root, ignore_names: [".other"])? if row.kind == "file"]
+  assert custom == [root / "first"]
+  let standard = [row.path for row in fs.walk(root, ignore_names: [])? if row.kind == "file"]
+  assert standard.to_set() == [root / "first", root / "second"].to_set()
+  for invalid in ["", ".", "..", "/outside", "sub/file", "a\0b"] {
+    assert fs.walk(root, ignore_names: [invalid]) is Err(_)
+  }
+}
+
 test test_fs_discover_returns_matches_in_order_without_entering_them { |ctx|
   let root = test.temp_dir(ctx, name: "discover-order")?
   for directory in ["b/target/debug/target", "a/target", "target-old", "c/.git/target"] { fp"{root}/{directory}".mkdir() }
