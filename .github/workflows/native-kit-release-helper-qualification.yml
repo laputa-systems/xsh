@@ -1,0 +1,87 @@
+name: Native kit release helper source qualification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/native-kit-release-helper-qualification.yml'
+      - 'dev/ci-native-kit-qualification/release-helper-qualification.xsh'
+
+permissions:
+  contents: read
+
+jobs:
+  helpers:
+    if: >-
+      github.repository == 'laputa-systems/xsh' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.ref == 'test/native-kit-release-helper-qualification' &&
+      github.event.pull_request.base.sha == 'ae72580b780d02ad7d6c05fcd5540d3208703732' &&
+      contains(github.event.pull_request.body, '<!-- xsh-native-kit-release-helper-qualification -->')
+    name: Check and test the exact release helpers
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ae72580b780d02ad7d6c05fcd5540d3208703732
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .work/release-helper-driver
+          sparse-checkout: dev/ci-native-kit-qualification
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: 83de3dcef95196aa90ced1ea041a0f56108113cb
+          path: .work/release-helper-installer
+          sparse-checkout: src/buildlib/xsh
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15befa75a744f5b6f6e3b48de2b0691a8894096
+          path: .work/release-helper-transport
+          sparse-checkout: src/buildlib/xsh
+          persist-credentials: false
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+        with:
+          target: x86_64-unknown-linux-musl
+      - name: Verify source identities, build pinned tools and run the eight owned fixtures
+        env:
+          XSH_MODULE_PATH: ${{ github.workspace }}/dev:${{ github.workspace }}/dev/ci-native-kit-qualification
+        run: dev/bootstrap/xsh-run x86_64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock .work/release-helper-driver/dev/ci-native-kit-qualification/release-helper-qualification.xsh -- host "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/.work/release-helper-driver/dev/ci-native-kit-qualification" "$GITHUB_WORKSPACE/.work/release-helper-installer" "$GITHUB_WORKSPACE/.work/release-helper-transport"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-kit-release-helper-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .work/native-kit-release-helpers/identity.txt
+            .work/native-kit-release-helpers/list.json
+            .work/native-kit-release-helpers/events.jsonl
+            .work/native-kit-release-helpers/default-context-*.stdout
+            .work/native-kit-release-helpers/default-context-*.stderr
+            .work/native-kit-release-helpers/default-context-*.status
+            .work/native-kit-release-helpers/default-project-*.stdout
+            .work/native-kit-release-helpers/default-project-*.stderr
+            .work/native-kit-release-helpers/default-project-*.status
+            .work/native-kit-release-helpers/dependency-checks/*.stdout
+            .work/native-kit-release-helpers/dependency-checks/*.stderr
+            .work/native-kit-release-helpers/dependency-checks/*.status
+            .work/native-kit-release-helpers/dependency-checks/checker-version.txt
+            .work/native-kit-release-helpers/dependency-checks/identity.txt
+          if-no-files-found: warn
+          retention-days: 7
