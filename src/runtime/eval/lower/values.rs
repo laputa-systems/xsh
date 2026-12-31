@@ -117,7 +117,7 @@ pub(super) fn lower_const_param_default(
             };
             LoweredValue::Path(PathValue::from_text(arena.string_literal(value).as_ref()).ok()?)
         }
-        ArenaExprKind::Bytes(value) => LoweredValue::Bytes(arena.bytes_literal(value).clone()),
+        ArenaExprKind::Bytes(value) => LoweredValue::Bytes(arena.bytes_literal(value).clone().into()),
         ArenaExprKind::List(items) => {
             let mut values = Vec::new();
             for item in arena.list_elements(items) {

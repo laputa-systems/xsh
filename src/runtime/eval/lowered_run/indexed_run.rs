@@ -421,7 +421,7 @@ fn indexed_eager_atom_value<'e>(
         ExprView::Duration(value) => LoweredValue::Duration(value),
         ExprView::Bool(value) => LoweredValue::Bool(value),
         ExprView::Str(value) => LoweredValue::Str(Arc::from(value)),
-        ExprView::Bytes(value) => LoweredValue::Bytes(Arc::from(value)),
+        ExprView::Bytes(value) => LoweredValue::Bytes(value.into()),
         ExprView::PreparedRegex(value) => LoweredValue::Regex(Box::new(value.clone())),
         ExprView::PreparedConstant(value) => value.0.clone(),
         ExprView::Path(value) => LoweredValue::Path(

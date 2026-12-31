@@ -742,7 +742,7 @@ impl ValueRef<'_> {
             V::Duration => LoweredValue::Duration(DurationValue::borrow(self.context, &mut payload)?),
             V::Bool => LoweredValue::Bool(bool::borrow(self.context, &mut payload)?),
             V::Str => LoweredValue::Str(Arc::from(self.context.store.string(payload.raw()?)?)),
-            V::Bytes => LoweredValue::Bytes(Arc::from(self.context.store.bytes(payload.raw()?)?)),
+            V::Bytes => LoweredValue::Bytes(self.context.store.bytes(payload.raw()?)?.into()),
             V::Regex => LoweredValue::Regex(Box::new(
                 self.context.store.prepared_regexes.get(payload.raw()? as usize).cloned()
                     .ok_or_else(|| IrVerifyError::new("prepared regex is out of bounds"))?,

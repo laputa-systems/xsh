@@ -26,7 +26,7 @@ pub(crate) fn decode_text(format: Format, text: Arc<str>, span: Span) -> Result<
     from_reader(format, TextInput { text, position: 0 }, None, span)
 }
 
-pub(crate) fn decode_bytes(format: Format, bytes: Arc<[u8]>, span: Span) -> Result<StreamValue, RuntimeError> {
+pub(crate) fn decode_bytes(format: Format, bytes: crate::modules::bytes::SharedBytes, span: Span) -> Result<StreamValue, RuntimeError> {
     if bytes.len() > INPUT_LIMIT { return Err(failure("Limit", format.identifier(), "codec input exceeds 64 MiB", span)); }
     from_reader(format, Cursor::new(bytes), None, span)
 }

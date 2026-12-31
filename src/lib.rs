@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+#![feature(allocator_ext)]
 extern crate self as xsh;
 
 #[doc(hidden)]
