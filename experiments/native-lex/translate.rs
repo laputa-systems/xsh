@@ -669,7 +669,7 @@ struct Translator<'f> {
     /// The `List[Int]` parameters whose representation is matched once as `l{slot}`.
     int_lists: Vec<usize>,
     /// Which functions receive the logical call site as `call_site`.
-    call_sites: Vec<bool>,
+    call_sites: &'f [bool],
     tables: &'f mut Tables,
     /// The functions compiled in this translation, in hybrid mode; `None` compiles every call directly.
     covered: Option<&'f [bool]>,
@@ -3830,7 +3830,7 @@ fn symbol(function: &Function) -> String {
     format!("xsh_{}_{name}", function.index)
 }
 
-fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>, hybrid: bool) -> Emit<Emitted> {
+fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>, hybrid: bool, precomputed_call_sites: Option<&[bool]>) -> Emit<Emitted> {
     if let Some((_, name)) = used_capture(function) { return refuse(format!("the captured variable {name}")); }
     let returned = match &function.returns {
         Returns::Plain(ty) | Returns::Result(ty) if unsigned(ty) => return refuse("a UInt result"),
@@ -3849,7 +3849,14 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let lengths: Vec<usize> = function.params.iter().enumerate().filter_map(|(slot, ty)| {
         (matches!(ty, Ty::List(_) | Ty::Bytes | Ty::Str) && !written(&function.body, slot) && reads_length(&function.body, slot)).then_some(slot)
     }).collect();
-    let call_sites = call_site_users(functions, covered);
+    let computed;
+    let call_sites = match precomputed_call_sites {
+        Some(sites) => sites,
+        None => {
+            computed = call_site_users(functions, covered);
+            &computed
+        }
+    };
     let needs_call_site = call_sites.get(function.index).copied().unwrap_or(false);
     let mut translator = Translator {
         functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
@@ -4016,7 +4023,7 @@ impl Refusal {
 }
 
 /// Decides which functions are covered, together with every function they call.
-struct Coverage<'f> { functions: &'f [Function], hybrid: bool, open: Vec<usize>, known: Vec<Option<Cover>> }
+struct Coverage<'f> { functions: &'f [Function], call_sites: &'f [bool], hybrid: bool, open: Vec<usize>, known: Vec<Option<Cover>> }
 
 impl Coverage<'_> {
     fn of(&mut self, index: usize) -> Cover {
@@ -4043,7 +4050,7 @@ impl Coverage<'_> {
             }
         }
         self.open.pop();
-        let cover = match function(self.functions, own, &mut Tables::default(), None, self.hybrid) {
+        let cover = match function(self.functions, own, &mut Tables::default(), None, self.hybrid, Some(self.call_sites)) {
             Err(construct) => {
                 let mut direct: Vec<String> = refused(&own.body).into_iter().map(str::to_string).collect();
                 direct.retain(|other| *other != construct);
@@ -4111,7 +4118,8 @@ fn depth_of(index: usize, functions: &[Function], covered: &[bool], memo: &mut [
 }
 
 fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emit<Translation> {
-    let mut coverage = Coverage { functions, hybrid, open: Vec::new(), known: vec![None; functions.len()] };
+    let unmasked_call_sites = call_site_users(functions, None);
+    let mut coverage = Coverage { functions, call_sites: &unmasked_call_sites, hybrid, open: Vec::new(), known: vec![None; functions.len()] };
     for index in wanted { let _ = coverage.of(*index); }
     let mut covered_flags = vec![false; functions.len()];
     let mut refusal_reasons: Vec<Option<String>> = vec![None; functions.len()];
@@ -4139,7 +4147,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
             queued[index] = false;
             if covered_flags[index] { continue; }
             let mut probe_tables = Tables::default();
-            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid) {
+            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid, None) {
                 Ok(_) => {
                     covered_flags[index] = true;
                     let wake = std::mem::take(&mut waiters[index]);
@@ -4160,14 +4168,20 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         for index in candidates {
             if covered_flags[index] { continue; }
             let mut probe_tables = Tables::default();
-            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid) {
+            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid, None) {
                 Ok(_) => return refuse(format!("hybrid admission did not cover {}", functions[index].name)),
                 Err(reason) => refusal_reasons[index] = Some(reason),
             }
         }
     }
     let mut depths = vec![None; functions.len()];
-    let call_sites = call_site_users(functions, hybrid.then_some(&covered_flags));
+    let masked_call_sites;
+    let call_sites = if hybrid {
+        masked_call_sites = call_site_users(functions, Some(&covered_flags));
+        &masked_call_sites[..]
+    } else {
+        &unmasked_call_sites[..]
+    };
     let mut tables = Tables::default();
     let mut code = String::new();
     let mut boundary_consts = String::new();
@@ -4190,7 +4204,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         covered += 1;
         let depth = depth_of(*index, functions, &covered_flags, &mut depths);
         let Emitted { code: body, boundaries: function_boundaries } =
-            function(functions, own, &mut tables, hybrid.then_some(&covered_flags), hybrid)?;
+            function(functions, own, &mut tables, hybrid.then_some(&covered_flags), hybrid, Some(call_sites))?;
         code.push_str(&body);
         let boundary_list = if function_boundaries.is_empty() {
             "&[]".to_string()
