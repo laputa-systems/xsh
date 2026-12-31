@@ -5,8 +5,8 @@ use ci_image
 use transport_host as transport
 
 const TARGET = "x86_64-unknown-linux-musl"
-const SOURCE_REVISION = "7066b28085c9bfaf38b095ec2875b7ee7384221a"
-const SOURCE_TREE = "f350f6a9a6bfbe1cc90f121f4d58bd862c73dd50"
+const SOURCE_REVISION = "ae72580b780d02ad7d6c05fcd5540d3208703732"
+const SOURCE_TREE = "d903739ee66103f5780820851c64dff173ec1568"
 const INSTALLER_REVISION = "83de3dcef95196aa90ced1ea041a0f56108113cb"
 const TRANSPORT_REVISION = "c15befa75a744f5b6f6e3b48de2b0691a8894096"
 const DEV_MODULES = "/xsh-ci-checkout/dev:/xsh-ci-checkout/dev/ci-native-kit-qualification"
@@ -186,13 +186,16 @@ proc inside() [fs, process, env, time, error, io] {
   checked([@as_host, "/bin/touch", fp"{work}/xsht-config.ini".display()])
   let ids = [f"{TEST_FILE}::{name}" for name in TEST_NAMES]
   let filters = collect { for id in ids { yield @["--exact-id", id] } }
+  # The dev modules import formal inventory exports used by its checker and tests.
+  let lint_scope = ["dev", "formal/scripts", "formal/tests/scripts"]
   env ({HOME: home.display(), TMPDIR: tmp.display(), XDG_CACHE_HOME: cache.display()}) {
     # Ordinary discovery of the five dev helpers is a hard check. Explicit
     # moved proof-helper paths still need their pinned dependency context;
     # preserve the default explicit-path observations separately.
     env ({XSH_MODULE_PATH: ""}) {
       for action in ["check", "lint"] {
-        let result = transport.launch([@as_host, xsht.display(), action, "dev/ci-native-kit-qualification"])?
+        let scope = if action == "lint" { lint_scope } else { ["dev/ci-native-kit-qualification"] }
+        let result = transport.launch([@as_host, xsht.display(), action, @scope])?
         fp"{work}/default-project-{action}.stdout".write(result.stdout)
         fp"{work}/default-project-{action}.stderr".write(result.stderr)
         fp"{work}/default-project-{action}.status".write(f"{result.status}\n")
@@ -217,7 +220,7 @@ proc inside() [fs, process, env, time, error, io] {
     }
     env ({XSH_MODULE_PATH: DEV_MODULES, XSH_TEST_XSH_BIN: xsh.display()}) {
       checked([@as_host, xsht.display(), "check", @OWNED])
-      checked([@as_host, xsht.display(), "lint", @OWNED])
+      checked([@as_host, xsht.display(), "lint", @lint_scope, @OWNED])
       checked([@as_host, xsh.display(), "dev/ci-native-kit-qualification/ratchets-host.xsh", "--", "check-imports", xsht.display(),
         "/installer-checkout", "/transport-checkout", fp"{work}/dependency-checks".display()])
       let list = transport.checked([@as_host, xsht.display(), "test", "--list-json", @filters])?
