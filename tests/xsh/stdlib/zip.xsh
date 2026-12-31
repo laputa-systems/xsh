@@ -57,15 +57,15 @@ test test_empty_directory_and_corruption {
   assert zip.directory(oversized_name) is Err(zip.ZipError.Corrupt {..})
 }
 
-test test_zip64_and_multidisk_are_explicitly_unsupported {
+test test_missing_zip64_metadata_and_multidisk {
   let data = fixture()?
   let eocd = data.len() - 22
   let zip64 = bytes.with_le(data, 65535, 2, offset: eocd + 10) ?? b""
-  assert zip.directory(zip64) is Err(zip.ZipError.Unsupported {..})
+  assert zip.directory(zip64) is Err(zip.ZipError.Corrupt {..})
   let multidisk = bytes.with_le(data, 1, 2, offset: eocd + 4) ?? b""
   assert zip.directory(multidisk) is Err(zip.ZipError.Unsupported {..})
   let zip64_entry = bytes.with_le(data, 4294967295, 4, offset: 82 + 20) ?? b""
-  assert zip.directory(zip64_entry) is Err(zip.ZipError.Unsupported {..})
+  assert zip.directory(zip64_entry) is Err(zip.ZipError.Corrupt {..})
 }
 
 test test_entry_extra_and_comment_are_preserved {
@@ -83,7 +83,7 @@ test test_entry_extra_and_comment_are_preserved {
   let malformed = bytes.with_le(changed, 3, 2, offset: 133 + 2) ?? b""
   assert zip.directory(malformed) is Err(zip.ZipError.Corrupt {..})
   let zip64 = bytes.with_le(changed, 1, 2, offset: 133) ?? b""
-  assert zip.directory(zip64) is Err(zip.ZipError.Unsupported {..})
+  assert zip.directory(zip64)?.entries[0].extra == (bytes.with_le(extra, 1, 2) ?? b"")
 }
 
 test test_archive_comment_with_end_signature {
@@ -104,11 +104,62 @@ test test_archive_comment_ending_in_an_empty_end_record {
   assert directory.comment == comment
 }
 
-test test_zip64_locator_is_unsupported {
+test test_malformed_zip64_locator_is_corrupt {
   let data = fixture()?
   let end = data.len() - 22
   let record = bytes.concat([b"PK\x06\x06", bytes.zero(52)?])
   let locator = bytes.concat([b"PK\x06\x07", bytes.pack_le(0, 4)?, bytes.pack_le(end, 4)?, bytes.pack_le(0, 4)?, bytes.pack_le(1, 4)?])
   let changed = bytes.concat([data[..end], record, locator, data[end..]])
-  assert zip.directory(changed) is Err(zip.ZipError.Unsupported {..})
+  assert zip.directory(changed) is Err(zip.ZipError.Corrupt {..})
+}
+
+pure fixture_zip64() -> Result[Bytes, Error] {
+  let data = fixture()?
+  let extra = bytes.concat([b"\x01\x00\x18\x00", bytes.pack_le(6, 8)?, bytes.pack_le(6, 8)?, bytes.pack_le(0, 8)?])
+  let offset_extra = bytes.concat([b"\x01\x00\x08\x00", bytes.pack_le(41, 8)?])
+  let expanded = bytes.concat([data[..133], extra, data[133..184], offset_extra, data[184..]])
+  let a = bytes.with_le(expanded, 28, 2, offset: 82 + 30) ?? b""
+  let b = bytes.with_le(a, 4294967295, 4, offset: 82 + 20) ?? b""
+  let c = bytes.with_le(b, 4294967295, 4, offset: 82 + 24) ?? b""
+  let first_offset = bytes.with_le(c, 4294967295, 4, offset: 82 + 42) ?? b""
+  let second_length = bytes.with_le(first_offset, 12, 2, offset: 133 + 28 + 30) ?? b""
+  let d = bytes.with_le(second_length, 4294967295, 4, offset: 133 + 28 + 42) ?? b""
+  let end = d.len() - 22
+  let record = bytes.concat([b"PK\x06\x06", bytes.pack_le(44, 8)?, bytes.pack_le(45, 2)?, bytes.pack_le(45, 2)?, bytes.zero(8)?, bytes.pack_le(2, 8)?, bytes.pack_le(2, 8)?, bytes.pack_le(142, 8)?, bytes.pack_le(82, 8)?])
+  let locator = bytes.concat([b"PK\x06\x07", bytes.pack_le(0, 4)?, bytes.pack_le(end, 8)?, bytes.pack_le(1, 4)?])
+  let tail = bytes.concat([d[end..end + 8], bytes.pack_le(65535, 2)?, bytes.pack_le(65535, 2)?, bytes.pack_le(4294967295, 4)?, bytes.pack_le(4294967295, 4)?, d[end + 20..]])
+  bytes.concat([d[..end], record, locator, tail])
+}
+
+test test_zip64_directory_and_entry_match_rawzip {
+  let data = fixture_zip64()?
+  let directory = zip.directory(data)?
+  let reference = archive.list(data, .Zip)?.collect()
+  assert directory.offset == 82 and directory.size == 142
+  assert [entry.name for entry in directory.entries] == [item.path.bytes() for item in reference]
+  assert directory.entries[0].uncompressed_size == 6 and reference[0].size == 6
+  assert directory.entries[1].uncompressed_size == 6 and reference[1].size == 6
+  assert directory.entries[0].compressed_size == 6
+  assert directory.entries[0].local_header_offset == 0
+  assert directory.entries[1].local_header_offset == 41
+}
+
+test test_zip64_limits_and_truncation {
+  let data = fixture_zip64()?
+  let locator = data.len() - 42
+  let record = locator - 56
+  let bad_locator = bytes.with_le(data, record + 1, 8, offset: locator + 8) ?? b""
+  assert zip.directory(bad_locator) is Err(zip.ZipError.Corrupt {..})
+  let bad_size = bytes.with_le(data, 43, 8, offset: record + 4) ?? b""
+  assert zip.directory(bad_size) is Err(zip.ZipError.Corrupt {..})
+  let multi = bytes.with_le(data, 2, 4, offset: locator + 16) ?? b""
+  assert zip.directory(multi) is Err(zip.ZipError.Unsupported {..})
+  let too_large = bytes.with_le(data, 2147483648, 4, offset: record + 44) ?? b""
+  assert zip.directory(too_large) is Err(zip.ZipError.Unsupported {..})
+  let truncated_extra = bytes.with_le(data, 16, 2, offset: 82 + 30) ?? b""
+  assert zip.directory(truncated_extra) is Err(zip.ZipError.Corrupt {..})
+  let entry_disk = bytes.with_le(data, 1, 2, offset: 82 + 34) ?? b""
+  assert zip.directory(entry_disk) is Err(zip.ZipError.Unsupported {..})
+  let missing_disk = bytes.with_le(data, 65535, 2, offset: 82 + 34) ?? b""
+  assert zip.directory(missing_disk) is Err(zip.ZipError.Corrupt {..})
 }
