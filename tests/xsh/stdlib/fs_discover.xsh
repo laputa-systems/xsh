@@ -25,6 +25,18 @@ test test_fs_discover_returns_matches_in_order_without_entering_them { |ctx|
   assert found |> all .error == null
 }
 
+test test_fs_discover_can_enter_matching_directories { |ctx|
+  let root = test.temp_dir(ctx, name: "discover-enter-matches")?
+  fp"{root}/match/match".mkdir()
+  fp"{root}/match/match/match".write("data")
+  let pruned = fs.discover(root, ["match"])?
+  assert [row.path for row in pruned] == [fp"{root}/match"]
+  let entered = fs.discover(root, ["match"], prune: false)?
+  assert [row.path for row in entered] == [fp"{root}/match", fp"{root}/match/match", fp"{root}/match/match/match"]
+  let filtered = fs.discover(root, ["match"], prune: false, ignore_files: true)?
+  assert [row.path for row in filtered] == [row.path for row in entered]
+}
+
 test test_fs_discover_prefers_names_to_keep_and_keep_to_skip { |ctx|
   let root = test.temp_dir(ctx, name: "discover-rules")?
   for directory in [".venv/cache", ".work/cache", "Library/cache", "app/Library/cache", ".cache-a1", ".cache-zz/cache"] {
@@ -89,6 +101,9 @@ test test_fs_discover_reports_an_unreadable_directory_and_continues { |ctx|
   assert [row.path for row in filtered] == [locked, fp"{root}/open/wanted"]
   assert filtered[0].error != null
   assert filtered[1].error == null
+  let entered = fs.discover(root, ["locked", "wanted"], ignore_files: true, prune: false)?
+  assert [row.path for row in entered] == [locked, fp"{root}/open/wanted"]
+  assert entered[0].error != null and entered[1].error == null
 }
 
 test test_fs_discover_rejects_a_missing_root_and_a_path_as_a_pattern { |ctx|

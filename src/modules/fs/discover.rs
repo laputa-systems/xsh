@@ -79,6 +79,7 @@ pub(crate) struct Search {
     pub hidden: bool,
     pub exclude_dirs: Vec<String>,
     pub pattern: String,
+    pub prune: bool,
 }
 
 pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, RuntimeError> {
@@ -109,7 +110,7 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
             Verdict::Enter
         }
     };
-    if search.ignore_files || search.gitignore || !search.hidden {
+    if search.ignore_files || search.gitignore || !search.hidden || !search.prune {
         let rows = filtered_rows(search, span, decide)?;
         return records(search, span, rows);
     }
@@ -152,6 +153,7 @@ fn filtered_rows(
     let mut builder = super::ignore_walk_builder(root, search.hidden, search.ignore_files, search.gitignore, None);
     let rows = Arc::new(Mutex::new(Vec::new()));
     let output = rows.clone();
+    let prune = search.prune;
     builder.same_file_system(search.one_file_system).require_git(true).filter_entry(move |entry| {
         if interrupted() { return false; }
         let Some(kind) = entry.file_type() else { return false };
@@ -161,7 +163,7 @@ fn filtered_rows(
             Verdict::Report => {
                 let kind = if kind.is_dir() { "dir" } else if kind.is_file() { "file" } else if kind.is_symlink() { "symlink" } else { "other" };
                 output.lock().expect("pushing a match does not panic").push((entry.path().to_owned(), kind, None));
-                false
+                !prune && kind == "dir"
             }
         }
     });
@@ -182,6 +184,11 @@ fn filtered_rows(
 
 fn records(search: &Search, span: Span, mut rows: Vec<Row>) -> Result<Value, RuntimeError> {
     rows.sort_unstable_by(|left, right| left.0.as_os_str().as_bytes().cmp(right.0.as_os_str().as_bytes()));
+    rows.dedup_by(|later, earlier| {
+        if later.0 != earlier.0 { return false; }
+        if later.2.is_some() { earlier.2 = later.2.take(); }
+        true
+    });
     rows.into_iter()
         .map(|(path, kind, error)| found_record(&search.root, &path, kind, error))
         .collect::<Result<Vec<_>, _>>()

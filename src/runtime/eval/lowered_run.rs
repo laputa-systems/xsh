@@ -6508,7 +6508,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDiscover if (2..=10).contains(&values.len()) => {
+            callable; RuntimeOp::FsDiscover if (2..=11).contains(&values.len()) => {
                 let operation = "fs.discover";
                 let one_file_system =
                     lowered_bool_arg_or(values.get(4).cloned(), true, operation, span)?;
@@ -6522,10 +6522,11 @@ impl Evaluator {
                 let hidden = lowered_bool_arg_or(values.get(7).cloned(), true, operation, span)?;
                 let exclude_dirs = patterns(8)?;
                 let pattern = lowered_str_arg_owned(values.get(9).cloned(), "", operation, span)?;
+                let prune = lowered_bool_arg_or(values.get(10).cloned(), true, operation, span)?;
                 let path = lowered_path_arg(values.remove(0), operation, span)?;
                 let search = fs_module::Search {
                     root: self.host_path(&path), names, skip, keep, one_file_system,
-                    ignore_files, gitignore, hidden, exclude_dirs, pattern,
+                    ignore_files, gitignore, hidden, exclude_dirs, pattern, prune,
                 };
                 match fs_module::discover_filesystem(&search, span) {
                     Ok(found) => lowered_result_ok(lowered_value_from_runtime_any(&found).ok_or_else(|| {

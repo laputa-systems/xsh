@@ -2198,6 +2198,7 @@ fn fs_module() -> ModuleSig {
                     default_param("hidden", Type::Bool),
                     default_param("exclude_dirs", Type::List(Box::new(Type::Str))),
                     default_param("pattern", Type::Str),
+                    default_param("prune", Type::Bool),
                 ],
                 result(Type::List(Box::new(fs_found_type()))),
                 false,

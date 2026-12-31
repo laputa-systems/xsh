@@ -5,6 +5,8 @@ error AppletError = Usage : Usage
 
 enum Selection { AllEntries, Files, Directories, Links, Executables }
 
+type WalkEntry = {path: Path, kind: Str, ext: Str}
+
 pure selection(kind: Str) -> Result[Selection, Error] {
   match kind {
     "" => Ok(AllEntries)
@@ -45,6 +47,31 @@ proc emit(prefix: Path?, relative: Path, directory: Bool, nul: Bool) [io, error]
   let suffix = if directory { b"/" } else { b"" }
   let delimiter = if nul { b"\0" } else { b"\n" }
   io.write_stdout_bytes(bytes.concat([pathname.bytes(), suffix, delimiter]))
+}
+
+pure directory_excludes(excludes: List[Str]) -> Result[List[Str], Error] {
+  collect {
+    for exclude in excludes {
+      guard exclude.ends_with("/") else { fail "fd: --no-ignore-vcs exclusions must be directory names ending in /" }
+      yield exclude.byte_slice(0, exclude.byte_len() - 1)
+    }
+  }
+}
+
+stream candidates(base: Path, opts: FdOptions) [fs, error] -> Stream[WalkEntry] {
+  if opts.no_ignore_vcs and !opts.no_ignore {
+    let directories = directory_excludes(opts.excludes)?
+    let found = fs.discover(base, ["*"], one_file_system: false, ignore_files: true,
+      gitignore: false, hidden: opts.hidden, exclude_dirs: directories, prune: false)?
+    for entry in found {
+      continue when entry.error != null
+      yield WalkEntry(path: entry.path, kind: entry.kind, ext: entry.path.ext_or(""))
+    }
+  } else {
+    for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? |> sort-by .path {
+      yield WalkEntry(path: entry.path, kind: entry.kind, ext: entry.ext)
+    }
+  }
 }
 
 proc main(...argv: List[Str]) [fs, error, io] {
@@ -136,10 +163,6 @@ proc main(...argv: List[Str]) [fs, error, io] {
   if !opts.threads.is_empty() and (opts.threads != [1] or prune) {
     return Err(AppletError.Usage("fd: explicit threads require a single-threaded walk (-j 1)"))
   }
-  if opts.no_ignore_vcs and !prune and !opts.no_ignore {
-    return Err(AppletError.Usage("fd: --no-ignore-vcs requires a pruned directory search"))
-  }
-
   for root in roots {
     let base = path.absolute(root)?
     let prefix = if opts.absolute { base } else if operands.len() > 1 { root } else { null }
@@ -165,7 +188,7 @@ proc main(...argv: List[Str]) [fs, error, io] {
       }
       continue
     }
-    for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? |> sort-by .path {
+    for entry in candidates(base, opts) {
       let rel = entry.path.relative_to(base)
       continue when rel == p"."
       if let Ok(limit) = depth { continue when rel.bytes().split(b"/").len() > limit }

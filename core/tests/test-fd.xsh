@@ -17,6 +17,43 @@ test test_fd_prune_respects_selected_kind_and_depth { |ctx|
   assert !zero.status.ok and zero.stdout == ""
 }
 
+test test_fd_hidden_alias_file_selection_keeps_non_vcs_ignores { |ctx|
+  let root = test.temp_dir(ctx, name: "fd-hidden-files")?
+  fp"{root}/.git".mkdir()
+  fp"{root}/.git/target".write("metadata")
+  fp"{root}/.gitignore".write("vcs/\n")
+  fp"{root}/.ignore".write("ignored/\n")
+  fp"{root}/.fdignore".write("private/\n")
+  for dir in ["vcs", "ignored", "private", "target", ".hidden"] { fp"{root}/{dir}".mkdir() }
+  for dir in ["vcs", "ignored", "private", "target", ".hidden"] { fp"{root}/{dir}/target".write("data") }
+  let cli = fp"{ctx.core_dir}/fd.xsh"
+  let got = run.capture --bytes ${ctx.xsh_bin} $cli -- --prune --no-ignore-vcs -H -E ".git/" -t f -0 target $root
+  assert got.status.exit_code()? == 0, got.stderr.decode_lossy()
+  assert got.stdout == bytes.concat([fp"{root}/.hidden/target".bytes(), b"\0", fp"{root}/target/target".bytes(), b"\0", fp"{root}/vcs/target".bytes(), b"\0"])
+  let absent = run.capture --bytes ${ctx.xsh_bin} $cli -- --prune --no-ignore-vcs -H -E ".git/" -t f absent $root
+  assert absent.status.exit_code()? == 0 and absent.stdout == b""
+  let visible = run.capture --bytes ${ctx.xsh_bin} $cli -- --prune --no-ignore-vcs -E ".git/" -t f -0 target $root
+  assert visible.status.exit_code()? == 0
+  assert visible.stdout == bytes.concat([fp"{root}/target/target".bytes(), b"\0", fp"{root}/vcs/target".bytes(), b"\0"])
+  let invalid = run.capture --bytes ${ctx.xsh_bin} $cli -- --prune --no-ignore-vcs -E "/" -t f target $root
+  assert !invalid.status.ok and invalid.stdout == b""
+  let missing = run.capture --bytes ${ctx.xsh_bin} $cli -- --prune --no-ignore-vcs -t f target fp"{root}/missing"
+  assert !missing.status.ok and missing.stdout == b""
+}
+
+test test_fd_no_ignore_vcs_skips_unreadable_children { |ctx|
+  if unix.id()?.euid == 0 { test.skip("requires an unprivileged user for directory permissions") }
+  let root = test.temp_dir(ctx, name: "fd-unreadable")?
+  let locked = root / "locked"
+  locked.mkdir()
+  fp"{root}/target".write("data")
+  locked.chmod(0o000)
+  defer { locked.chmod(0o700) }
+  let got = run.capture --bytes ${ctx.xsh_bin} fp"{ctx.core_dir}/fd.xsh" -- --prune --no-ignore-vcs -H -E ".git/" -t f target $root
+  assert got.status.exit_code()? == 0 and got.stderr == b""
+  assert got.stdout == bytes.from_text(f"{root}/target\n")
+}
+
 test test_fd_glob_matches_the_complete_raw_basename { |ctx|
   let root = test.temp_dir(ctx, name: "fd-globs")?
   let raw = bytes.concat([root.bytes(), b"/a-\xff-b3.TXT"]) as Path
