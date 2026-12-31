@@ -77,15 +77,15 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
   if generated.exists(follow_symlinks: false) and fs.stat(generated, follow_symlinks: false)?.kind == "dir" {
     let dest = fp"{published}/regenerated"
     public_dir(dest)
-    for name in ["generated.rs", "generated_inventory.rs", "generated_cases.rs"] {
-      for suffix in ["", ".stderr", ".repeat.stderr"] {
+    for name in ["generated.rs", "generated_inventory.rs", "generated_cases.rs", "generated_cases_hybrid.rs"] {
+      for suffix in ["", ".repeat", ".stderr", ".repeat.stderr", ".receipt.json"] {
         publish_file(fp"{generated}/{name}{suffix}", fp"{dest}/{name}{suffix}")
       }
     }
@@ -99,7 +99,7 @@ export proc publish_evidence(work: Path) [fs, error] {
     "caught-hard-local-interp", "caught-hard-local-native", "caught-hard-nested-interp", "caught-hard-nested-native",
     @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
   ]
-  for scope in ["inventory", "interruptions", "scanner", "ratchets", "timing"] {
+  for scope in ["inventory", "interruptions", "scanner", "width", "ratchets", "timing"] {
     let source = fp"{work}/qualify-{scope}"
     continue unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
     let dest = fp"{published}/qualify-{scope}"
@@ -110,29 +110,67 @@ export proc publish_evidence(work: Path) [fs, error] {
   }
 }
 
-proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path) [fs, process, env, time, error, io] {
+# The default case translation intentionally excludes the hybrid-only roots.
+# Compare the complete ordered diagnostics (including final newline): any new,
+# missing, reordered or changed refusal is a failed qualification.
+pure expected_regeneration_stderr(file: Str) -> Bytes {
+  return b"" when file != "generated_cases.rs"
+  bytes.from_text([
+    "case_hybrid_recursive: not covered: a call to hybrid_countdown, which is not covered",
+    "case_hybrid_construct: not covered: a call to hybrid_lines_count, which is not covered",
+    "case_hybrid_transitive: not covered: a call to hybrid_forward, which is not covered",
+    "case_hybrid_result: not covered: a call to hybrid_result, which is not covered",
+    "case_hybrid_propagate: not covered: a call to hybrid_result, which is not covered",
+    "case_hybrid_nested: not covered: a call to hybrid_inner_question, which is not covered",
+    "case_hybrid_handled: not covered: a call to hybrid_handles, which is not covered",
+    "case_hybrid_defer: not covered: a call to hybrid_deferred, which is not covered",
+    "case_hybrid_sqlite_boundary: not covered: a call to hybrid_sqlite_count, which is not covered",
+    "case_hybrid_module_time: not covered: ExprModuleCall[time.sleep]: its effects [time] are admitted only in hybrid translation",
+    "case_hybrid_module_path_kind: not covered: ExprModuleCall[fs.cwd]: its effects [fs] are admitted only in hybrid translation",
+    "case_hybrid_module_io: not covered: ExprModuleCall[io.flush_stdout]: its effects [io] are admitted only in hybrid translation",
+    "case_hybrid_module_process: not covered: ExprModuleCall[process.current_pid]: its effects [process] are admitted only in hybrid translation",
+  ].join("\n") + "\n")
+}
+
+proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path, revision: Str) [fs, process, env, time, error, io] {
   let regenerated = fp"{work}/regenerated"
   private_work(regenerated)
   let tasks = [
     {file: "generated.rs", argv: ["translate", "dev/source_metrics.xsh", "lex_scalars"]},
     {file: "generated_inventory.rs", argv: ["translate", "experiments/native-lex/inventory.xsh", "parse_repository"]},
     {file: "generated_cases.rs", argv: ["translate-cases", "experiments/native-lex/cases.xsh"]},
+    {file: "generated_cases_hybrid.rs", argv: ["translate-cases", "--hybrid", "experiments/native-lex/cases.xsh"]},
   ]
+  var invalid = false
   var differs = false
   for task in tasks {
     let first = measure.launch([native.display(), @task.argv], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
     let second = measure.launch([native.display(), @task.argv], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
     let artifact = fp"{regenerated}/{task.file}"
     artifact.write(first.stdout)
+    fp"{regenerated}/{task.file}.repeat".write(second.stdout)
     fp"{regenerated}/{task.file}.stderr".write(first.stderr)
     fp"{regenerated}/{task.file}.repeat.stderr".write(second.stderr)
-    guard first.status == 0 and second.status == 0 and first.stderr.is_empty() and second.stderr.is_empty() and
-      !first.stdout.is_empty() and first.stdout == second.stdout else { fail f"{task.file}: generator refused or was nondeterministic" }
+    let expected_stderr = expected_regeneration_stderr(task.file)
+    let expected_match = first.stderr == expected_stderr and second.stderr == expected_stderr
+    let repeat_equal = !first.stdout.is_empty() and first.stdout == second.stdout
+    let valid = first.status == 0 and second.status == 0 and expected_match and repeat_equal
     let checked_in = fp"{root}/experiments/native-lex/{task.file}"
     let identical = first.stdout == checked_in.read_bytes()?
+    invalid = invalid or !valid
     differs = differs or !identical
-    print f"{task.file}: generated={measure.sha256_file(artifact)?} checked_in={measure.sha256_file(checked_in)?} identical={identical}"
+    measure.write_json(fp"{regenerated}/{task.file}.receipt.json", {
+      revision, argv: task.argv, first_status: first.status, repeat_status: second.status,
+      stdout_sha256: first.stdout.sha256().hex(), repeat_stdout_sha256: second.stdout.sha256().hex(),
+      stderr_sha256: first.stderr.sha256().hex(), repeat_stderr_sha256: second.stderr.sha256().hex(),
+      expected_stderr_sha256: expected_stderr.sha256().hex(), checked_in_sha256: measure.sha256_file(checked_in)?,
+      expected_match, repeat_equal, valid, identical,
+    })
+    print f"{task.file}: generated={measure.sha256_file(artifact)?} checked_in={measure.sha256_file(checked_in)?} identical={identical} valid={valid}"
   }
+  # Collect every genuine output and dual receipt even when one generator
+  # refuses or a table is stale. Never enter qualification with any mismatch.
+  guard !invalid else { fail "unexpected generator status, diagnostics or nondeterminism; inspect all four dual receipts. Nothing was promoted" }
   guard !differs else {
     fail "regenerated source differs from checkout; inspect artifacts, review and commit regeneration, then rerun. Nothing was promoted"
   }
@@ -172,16 +210,35 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     let forge_command = process.command_argv(FORGE, forge_argv, cwd: root, stdout: cargo_messages, stderr: compile_log, timeout: 1800s)
     let compiled = process.run(forge_command)?
     guard compiled.ok else { fail "pinned Forge runtime build failed; inspect forge-build.stderr" }
+    # Qualification only: execute the existing leaf/direct/native boundary parity test
+    # in the same strict Forge verification runtime, with native-lex compiled in.
+    let unit_argv = [FORGE, "test", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--lib", "--features", "native-lex", "leaf_calls_agree_with_frames", "--", "--format", "pretty"]
+    let unit = measure.launch(unit_argv, root, {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}, [], 1800s, scratch)?
+    fp"{work}/native-feature-unit.stdout.txt".write(unit.stdout)
+    fp"{work}/native-feature-unit.stderr".write(unit.stderr)
+    let unit_lines = (unit.stdout as Str).lines()
+    let observed = unit_lines |> where .starts_with("test ") and .ends_with("::leaf_calls_agree_with_frames ... ok") |> collect
+    let running = unit_lines |> where .starts_with("running ") and (.ends_with(" test") or .ends_with(" tests")) |> collect
+    let summaries = unit_lines |> where .starts_with("test result: ") |> collect
+    let passed = unit.status == 0 and running == ["running 1 test"] and observed.len() == 1 and summaries.len() == 1 and
+      summaries[0].starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;")
+    measure.write_json(fp"{work}/native-feature-unit.json", {revision, target: TARGET, profile: "verification", feature: "native-lex", argv: unit_argv,
+      status: unit.status, observed: observed, running, summaries, passed, stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
+    guard passed else { fail "native-lex feature unit gate must run and pass exactly one leaf_calls_agree_with_frames test" }
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
     guard output([interpreter.display(), "--version"], root, scratch)?.ends_with(expected) else {
       fail "matched interpreter must come from the exact clean source revision"
     }
-    verify_regeneration(native, root, work, scratch)
+    verify_regeneration(native, root, work, scratch, revision)
     let differential = measure.launch([native.display(), "compare"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
     fp"{work}/native-compare.txt".write(differential.stdout)
     fp"{work}/native-compare.stderr".write(differential.stderr)
     guard differential.status == 0 else { fail "native-lex differential inputs disagree" }
+    let hybrid = measure.launch([native.display(), "compare-cases", "--hybrid", "experiments/native-lex/cases.xsh"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
+    fp"{work}/native-compare-hybrid.txt".write(hybrid.stdout)
+    fp"{work}/native-compare-hybrid.stderr".write(hybrid.stderr)
+    guard hybrid.status == 0 else { fail "hybrid native-lex differential inputs disagree" }
     let snapshot = measure.launch([native.display(), "translate", "experiments/native-lex/cases.xsh", "record_argument_snapshot"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
     fp"{work}/record-snapshot-refusal.stderr".write(snapshot.stderr)
     measure.write_json(fp"{work}/record-snapshot-refusal.json", {status: snapshot.status, stdout_sha256: snapshot.stdout.sha256().hex(), stderr_sha256: snapshot.stderr.sha256().hex()})
@@ -213,7 +270,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     }
     measure.write_json(fp"{work}/runtime-identity.json", identity)
     let input = fp"{work}/real-xsh.json"
-    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "ratchets"] } else { ["inventory", "interruptions", "scanner"] }
+    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "width", "ratchets"] } else { ["inventory", "interruptions", "scanner", "width"] }
     var failed = false
     for scope in scopes {
       let dest = fp"{work}/qualify-{scope}"

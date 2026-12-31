@@ -2532,18 +2532,11 @@ impl Translator<'_> {
                 format!("{code}image.shape{shape}.record([{}]) }}", sorted.join(", "))
             }
             Expr::RecordSpread { base, fields } => {
-                let (shape, names) = self.shape(&ty)?;
-                let mut code = format!("{{ let base = {}; ", self.value(base, &Ty::Any)?);
-                for (field, (_, value)) in fields.iter().enumerate() {
-                    let _ = write!(code, "let f{field} = {}; ", self.value(value, &Ty::Any)?);
+                let mut code = format!("{{ let base = {}; let mut record = rt.record_spread(base)?; ", self.value(base, &Ty::Any)?);
+                for (name, value) in fields {
+                    let _ = write!(code, "let field = {}; record.field({name:?}, field); ", self.value(value, &Ty::Any)?);
                 }
-                let values: Vec<String> = names.iter().enumerate().map(|(position, name)| {
-                    match fields.iter().rposition(|field| field.0 == *name) {
-                        Some(field) => format!("f{field}"),
-                        None => format!("image.shape{shape}.field(base.borrow(), {position}, At(0, 0, 0))?.to_owned()"),
-                    }
-                }).collect();
-                format!("{code}image.shape{shape}.record([{}]) }}", values.join(", "))
+                format!("{code}record.finish()? }}")
             }
             Expr::Format(parts) => {
                 let mut code = String::from("{ let mut text = String::new(); ");
