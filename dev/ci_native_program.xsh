@@ -44,7 +44,7 @@ type Work = {cold: Arm, warm: Arm}
 type BuildReceipt = {covered: Int, functions: Int}
 ## One real compiler unit recorded by the pinned Forge timing log.
 export type ForgeUnit = {name: Str, target: Str, kinds: Str, start: Int, end: Int, status: Str, backend: Str, detail: Str, invocation: Str}
-type Package = {image: Str, sources: Str, generated: Str}
+type Package = {image: Str, proof: Str, sources: Str, generated: Str}
 type FrozenInput = {name: Str, sha256: Str, size: Int}
 type InputLock = {inputs: List[FrozenInput]}
 type Receipt = {stderr: Bytes, calls: List[Str]}
@@ -224,13 +224,14 @@ proc package_path(ctx: Context, script: Path) [fs, error] -> Result[Path, Error]
 proc package_identity(ctx: Context, script: Path) [fs, error] -> Result[Package, Error] {
   let directory = package_path(ctx, script)?
   let image = measure.sha256_file(fp"{directory}/image")?
+  let proof = measure.sha256_file(fp"{directory}/proof")?
   let sources = measure.sha256_file(fp"{directory}/sources")?
   let generated = measure.sha256_file(fp"{directory}/compiled.rs")?
-  Package(image:, sources:, generated:)
+  Package(image:, proof:, sources:, generated:)
 }
 
 pure package_hash(package: Package) -> Str {
-  bytes.from_text(f"{package.image}\n{package.sources}\n{package.generated}\n").sha256().hex()
+  bytes.from_text(f"{package.image}\n{package.proof}\n{package.sources}\n{package.generated}\n").sha256().hex()
 }
 
 proc build_program(ctx: Context, script: Path, name: Str, self_test: Bool) [fs, process, env, time, error] -> Result[Program, Error] {
@@ -602,7 +603,45 @@ proc fixture_results(ctx: Context, sources: Path, self_test: Bool) [fs, process,
       fp"{ctx.work}/{action}-dispatch.txt".write_lines(observed.dispatch)
       child_gone(right)
     }
+    embedded_proof_parity(ctx, native, sleep, references["short"])
     stale_import(ctx, sources, plain, native, sleep)
+  }
+}
+
+type ImagePhase = {count: Int, ns: Int}
+type ImagePhases = {decode: ImagePhase, structure: ImagePhase, proof: ImagePhase, full: ImagePhase}
+type EmbeddedReceipt = {phases: ImagePhases}
+type EmbeddedProofWitness = {mode: Str, phases: ImagePhases, dispatch: List[Str]}
+
+# Execute the installed native binary with the trusted proof, forced full verification,
+# and the independent full-verifier oracle, while proving actual dispatch and load phases.
+proc embedded_proof_parity(ctx: Context, native: Program, sleeper: Str, expected: Exit) [fs, process, env, time, error, io] {
+  for mode in ["trusted", "full", "oracle"] {
+    let slot = fp"{ctx.work}/embedded-proof-{mode}"
+    slot.mkdir()
+    let receipt = fp"{slot}/prepared.json"
+    let env: Map[Str] = {
+      LC_ALL: "C", XSH_PREPARED_CACHE: "off", XSH_NATIVE_TEST_DISPATCH: "1",
+      XSH_PREPARED_CACHE_RECEIPT: receipt.display(),
+      XSH_PREPARED_CACHE_VERIFY: if mode == "full" { "full" } else { "" },
+      XSH_PREPARED_CACHE_ORACLE: if mode == "oracle" { "1" } else { "" },
+    }
+    let remove = ISOLATE |> where . != "XSH_NATIVE_TEST_DISPATCH" and . != "XSH_PREPARED_CACHE_RECEIPT" |> collect
+    let launched = measure.launch(command(native, [slot.display(), sleeper, "short"]), ctx.work, env, remove, 180s, ctx.work)?
+    let actual = result(native, launched.status, launched.stdout, launched.stderr, true)?
+    parity(f"embedded proof {mode}", expected, actual)
+    guard actual.status == 0 and saw(actual.dispatch, "spin") else { fail f"embedded proof {mode} lacked native dispatch" }
+    child_gone(slot)
+    let phases = (json.read(receipt)?.require(EmbeddedReceipt)?).phases
+    guard phases.decode.count > 0 and phases.structure.count > 0 else { fail f"embedded proof {mode} lacked structural verification" }
+    if mode == "trusted" {
+      guard phases.proof.count > 0 and phases.full.count == 0 else { fail "embedded proof did not take the verified trust path" }
+    } else if mode == "full" {
+      guard phases.full.count > 0 and phases.proof.count == 0 else { fail "forced full verification did not run" }
+    } else {
+      guard phases.proof.count > 0 and phases.full.count > 0 else { fail "embedded proof oracle did not run both paths" }
+    }
+    measure.write_json(fp"{ctx.work}/embedded-proof-{mode}.json", EmbeddedProofWitness(mode, phases, actual.dispatch))
   }
 }
 
@@ -638,7 +677,7 @@ proc stale_import(ctx: Context, sources: Path, plain: Program, native: Program, 
   let _ = build(ctx, plain.script, binary, fp"{ctx.work}/cache-interrupt-program", fp"{ctx.work}/stale-import.build.log")?
   let changed_package = package_identity(ctx, plain.script)?
   let new_sha = measure.sha256_file(binary)?
-  guard changed_package.sources != old.sources and changed_package.generated != old.generated and new_sha != old_sha else {
+  guard changed_package.sources != old.sources and changed_package.proof != old.proof and changed_package.generated != old.generated and new_sha != old_sha else {
     fail "modified imported source reused a stale package or executable"
   }
   let left = fp"{ctx.work}/stale-interp"

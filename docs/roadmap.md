@@ -613,8 +613,16 @@ or a subprocess a program must avoid, and it needs a differential test against
 the fleet's own Git build.
 
 **G2 to G6 are not approved work.** Index parsing, transport, commit creation,
-porcelain commands, a `gh` replacement and a Git engine in Rust are all out of
-scope until the owner says otherwise.
+porcelain commands and a Git engine in Rust remain out of scope.
+
+**Owner direction, 2026-12-30.** The exclusion of a `gh` replacement is
+superseded. [XSH-764](../work/tickets/XSH-764.json) belongs to
+[Native Utility Displacement](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#native-utility-displacement), independently of Git engine work
+and filesystem search. Reuse typed Git operations and consolidate existing
+clients, starting with usr's `tools/ci-campaign/src/ghapi.xsh`. First-party
+applications import a shared GitHub module over direct HTTP. The thin `gh`
+command serves people and agents. Neither external `gh` nor `curl` may be a
+production transport. Qualify interpreted source before retiring binaries.
 
 ## Campaign: Python to XSH
 
@@ -2484,8 +2492,11 @@ benchmarks on a test XFS mount exhausted a shared host's PIDs. Through the publi
 process startup included, the same APFS home took 7.61 against 8.84 s, 30.0 against 34.8 s of CPU and
 22 against 31 MB.
 
-**Owner decision, 2026-12-19: managed `fd` stays installed.** First-party callers still move to
-`fs.discover`. The gate below applies if removal is reconsidered.
+**Owner direction, 2026-12-30.** [XSH-763](../work/tickets/XSH-763.json)
+supersedes the December 19 managed `fd` retention decision. Keep the discovery
+gate below. Share `fs.discover`, ignore rules and typed streaming search across
+thin `fd` and `rg` commands. Qualify human, agent and application usage under
+[Native Utility Displacement](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#native-utility-displacement) before removing each managed binary.
 
 Once XSH beats `fd`, retire the
 external `fd` dependency rather than keep two traversal engines. Qualify the exact
