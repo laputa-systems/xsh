@@ -25,6 +25,10 @@ static ALLOCATOR: xsh::mem_track::CountingAllocator<xsh::product_allocator::Allo
 
 const PROGRAM: Embedded<compiled::Image> = Embedded {
     image: include_bytes!(concat!(env!("XSH_NATIVE_PROGRAM"), "/image")),
+    image_digest: compiled::EMBEDDED_IMAGE_DIGEST,
+    proof: include_bytes!(concat!(env!("XSH_NATIVE_PROGRAM"), "/proof")),
+    proof_digest: compiled::EMBEDDED_PROOF_DIGEST,
+    proof_identity: compiled::EMBEDDED_PROOF_IDENTITY,
     sources: include_bytes!(concat!(env!("XSH_NATIVE_PROGRAM"), "/sources")),
     constants: compiled::Image::new,
     natives: compiled::NATIVE,
