@@ -7,10 +7,12 @@ use stdlib.redact
 export const API_URL = "https://api.github.com"
 const ATTEMPTS = 3
 const MAX_PAGES = 100
-const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
+## Read-only operation for transports with their own account selection.
+export const PULL_QUERY = r"""query Pull($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number state isDraft headRefOid
+      number state isDraft headRefOid isInMergeQueue
+      mergeQueueEntry { id position state headCommit { oid } }
     }
   }
 }"""
@@ -156,15 +158,20 @@ export proc call(client: Client, method: Str, route: Str, body: Str?, headers: L
 export proc graphql(client: Client, query: Str, variables: Map[Any], headers: List[Header] = []) -> Result[Response, Error] {
   let body = json.encode({query: query, variables: variables})?
   let response = call(client, "POST", "graphql", body, headers: headers + [Header(name: "Content-Type", value: "application/json")])?
-  let envelope = json.decode(response.body)?.require(Map[Any])?
+  let _ = graphql_data(response.body, response.status)?
+  Ok(response)
+}
+
+proc graphql_data(body: Str, status: Int) -> Result[Map[Any], Error] {
+  let envelope = json.decode(body)?.require(Map[Any])?
   if "errors" in envelope {
     let errors = (envelope.get("errors") ?? null).require(List[Any])?
-    if !errors.is_empty() { return Err(GithubError.Api(status: response.status, message: "GitHub GraphQL operation returned errors")) }
+    if !errors.is_empty() { return Err(GithubError.Api(status:, message: "GitHub GraphQL operation returned errors")) }
   }
-  if (envelope.get("data") ?? null).require(Map[Any]) is Err(_) {
-    return Err(GithubError.Permanent("GitHub GraphQL response has no data object"))
+  match (envelope.get("data") ?? null).require(Map[Any]) {
+    Ok(data) => Ok(data)
+    Err(_) => Err(GithubError.Permanent("GitHub GraphQL response has no data object"))
   }
-  Ok(response)
 }
 
 ## GitHub pull request lifecycle.
@@ -180,8 +187,39 @@ export pure pull_state_name(state: PullState) -> Str {
 }
 
 ## Identity and head commit, independent of checks and merge readiness.
-export type PullRequest = {number: Int, state: PullState, isDraft: Bool, headRefOid: Str}
-type WirePull = {number: Int, state: Str, isDraft: Bool, headRefOid: Str}
+export type PullRequest = {number: Int, state: PullState, isDraft: Bool, headRefOid: Str, entry: QueueEntry?}
+
+## A mergeable entry still awaits the final pull request disposition.
+export enum QueueState: Str {
+  Queued = "QUEUED", AwaitingChecks = "AWAITING_CHECKS", Mergeable = "MERGEABLE",
+  Unmergeable = "UNMERGEABLE", Locked = "LOCKED",
+}
+## Commit the caller qualified before enqueuing.
+export type QualifiedHead = {oid: Str}
+## Opaque GitHub node identifier for one attempt to enter the queue.
+export type EntryId = {value: Str}
+type Commit = {oid: Str}
+## The queue commit may be unavailable while the group is rebuilding.
+export type QueueEntry = {id: Str, position: Int, state: QueueState, headCommit: Commit?}
+type WirePull = {
+  number: Int, state: Str, isDraft: Bool, headRefOid: Str,
+  isInMergeQueue: Bool, mergeQueueEntry: QueueEntry?,
+}
+
+## Only a merged pull on the expected head proves integration.
+export enum Integration { Pending, InQueue(QueueEntry), Removed, Replaced, Integrated, Abandoned, Stale }
+
+## Reconcile the observed entry with the caller's last known queue identity.
+export pure integration(pull: PullRequest, expected_head: QualifiedHead, previous_entry: EntryId?) -> Integration {
+  return Stale when pull.headRefOid != expected_head.oid
+  return Integrated when pull.state == .Merged
+  return Abandoned when pull.state == .Closed
+  if let entry = pull.entry {
+    if let prior = previous_entry { return Replaced when prior.value != entry.id }
+    return InQueue(entry)
+  }
+  if previous_entry == null { Pending } else { Removed }
+}
 
 ## Look up one numbered pull request without interpolating caller input into GraphQL.
 export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> Result[PullRequest, Error] {
@@ -190,7 +228,12 @@ export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> 
   }
   let variables: Map[Any] = {owner: owner, name: name, number: number}
   let response = graphql(client, PULL_QUERY, variables)?
-  let pull = json.get(json.decode(response.body)?, ["data", "repository", "pullRequest"])?.require(WirePull)?
+  decode_pull(response.body, number)
+}
+
+## Validate a successful PULL_QUERY response, including partial GraphQL errors.
+export proc decode_pull(body: Str, number: Int) -> Result[PullRequest, Error] {
+  let pull = json.get(graphql_data(body, 200)?, ["repository", "pullRequest"])?.require(WirePull)?
   if pull.number != number { return Err(GithubError.Permanent("unexpected pull request number")) }
   let state: PullState = match pull.state {
     "OPEN" => Open
@@ -198,7 +241,16 @@ export proc pull_request(client: Client, owner: Str, name: Str, number: Int) -> 
     "MERGED" => Merged
     else => { return Err(GithubError.Permanent("unexpected pull request state")) }
   }
-  Ok(PullRequest(number:, state:, isDraft: pull.isDraft, headRefOid: pull.headRefOid))
+  let entry = pull.mergeQueueEntry
+  if pull.isInMergeQueue != (entry != null) or pull.headRefOid == "" {
+    return Err(GithubError.Permanent("inconsistent pull request identity or queue membership"))
+  }
+  if let found = entry {
+    if found.id == "" or state != .Open or pull.isDraft {
+      return Err(GithubError.Permanent("invalid merge queue entry"))
+    }
+  }
+  Ok(PullRequest(number:, state:, isDraft: pull.isDraft, headRefOid: pull.headRefOid, entry:))
 }
 
 ## Verify the configured credential against the selected host and return its login.

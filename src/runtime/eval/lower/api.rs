@@ -184,6 +184,7 @@ pub(super) fn lower_fs_files_args(args: &CheckedApiArguments) -> Option<LoweredF
         stat: args.get("stat"),
         hidden: args.get("hidden"),
         exts: args.get("exts"),
+        ignore_names: args.get("ignore_names"),
     })
 }
 

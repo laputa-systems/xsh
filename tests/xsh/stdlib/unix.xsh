@@ -413,8 +413,8 @@ print "not-reached"
 }
 
 # The process-group entries start and reap real children. `unix.reap_child_events`
-# collects every exited child of its process, so each test below runs its
-# script in a process of its own.
+# collects every exited child of its process without a live handle, so each test
+# below runs its script in a process of its own.
 proc process_groups_are_supported() [env, error] -> Bool {
   system.uname()?.sysname in ["Linux", "Darwin"]
 }
@@ -441,6 +441,34 @@ print ${events[0].pid == child.pid} ${events[0].status.exited_with(1)}
     status: 0,
   )?
   assert output.stdout == "true true\n"
+}
+
+test test_unix_reap_child_events_leaves_the_status_of_a_live_handle { |ctx|
+  guard process_groups_are_supported() else {
+    test.skip("unix process groups need Linux or macOS")
+    return
+  }
+  let output = test.expect(
+    ctx,
+    r"""type ChildEvent = {pid: Int, status: Status}
+let first = spawn process.command_argv("sh", ["sh", "-c", "exit 4"])?
+let orphan = unix.spawn_process_group(process.command_argv("sh", ["sh", "-c", "exit 5"]))?
+let last = spawn process.command_argv("sh", ["sh", "-c", "exit 6"])?
+var ended = false
+while ! ended {
+  let states = [entry.status for entry in process.list()? if entry.pid in [first.pid, orphan.pid, last.pid]]
+  ended = states == ["Z", "Z", "Z"]
+}
+let events: List[ChildEvent] = unix.reap_child_events()?.collect()
+print ${events.len()} ${events[0].pid == orphan.pid} ${events[0].status.exited_with(5)}
+print ${unix.reap_child_events()?.collect().is_empty()}
+let one = process.wait_any([last])?
+let two = process.wait_any([first])?
+print ${one.status.exited_with(6)} ${two.status.exited_with(4)}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "1 true true\ntrue\ntrue true\n", output.stderr
 }
 
 test test_unix_reap_child_events_reports_a_signal_status { |ctx|

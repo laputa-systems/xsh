@@ -4,6 +4,8 @@ use stdlib.search
 
 type RgOptions = {
   ignore_case: Bool,
+  smart_case: Bool,
+  case_sensitive: Bool,
   fixed: Bool,
   word: Bool,
   line_match: Bool,
@@ -31,9 +33,7 @@ type RgOptions = {
   operands: List[Str],
 }
 
-pure selected_by_glob(globs: List[Str], file_path: Path, type_glob: Bytes?) -> Bool {
-  let name = match_name.basename(file_path.bytes())
-  return false when type_glob != null and ! match_name.glob_bytes(type_glob, name)
+pure selected_name(globs: List[Str], name: Bytes, ancestor: Bool) -> Bool {
   var selected = true
   var matched = false
   for glob in globs {
@@ -42,9 +42,19 @@ pure selected_by_glob(globs: List[Str], file_path: Path, type_glob: Bytes?) -> B
     if match_name.glob_bytes(bytes.from_text(pattern), name) {
       matched = true
       selected = !exclude
-    } else if !matched and !exclude { selected = false }
+    } else if !ancestor and !matched and !exclude { selected = false }
   }
   selected
+}
+
+pure selected_by_glob(globs: List[Str], relative: Path, type_glob: Bytes?) -> Bool {
+  if type_glob != null and !match_name.glob_bytes(type_glob, match_name.basename(relative.bytes())) { return false }
+  return true when globs.is_empty()
+  let parts = relative.bytes().split(b"/")
+  for index in range(parts.len()) {
+    return false unless selected_name(globs, parts[index], ancestor: index + 1 < parts.len())
+  }
+  true
 }
 
 stream stdin_chunks() [io, error] -> Stream[Bytes] {
@@ -110,7 +120,9 @@ proc search_file(input: Input, matcher: search.Matcher, show_file: Bool, options
 
 proc main(...argv: List[Str]) [fs, error, io] {
   let opts: RgOptions = cli.applet(argv, {
-    ignore_case: {form: "-i --ignore-case", default: false},
+    ignore_case: {form: "-i --ignore-case", default: false, conflicts: ["smart_case", "case_sensitive"]},
+    smart_case: {form: "-S --smart-case", default: false, conflicts: ["ignore_case", "case_sensitive"]},
+    case_sensitive: {form: "-s --case-sensitive", default: false, conflicts: ["ignore_case", "smart_case"]},
     fixed: {form: "-F --fixed-strings", default: false},
     word: {form: "-w --word-regexp", default: false},
     line_match: {form: "-x --line-regexp", default: false},
@@ -171,7 +183,8 @@ proc execute(opts: RgOptions, highlight: Bool) [fs, error, io] -> Result[Bool] {
     return found
   }
   let patterns = if has_patterns { opts.pattern_option } else { [opts.operands[0]] }
-  let matcher = search.compile(patterns, fixed: opts.fixed, insensitive: opts.ignore_case, word: opts.word, whole: opts.line_match)?
+  let insensitive = if opts.smart_case { search.smart_fold(patterns, fixed: opts.fixed)? } else { opts.ignore_case }
+  let matcher = search.compile(patterns, fixed: opts.fixed, insensitive:, word: opts.word, whole: opts.line_match)?
   var any_match = false
   for file in files {
     let show_file = !opts.no_filename and (opts.with_filename or paths.len() > 1 or file.discovered)
@@ -202,10 +215,10 @@ stream inputs(paths: List[Str], implicit_root: Bool, opts: RgOptions, type_glob:
     let file = fp"{target}"
     if directory(file) {
       let base = path.absolute(file)?
-      for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false)? {
+      for entry in fs.walk(base, gitignore: !opts.no_ignore, hidden: opts.hidden, stat: false, ignore_names: [".rgignore"])? {
         continue when entry.kind != "file"
-        continue when !selected_by_glob(opts.globs, entry.path, type_glob)
         let relative = entry.path.relative_to(base)
+        continue when !selected_by_glob(opts.globs, relative, type_glob)
         yield Input(if implicit_root { relative } else { file / relative }, true)
       }
     } else {

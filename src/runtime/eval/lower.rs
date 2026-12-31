@@ -217,6 +217,7 @@ struct LoweredFsFilesArgs {
     stat: Option<CallArgument>,
     hidden: Option<CallArgument>,
     exts: Option<CallArgument>,
+    ignore_names: Option<CallArgument>,
 }
 
 struct LoweredFsListArgs {
@@ -6659,7 +6660,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         push_build_row!(self, expr, if plan.signature.op == RuntimeOp::FsFiles {
                             BuildExprRow::FsFiles { root, gitignore, stat, hidden, exts, result_wrapped: true, span }
                         } else {
-                            BuildExprRow::FsWalk { root, gitignore, stat, hidden, exts, result_wrapped: true, span }
+                            BuildExprRow::FsWalk { root, gitignore, stat, hidden, ignore_names: argument("ignore_names"), result_wrapped: true, span }
                         })
                     } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::FsFile | crate::modules::MethodReceiver::SharedMap | crate::modules::MethodReceiver::SqliteDb
                         | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream| crate::modules::MethodReceiver::Http2Connection)) = (receiver, plan.receiver)

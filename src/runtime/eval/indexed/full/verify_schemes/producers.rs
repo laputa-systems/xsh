@@ -7374,15 +7374,14 @@ impl<'a> ProducerProof<'a> {
                 self.verify_native_call(&decoder, instruction, op, call_plan.map(AsRef::as_ref), arguments, &expected)
             }
             schema::ExprView::FsFiles { root, gitignore, stat, hidden, exts, result_wrapped, .. }
-            | schema::ExprView::FsWalk { root, gitignore, stat, hidden, exts, result_wrapped, .. } => {
+            | schema::ExprView::FsWalk { root, gitignore, stat, hidden, ignore_names: exts, result_wrapped, .. } => {
                 let op = if self.store.tags[instruction] == FullTag::ExprFsFiles { super::super::RuntimeOp::FsFiles } else { super::super::RuntimeOp::FsWalk };
                 let result = FullDecoder::registered_api_operation_return_type(op)?;
                 let physical = if result_wrapped { &result } else { result.result_ok().ok_or_else(|| IrVerifyError::new("filesystem stream contract has no Result payload"))? };
                 if !physical.matches_expected(&expected) { return Err(IrVerifyError::new("filesystem stream producer disagrees with its result contract")); }
                 let arguments = if op == super::super::RuntimeOp::FsFiles { vec![Some(root), gitignore, stat, exts, hidden] }
                 else {
-                    if exts.is_some() { return Err(IrVerifyError::new("filesystem walk has an unregistered extension option")); }
-                    vec![Some(root), gitignore, stat, hidden]
+                    vec![Some(root), gitignore, stat, hidden, exts]
                 }.into_iter().map(|value| value.map(|value| value.raw() as usize)).collect();
                 self.verify_native_call(&decoder, instruction, op, None, arguments, &result)
             }

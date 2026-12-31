@@ -371,6 +371,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
             &["json", "file", "dynamic"],
         )),
+        ("json", "project") => Some((
+            "Reads selected top-level fields of a JSON object from bytes.",
+            "Missing fields stay absent. Selected values follow json.decode, including its integer range and UTF-8 rules. Unselected values must obey JSON grammar and decoder limits, but their string bytes need not be UTF-8 and their numbers need not fit XSH. Top-level keys are strict and must be unique. This is not whole-document validation.",
+            &["json", "bytes", "projection"],
+        )),
         ("json", "decode") => Some((
             "Parses one JSON document from UTF-8 text.",
             "Successful parsing returns Any; require a schema before trusting fields. A number written with a fraction or an exponent is a Float even when it is whole, so 2.0 and 1e2 are Floats; other numbers are Int and fail with CodecError.Overflow outside i64.",
@@ -483,7 +488,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "files" | "walk") => Some((
             "Produces lazy structured filesystem entries.",
-            "Honors .gitignore files even outside a Git checkout. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",
+            "Honors .gitignore files even outside a Git checkout. On fs.walk, ignore_names replaces the additional per-directory ignore filenames (default [\".fdignore\"]). An empty list retains only the standard ignore rules. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "dirs") => Some((
@@ -945,6 +950,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Encodes a signed integer as two's complement.",
             "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
             &["bytes", "encoding", "integer", "endian"],
+        )),
+        ("bytes", "mix_signed") => Some((
+            "Adds blocks of signed samples and multiplies the sum by a gain.",
+            "Samples are 1, 2, or 4 bytes wide in little or big endian order. Each result is rounded to the nearest sample, and one outside the signed range becomes the nearest end of it. Blocks of different lengths, a length that is no multiple of the width, and a gain that is not finite return an error. An empty list gives no bytes.",
+            &["bytes", "samples", "sound", "integer", "endian"],
         )),
         ("bytes", "unpack_signed") => Some((
             "Reads a two's complement integer from a byte offset.",
@@ -2315,7 +2325,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "reap_child_events") => Some((
             "Reaps available Unix child events.",
-            "Reaping consumes wait status from the host and must be coordinated with the process owner that spawned the child.",
+            "Reaps every child that has ended, such as one from unix.spawn_process_group or an orphan that a subreaper adopted. A child that a live process handle still waits for is left to that handle.",
             &["unix", "process", "reaping"],
         )),
         ("unix", "wait_pid1_event") => Some((
