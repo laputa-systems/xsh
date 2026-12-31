@@ -7921,7 +7921,7 @@ impl Evaluator {
                     span,
                 )?;
                 match bytes_module::read_at(self.host_path(&path), offset, length, regular, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
                     Err(error) => lowered_result_err_value(error),
                 }
             }

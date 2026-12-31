@@ -201,10 +201,14 @@ pub(crate) fn zero_arc(length: i64, span: Span) -> Result<SharedBytes, RuntimeEr
         return Err(RuntimeError::new("bytes-zero", "length cannot be negative").with_span(span));
     }
     let length = usize::try_from(length).map_err(|_| out_of_memory())?;
-    let payload = Box::<[u8]>::try_new_zeroed_slice(length).map_err(|_| out_of_memory())?;
+    shared_zeroed(length).ok_or_else(out_of_memory)
+}
+
+fn shared_zeroed(length: usize) -> Option<SharedBytes> {
+    let payload = Box::<[u8]>::try_new_zeroed_slice(length).ok()?;
     // SAFETY: structure(none): the allocation is zeroed and every byte is a valid u8.
     let bytes = unsafe { payload.assume_init() };
-    Arc::try_new(bytes).map(SharedBytes::Buffer).map_err(|_| out_of_memory())
+    Arc::try_new(bytes).ok().map(SharedBytes::Buffer)
 }
 
 fn arc_payload_fits(length: usize) -> bool {
@@ -765,7 +769,7 @@ pub(crate) fn read_at(
     length: i64,
     regular: bool,
     span: Span,
-) -> Result<Vec<u8>, RuntimeError> {
+) -> Result<SharedBytes, RuntimeError> {
     let kind = "bytes-read-at";
     if offset < 0 {
         return Err(RuntimeError::new(kind, "offset cannot be negative").with_span(span));
@@ -780,11 +784,10 @@ pub(crate) fn read_at(
     guard_regular_file(&file, regular, kind, span)?;
     file.seek(SeekFrom::Start(offset as u64))
         .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(length)
-        .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))?;
-    data.resize(length, 0);
-    file.read_exact(&mut data)
+    let mut data = shared_zeroed(length).ok_or_else(|| {
+        RuntimeError::host(kind, &std::io::Error::from_raw_os_error(libc::ENOMEM)).with_span(span)
+    })?;
+    file.read_exact(data.make_mut())
         .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
     Ok(data)
 }
@@ -1469,6 +1472,16 @@ mod tests {
         assert_eq!(&*unchanged, b"abc");
         assert!(with_bytes_vec(b"abc".to_vec(), 4, b"").is_none());
         assert_eq!(with_bytes_vec(b"abc".to_vec(), 1, b""), Some(b"abc".to_vec()));
+    }
+
+    #[test]
+    fn read_at_reports_allocation_refusal_before_reading() {
+        let span = test_span();
+        let path = std::env::current_exe().unwrap();
+        let error = read_at(path, 0, i64::MAX, true, span).unwrap_err();
+        assert_eq!(error.kind, "bytes-read-at");
+        assert_eq!(error.errno(), Some(i64::from(libc::ENOMEM)));
+        assert_eq!(error.span, Some(span));
     }
 
     #[test]
