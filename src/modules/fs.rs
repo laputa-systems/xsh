@@ -1688,8 +1688,12 @@ pub(crate) fn walk_filesystem(
     hidden: bool,
     emit: WalkEmit,
     exts: Vec<String>,
+    ignore_names: Option<Vec<String>>,
     span: Span,
 ) -> Result<StreamValue, RuntimeError> {
+    if ignore_names.iter().flatten().any(|name| name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains(['/', '\0'])) {
+        return Err(RuntimeError::new("fs-walk", "expected ignore file basenames").with_span(span));
+    }
     walk_root_type(&root)
         .map_err(|error| RuntimeError::host("fs-walk", &error).with_span(span))?;
     let ext_filter = WalkExtFilter::new(exts);
@@ -1700,6 +1704,7 @@ pub(crate) fn walk_filesystem(
         hidden,
         emit,
         ext_filter,
+        ignore_names,
         span,
     };
     Ok(StreamValue::from_live(
@@ -4137,6 +4142,7 @@ pub(crate) struct WalkSpec {
     hidden: bool,
     emit: WalkEmit,
     ext_filter: Option<WalkExtFilter>,
+    ignore_names: Option<Vec<String>>,
     span: Span,
 }
 
@@ -4169,7 +4175,7 @@ pub(crate) enum IgnoreWalkStream {
 impl LiveStream for IgnoreWalkStream {
     fn next(&mut self, _span: Span) -> Result<Option<Value>, RuntimeError> {
         if let Self::Pending(spec) = self {
-            let builder = ignore_walk_builder(&spec.root, spec.hidden, spec.gitignore, spec.gitignore);
+            let builder = ignore_walk_builder(&spec.root, spec.hidden, spec.gitignore, spec.gitignore, spec.ignore_names.as_deref());
             *self = Self::Running {
                 iter: Box::new(builder.build()),
                 spec: spec.clone(),
@@ -4197,7 +4203,7 @@ impl LiveStream for IgnoreWalkStream {
     }
 }
 
-fn ignore_walk_builder(root: &Path, hidden: bool, ignore_files: bool, gitignore: bool) -> ignore::WalkBuilder {
+fn ignore_walk_builder(root: &Path, hidden: bool, ignore_files: bool, gitignore: bool, names: Option<&[String]>) -> ignore::WalkBuilder {
     let mut builder = ignore::WalkBuilder::new(root);
     builder
         .hidden(!hidden)
@@ -4208,7 +4214,11 @@ fn ignore_walk_builder(root: &Path, hidden: bool, ignore_files: bool, gitignore:
         .git_exclude(gitignore)
         .require_git(false);
     if ignore_files {
-        builder.add_custom_ignore_filename(".fdignore");
+        if let Some(names) = names {
+            for name in names { builder.add_custom_ignore_filename(name); }
+        } else {
+            builder.add_custom_ignore_filename(".fdignore");
+        }
     }
     builder
 }

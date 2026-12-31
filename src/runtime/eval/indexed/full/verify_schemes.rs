@@ -3673,13 +3673,12 @@ fn verify_body_expression(
             SchemeType::Ground(commands::native_call(crate::modules::RuntimeOp::FsTempDir, &[], budget)?)
         }
         schema::ExprView::FsFiles { root, gitignore, stat, hidden, exts, result_wrapped, .. }
-        | schema::ExprView::FsWalk { root, gitignore, stat, hidden, exts, result_wrapped, .. } => {
+        | schema::ExprView::FsWalk { root, gitignore, stat, hidden, ignore_names: exts, result_wrapped, .. } => {
             if !result_wrapped { return Err(IrVerifyError::new("generic filesystem stream has no Result contract")); }
             let (op, operands) = if store.tags[instruction] == FullTag::ExprFsFiles {
                 (crate::modules::RuntimeOp::FsFiles, vec![Some(root), gitignore, stat, exts, hidden])
             } else {
-                if exts.is_some() { return Err(IrVerifyError::new("filesystem walk has an unregistered extension option")); }
-                (crate::modules::RuntimeOp::FsWalk, vec![Some(root), gitignore, stat, hidden])
+                (crate::modules::RuntimeOp::FsWalk, vec![Some(root), gitignore, stat, hidden, exts])
             };
             let mut arguments = Vec::with_capacity(operands.len());
             for operand in operands { arguments.push(operand.map(|value| child(value, budget)).transpose()?); }

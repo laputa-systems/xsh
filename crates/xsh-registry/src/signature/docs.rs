@@ -488,7 +488,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "files" | "walk") => Some((
             "Produces lazy structured filesystem entries.",
-            "Honors .gitignore files even outside a Git checkout. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",
+            "Honors .gitignore files even outside a Git checkout. On fs.walk, ignore_names replaces the additional per-directory ignore filenames (default [\".fdignore\"]). An empty list retains only the standard ignore rules. Use gitignore: false to include ignored entries. The default hidden: false omits dot-prefixed files and directories. Use stream terminals to choose materialization. With stat: false the metadata fields are unavailable, and reading one fails with metadata-unavailable instead of returning a placeholder.",
             &["filesystem", "streaming", "walk"],
         )),
         ("fs", "dirs") => Some((
