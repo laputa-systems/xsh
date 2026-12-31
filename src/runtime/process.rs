@@ -141,41 +141,31 @@ pub(crate) fn wait_any_child_nohang(
 }
 
 /// Reaps every child that has ended, except those whose status a live handle
-/// or capture still waits for. `children` lists the children of this process.
-/// It is asked only when such a child is in the way: the kernel reports the
-/// first child that has ended and cannot be told to skip it.
+/// or capture still waits for. `children` lists the children of this process
+/// and is asked only when one has ended.
 pub(crate) fn reap_unowned_children(
     children: impl FnOnce() -> io::Result<Vec<i32>>,
 ) -> io::Result<Vec<(rprocess::Pid, rprocess::WaitStatus)>> {
     let mut authority = child_status_authority();
     authority.refresh_status_retention()?;
     let mut reaped = Vec::new();
-    while let Some(pid) = first_ended_child()? {
-        if authority.owns(pid) {
-            for pid in children()? {
-                if !authority.owns(pid) {
-                    reaped.extend(reap_ended_child(pid)?);
-                }
+    if a_child_has_ended()? {
+        for pid in children()? {
+            if !authority.owns(pid) {
+                reaped.extend(reap_ended_child(pid)?);
             }
-            break;
         }
-        reaped.extend(reap_ended_child(pid)?);
     }
     Ok(reaped)
 }
 
-fn first_ended_child() -> io::Result<Option<i32>> {
-    // SAFETY: `siginfo_t` is a C struct of integers and pointers, for which all zeroes is a value.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `info` is a live out-parameter that the call only writes.
-    if unsafe { libc::waitid(libc::P_ALL, 0, &mut info, options) } != 0 {
-        let error = io::Error::last_os_error();
-        return if error.raw_os_error() == Some(libc::ECHILD) { Ok(None) } else { Err(error) };
+fn a_child_has_ended() -> io::Result<bool> {
+    let options = rprocess::WaitIdOptions::EXITED | rprocess::WaitIdOptions::NOHANG | rprocess::WaitIdOptions::NOWAIT;
+    match rprocess::waitid(rprocess::WaitId::All, options) {
+        // There are no children.
+        Err(rio::Errno::CHILD) => Ok(false),
+        ended => Ok(ended?.is_some()),
     }
-    // SAFETY: `waitid` filled the fields of a child that ended, or left the zeroes when none had.
-    let pid = unsafe { info.si_pid() };
-    Ok((pid != 0).then_some(pid))
 }
 
 fn reap_ended_child(pid: i32) -> io::Result<Option<(rprocess::Pid, rprocess::WaitStatus)>> {
