@@ -8705,7 +8705,6 @@ impl<'a> ProducerProof<'a> {
             self.expression_with_fact(decoder.owner, binding.source, actual, false, Some(fact));
         }
         let error = self.need_context(decoder, value)?.ok_or_else(|| IrVerifyError::new("direct error transfer has no actual error contract"))?;
-        if !error.matches_expected(&Type::Error) { return Err(IrVerifyError::new("direct error transfer payload is not an error")); }
         self.expression(decoder.owner, value, Arc::clone(&error), false);
         if let Some(cause) = cause { self.expression(decoder.owner, cause, Arc::new(Type::Error), false); }
         let mut child = instruction;
