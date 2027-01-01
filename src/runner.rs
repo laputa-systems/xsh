@@ -572,6 +572,10 @@ pub struct EntryManifestWitness {
     pub module_roots: Vec<PathBuf>,
     pub project_config: crate::project::ProjectConfigDiscovery,
     pub manifest: Vec<u8>,
+    /// Ordered error kinds returned by the original import lookup. The legacy
+    /// manifest still merges absence classes; this is not replay authority.
+    #[cfg(any(test, feature = "native-lex"))]
+    pub absence_observations: Vec<crate::loader::ImportAbsenceObservation>,
     pub source_digests: Vec<(String, [u8; 32])>,
 }
 
@@ -795,6 +799,13 @@ fn prepare_entry_source(
             }
         }
         receipt::entry_lookup(lookup);
+        #[cfg(any(test, feature = "native-lex"))]
+        let mut probes = if capture_context.is_some() {
+            Some(crate::loader::EntryProbes::observing_absences())
+        } else {
+            locator.is_some().then(crate::loader::EntryProbes::default)
+        };
+        #[cfg(not(any(test, feature = "native-lex")))]
         let mut probes = (locator.is_some() || capture_context.is_some())
             .then(crate::loader::EntryProbes::default);
         let (sources, parsed, scope) = observe_phase_time(
@@ -809,6 +820,9 @@ fn prepare_entry_source(
             return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
         }
         let witness = capture_context.as_ref().and_then(|(canonical, cwd, module_search)| {
+            #[cfg(any(test, feature = "native-lex"))]
+            let probes = probes.as_mut()?;
+            #[cfg(not(any(test, feature = "native-lex")))]
             let probes = probes.as_ref()?;
             let project_config = project_config.as_ref()?;
             // Discovery for a relative entry used its own earlier cwd sample.
@@ -837,6 +851,8 @@ fn prepare_entry_source(
                 module_roots: module_roots.clone(),
                 project_config: project_config.clone(),
                 manifest,
+                #[cfg(any(test, feature = "native-lex"))]
+                absence_observations: probes.take_absence_observations()?,
                 source_digests: crate::runtime::eval::source_digests(&sources),
             })
         });
@@ -1418,14 +1434,30 @@ mod selected_entry_observation_tests {
 
         // A successfully loaded project can have a raw research observation,
         // but is outside the strict first sidecar context.
-        fs::create_dir(root.join("lib")).expect("create project module root");
-        fs::write(root.join(crate::project::PROJECT_CONFIG_FILE_NAME), "module_path = lib\n")
+        let lib = root.join("lib");
+        fs::create_dir(&lib).expect("create project module root");
+        fs::remove_file(&helper).expect("remove earlier helper");
+        fs::write(lib.join("helper.xsh"), HELPER).expect("write project helper");
+        let blocked = root.join("blocked");
+        fs::write(&blocked, "not a directory").expect("blocked module root");
+        fs::write(&script, "use helper\nlet value = helper.label(\"ok\")\nprint ${value}\n")
+            .expect("write project entry");
+        fs::write(root.join(crate::project::PROJECT_CONFIG_FILE_NAME), "module_path = blocked\n  lib\n")
             .expect("write project config");
         let (prepared, witness) = inspect(&options(Vec::new(), None), || {});
         assert!(prepared.is_ok(), "ordinary project preparation still works");
         let witness = witness.expect("raw project observation");
         assert!(witness.project_config.selected.is_some());
         assert!(!supported_context(&witness));
+        let blocked_candidate = blocked.join("helper.xsh");
+        let actual = witness.absence_observations.iter()
+            .filter(|event| event.path.as_os_str() == helper.as_os_str() || event.path.as_os_str() == blocked_candidate.as_os_str())
+            .map(|event| (event.path.clone(), event.kind, event.route)).collect::<Vec<_>>();
+        use crate::loader::{ImportAbsenceKind, ImportAbsenceRoute};
+        assert_eq!(actual, [
+            (helper, ImportAbsenceKind::NotFound, ImportAbsenceRoute::UserLookup),
+            (blocked_candidate, ImportAbsenceKind::NotADirectory, ImportAbsenceRoute::UserLookup),
+        ]);
     }
 
     #[test]
