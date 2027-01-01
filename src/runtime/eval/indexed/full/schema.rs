@@ -529,9 +529,17 @@ macro_rules! instruction_schema {
         }
 
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u8)]
         pub(in crate::runtime::eval) enum InstructionKind {
             $($kind,)*
         }
+
+        /// Each instruction tag's kind by its byte ordinal.
+        pub(in crate::runtime::eval) const KIND_BY_ORDINAL: [InstructionKind; 256] = {
+            let mut table = [InstructionKind::Expr; 256];
+            $($(table[FullTag::$tag as usize] = InstructionKind::$kind;)*)*
+            table
+        };
 
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub(in crate::runtime::eval) enum InPlaceClass {
@@ -625,10 +633,9 @@ macro_rules! instruction_schema {
                 }
             }
 
+            #[inline]
             pub(in crate::runtime::eval) fn kind(self) -> InstructionKind {
-                match self {
-                    $($(Self::$tag => InstructionKind::$kind,)*)*
-                }
+                KIND_BY_ORDINAL[self as usize]
             }
 
             pub(in crate::runtime::eval) fn effects(self) -> u32 {
@@ -657,6 +664,17 @@ macro_rules! instruction_schema {
                     ]),)*)*
                 }
             }
+
+            pub(in crate::runtime::eval) fn simple_payload(self) -> Option<&'static super::wire_shape::SimplePayload> {
+                match self {
+                    $($(Self::$tag => super::wire_shape::cached_payload!(Option<super::wire_shape::SimplePayload>;
+                        super::wire_shape::simple_roles(vec![
+                            $($(<$tuple_ty as super::wire_shape::PayloadWords>::shape(),)*)?
+                            $($(<$field_ty as super::wire_shape::PayloadWords>::shape(),)*)?
+                        ])),)*)*
+                }.as_ref()
+            }
+
         }
 
         pub(in crate::runtime::eval) const INSTRUCTION_TAG_NAMES: &[&str] = &[
@@ -1153,7 +1171,7 @@ instruction_schema! {
             gitignore: Option<BuildExprId>,
             stat: Option<BuildExprId>,
             hidden: Option<BuildExprId>,
-            exts: Option<BuildExprId>,
+            ignore_names: Option<BuildExprId>,
             result_wrapped: bool,
             span: Span,
         } => ExprFsWalk = 79 [EFFECT_PROPAGATE | EFFECT_TRACE; Scheduled; FrameApply];

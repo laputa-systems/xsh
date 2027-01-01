@@ -49,7 +49,7 @@ use super::{
     lowered_str_predicate_text,
     lowered_tag_key, lowered_trim_is_empty_value, lowered_trim_str_predicate_value,
     lowered_value_from_runtime_any, push_lowered_display,
-    resolve_assign_index, RecordFieldSink,
+    resolve_assign_index,
 };
 use crate::runtime::eval::indexed::full::ProgramOwner;
 use super::{LoweredCompItem, LoweredListItems, LoweredMapCursor, LoweredScalarCursor};
@@ -1903,7 +1903,7 @@ enum CleanupFailureResources {
 
 enum ScanLinesSource {
     Text(Arc<str>),
-    Bytes(Arc<[u8]>),
+    Bytes(crate::modules::bytes::SharedBytes),
 }
 
 impl ScanLinesSource {
@@ -2471,6 +2471,21 @@ fn context_boundaries(work: &[FrameWork]) -> usize {
         .count()
 }
 
+// The value-binding frame paths differ only in executable ownership and in
+// when their verified target is resolved. Keep their shared machine setup in
+// one executor while preserving the ordinary call's post-binding lookup.
+enum ValueFrameEntry<'p> {
+    Root {
+        program: &'p Arc<FullProgram>,
+        invocation: PreparedInvocationBindings,
+    },
+    #[cfg(feature = "native-lex")]
+    Boundary {
+        program: &'p FullProgram,
+        index: usize,
+    },
+}
+
 impl Evaluator {
     pub(super) fn enter_frame_machine(&self, span: Span) -> Result<FrameMachineGuard, RuntimeError> {
         if self.frame_machine_depth.fetch_add(1, Ordering::Relaxed) >= MAX_FRAME_MACHINE_DEPTH {
@@ -2503,28 +2518,29 @@ impl Evaluator {
         }
         let _machine = self.enter_frame_machine(call_span)?;
         let _symbols = program.symbol_owner().enter();
-        self.run_indexed_value_frame(
-            program, ProgramOwner::Root(program), function, kind,
-            values, Some(invocation), None, call_span,
+        self.run_indexed_value_frames(
+            ValueFrameEntry::Root { program, invocation }, function, kind, values, call_span,
         )
     }
 
-    /// The common owned-value frame entry. The ordinary path resolves its execution target
-    /// after pushing the call, while a native boundary supplies its already verified index.
-    fn run_indexed_value_frame<'p>(
+    fn run_indexed_value_frames<'p>(
         &mut self,
-        program: &'p FullProgram,
-        owner: ProgramOwner<'p>,
+        entry: ValueFrameEntry<'p>,
         function: LoweredFunctionKey,
         kind: CallableKind,
         values: Vec<LoweredValue>,
-        invocation: Option<PreparedInvocationBindings>,
-        verified_index: Option<usize>,
         call_span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
+        let (program, owner, boundary_index, invocation) = match entry {
+            ValueFrameEntry::Root { program, invocation } =>
+                (program.as_ref(), ProgramOwner::Root(program), None, Some(invocation)),
+            #[cfg(feature = "native-lex")]
+            ValueFrameEntry::Boundary { program, index } =>
+                (program, ProgramOwner::Borrowed(program), Some(index), None),
+        };
         let mut frames = ExplicitFrames::new(self, program);
         frames.push_call(function, kind, values, call_span, None)?;
-        let index = match verified_index {
+        let index = match boundary_index {
             Some(index) => index,
             None => program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
                 .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?
@@ -2561,9 +2577,8 @@ impl Evaluator {
         if view.callable_kind().map_err(|error| indexed_error(error, call_span))? != kind {
             return Err(RuntimeError::new("native-boundary", "call target kind disagrees with its executable owner").with_span(call_span));
         }
-        self.run_indexed_value_frame(
-            program, ProgramOwner::Borrowed(program), function, kind,
-            values, None, Some(view.index()), call_span,
+        self.run_indexed_value_frames(
+            ValueFrameEntry::Boundary { program, index: view.index() }, function, kind, values, call_span,
         )
     }
 
@@ -4619,7 +4634,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let header = view.header().map_err(|error| indexed_error(error, span))?;
         let slots = match arguments {
             CallArguments::Slots(slots) => slots,
-            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, span)?,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, span, Some(program))?,
         };
         let definition_span = view.definition_span().map_err(|error| indexed_error(error, span))?;
         let name = view.traceback_name().map_err(|error| indexed_error(error, span))?;
@@ -4685,7 +4700,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
         let mut slots = match arguments {
             CallArguments::Slots(slots) => slots,
-            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span, Some(execution.program()))?,
         };
         if !header.captures.is_empty() {
             self.evaluator.hydrate_lowered_captures(header, &mut slots, call_span)?;
@@ -5047,25 +5062,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                     unreachable!("checked spread overrides are fields")
                                 };
                                 match self.eval_inline_child(index, value.raw(), span)? {
-                                    InlineOperand::Value(value) => overrides.field_put_unsorted(
-                                        name, super::lowered_held_record_field_value(value),
-                                    ),
+                                    InlineOperand::Value(value) => super::put_record_override(&mut overrides, name, value),
                                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                     InlineOperand::Pending => unreachable!("checked inline record field"),
                                 }
                             }
-                            let base = match base {
-                                LoweredValue::RecordVec(fields) => {
-                                    return Ok(InlineOperand::Value(super::finish_spread_record(fields, overrides)));
-                                }
-                                base => base,
-                            };
-                            let mut record = crate::runtime::eval::RecordFieldBuffer::new();
-                            super::append_indexed_record_entry(
-                                RecordEntryView::Spread(base_expr), &mut record, base, overrides.len(), span,
-                            )?;
-                            for (name, value) in overrides { record.field_put_unsorted(name, value); }
-                            return Ok(InlineOperand::Value(finish_record_field_buffer(record)));
+                            return Ok(InlineOperand::Value(super::finish_leading_spread(base, overrides, Some(span))?));
                         }
                         let mut fields = crate::runtime::eval::RecordFieldBuffer::new();
                         if entries.len() > crate::runtime::eval::RECORD_FIELD_BUFFER_INLINE {
@@ -5865,7 +5867,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, call_span))?;
         let slots = self
             .evaluator
-            .bind_lowered_values_owned(header, values, call_span)?;
+            .bind_lowered_values_owned(header, values, call_span, Some(self.program))?;
         let execution = view
             .execution()
             .map_err(|error| indexed_error(error, call_span))?;
@@ -5892,9 +5894,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .function_view_at(resolved.index)
             .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", resolved.function.display_name()).with_span(call_span))?;
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
+        let target_program = resolved.program.program();
         let slots = match arguments {
             CallArguments::Slots(slots) => slots,
-            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span, Some(target_program))?,
         };
         let execution = FullExecution::for_function(resolved.program.clone(), resolved.index)
             .map_err(|error| indexed_error(error, call_span))?;
@@ -8613,7 +8616,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let header = &plan.header;
         if args.len() != header.param_kinds.len()
             || !args.iter().zip(&header.param_kinds).enumerate()
-                .all(|(position, (value, &kind))| crate::runtime::eval::lowered_run::lowered_value_matches_param(header, position, kind, value))
+                .all(|(position, (value, &kind))| crate::runtime::eval::lowered_run::lowered_value_matches_param(header, position, kind, value, Some(program)))
         {
             return Ok(None);
         }
@@ -17277,6 +17280,7 @@ proc queued() -> Str {
                     };
                     assert!(evaluator.call_stack.is_empty(), "forced={forced}, boundary={boundary}: {body}");
                     assert_eq!(evaluator.scope_ids.len(), 1, "forced={forced}, boundary={boundary}: {body}");
+                    assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0, "forced={forced}, boundary={boundary}: {body}");
                     format!("{result:?}\n{:?}", evaluator.pending_traceback)
                 };
                 let ordinary = run(false, false);
@@ -17286,6 +17290,38 @@ proc queued() -> Str {
                     assert_eq!(ordinary, run(false, true), "borrowed boundary: {body}");
                     assert_eq!(ordinary, run(true, true), "forced borrowed boundary: {body}");
                 }
+            }
+            #[cfg(feature = "native-lex")]
+            {
+                // Both entries must report a missing argument before any
+                // execution-owner assignment, and release the machine guard.
+                let (program, source_id) = full_program("proc target(n: Int) -> Int { n }\n");
+                let key = program.symbol_owner().with_current(|| {
+                    LoweredFunctionKey::Name(Name::intern("target"))
+                });
+                let kind = CallableKind::Proc;
+                let index = program.symbol_owner().with_current(|| {
+                    program.function_view(key, kind).unwrap().unwrap().index()
+                });
+                let span = Span::new(source_id, 0, 0);
+                let run = |boundary| {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.shared_sources()).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    let result = if boundary {
+                        evaluator.eval_indexed_boundary(&program, index, Vec::new(), span)
+                    } else {
+                        evaluator.eval_indexed_with_invocation(
+                            &program, key, kind, Vec::new(),
+                            PreparedInvocationBindings::default(), span,
+                        )
+                    };
+                    assert!(result.is_err(), "missing required argument must fail");
+                    assert!(evaluator.call_stack.is_empty());
+                    assert_eq!(evaluator.scope_ids.len(), 1);
+                    assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0);
+                    format!("{result:?}\n{:?}", evaluator.pending_traceback)
+                };
+                assert_eq!(run(false), run(true));
             }
         });
     }

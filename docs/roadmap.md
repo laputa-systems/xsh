@@ -7,6 +7,44 @@ This is the single plan for this repository: all current and future work, and th
 Finished work is not kept here; Git holds it. The version before the December 23 trim is
 `git show 059e43450:docs/roadmap.md`.
 
+### Release and runtime handoff (2026-12-31)
+
+At `1aa04d219`, #1872 has landed the month-end `find -daystart` fix,
+the profile changes and the XSH-753, XSH-759, XSH-760 and XSH-761 records.
+The previous [Linux prerelease](https://github.com/laputa-systems/xsh/releases/tag/release-82c0f8037fe2991fd9175463bff5958a47241e33)
+has 14 assets. Check [the Darwin retry](https://github.com/laputa-systems/xsh/actions/runs/52843599246)
+before updating consumers that require both platforms.
+
+Keep the native-kit changes in dependency order. Check each current head
+against master before merging #1846, #1850, #1847, #1848 and #1856.
+Retarget #1848 from the consumer branch after #1847. Buildlib #202 and
+#203 have landed. For the first green integrated revision R, verify that
+`release-<R>` points to R. Run the native-kit producer at that tag. Check
+the independent producer outputs against the handoff, install offline with
+Buildlib, then stage and reverify the five additional release assets. Give
+XTS the exact revision and verified pins only after publication.
+
+A rehearsal with [producer run 52863538319](https://github.com/laputa-systems/xsh/actions/runs/52863538319)
+used the earlier PR merge revision `333d7a6558e10a5544f5d210df85a10212b95b78`.
+The 110,540,912-byte archive installed with Buildlib `7a613f95`. All 616
+member hashes and the four payload checksums from #1856 matched. In the
+pinned Linux x86-64 image with networking disabled, #1847 built
+`experiments/native-kit/probe.xsh` as a static PIE. It and the installed
+interpreter both printed `6`. A wrong manifest digest stopped compilation
+before output. That package used full verification.
+
+Keep #1858 and #1859 open for composed source and installed comparisons,
+embedded proof and width parity, and a same-run producer feeding two
+independent fresh consumers. Verify canonical offline installation, actual
+dispatch, ratchets and XTS qualification before claiming deployment parity.
+The diagnostics in #1861 do not change those gates.
+
+For #1849 and #1857, the Stuff #815 pin passed fleet policy. Refresh the
+branches with the calendar repair and check Test and Lint again. For
+#1852, check fallible byte allocation and the existing allocation bounds
+together. A separate allocation outside the counter cannot prove the
+single-buffer requirement.
+
 ### Continuous qualified evolution
 
 The owner lifted the general feature freeze on 2026-12-27. Stabilization closed
@@ -613,8 +651,16 @@ or a subprocess a program must avoid, and it needs a differential test against
 the fleet's own Git build.
 
 **G2 to G6 are not approved work.** Index parsing, transport, commit creation,
-porcelain commands, a `gh` replacement and a Git engine in Rust are all out of
-scope until the owner says otherwise.
+porcelain commands and a Git engine in Rust remain out of scope.
+
+**Owner direction, 2026-12-30.** The exclusion of a `gh` replacement is
+superseded. [XSH-764](../work/tickets/XSH-764.json) belongs to
+[Native Utility Displacement](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#native-utility-displacement), independently of Git engine work
+and filesystem search. Reuse typed Git operations and consolidate existing
+clients, starting with usr's `tools/ci-campaign/src/ghapi.xsh`. First-party
+applications import a shared GitHub module over direct HTTP. The thin `gh`
+command serves people and agents. Neither external `gh` nor `curl` may be a
+production transport. Qualify interpreted source before retiring binaries.
 
 ## Campaign: Python to XSH
 
@@ -2484,8 +2530,20 @@ benchmarks on a test XFS mount exhausted a shared host's PIDs. Through the publi
 process startup included, the same APFS home took 7.61 against 8.84 s, 30.0 against 34.8 s of CPU and
 22 against 31 MB.
 
-**Owner decision, 2026-12-19: managed `fd` stays installed.** First-party callers still move to
-`fs.discover`. The gate below applies if removal is reconsidered.
+**Owner direction, 2026-12-30.** [XSH-763](../work/tickets/XSH-763.json)
+supersedes the December 19 managed `fd` retention decision. Keep the discovery
+gate below. Share `fs.discover`, ignore rules and typed streaming search across
+thin `fd` and `rg` commands. Qualify human, agent and application usage under
+[Native Utility Displacement](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#native-utility-displacement) before removing each managed binary.
+
+The shared ish and xshi aliases pass `-S` to `rg`. The `rgh` alias also
+passes `--hidden -g '!.git'`. Smart case uses one decision across patterns.
+The last of `-i`, `-s` and `-S` wins. The current smart-case subset rejects
+non-ASCII folding, property and hexadecimal escapes, escaped backslashes,
+POSIX classes and special groups except `(?:...)`. Compare Unicode classes
+and folding against the pinned ripgrep before retiring the managed command.
+Basename exclusions filter descendants below a search root. They do not
+prune the walker or exclude an explicit root.
 
 Once XSH beats `fd`, retire the
 external `fd` dependency rather than keep two traversal engines. Qualify the exact

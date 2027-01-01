@@ -167,7 +167,7 @@
         "ExprLoop=76|BuildExprRow:ExprView:Expr|Loop(body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_CANCELLATION\"]|Scheduled|FrameControl",
         "ExprRetry=77|BuildExprRow:ExprView:Expr|Retry(delays:tokens:[\"Vec\",\"<\",\"BuildExprId\",\">\"],pattern:tokens:[\"Option\",\"<\",\"BuildPatternId\",\">\"],body:tokens:[\"Vec\",\"<\",\"BuildStmtId\",\">\"],span:tokens:[\"Span\"],schedule:tokens:[\"crate\",\"::\",\"syntax\",\"::\",\"arena\",\"::\",\"RetrySchedule\"])|tokens:[\"0\"]|Scheduled|FrameControl",
         "ExprFsFiles=78|BuildExprRow:ExprView:Expr|FsFiles(root:tokens:[\"BuildExprId\"],gitignore:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],stat:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],hidden:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],exts:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],result_wrapped:tokens:[\"bool\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
-        "ExprFsWalk=79|BuildExprRow:ExprView:Expr|FsWalk(root:tokens:[\"BuildExprId\"],gitignore:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],stat:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],hidden:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],exts:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],result_wrapped:tokens:[\"bool\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
+        "ExprFsWalk=79|BuildExprRow:ExprView:Expr|FsWalk(root:tokens:[\"BuildExprId\"],gitignore:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],stat:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],hidden:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],ignore_names:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],result_wrapped:tokens:[\"bool\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprFsList=80|BuildExprRow:ExprView:Expr|FsList(op:tokens:[\"RuntimeOp\"],path:tokens:[\"BuildExprId\"],stat:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],ordered:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprFsTempDir=81|BuildExprRow:ExprView:Expr|FsTempDir(span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
         "ExprFsMkdir=82|BuildExprRow:ExprView:Expr|FsMkdir(path:tokens:[\"BuildExprId\"],parents:tokens:[\"Option\",\"<\",\"BuildExprId\",\">\"],span:tokens:[\"Span\"])|tokens:[\"EFFECT_PROPAGATE\",\"|\",\"EFFECT_TRACE\"]|Scheduled|FrameApply",
@@ -1626,7 +1626,7 @@
         "Bool(tokens:[\"bool\"])",
         "Str(tokens:[\"Arc\",\"<\",\"str\",\">\"])",
         "StrView(tokens:[\"LoweredStrView\"])",
-        "Bytes(tokens:[\"Arc\",\"<\",\"[\",\"u8\",\"]\",\">\"])",
+        "Bytes(tokens:[\"SharedBytes\"])",
         "BytesView(tokens:[\"LoweredBytesView\"])",
         "Digest(tokens:[\"Box\",\"<\",\"DigestValue\",\">\"])",
         "FsTree(tokens:[\"crate\",\"::\",\"runtime\",\"::\",\"value\",\"::\",\"FsTreeValue\"])",
@@ -2654,7 +2654,9 @@
         "ProcessCapture",
         "ProcessWithCgroup",
         "ProcessWithConfinement",
-        "ProcessWithCredentials"
+        "ProcessWithCredentials",
+        "JsonProject",
+        "BytesMixSigned"
       ]
     },
     "types.callable_contract": {

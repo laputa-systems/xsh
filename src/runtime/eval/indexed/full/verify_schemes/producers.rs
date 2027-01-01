@@ -7374,15 +7374,14 @@ impl<'a> ProducerProof<'a> {
                 self.verify_native_call(&decoder, instruction, op, call_plan.map(AsRef::as_ref), arguments, &expected)
             }
             schema::ExprView::FsFiles { root, gitignore, stat, hidden, exts, result_wrapped, .. }
-            | schema::ExprView::FsWalk { root, gitignore, stat, hidden, exts, result_wrapped, .. } => {
+            | schema::ExprView::FsWalk { root, gitignore, stat, hidden, ignore_names: exts, result_wrapped, .. } => {
                 let op = if self.store.tags[instruction] == FullTag::ExprFsFiles { super::super::RuntimeOp::FsFiles } else { super::super::RuntimeOp::FsWalk };
                 let result = FullDecoder::registered_api_operation_return_type(op)?;
                 let physical = if result_wrapped { &result } else { result.result_ok().ok_or_else(|| IrVerifyError::new("filesystem stream contract has no Result payload"))? };
                 if !physical.matches_expected(&expected) { return Err(IrVerifyError::new("filesystem stream producer disagrees with its result contract")); }
                 let arguments = if op == super::super::RuntimeOp::FsFiles { vec![Some(root), gitignore, stat, exts, hidden] }
                 else {
-                    if exts.is_some() { return Err(IrVerifyError::new("filesystem walk has an unregistered extension option")); }
-                    vec![Some(root), gitignore, stat, hidden]
+                    vec![Some(root), gitignore, stat, hidden, exts]
                 }.into_iter().map(|value| value.map(|value| value.raw() as usize)).collect();
                 self.verify_native_call(&decoder, instruction, op, None, arguments, &result)
             }
@@ -7848,6 +7847,14 @@ impl<'a> ProducerProof<'a> {
                         match self.need_context(&decoder, value)? {
                             Some(actual) if matches!(actual.unvalidated(), Type::List(actual_item) if actual_item.matches_expected(item)) => actual,
                             _ if self.contextual_list_argument(&decoder, value, &expected)? => Arc::clone(&expected),
+                            _ if self.store.tags[value] == FullTag::ExprValueBlock => {
+                                self.budget.charge_clone(item)?;
+                                let list = Arc::new(Type::List(Box::new(item.clone())));
+                                if !self.checked_list_accumulator(&decoder, value, &list, false)? {
+                                    return Err(IrVerifyError::new("fresh list splice disagrees with its element contract"));
+                                }
+                                list
+                            }
                             _ => return Err(IrVerifyError::new("fresh list splice disagrees with its element contract")),
                         }
                     } else { Arc::new(item.clone()) };
@@ -8698,7 +8705,6 @@ impl<'a> ProducerProof<'a> {
             self.expression_with_fact(decoder.owner, binding.source, actual, false, Some(fact));
         }
         let error = self.need_context(decoder, value)?.ok_or_else(|| IrVerifyError::new("direct error transfer has no actual error contract"))?;
-        if !error.matches_expected(&Type::Error) { return Err(IrVerifyError::new("direct error transfer payload is not an error")); }
         self.expression(decoder.owner, value, Arc::clone(&error), false);
         if let Some(cause) = cause { self.expression(decoder.owner, cause, Arc::new(Type::Error), false); }
         let mut child = instruction;

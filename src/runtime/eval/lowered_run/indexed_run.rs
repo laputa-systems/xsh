@@ -231,7 +231,7 @@ impl RecordFieldSink for crate::runtime::eval::RecordFieldBuffer {
 }
 
 /// Whether a spread operand is a record value this representation can spread.
-pub(super) fn spread_record_supported(value: &LoweredValue) -> bool {
+pub(in crate::runtime::eval) fn spread_record_supported(value: &LoweredValue) -> bool {
     matches!(
         value,
         LoweredValue::Record(_)
@@ -242,12 +242,23 @@ pub(super) fn spread_record_supported(value: &LoweredValue) -> bool {
     )
 }
 
-pub(super) fn spread_record_error(value: &LoweredValue, span: Span) -> RuntimeError {
+pub(in crate::runtime::eval) fn spread_record_error_unlocated(value: &LoweredValue) -> RuntimeError {
     RuntimeError::new(
         "type-error",
         format!("record spread expected Record, found {}", value.type_name()),
     )
-    .with_span(span)
+}
+
+pub(super) fn spread_record_error(value: &LoweredValue, span: Span) -> RuntimeError {
+    spread_record_error_unlocated(value).with_span(span)
+}
+
+pub(in crate::runtime::eval) fn put_record_override(
+    fields: &mut crate::runtime::eval::RecordFieldBuffer,
+    name: Name,
+    value: LoweredValue,
+) {
+    fields.field_put_unsorted(name, lowered_held_record_field_value(value));
 }
 
 /// Builds `{...base, name: value, ...}` from an already sorted `RecordVec`
@@ -308,16 +319,25 @@ fn append_indexed_record_entry<S: RecordFieldSink>(
         fields.field_put_unsorted(name, lowered_held_record_field_value(value));
         return Ok(());
     }
+    append_spread_value(fields, value, remaining_entries, Some(span))
+}
+
+fn append_spread_value<S: RecordFieldSink>(
+    fields: &mut S,
+    value: LoweredValue,
+    remaining_entries: usize,
+    span: Option<Span>,
+) -> Result<(), RuntimeError> {
     let spread_len = match &value {
         LoweredValue::Record(record) | LoweredValue::Module(record) => record.len(),
         LoweredValue::RecordVec(record) => record.len(),
         LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) => 4,
         value => {
-            return Err(RuntimeError::new(
-                "type-error",
-                format!("record spread expected Record, found {}", value.type_name()),
-            )
-            .with_span(span));
+            let error = spread_record_error_unlocated(value);
+            return Err(match span {
+                Some(span) => error.with_span(span),
+                None => error,
+            });
         }
     };
     fields.field_reserve(spread_len + remaining_entries);
@@ -345,6 +365,24 @@ fn append_indexed_record_entry<S: RecordFieldSink>(
         _ => unreachable!("spread source was checked above"),
     }
     Ok(())
+}
+
+/// Finish an already evaluated leading spread using its complete runtime record.
+pub(in crate::runtime::eval) fn finish_leading_spread(
+    base: LoweredValue,
+    overrides: crate::runtime::eval::RecordFieldBuffer,
+    span: Option<Span>,
+) -> Result<LoweredValue, RuntimeError> {
+    let base = match base {
+        LoweredValue::RecordVec(fields) => return Ok(finish_spread_record(fields, overrides)),
+        base => base,
+    };
+    let mut record = crate::runtime::eval::RecordFieldBuffer::new();
+    append_spread_value(&mut record, base, overrides.len(), span)?;
+    for (name, value) in overrides {
+        record.field_put_unsorted(name, value);
+    }
+    Ok(finish_record_field_buffer(record))
 }
 
 /// A formatted string or path being assembled from its parts.
@@ -421,7 +459,7 @@ fn indexed_eager_atom_value<'e>(
         ExprView::Duration(value) => LoweredValue::Duration(value),
         ExprView::Bool(value) => LoweredValue::Bool(value),
         ExprView::Str(value) => LoweredValue::Str(Arc::from(value)),
-        ExprView::Bytes(value) => LoweredValue::Bytes(Arc::from(value)),
+        ExprView::Bytes(value) => LoweredValue::Bytes(value.into()),
         ExprView::PreparedRegex(value) => LoweredValue::Regex(Box::new(value.clone())),
         ExprView::PreparedConstant(value) => value.0.clone(),
         ExprView::Path(value) => LoweredValue::Path(
@@ -797,16 +835,17 @@ pub(super) fn indexed_frame_apply_child(
             )
         }
         ExprView::FsFiles { root, gitignore, stat, hidden, exts, span, .. }
-        | ExprView::FsWalk { root, gitignore, stat, hidden, exts, span, .. } => {
+        | ExprView::FsWalk { root, gitignore, stat, hidden, ignore_names: exts, span, .. } => {
             let operation = if tag == FullTag::ExprFsFiles { "fs.files" } else { "fs.walk" };
-            let ext_operation = if tag == FullTag::ExprFsFiles { "fs.files exts" } else { "fs.walk exts" };
+            let files = tag == FullTag::ExprFsFiles;
             indexed_frame_apply_child_from_fields(
                 [
                     Some((root.raw(), Some(FrameApplyOperand::Path(operation)))),
                     gitignore.map(|id| (id.raw(), Some(FrameApplyOperand::Bool(operation)))),
                     stat.map(|id| (id.raw(), Some(FrameApplyOperand::Bool(operation)))),
-                    exts.map(|id| (id.raw(), Some(FrameApplyOperand::StringList(ext_operation)))),
+                    exts.filter(|_| files).map(|id| (id.raw(), Some(FrameApplyOperand::StringList("fs.files exts")))),
                     hidden.map(|id| (id.raw(), Some(FrameApplyOperand::Bool(operation)))),
+                    exts.filter(|_| !files).map(|id| (id.raw(), Some(FrameApplyOperand::StringList("fs.walk ignore_names")))),
                 ],
                 position,
                 *span,
@@ -1236,17 +1275,19 @@ fn indexed_frame_apply_host_value(
     let mut values = values.into_iter();
     match view {
         ExprView::FsFiles { gitignore, stat, hidden, exts, result_wrapped, span, .. }
-        | ExprView::FsWalk { gitignore, stat, hidden, exts, result_wrapped, span, .. } => {
+        | ExprView::FsWalk { gitignore, stat, hidden, ignore_names: exts, result_wrapped, span, .. } => {
             let root = values.next().expect("filesystem walk root operand").path();
             use xsh_registry::signature::{WALK_GITIGNORE_DEFAULT, WALK_HIDDEN_DEFAULT, WALK_STAT_DEFAULT};
             let gitignore = gitignore.map_or(WALK_GITIGNORE_DEFAULT, |_| values.next().expect("gitignore operand").bool());
             let stat = stat.map_or(WALK_STAT_DEFAULT, |_| values.next().expect("stat operand").bool());
-            let exts = exts.map_or_else(Vec::new, |_| values.next().expect("extensions operand").string_list());
+            let files = tag == FullTag::ExprFsFiles;
+            let extensions = exts.filter(|_| files).map_or_else(Vec::new, |_| values.next().expect("extensions operand").string_list());
             let hidden = hidden.map_or(WALK_HIDDEN_DEFAULT, |_| values.next().expect("hidden operand").bool());
+            let ignore_names = exts.filter(|_| !files).map(|_| values.next().expect("ignore names operand").string_list());
             assert!(values.next().is_none(), "filesystem walk operand count mismatch");
             let emit = if tag == FullTag::ExprFsFiles { fs_module::WalkEmit::Files } else { fs_module::WalkEmit::All };
             let mut stream = match fs_module::walk_filesystem(
-                evaluator.host_path(&root), gitignore, stat, hidden, emit, exts, span,
+                evaluator.host_path(&root), gitignore, stat, hidden, emit, extensions, ignore_names, span,
             ) {
                 Ok(stream) => stream,
                 Err(error) if result_wrapped => return Ok(lowered_result_err_value(error)),
@@ -1668,6 +1709,19 @@ impl Evaluator {
         };
         self.register_returned_lowered_streams(&mut flow, call_span)?;
         Ok(flow)
+    }
+
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn eval_native_module_call(
+        &mut self,
+        op: RuntimeOp,
+        values: Vec<Option<LoweredValue>>,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        match self.eval_indexed_module_call_values(op, super::NativeArgumentValues::new(values), span, None)? {
+            ControlFlow::Continue(value) => Ok(value),
+            ControlFlow::Break(_) => Err(RuntimeError::new("native-module-call", "a module call broke control flow").with_span(span)),
+        }
     }
 
     fn eval_indexed_module_call_values(
@@ -2145,18 +2199,9 @@ impl Evaluator {
                             ControlFlow::Continue(value) => value,
                             ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                         };
-                        overrides.field_put_unsorted(name, lowered_held_record_field_value(value));
+                        put_record_override(&mut overrides, name, value);
                     }
-                    let base = match base {
-                        LoweredValue::RecordVec(fields) => {
-                            return Ok(ControlFlow::Continue(finish_spread_record(fields, overrides)));
-                        }
-                        base => base,
-                    };
-                    let mut record = crate::runtime::eval::RecordFieldBuffer::new();
-                    append_indexed_record_entry(RecordEntryView::Spread(base_expr), &mut record, base, overrides.len(), call_span)?;
-                    for (name, value) in overrides { record.field_put_unsorted(name, value); }
-                    return Ok(ControlFlow::Continue(finish_record_field_buffer(record)));
+                    return Ok(ControlFlow::Continue(finish_leading_spread(base, overrides, Some(call_span))?));
                 }
                 let mut record = crate::runtime::eval::RecordFieldBuffer::new();
                 if entries.len() > crate::runtime::eval::RECORD_FIELD_BUFFER_INLINE {

@@ -2942,19 +2942,15 @@ fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<Lo
         let LoweredValue::Int(value) = item else { unreachable!("validated integer list") };
         *value
     });
-    Ok(bytes_module::from_ints(ints, span).map(LoweredValue::Bytes))
+    Ok(bytes_module::from_ints(ints, span).map(|bytes| LoweredValue::Bytes(bytes.into())))
 }
 
-fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
+fn lowered_bytes_list<'a>(value: &'a LoweredValue, name: &str, span: Span) -> Result<Vec<&'a [u8]>, RuntimeError> {
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
         _ => {
-            return Err(RuntimeError::new(
-                "type-error",
-                "bytes.concat expected List[Bytes]",
-            )
-            .with_span(span));
+            return Err(RuntimeError::new("type-error", format!("{name} expected List[Bytes]")).with_span(span));
         }
     };
     let mut chunks = Vec::with_capacity(items.len());
@@ -2965,14 +2961,14 @@ fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, Run
             return Err(RuntimeError::new(
                 "type-error",
                 format!(
-                    "bytes.concat expected List[Bytes], found List containing {}",
+                    "{name} expected List[Bytes], found List containing {}",
                     item.type_name()
                 ),
             )
             .with_span(span));
         }
     }
-    Ok(chunks.concat())
+    Ok(chunks)
 }
 
 /// What a call that only turns numbers, text and bytes into each other gives:
@@ -3026,7 +3022,7 @@ fn lowered_bytes_with_int(
             }
         }
         LoweredValue::BytesView(view) => {
-            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            let owned = view.as_slice().into();
             let patched = if little_endian {
                 bytes_module::with_int_le_arc(owned, value, width, offset)
             } else {
@@ -3071,7 +3067,7 @@ fn lowered_bytes_with_patch(
             }
         },
         LoweredValue::BytesView(view) => {
-            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            let owned = view.as_slice().into();
             match bytes_module::with_bytes_arc(owned, offset, patch) {
                 Ok(bytes) => LoweredValue::Bytes(bytes),
                 Err(_) => {
@@ -3109,25 +3105,27 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
         let value = values.first().and_then(Option::as_ref).expect("checked value length");
         lowered_bytes_arg(value, operation, span)
     };
-    let bytes = |value: Vec<u8>| LoweredValue::Bytes(value.into());
     let float = |value: f64| LoweredValue::Float(crate::runtime::value::FloatValue::new(value));
     Ok(match (op, values.len()) {
         (RuntimeOp::ErrorFailure, 1) => Converted::Value(lowered_runtime_value(
             error_constructor("validation", text(0, "error.failure")?.to_owned()),
             span,
         )?),
-        (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?))),
+        (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?).into())),
         (RuntimeOp::BytesConcat, 1) => {
-            Converted::Value(bytes(lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?))
+            let chunks = lowered_bytes_list(values[0].as_ref().expect("checked value length"), "bytes.concat", span)?;
+            Converted::Value(LoweredValue::Bytes(bytes_module::concat(&chunks).into()))
         }
         (RuntimeOp::BytesFromInts, 1) => {
             Converted::Result(lowered_bytes_from_ints(values[0].as_ref().expect("checked value length"), span)?)
         }
         (RuntimeOp::BytesPackLe, 2) => Converted::Result(
-            bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span).map(bytes),
+            bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span)
+                .map(|bytes| LoweredValue::Bytes(bytes.into())),
         ),
         (RuntimeOp::BytesPackBe, 2) => Converted::Result(
-            bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span).map(bytes),
+            bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span)
+                .map(|bytes| LoweredValue::Bytes(bytes.into())),
         ),
         (RuntimeOp::BytesUnpackLe, 2 | 3) => {
             let offset = if values.len() == 3 { int(2, "bytes.unpack_le")? } else { 0 };
@@ -3185,7 +3183,7 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
         (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
             bytes_module::pack_signed(
                 int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
-            ).map(bytes),
+            ).map(|bytes| LoweredValue::Bytes(bytes.into())),
         ),
         (RuntimeOp::BytesUnpackSigned, 4) => Converted::Result(
             bytes_module::unpack_signed(
@@ -3207,7 +3205,19 @@ fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span
                 return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
             };
             Converted::Result(
-                bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span).map(bytes),
+                bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span)
+                    .map(|bytes| LoweredValue::Bytes(bytes.into())),
+            )
+        }
+        (RuntimeOp::BytesMixSigned, 4) => {
+            let Some(LoweredValue::Float(gain)) = &values[1] else {
+                return Err(RuntimeError::new("type-error", "bytes.mix_signed expected Float").with_span(span));
+            };
+            let blocks = lowered_bytes_list(values[0].as_ref().expect("checked value length"), "bytes.mix_signed", span)?;
+            Converted::Result(
+                bytes_module::mix_signed(
+                    &blocks, gain.0, int(2, "bytes.mix_signed")?, text(3, "bytes.mix_signed")?, span,
+                ).map(|bytes| LoweredValue::Bytes(bytes.into())),
             )
         }
         (RuntimeOp::BytesUnpackFloat, 4) => Converted::Result(
@@ -3462,7 +3472,7 @@ fn lowered_command_redirections(
 
     if let Some(value) = stdin {
         match value {
-            LoweredValue::Bytes(bytes) => redirections.push(CommandRedirection::Input { bytes }),
+            LoweredValue::Bytes(bytes) => redirections.push(CommandRedirection::Input { bytes: bytes.to_arc() }),
             // A child owns its stdin bytes after the evaluator frame ends.
             LoweredValue::BytesView(view) => redirections.push(CommandRedirection::Input {
                 bytes: Arc::from(view.as_slice()),
@@ -4788,7 +4798,7 @@ enum LoweredScalarCursor {
         end: usize,
     },
     Bytes {
-        bytes: Arc<[u8]>,
+        bytes: super::SharedBytes,
         position: usize,
         end: usize,
     },
@@ -5235,7 +5245,7 @@ fn validate_unsigned_runtime_args(
     for (index, check) in header.param_checks.iter().enumerate() {
         let Some(check) = check
             .as_ref()
-            .filter(|check| check.ty.has_unsigned_constraint())
+            .filter(|_| header.param_unsigned.get(index).copied().unwrap_or(false))
         else {
             continue;
         };
@@ -5340,13 +5350,40 @@ impl CheckedStorageRecord {
             *slot = Some((expected.clone(), None));
         }
         let (_, previous) = slot.as_mut().expect("initialized record slot");
-        CheckedRecord::accepts_shared(previous, value, expected)
+        CheckedRecord::accepts_shared(previous, value, expected, check)
     }
 }
 
 impl CheckedRecordArguments {
+    #[cfg(test)]
     fn accepts(&self, slot: usize, arity: usize, value: &LoweredValue, expected: &Type) -> bool {
-        let check = || lowered_value_fits(value, expected);
+        self.accepts_verified(slot, arity, value, expected, || lowered_value_fits(value, expected))
+    }
+
+    /// A parameter check against a materialized type, answered from `verify`
+    /// unless the same shared container was already accepted for this slot.
+    fn accepts_check(
+        &self,
+        slot: usize,
+        arity: usize,
+        value: &LoweredValue,
+        check: &LoweredTypeCheck,
+        type_id: Option<super::indexed::TypeId>,
+        program: Option<&super::indexed::full::FullProgram>,
+    ) -> bool {
+        self.accepts_verified(slot, arity, value, &check.ty, || {
+            lowered_value_fits_check(value, check, type_id, program)
+        })
+    }
+
+    fn accepts_verified(
+        &self,
+        slot: usize,
+        arity: usize,
+        value: &LoweredValue,
+        expected: &Type,
+        verify: impl FnOnce() -> bool,
+    ) -> bool {
         let shared = match (value, expected) {
             (LoweredValue::Record(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
             (LoweredValue::RecordVec(fields), Type::Record(_)) => Arc::strong_count(fields) > 1,
@@ -5354,15 +5391,20 @@ impl CheckedRecordArguments {
             (LoweredValue::Map(entries), Type::Map(_, _)) => Arc::strong_count(entries) > 1,
             _ => false,
         };
-        if !shared { return check(); }
+        if !shared { return verify(); }
         let slots = self.slots.get_or_init(|| (0..arity).map(|_| std::sync::Mutex::default()).collect());
-        let Ok(mut previous) = slots[slot].try_lock() else { return check(); };
-        CheckedRecord::accepts_shared(&mut previous, value, expected)
+        let Ok(mut previous) = slots[slot].try_lock() else { return verify(); };
+        CheckedRecord::accepts_shared(&mut previous, value, expected, verify)
     }
 }
 
 impl CheckedRecord {
-    fn accepts_shared(previous: &mut Option<Self>, value: &LoweredValue, expected: &Type) -> bool {
+    fn accepts_shared(
+        previous: &mut Option<Self>,
+        value: &LoweredValue,
+        expected: &Type,
+        verify: impl FnOnce() -> bool,
+    ) -> bool {
         match (previous.as_ref(), value) {
             (Some(CheckedRecord::Named(prior)), LoweredValue::Record(fields))
                 if std::ptr::eq(prior.as_ptr(), Arc::as_ptr(fields)) => return true,
@@ -5381,7 +5423,7 @@ impl CheckedRecord {
         };
         let accepted = match extension {
             Some((suffix, item)) => suffix.iter().all(|value| lowered_value_fits(value, item)),
-            None => lowered_value_fits(value, expected),
+            None => verify(),
         };
         if !accepted { return false; }
         *previous = match value {
@@ -5481,16 +5523,31 @@ pub(super) fn release_accepted(address: usize) -> Option<Type> {
 /// whole map read again each time.
 pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key: crate::map_key::MapKeyRef<'_>, value: LoweredValue) {
     let value = lowered_held_value(value);
-    let accepted = (Arc::strong_count(map) == 1).then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
+    let sole = Arc::strong_count(map) == 1;
+    let accepted = sole.then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
         matches!(ty, Type::Map(expected, item)
             if value_matches_static_type(ValueView::Key(key), expected) && lowered_value_fits(&value, item))
     });
+    let semantic = if sole { super::indexed::take_accepted_container(Arc::as_ptr(map) as usize) } else { Vec::new() };
+    let pending_key = (!semantic.is_empty()).then(|| key.to_owned());
     let entries = Arc::make_mut(map);
     match key.get_mut(entries) {
         Some(entry) => *entry = value,
         None => { entries.insert(key.to_owned(), value); }
     }
-    if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+    if let Some(ty) = accepted {
+        remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty);
+    }
+    let address = Arc::as_ptr(map) as usize;
+    for (store, id, pending) in semantic {
+        let pending = match &pending_key {
+            Some(key) => pending.merge(super::indexed::PendingCheck::Key(key.clone())),
+            None => pending,
+        };
+        super::indexed::restore_accepted_container(
+            store, id, address, CheckedRecord::Map(Arc::downgrade(map)), pending,
+        );
+    }
 }
 
 /// The mutable item of a shared list and the evidence caches it had, copying the list
@@ -5511,10 +5568,7 @@ pub(super) fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, 
 /// `store_map_entry` for an item that `items` already has.
 pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
     let value = lowered_held_value(value);
-    let accepted = (Arc::strong_count(items) == 1).then(|| release_accepted(Arc::as_ptr(items) as usize)).flatten()
-        .filter(|ty| matches!(ty, Type::List(item) if lowered_value_fits(&value, item)));
     super::replace_shared_list_item(items, index, value);
-    if let Some(ty) = accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &ty); }
 }
 
 /// `value_matches_static_type`, except that a long list or map inside `value`
@@ -5572,11 +5626,70 @@ pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     }
 }
 
+/// Answers a parameter type check from the program's semantic pool when the
+/// header carries the pool type id, so a wide record costs a contiguous field
+/// walk instead of a materialized `Type` tree; types the pool walk does not
+/// cover fall back to the materialized check. A check that accepts a long
+/// shared list or map records it so a write can release and restore it.
+fn lowered_value_fits_check(
+    value: &LoweredValue,
+    check: &LoweredTypeCheck,
+    type_id: Option<super::indexed::TypeId>,
+    program: Option<&super::indexed::full::FullProgram>,
+) -> bool {
+    if let (Some(program), Some(id)) = (program, type_id) {
+        if let Ok(Some(fits)) = program.value_fits_semantic_type(
+            crate::runtime::eval::type_view::ValueView::Lowered(value),
+            id,
+        ) {
+            if fits {
+                // The semantic walk records the container it accepted; record
+                // the materialized acceptance too so the write path can drop
+                // it before an in-place write and restore it afterwards.
+                remember_checked_container(value, &check.ty);
+            }
+            return fits;
+        }
+        let fits = lowered_value_fits(value, &check.ty);
+        if fits {
+            // The semantic walk declines values past its work limit, such as a
+            // long list, and cannot reach its remember then; keep the accepted
+            // entry the materialized check proved so the next check answers
+            // from the table instead of walking the value again.
+            program.remember_semantic_acceptance(
+                crate::runtime::eval::type_view::ValueView::Lowered(value),
+                id,
+            );
+        }
+        return fits;
+    }
+    lowered_value_fits(value, &check.ty)
+}
+
+/// Records a long shared list or map that a check proved fits `ty`, as
+/// `lowered_value_fits` does when it walks the value.
+fn remember_checked_container(value: &LoweredValue, ty: &Type) {
+    match (value, ty) {
+        (LoweredValue::SharedList(items), Type::List(_)) if items.len() >= ACCEPTED_CONTAINER_MIN_LEN => {
+            remember_accepted(CheckedRecord::List(Arc::downgrade(items)), ty);
+        }
+        // A lone map stays uncached, like the semantic check keeps it: a weak
+        // reference would make `Arc::make_mut` clone it on the next write.
+        (LoweredValue::Map(entries), Type::Map(_, _))
+            if entries.len() >= ACCEPTED_CONTAINER_MIN_LEN && Arc::strong_count(entries) > 1 =>
+        {
+            remember_accepted(CheckedRecord::Map(Arc::downgrade(entries)), ty);
+        }
+        _ => {}
+    }
+}
+
 fn lowered_value_matches_param(
     lowered: &FunctionHeader,
     index: usize,
     kind: LoweredParamKind,
     value: &LoweredValue,
+    program: Option<&super::indexed::full::FullProgram>,
 ) -> bool {
     if matches!(value, LoweredValue::OmittedArgument) {
         return lowered
@@ -5590,7 +5703,16 @@ fn lowered_value_matches_param(
     };
     physical_type_matches
         && lowered_param_check(lowered, index)
-            .is_none_or(|check| lowered.checked_records.accepts(index, lowered.params.len(), value, &check.ty))
+            .is_none_or(|check| {
+                lowered.checked_records.accepts_check(
+                    index,
+                    lowered.params.len(),
+                    value,
+                    check,
+                    lowered.param_type_ids.get(index).copied().flatten(),
+                    program,
+                )
+            })
 }
 
 fn lowered_map_argument(kind: LoweredParamKind, value: &LoweredValue) -> std::borrow::Cow<'_, LoweredValue> {
@@ -6340,6 +6462,7 @@ impl Evaluator {
                         hidden,
                         fs_module::WalkEmit::Dirs,
                         Vec::new(),
+                        None,
                         span,
                     ),
                     span,
@@ -6385,7 +6508,7 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsDiscover if (2..=5).contains(&values.len()) => {
+            callable; RuntimeOp::FsDiscover if (2..=10).contains(&values.len()) => {
                 let operation = "fs.discover";
                 let one_file_system =
                     lowered_bool_arg_or(values.get(4).cloned(), true, operation, span)?;
@@ -6394,8 +6517,16 @@ impl Evaluator {
                     None => Ok(Vec::new()),
                 };
                 let (names, skip, keep) = (patterns(1)?, patterns(2)?, patterns(3)?);
+                let ignore_files = lowered_bool_arg_or(values.get(5).cloned(), false, operation, span)?;
+                let gitignore = lowered_bool_arg_or(values.get(6).cloned(), false, operation, span)?;
+                let hidden = lowered_bool_arg_or(values.get(7).cloned(), true, operation, span)?;
+                let exclude_dirs = patterns(8)?;
+                let pattern = lowered_str_arg_owned(values.get(9).cloned(), "", operation, span)?;
                 let path = lowered_path_arg(values.remove(0), operation, span)?;
-                let search = fs_module::Search { root: self.host_path(&path), names, skip, keep, one_file_system };
+                let search = fs_module::Search {
+                    root: self.host_path(&path), names, skip, keep, one_file_system,
+                    ignore_files, gitignore, hidden, exclude_dirs, pattern,
+                };
                 match fs_module::discover_filesystem(&search, span) {
                     Ok(found) => lowered_result_ok(lowered_value_from_runtime_any(&found).ok_or_else(|| {
                         RuntimeError::new("type-error", "fs.discover produced an unsupported value").with_span(span)
@@ -6496,7 +6627,7 @@ impl Evaluator {
                     span,
                 )?;
                 match read_host_path_bytes(&self.host_path(&path), span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -7860,13 +7991,14 @@ impl Evaluator {
             callable; RuntimeOp::BytesCopyFile if (2..=7).contains(&values.len()) => return self.eval_lowered_bytes_copy_file_values(values, span),
             callable; RuntimeOp::BytesZero if values.len() == 1 => {
                 let length = lowered_int_arg(values.pop(), "bytes.zero", span)?;
-                match bytes_module::zero(length, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                match bytes_module::zero_arc(length, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
             callable; RuntimeOp::BytesFromText | RuntimeOp::BytesFromInts | RuntimeOp::BytesConcat
                 | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
+                | RuntimeOp::BytesMixSigned
                 | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
                 | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadSigned
                 | RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes
@@ -7919,7 +8051,7 @@ impl Evaluator {
                     span,
                 )?;
                 match bytes_module::read_at(self.host_path(&path), offset, length, regular, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -8072,6 +8204,16 @@ impl Evaluator {
                     (Arc::from("findings"), LoweredValue::List(findings)),
                     (Arc::from("diagnostics"), LoweredValue::List(diagnostics)),
                 ])))
+            }
+            callable; RuntimeOp::JsonProject if values.len() == 2 => {
+                let fields = lowered_str_list_runtime_arg(values.remove(1), "json.project", span)?;
+                let Some(data) = lowered_bytes_value(&values[0]) else {
+                    return Err(RuntimeError::new("type-error", "json.project expected Bytes").with_span(span));
+                };
+                match crate::modules::codec::project_json(data, fields, span) {
+                    Ok(value) => lowered_result_ok(value),
+                    Err(error) => lowered_result_err_value(error),
+                }
             }
             callable; RuntimeOp::JsonDecode if values.len() == 1 => {
                 let Some(text) = lowered_str_value(&values[0]) else {
@@ -8546,8 +8688,8 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::CompressionCompress if (2..=3).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
-            callable; RuntimeOp::CompressionDecompress if values.len() == 3 => self.eval_lowered_compression_decompress(values, span)?,
+            callable; RuntimeOp::CompressionCompress if (2..=4).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
+            callable; RuntimeOp::CompressionDecompress if (3..=4).contains(&values.len()) => self.eval_lowered_compression_decompress(values, span)?,
             callable; RuntimeOp::LinuxSample => {
                 let root = match values.first().cloned() { None | Some(LoweredValue::Null) => None, Some(value) => Some(lowered_path_arg(value, "linux.sample", span)?) };
                 let root = root.as_ref().map(|path| self.host_path(path));
@@ -8939,6 +9081,7 @@ impl Evaluator {
                         index,
                         LoweredParamKind::Typed(LoweredType::List),
                         &value,
+                        None,
                     ) {
                         return None;
                     }
@@ -8976,9 +9119,8 @@ impl Evaluator {
             values
         };
         if values.iter().enumerate().any(|(index, value)| {
-            lowered_param_check(lowered, index)
-                .is_some_and(|check| check.ty.has_unsigned_constraint())
-                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value)
+            lowered.param_unsigned.get(index).copied().unwrap_or(false)
+                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value, None)
         }) {
             return None;
         }
@@ -8990,6 +9132,7 @@ impl Evaluator {
         lowered: &FunctionHeader,
         args: &[LoweredValue],
         span: Span,
+        program: Option<&super::indexed::full::FullProgram>,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         let values = if let Some(rest_index) = lowered_rest_index(lowered) {
             if args.len() < lowered_required_arg_count(lowered)
@@ -9011,6 +9154,7 @@ impl Evaluator {
                         index,
                         LoweredParamKind::Typed(LoweredType::List),
                         &value,
+                        program,
                     ) {
                         return Err(RuntimeError::new(
                             "type-error",
@@ -9031,7 +9175,7 @@ impl Evaluator {
                 match args.get(index) {
                     Some(value) => {
                         let value = lowered_map_argument(kind, value);
-                        if !lowered_value_matches_param(lowered, index, kind, &value) {
+                        if !lowered_value_matches_param(lowered, index, kind, &value, program) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -9071,7 +9215,7 @@ impl Evaluator {
                 match args.get(index) {
                     Some(value) => {
                         let value = lowered_map_argument(kind, value);
-                        if !lowered_value_matches_param(lowered, index, kind, &value) {
+                        if !lowered_value_matches_param(lowered, index, kind, &value, program) {
                             return Err(RuntimeError::new(
                                 "type-error",
                                 format!(
@@ -9099,9 +9243,8 @@ impl Evaluator {
             values
         };
         for (index, value) in values.iter().enumerate() {
-            if lowered_param_check(lowered, index)
-                .is_some_and(|check| check.ty.has_unsigned_constraint())
-                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value)
+            if lowered.param_unsigned.get(index).copied().unwrap_or(false)
+                && !lowered_value_matches_param(lowered, index, lowered.param_kinds[index], value, program)
             {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -9122,6 +9265,7 @@ impl Evaluator {
         lowered: &FunctionHeader,
         mut args: Vec<LoweredValue>,
         span: Span,
+        program: Option<&super::indexed::full::FullProgram>,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
         if lowered_rest_index(lowered).is_none()
             && args.len() == lowered.params.len()
@@ -9141,7 +9285,7 @@ impl Evaluator {
                 .iter()
                 .copied()
                 .enumerate()
-                .all(|(index, kind)| lowered_value_matches_param(lowered, index, kind, &args[index]))
+                .all(|(index, kind)| lowered_value_matches_param(lowered, index, kind, &args[index], program))
             {
                 // A fully bound call owns its evaluated arguments. Use that vector
                 // as the frame slots so the binding step need not copy the values.
@@ -9149,7 +9293,7 @@ impl Evaluator {
                 return Ok(args);
             }
         }
-        self.bind_lowered_values(lowered, &args, span)
+        self.bind_lowered_values(lowered, &args, span, program)
     }
 
     fn lowered_call_slots(
@@ -10497,6 +10641,89 @@ mod bytes_argument_tests {
         assert_eq!(error.message, "bytes.from_ints expected List[Int]");
         assert_eq!(error.span, Some(span));
     }
+
+    #[test]
+    fn lowered_bytes_zero_and_concat_return_shared_bytes_with_unchanged_errors() {
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+
+        let length = 1usize << 20;
+        let zero = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesZero,
+                NativeArgumentValues::new(vec![Some(LoweredValue::Int(length as i64))]),
+                span,
+                None,
+            )
+            .expect("bytes.zero");
+        let ControlFlow::Continue(value) = zero else { panic!("bytes.zero returns a value") };
+        let LoweredValue::ResultOk(payload) = value else { panic!("bytes.zero returns a Result") };
+        let LoweredValue::Bytes(bytes) = payload.as_ref() else { panic!("bytes.zero returns Bytes") };
+        assert_eq!(bytes.len(), length);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+
+        let negative = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesZero,
+                NativeArgumentValues::new(vec![Some(LoweredValue::Int(-1))]),
+                span,
+                None,
+            )
+            .expect("bytes.zero negative length");
+        let ControlFlow::Continue(value) = negative else { panic!("bytes.zero returns a value") };
+        let LoweredValue::ResultErr(error) = value else { panic!("bytes.zero negative length is Err") };
+        let Value::Error(error) = error.as_ref() else { panic!("bytes.zero negative length is an Error") };
+        assert_eq!(error.kind, "bytes-zero");
+        assert_eq!(error.message, "length cannot be negative");
+        assert_eq!(error.span, Some(span));
+
+        let huge = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesZero,
+                NativeArgumentValues::new(vec![Some(LoweredValue::Int(i64::MAX))]),
+                span,
+                None,
+            )
+            .expect("bytes.zero huge length");
+        let ControlFlow::Continue(value) = huge else { panic!("bytes.zero returns a value") };
+        let LoweredValue::ResultErr(error) = value else { panic!("bytes.zero huge length is Err") };
+        let Value::Error(error) = error.as_ref() else { panic!("bytes.zero huge length is an Error") };
+        assert_eq!(error.kind, "bytes-zero");
+        assert_eq!(error.errno(), Some(i64::from(libc::ENOMEM)));
+        assert_eq!(error.span, Some(span));
+
+        let first: Arc<[u8]> = Arc::from(&[b'a'; 4096][..]);
+        let second: Arc<[u8]> = Arc::from(&[b'b'; 8192][..]);
+        let total = first.len() + second.len();
+        let items = vec![LoweredValue::Bytes(first.into()), LoweredValue::Bytes(second.into())];
+        let concat = evaluator
+            .eval_lowered_module_call_values(
+                RuntimeOp::BytesConcat,
+                NativeArgumentValues::new(vec![Some(LoweredValue::List(items))]),
+                span,
+                None,
+            )
+            .expect("bytes.concat");
+        let ControlFlow::Continue(value) = concat else { panic!("bytes.concat returns a value") };
+        let LoweredValue::Bytes(joined) = value else { panic!("bytes.concat returns Bytes") };
+        assert_eq!(joined.len(), total);
+        assert!(joined[..4096].iter().all(|byte| *byte == b'a'));
+        assert!(joined[4096..].iter().all(|byte| *byte == b'b'));
+
+        let part_a = [b'a'; 4096];
+        let part_b = [b'b'; 8192];
+        let parts: [&[u8]; 2] = [&part_a, &part_b];
+        assert_eq!(&*bytes_module::concat(&parts), &*joined);
+        let zeroed = bytes_module::zero_arc(length as i64, span).expect("zero_arc");
+        assert_eq!(zeroed.len(), length);
+        assert!(zeroed.iter().all(|byte| *byte == 0));
+        let ints = bytes_module::from_ints([65_i64, 66, 67].into_iter(), span).expect("from_ints");
+        assert_eq!(&*ints, b"ABC");
+        let squeezed = bytes_module::squeeze(b"\xff\xffx\xff", 255, span).expect("squeeze");
+        assert_eq!(&*squeezed, b"\xffx\xff");
+        let packed = bytes_module::pack_int_le(0x1122_3344, 4, span).expect("pack_int_le");
+        assert_eq!(&*packed, b"\x44\x33\x22\x11");
+    }
 }
 
 #[cfg(test)]
@@ -10869,7 +11096,7 @@ mod scalar_cursor_tests {
         );
         assert!(cursor.next().is_none());
         let source: Arc<[u8]> = Arc::from([7, 0, 128, 255, 8]);
-        let view = crate::runtime::eval::lowered_bytes_view_value(source.clone(), 1, 4);
+        let view = crate::runtime::eval::lowered_bytes_view_value(source.clone().into(), 1, 4);
         let mut cursor = LoweredScalarCursor::try_new(view).ok().unwrap();
         assert_eq!(Arc::strong_count(&source), 2);
         assert!(matches!(cursor.next(), Some(LoweredValue::Int(0))));
@@ -11165,7 +11392,7 @@ mod module_image_cache_tests {
             let bytes = std::fs::read(&module).unwrap();
             let loaded = workspace.load_entry(module.to_str().unwrap(), &module, bytes, &roots, &crate::loader::ModuleSourceReads::default(), None).ok().unwrap();
             let sources = Arc::new(loaded.sources);
-            let layout = super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap();
+            let layout = Arc::new(super::super::indexed::full::program_image::ModuleImageLayout::new(&loaded.parsed.arena, loaded.entry_id, &sources).unwrap());
             let digests = super::super::prepared_image::source_digests(&sources);
             let [(name, ..)] = &stored_images(&cache_directory)[..] else { panic!("the preparation stores one module image") };
             let sealed = std::fs::read(cache_directory.join(name)).expect("read the module image");

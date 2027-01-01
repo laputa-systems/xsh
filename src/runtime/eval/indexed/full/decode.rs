@@ -742,7 +742,7 @@ impl ValueRef<'_> {
             V::Duration => LoweredValue::Duration(DurationValue::borrow(self.context, &mut payload)?),
             V::Bool => LoweredValue::Bool(bool::borrow(self.context, &mut payload)?),
             V::Str => LoweredValue::Str(Arc::from(self.context.store.string(payload.raw()?)?)),
-            V::Bytes => LoweredValue::Bytes(Arc::from(self.context.store.bytes(payload.raw()?)?)),
+            V::Bytes => LoweredValue::Bytes(self.context.store.bytes(payload.raw()?)?.into()),
             V::Regex => LoweredValue::Regex(Box::new(
                 self.context.store.prepared_regexes.get(payload.raw()? as usize).cloned()
                     .ok_or_else(|| IrVerifyError::new("prepared regex is out of bounds"))?,
@@ -1516,7 +1516,9 @@ impl BorrowCodec for LoweredValueCheck {
             }
             ValueCheckTag::RecordConstructor => {
                 let id = super::schemes::FullSchemeSchemaExpectationId::from_raw(input.raw()?)?;
-                context.store.scheme_schema_expectations.get(id.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
+                if !context.store.has_scheme_schema_expectation(id.index()) {
+                    return Err(IrVerifyError::new("record constructor schema is out of bounds"));
+                }
                 Ok(ValueCheckView::RecordConstructor(id))
             }
         }
@@ -1559,8 +1561,10 @@ impl FullCodec for LoweredValueCheck {
             ValueCheckTag::Ground => LoweredTypeCheck::verify(decoder, input),
             ValueCheckTag::Materialization => decoder.store.value_materializations.get(input.raw()? as usize).map(|_| ())
                 .ok_or_else(|| IrVerifyError::new("value materialization is out of bounds")),
-            ValueCheckTag::RecordConstructor => decoder.store.scheme_schema_expectations.get(super::schemes::FullSchemeSchemaExpectationId::from_raw(input.raw()?)?.index()).map(|_| ())
-                .ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds")),
+            ValueCheckTag::RecordConstructor => {
+                let id = super::schemes::FullSchemeSchemaExpectationId::from_raw(input.raw()?)?;
+                if decoder.store.has_scheme_schema_expectation(id.index()) { Ok(()) } else { Err(IrVerifyError::new("record constructor schema is out of bounds")) }
+            }
         }
     }
 }

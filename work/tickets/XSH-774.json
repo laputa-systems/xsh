@@ -1,0 +1,24 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-774"
+  },
+  "title": "Cut embedded-image decode and verify startup cost (decode ~41 ms per process)",
+  "priority": "P2",
+  "state": "open",
+  "problem": "XTS's precompiled-warm profile at revision 2df4dca7e (kit 71fee1c4…, binary from the canonical builder): `xts-emit-project` takes 82 ms wall / 71 ms cpu and 86% of it is startup verification of the embedded image — runtime `indexed::full::*` 73.7% (image codec `ImageCodec::take` decoders 34.5% ≈ 41 ms; schemes/schema 11.5%; structure verify 9.8%; hand_over 3.6%), blake3 7.8%, alloc/drop 3.4%; phase receipts decode 40.5–41.9 ms, structure 8.0–8.7 ms, proof 5.0–5.3 ms, full 0. The 50 ms emit-project target is below decode alone. On `voxl-bundles` (1,193 ms, 4 processes) verify is 397 ms: `SlotWalk::shape` 82 ms, `ExprView::decode_row::decode_variant` 36, `FullTag::payload_shape` 33, `FullSchemeSchemaExpectation::take` 24, `slot_words` 21, `StmtView` 14, `PayloadScan/Structure` 22.",
+  "recommendation": "Cut the per-process embedded-image decode and verify cost: lay the image codec out for single-pass sequential reads without per-column allocations or zero-copy where the seal allows; decode lazily per row/touched column (XSH-739 began lazy schema columns — extend it to the remaining hot columns and SlotWalk/ExprView); remove repeated payload-shape walking (`FullTag::payload_shape`, `SlotWalk::shape`) by caching per-tag shapes verified once by the structural pass. Trust checks (file seal, header, digests, symbol table, structure pass, proof bounds) stay; measure with XTS's ladder (emit-project 50 ms, emit-tinyspy 100 ms, voxl 500 ms).",
+  "done_when": [
+    "emit-project trusted-hit startup falls from ~41 ms decode (decode phase receipt) to a measured value that lets the 50 ms wall target be reachable; dated measurement recorded in docs/measurements/.",
+    "voxl-bundles verify (`SlotWalk::shape`, `ExprView::decode_row`, `FullTag::payload_shape`, `FullSchemeSchemaExpectation::take`) self time falls with no trust check weakened.",
+    "Outputs byte-identical; the existing prepared-cache tests and differential cases pass."
+  ],
+  "scope": [
+    "src/runtime/eval/indexed/full",
+    "src/runtime/eval/indexed",
+    "docs/measurements",
+    "tests"
+  ]
+}

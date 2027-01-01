@@ -892,6 +892,20 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "mix_signed",
+            sig(
+                vec![
+                    param("blocks", Type::List(Box::new(Type::Bytes))),
+                    param("gain", Type::Float),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::BytesMixSigned,
+            ),
+        ),
+        (
             "unpack_signed",
             sig(
                 vec![
@@ -1203,8 +1217,8 @@ fn compression_module() -> ModuleSig {
     module_sig(vec![
         ("transform", sig(vec![default_param("source", Type::Optional(Box::new(Type::Path))), default_param("destination", Type::Optional(Box::new(Type::Path))), default_param("format", Type::Str), default_param("decode", Type::Bool), default_param("level", Type::Int), default_param("test", Type::Bool), default_param("metadata", Type::Bool), default_param("overwrite", Type::Bool), default_param("pass_through", Type::Bool)], result(Type::Unit), false, RuntimeOp::CompressionTransform)),
         ("gzip_name", sig(vec![param("source", Type::Path)], result(Type::Optional(Box::new(Type::Path))), false, RuntimeOp::CompressionGzipName)),
-        ("compress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), default_param("level", Type::Int)], archive_result(Type::Bytes), true, RuntimeOp::CompressionCompress)),
-        ("decompress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), param("max_bytes", Type::UInt)], archive_result(Type::Bytes), true, RuntimeOp::CompressionDecompress)),
+        ("compress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), default_param("level", Type::Int), default_param("prefix", Type::Bytes)], archive_result(Type::Bytes), true, RuntimeOp::CompressionCompress)),
+        ("decompress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), param("max_bytes", Type::UInt), default_param("prefix", Type::Bytes)], archive_result(Type::Bytes), true, RuntimeOp::CompressionDecompress)),
     ])
 }
 
@@ -2100,6 +2114,7 @@ fn fs_module() -> ModuleSig {
                     default_param("gitignore", Type::Bool),
                     default_param("stat", Type::Bool),
                     default_param("hidden", Type::Bool),
+                    default_param("ignore_names", Type::List(Box::new(Type::Str))),
                 ],
                 result(fs_entry_stream()),
                 false,
@@ -2178,6 +2193,11 @@ fn fs_module() -> ModuleSig {
                     default_param("skip", Type::List(Box::new(Type::Str))),
                     default_param("keep", Type::List(Box::new(Type::Str))),
                     default_param("one_file_system", Type::Bool),
+                    default_param("ignore_files", Type::Bool),
+                    default_param("gitignore", Type::Bool),
+                    default_param("hidden", Type::Bool),
+                    default_param("exclude_dirs", Type::List(Box::new(Type::Str))),
+                    default_param("pattern", Type::Str),
                 ],
                 result(Type::List(Box::new(fs_found_type()))),
                 false,
@@ -3074,6 +3094,15 @@ fn json_module() -> ModuleSig {
                 result(Type::Any),
                 true,
                 RuntimeOp::JsonDecode,
+            ),
+        ),
+        (
+            "project",
+            sig(
+                vec![param("data", Type::Bytes), param("fields", Type::List(Box::new(Type::Str)))],
+                result(Type::Any),
+                true,
+                RuntimeOp::JsonProject,
             ),
         ),
         (

@@ -5,6 +5,7 @@
 
 pub mod read;
 pub use super::native_profile::FunctionFrame;
+pub use xsh_registry::RuntimeOp;
 
 use super::indexed::full::PreparedInvocationBindings;
 use super::native_profile;
@@ -74,6 +75,9 @@ pub struct Boundary {
     pub effects: u8,
 }
 
+/// Whether the evaluator has a native route for a module call operation.
+pub fn module_call_supported(op: RuntimeOp) -> bool { Evaluator::lowered_module_op_supported(op) }
+
 /// The bit of one effect in a boundary's effect mask, in `Effect::ALL` order.
 pub fn effect_bits(effects: &[Effect]) -> u8 {
     let mut bits = 0u8;
@@ -98,6 +102,25 @@ fn effect_names(bits: u8) -> String {
 /// An owned XSH value, in the evaluator's own representation.
 #[derive(Clone, Debug)]
 pub struct V(LoweredValue);
+
+/// A record literal under construction, preserving its actual base fields.
+pub struct RecordSpread {
+    base: LoweredValue,
+    overrides: super::RecordFieldBuffer,
+    span: Option<Span>,
+}
+
+impl RecordSpread {
+    pub fn field(&mut self, name: &str, value: V) {
+        lowered_run::indexed_run::put_record_override(&mut self.overrides, Name::intern(name), value.0);
+    }
+
+    pub fn finish(self) -> Result<V, Exit> {
+        lowered_run::indexed_run::finish_leading_spread(self.base, self.overrides, self.span)
+            .map(V)
+            .map_err(Exit::fault)
+    }
+}
 
 /// A list literal built from runtime values, with the evaluator's held-list rules.
 pub struct ListBuilder(lowered_run::LoweredListBuilder);
@@ -765,6 +788,21 @@ impl<'e> Runtime<'e> {
         }
     }
 
+    /// Runs the evaluator's implementation of one module call on already-evaluated arguments.
+    ///
+    /// `effects` are the operation's required host effect bits; an effect beyond error
+    /// propagation marks the compiled call as effectful, so a caught error never replays it.
+    pub fn module_call(&mut self, op: RuntimeOp, args: Vec<Option<V>>, at: At, effects: u8) -> Result<V, Exit> {
+        if effects & !effect_bits(&[Effect::Error]) != 0 {
+            self.effectful.set(true);
+        }
+        self.checkpoint = 0;
+        let values: Vec<Option<LoweredValue>> = args.into_iter().map(|arg| arg.map(|value| value.0)).collect();
+        let result = self.evaluator.eval_native_module_call(op, values, at.span()).map_err(Exit::fault);
+        self.checkpoint = 0;
+        result.map(V)
+    }
+
     /// Calls the interpreted function that `boundary` names with already-evaluated arguments.
     ///
     /// The callee runs on the evaluator's own call path, on the same state: its frames, defers,
@@ -904,6 +942,17 @@ impl<'e> Runtime<'e> {
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
+
+    pub fn record_spread(&self, base: V) -> Result<RecordSpread, Exit> {
+        if !lowered_run::indexed_run::spread_record_supported(&base.0) {
+            let error = lowered_run::indexed_run::spread_record_error_unlocated(&base.0);
+            return Err(Exit::fault(match self.call_span {
+                Some(span) => error.with_span(span),
+                None => error,
+            }));
+        }
+        Ok(RecordSpread { base: base.0, overrides: super::RecordFieldBuffer::new(), span: self.call_span })
+    }
 
     pub fn requirement(&self, function: usize, id: u32) -> Result<Requirement, String> {
         read::requirement(self.program, function, id).map(Requirement)
@@ -1245,17 +1294,17 @@ impl<'e> Runtime<'e> {
 
     /// `bytes.pack_le(value, width)`
     pub fn bytes_pack_le(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::pack_int_le(value, width, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+        crate::modules::bytes::pack_int_le(value, width, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes.into()))).map_err(Self::result_error)
     }
 
     /// `bytes.pack_be(value, width)`
     pub fn bytes_pack_be(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::pack_int_be(value, width, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+        crate::modules::bytes::pack_int_be(value, width, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes.into()))).map_err(Self::result_error)
     }
 
     /// `bytes.pack_signed(value, width, endian)`
     pub fn bytes_pack_signed(&self, value: i64, width: i64, endian: &str, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+        crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes.into()))).map_err(Self::result_error)
     }
 
     /// The `(key, value)` pairs of a map, in key order, for `for {key, value} in map`.
@@ -1316,28 +1365,28 @@ impl<'e> Runtime<'e> {
 
     /// `bytes.zero(length)`
     pub fn bytes_zero(&self, length: i64, at: At) -> Result<V, Exit> {
-        crate::modules::bytes::zero(length, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+        crate::modules::bytes::zero_arc(length, at.span()).map(|bytes| V(LoweredValue::Bytes(bytes))).map_err(Self::result_error)
     }
 
     /// `bytes.from_ints(values)`: every value must be 0 to 255.
     pub fn bytes_from_ints(&self, values: R<'_>, at: At) -> Result<V, Exit> {
         let items = values.int_items().ok_or_else(|| self.fault("type-error", "bytes.from_ints expected List[Int]", at.0, at.1, at.2))?;
-        crate::modules::bytes::from_ints(items.into_iter(), at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+        crate::modules::bytes::from_ints(items.into_iter(), at.span()).map(|bytes| V(LoweredValue::Bytes(bytes.into()))).map_err(Self::result_error)
     }
 
     /// `bytes.concat(chunks)`
     pub fn bytes_concat(&self, chunks: R<'_>, at: At) -> Result<V, Exit> {
-        let mut joined: Vec<u8> = Vec::new();
+        let mut parts = Vec::new();
         for index in 0..chunks.count() {
             let chunk = chunks.get(index).ok_or_else(|| self.fault("type-error", "bytes.concat expected List[Bytes]", at.0, at.1, at.2))?;
-            joined.extend_from_slice(chunk.bytes());
+            parts.push(chunk.bytes());
         }
-        Ok(V::bytes(&joined))
+        Ok(V(LoweredValue::Bytes(crate::modules::bytes::concat(&parts).into())))
     }
 
     /// `bytes.with_bytes(data, offset, patch)`: the patched data, or nothing when the range does not fit.
     pub fn bytes_with(&self, data: R<'_>, offset: i64, patch: R<'_>, _at: At) -> Option<V> {
-        match crate::modules::bytes::with_bytes_arc(Arc::from(data.bytes()), offset, patch.bytes()) {
+        match crate::modules::bytes::with_bytes_arc(data.bytes().into(), offset, patch.bytes()) {
             Ok(bytes) => Some(V(LoweredValue::Bytes(bytes))),
             Err(_) => None,
         }
@@ -1358,7 +1407,7 @@ impl<'e> Runtime<'e> {
                 }
             },
             LoweredValue::BytesView(view) => {
-                let owned: Arc<[u8]> = Arc::from(view.as_slice());
+                let owned = view.as_slice().into();
                 match crate::modules::bytes::with_bytes_arc(owned, offset, patch.bytes()) {
                     Ok(bytes) => Some(V(LoweredValue::Bytes(bytes))),
                     Err(_) => {
@@ -1722,7 +1771,7 @@ impl V {
     #[inline]
     pub fn str(text: &str) -> Self { Self(LoweredValue::Str(text.into())) }
     #[inline]
-    pub fn bytes(data: &[u8]) -> Self { Self(LoweredValue::Bytes(Arc::from(data))) }
+    pub fn bytes(data: &[u8]) -> Self { Self(LoweredValue::Bytes(data.into())) }
     #[inline]
     pub fn empty_list() -> Self { Self(LoweredValue::List(Vec::new())) }
     #[inline]
@@ -2678,7 +2727,7 @@ fn bytes_with_handover_patches_a_sole_value_in_place_and_copies_a_shared_one() {
     let at = At(program.source.raw() as u32, 0, 0);
     program.with_runtime(|runtime| {
         let address = |value: &V| match &value.0 {
-            LoweredValue::Bytes(bytes) => Arc::as_ptr(bytes) as *const u8 as usize,
+            LoweredValue::Bytes(bytes) => bytes.as_ptr() as usize,
             other => panic!("bytes, got {other:?}"),
         };
         let patch = V::bytes(b"XY");
@@ -2705,6 +2754,30 @@ fn bytes_with_handover_patches_a_sole_value_in_place_and_copies_a_shared_one() {
         assert!(runtime.bytes_with_handover(&mut kept, 4, patch.borrow(), at).is_none(), "past the end");
         assert_eq!(kept.borrow().bytes(), b"abc");
         assert_eq!(address(&kept), kept_address, "a failed patch puts the original back");
+    });
+}
+
+#[test]
+fn compiled_bytes_zero_and_concat_return_shared_bytes() {
+    let mut program = Program::load("bytes-zero.xsh", "pure identity(n: Int) -> Int { n }").expect("program");
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let length = 1usize << 20;
+        let zeroed = runtime.bytes_zero(length as i64, at).expect("bytes.zero");
+        assert_eq!(zeroed.borrow().bytes().len(), length);
+        assert!(zeroed.borrow().bytes().iter().all(|byte| *byte == 0));
+        assert!(runtime.bytes_zero(-1, at).is_err(), "negative length fails");
+        assert!(runtime.bytes_zero(i64::MAX, at).is_err(), "unaddressable length fails");
+
+        let first = V::bytes(&[b'a'; 4096]);
+        let second = V::bytes(&[b'b'; 8192]);
+        let joined = runtime.bytes_concat(V::list(vec![first, second]).borrow(), at).expect("bytes.concat");
+        let bytes = joined.borrow().bytes();
+        assert_eq!(bytes.len(), 4096 + 8192);
+        assert!(bytes[..4096].iter().all(|byte| *byte == b'a'));
+        assert!(bytes[4096..].iter().all(|byte| *byte == b'b'));
+        let ints = runtime.bytes_from_ints(V::list(vec![V::int(65), V::int(66)]).borrow(), at).expect("bytes.from_ints");
+        assert_eq!(ints.borrow().bytes(), b"AB");
     });
 }
 

@@ -1003,7 +1003,7 @@ impl Evaluator {
             .map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let header = program.function_view_at(target).ok_or_else(|| RuntimeError::new("indexed-ir", "prepared target is absent").with_span(span))?
             .header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
-        let slots = self.bind_lowered_values_owned(header, values, span)?;
+        let slots = self.bind_lowered_values_owned(header, values, span, Some(program))?;
         let empty = std::collections::BTreeMap::new();
         let result = contracts.types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
             let contracts = contracts.schemas.get(&slot).unwrap_or(&empty);

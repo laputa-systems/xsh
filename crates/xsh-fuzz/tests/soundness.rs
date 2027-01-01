@@ -389,6 +389,7 @@ fn cleanly_parsed_mutants_are_recognized_despite_check_or_import_errors() {
     for source in [
         "let value: Int = \"wrong type\"\n",
         "let value = unknown_name\n",
+        "cli main(item: Path, kindtr) { print $item }\n",
         "use missing_fuzz_grammar_module as absent\n",
         "let xs = [1]\nlet item = xs |> first .name\n",
         "use missing_fuzz_grammar_module as absent\nlet item = xs |> first .name\n",
