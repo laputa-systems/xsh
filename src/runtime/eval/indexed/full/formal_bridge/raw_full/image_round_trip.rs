@@ -139,6 +139,19 @@ fn awk_options() -> crate::execution::script::RunOptions {
 }
 
 #[test]
+fn image_symbol_collection_matches_the_clone_based_reference() {
+    super::super::super::tests::run_with_large_stack(|| {
+        for (script, args) in [(AWK_SCRIPT, &[AWK_PROGRAM][..]), (PROOF_TABLES_SCRIPT, &[][..])] {
+            let entry = prepare_checked(script, args);
+            let program = entry.evaluator.indexed_program.as_ref().unwrap();
+            FullVerifier::verify(program).unwrap();
+            let state = entry.evaluator.image_run_state(&entry.plan, entry.byte_arguments).unwrap();
+            assert_borrowed_symbol_collection_matches_clone(program, &state);
+        }
+    });
+}
+
+#[test]
 fn awk_program_image_round_trip_matches_the_checked_run() {
     super::super::super::tests::run_with_large_stack(|| {
         let (image, transfers) = {
