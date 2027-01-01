@@ -10561,7 +10561,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     };
                     self.check_context_assignment_with_list_prefix(index, slot, &value, list_prefix, span)?;
                     let owner_scope = self.calls[index].slot_scope(slot);
-                    let incoming = (transfers_resource && (op != AssignOp::Set || root_prefix.is_some()))
+                    let transfers = transfers_resource && self.evaluator.may_own_below(owner_scope);
+                    let incoming = (transfers && (op != AssignOp::Set || root_prefix.is_some()))
                         .then(|| value.clone());
                     let assignment = if let Some(check) = check.as_ref() {
                         debug_assert!(root_prefix.is_none());
@@ -10580,9 +10581,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     } else {
                         self.apply_slot_assignment(index, slot, op, value, singleton, span)?
                     };
-                    if transfers_resource {
+                    if transfers {
                         self.evaluator
-                            .transfer_owned_host_resources_in_lowered_value(
+                            .transfer_owned_host_resources_in_lowered_value_unchecked(
                                 incoming.as_ref().unwrap_or(match &assignment {
                                     SlotAssignment::Pending(value) => value,
                                     SlotAssignment::Published => &self.calls[index].slots[slot],

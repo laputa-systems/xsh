@@ -5023,36 +5023,71 @@ impl PreparedTestProgram {
     }
 }
 
+struct ScopeParent {
+    scope: u64,
+    parent: u64,
+    /// The number of parent steps to a scope with no entry of its own.
+    depth: u32,
+}
+
+/// Scope parents in scope order, with each scope's depth so descent can skip
+/// chains that are too shallow before walking them.
 #[derive(Default)]
-struct ScopeParents(Vec<(u64, u64)>);
+struct ScopeParents(Vec<ScopeParent>);
 
 impl ScopeParents {
-    fn get(&self, scope: &u64) -> Option<&u64> {
+    fn find(&self, scope: u64) -> Option<usize> {
         match self.0.last() {
-            Some((last, parent)) if last == scope => Some(parent),
-            _ => self.0.binary_search_by_key(scope, |entry| entry.0).ok().map(|at| &self.0[at].1),
+            Some(last) if last.scope == scope => Some(self.0.len() - 1),
+            _ => self.0.binary_search_by_key(&scope, |entry| entry.scope).ok(),
         }
+    }
+
+    fn get(&self, scope: &u64) -> Option<&u64> {
+        self.find(*scope).map(|at| &self.0[at].parent)
+    }
+
+    fn depth(&self, scope: u64) -> u32 {
+        self.find(scope).map_or(0, |at| self.0[at].depth)
     }
 
     #[cfg(test)]
     fn contains_key(&self, scope: &u64) -> bool {
-        self.get(scope).is_some()
+        self.find(*scope).is_some()
     }
 
     fn insert(&mut self, scope: u64, parent: u64) {
-        match self.0.last() {
-            Some((last, _)) if *last >= scope => match self.0.binary_search_by_key(&scope, |entry| entry.0) {
-                Ok(at) => self.0[at].1 = parent,
-                Err(at) => self.0.insert(at, (scope, parent)),
-            },
-            _ => self.0.push((scope, parent)),
+        if self.0.last().is_none_or(|last| last.scope < scope) {
+            let depth = self.depth(parent) + 1;
+            self.0.push(ScopeParent { scope, parent, depth });
+            return;
+        }
+        match self.0.binary_search_by_key(&scope, |entry| entry.scope) {
+            Ok(at) => {
+                if self.0[at].parent == parent {
+                    return;
+                }
+                self.0[at].parent = parent;
+                // A reparented scope (a resumed producer) changes the depth of the
+                // scopes entered inside it, which follow it in scope order.
+                for index in at..self.0.len() {
+                    let parent = self.0[index].parent;
+                    let depth = self.0.binary_search_by_key(&parent, |entry| entry.scope)
+                        .map_or(0, |parent_at| self.0[parent_at].depth) + 1;
+                    self.0[index].depth = depth;
+                }
+            }
+            Err(at) => {
+                let depth = self.depth(parent) + 1;
+                self.0.insert(at, ScopeParent { scope, parent, depth });
+            }
         }
     }
 
     fn remove(&mut self, scope: &u64) {
-        if self.0.last().is_some_and(|(last, _)| last == scope) {
+        if self.0.last().is_some_and(|last| last.scope == *scope) {
             self.0.pop();
-        } else if let Ok(at) = self.0.binary_search_by_key(scope, |entry| entry.0) {
+        } else if let Some(at) = self.find(*scope) {
             self.0.remove(at);
         }
     }
@@ -9333,22 +9368,46 @@ impl Evaluator {
         if counts.activities == 0 && counts.capabilities == 0 { self.owned_scope_counts.remove(&scope); }
     }
 
-    fn scope_descends_from(&self, mut scope: u64, ancestor: u64) -> bool {
-        while scope != ancestor {
-            let Some(parent) = self.owned_scope_parents.get(&scope) else { return false; };
-            scope = *parent;
+    fn scope_descends_from(&self, scope: u64, ancestor: u64) -> bool {
+        self.scope_descends_from_depth(scope, ancestor, self.owned_scope_parents.depth(ancestor))
+    }
+
+    /// `scope_descends_from` with the ancestor's depth already looked up.
+    fn scope_descends_from_depth(&self, mut scope: u64, ancestor: u64, ancestor_depth: u32) -> bool {
+        let Some(mut at) = self.owned_scope_parents.find(scope) else { return scope == ancestor; };
+        loop {
+            if scope == ancestor {
+                return true;
+            }
+            let entry = &self.owned_scope_parents.0[at];
+            if entry.depth <= ancestor_depth {
+                return false;
+            }
+            scope = entry.parent;
+            match self.owned_scope_parents.find(scope) {
+                Some(next) => at = next,
+                None => return scope == ancestor,
+            }
         }
-        true
     }
 
     /// Whether a value could carry a live resource out to `target`. Ownership
     /// only moves from a scope to one of its ancestors, so without an owner
     /// below `target` a value need not be searched, however large it is. With
     /// many owners, asking each one could cost more than the search.
+    #[inline]
     fn may_own_below(&self, target: u64) -> bool {
         const ASKED: usize = 8;
-        self.owned_scope_counts.len() > ASKED
-            || self.owned_scope_counts.keys().any(|scope| *scope != target && self.scope_descends_from(*scope, target))
+        if self.owned_scope_counts.is_empty() {
+            return false;
+        }
+        if self.owned_scope_counts.len() > ASKED {
+            return true;
+        }
+        let target_depth = self.owned_scope_parents.depth(target);
+        self.owned_scope_counts.keys().any(|scope| {
+            *scope != target && self.scope_descends_from_depth(*scope, target, target_depth)
+        })
     }
 
     fn push_host_capability(&mut self, value: HostCapability) -> i64 {
@@ -9813,6 +9872,16 @@ impl Evaluator {
         if !self.may_own_below(target_scope) {
             return;
         }
+        self.transfer_owned_host_resources_in_lowered_value_unchecked(value, target_scope);
+    }
+
+    /// Transfers resources when the caller already established that an owned
+    /// scope descends from `target_scope`.
+    fn transfer_owned_host_resources_in_lowered_value_unchecked(
+        &mut self,
+        value: &LoweredValue,
+        target_scope: u64,
+    ) {
         let mut worklist = ResourceTransferWorklist::default();
         self.collect_lowered_resources(value, &mut worklist);
         self.apply_resource_transfer_worklist(worklist, target_scope);
@@ -12231,8 +12300,17 @@ mod capture_transfer_tests {
         evaluator.reattach_owned_host_scopes(&[producer, nested]);
         assert_eq!(evaluator.owned_scope_parents.get(&producer), Some(&consumer));
         assert_eq!(evaluator.owned_scope_parents.get(&nested), Some(&producer));
+        assert_eq!(evaluator.owned_scope_parents.depth(root), 0);
+        assert_eq!(evaluator.owned_scope_parents.depth(outer), 1);
+        assert_eq!(evaluator.owned_scope_parents.depth(consumer), 2);
+        assert_eq!(evaluator.owned_scope_parents.depth(producer), 3);
+        assert_eq!(evaluator.owned_scope_parents.depth(nested), 4);
         assert!(evaluator.scope_descends_from(nested, outer));
+        assert!(evaluator.scope_descends_from(nested, consumer));
+        assert!(evaluator.scope_descends_from(producer, outer));
         assert!(!evaluator.scope_descends_from(consumer, nested));
+        assert!(!evaluator.scope_descends_from(outer, nested));
+        assert!(evaluator.scope_descends_from(outer, root));
         evaluator.exit_owned_host_scope(nested).unwrap();
         evaluator.detach_owned_host_scopes(1);
         evaluator.exit_owned_host_scope(consumer).unwrap();
@@ -12244,6 +12322,39 @@ mod capture_transfer_tests {
         evaluator.exit_owned_host_scope(outer).unwrap();
         assert!(!evaluator.owned_scope_parents.contains_key(&producer));
         assert!(!evaluator.owned_scope_parents.contains_key(&outer));
+        assert_eq!(evaluator.current_scope_id(), root);
+    }
+
+    #[test]
+    fn may_own_below_follows_owned_scopes_through_reparenting() {
+        let mut evaluator = Evaluator::new(Vec::new());
+        let root = evaluator.current_scope_id();
+        let outer = evaluator.enter_owned_host_scope();
+        let producer = evaluator.enter_owned_host_scope();
+        let nested = evaluator.enter_owned_host_scope();
+        assert!(!evaluator.may_own_below(outer));
+        evaluator.register_owned_resource(nested, ResourceKind::Activity);
+        // An owner below the target counts; one at the target does not.
+        assert!(evaluator.may_own_below(producer));
+        assert!(evaluator.may_own_below(outer));
+        assert!(evaluator.may_own_below(root));
+        assert!(!evaluator.may_own_below(nested));
+        // A suspended scope owns nothing below a consumer until it is reparented there.
+        evaluator.detach_owned_host_scopes(2);
+        let consumer = evaluator.enter_owned_host_scope();
+        assert!(!evaluator.may_own_below(consumer));
+        evaluator.reattach_owned_host_scopes(&[producer, nested]);
+        assert!(evaluator.may_own_below(consumer));
+        assert!(evaluator.may_own_below(outer));
+        evaluator.forget_owned_resource(nested, ResourceKind::Activity);
+        assert!(!evaluator.may_own_below(consumer));
+        assert!(!evaluator.may_own_below(outer));
+        evaluator.exit_owned_host_scope(nested).unwrap();
+        evaluator.detach_owned_host_scopes(1);
+        evaluator.exit_owned_host_scope(consumer).unwrap();
+        evaluator.reattach_owned_host_scopes(&[producer]);
+        evaluator.exit_owned_host_scope(producer).unwrap();
+        evaluator.exit_owned_host_scope(outer).unwrap();
         assert_eq!(evaluator.current_scope_id(), root);
     }
 
