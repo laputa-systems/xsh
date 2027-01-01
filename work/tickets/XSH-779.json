@@ -7,7 +7,7 @@
   },
   "title": "Duplex process round-trips pay a 10 ms poll sleep per request",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "xsqlite's profiling of its 1000-row corpus files found every duplex request/response round-trip costs ~11.7 ms even for a no-op echo (`sh -c 'while read l; do echo \"$l\"; done'`): 50 round-trips = 585 ms via both `read_stdout_line` and `read_stdout`. Cause: `src/runtime/process.rs` defines `WAIT_POLL = 10 ms`, and the duplex read loop in `src/runtime/eval/lowered_run/module_process.rs` (~line 356) does `std::thread::sleep(tick)` with `tick = until…min(WAIT_POLL)` after `PipeStep::Pending` (O_NONBLOCK read hit EAGAIN) instead of waiting for readability on the child's stdout fd (poll/select with the deadline). `await_any_exit` (same file, ~line 559) has the same 10 ms cap even when it has an exit descriptor. Roundtrip = max(driver_exec, ~10 ms) + ~1.7 ms, so xsqlite's 900 s-cap corpus files (11k–20k statements each) lose up to ~200 s (delete/10000), ~120 s (random/1000_6), ~110 s (in/1000_0), ~110 s (orderby/1000) — 12–25% of each budget — on every exec round-trip whose driver time is under 10 ms (trivial queries, single-row INSERTs, const-false).",
   "recommendation": "In the duplex read loop wait for readability on the child stdout handle with the operation deadline (poll/select) instead of sleeping `WAIT_POLL`, and wake on the exit descriptor in `await_any_exit` rather than capping at 10 ms; use the same wait-events approach for any other `thread::sleep(tick)` on `PipeStep::Pending`. Keep the existing timeout/cancel semantics and the fallback when a child has no pollable descriptor. Verify a 50-round-trip echo loop drops from ~585 ms to single-digit ms per round-trip; this changes the xsh runtime digest, so xsqlite's pin needs a new release after the fix lands.",
   "done_when": [
@@ -18,5 +18,10 @@
   "scope": [
     "src/runtime/process.rs",
     "src/runtime/eval/lowered_run/module_process.rs"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "c0b1b6156b093da9487e534828187ef30e74c1fd",
+    "verified": "PR #1929 (head c0b1b6156, branch fix/xsh-779-duplex-poll) on macOS arm64 (sentry), debug build, 2027-01-01. Cause: duplex loop slept WAIT_POLL=10 ms after EAGAIN. Fix: poll stdout/stderr/stdin + child exit fd + signal wake fd bounded by op/lifetime deadline and WAIT_POLL checkpoint; latch exit fd; await_child_exit wakes on signal wake. Benchmark (sh -c 'while read...', 50 echo round-trips incl. write+read, 3 runs): read_stdout_line before 559.5-586.6 ms (median 566.7) -> after 1.37-2.20 ms (median 1.45); read_stdout before 548.3-580.7 ms (median 573.6) -> after 1.27-1.43 ms (median 1.43). Tests: cargo test --locked -p xsh --lib process 73 passed; cargo test --locked -p xsh --lib 3842 passed/17 ignored; xsht test tests/xsh/process-duplex.xsh 14 passed (new echo test); xsht test tests/xsh/stdlib/process.xsh 51 passed; xsht lint on changed test passes. Timeout/cancel/lifetime tests pass; poll blocks on descriptors, no busy loop. xsqlite pin needs a new release after merge."
+  }
 }
