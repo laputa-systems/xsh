@@ -6211,6 +6211,34 @@ impl Evaluator {
         Ok((lowered_module_result_value(result, span)?, queued_self_hook))
     }
 
+    #[cfg(feature = "native-tests")]
+    fn observe_impact_operation(&self, op: RuntimeOp) {
+        use crate::modules::signature::{NativeEffectRule, native_static_operation_effect_rule};
+        if self.coverage.as_ref().is_none_or(|coverage| coverage.shared.impact.is_none()) {
+            return;
+        }
+        // A recorded file operand does not account for mount state, capacity or process-wide settings.
+        if matches!(op, RuntimeOp::FsCwd | RuntimeOp::FsRead | RuntimeOp::FsReadText
+            | RuntimeOp::FsReadLines | RuntimeOp::FsReadPrefix | RuntimeOp::FsStat
+            | RuntimeOp::FsMetadata | RuntimeOp::FsExists | RuntimeOp::FsIsFile
+            | RuntimeOp::FsIsDir | RuntimeOp::FsIsSymlink) {
+            return;
+        }
+        if !matches!(native_static_operation_effect_rule(op), Some(NativeEffectRule::Uniform { effects: [], .. })) {
+            self.invalidate_impact_paths();
+        }
+    }
+
+    fn lowered_cli_schema(&self, value: LoweredValue, operation: &str, span: Span) -> Result<RecordMap, RuntimeError> {
+        let schema = lowered_record_runtime_arg(value, operation, span)?;
+        // GNU parsing consults POSIXLY_CORRECT and XSH_EXECUTION_PHRASE outside the evaluator.
+        #[cfg(feature = "native-tests")]
+        if schema.contains_key("gnu") {
+            self.invalidate_impact_paths();
+        }
+        Ok(schema)
+    }
+
     define_lowered_module_op_authority! {
         fn eval_lowered_module_call_values(
             &mut self,
@@ -6220,6 +6248,8 @@ impl Evaluator {
             cli_plan: Option<&crate::modules::cli::CliDescriptorPlan>,
         ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError>;
         prelude {
+            #[cfg(feature = "native-tests")]
+            self.observe_impact_operation(op);
             if process_module::is_prim(op)
                 || unix_module::is_prim(op)
                 || linux_module::is_prim(op)
@@ -6309,7 +6339,7 @@ impl Evaluator {
                     "cli.parse",
                     span,
                 )?;
-                let schema = lowered_record_runtime_arg(values.remove(1), "cli.parse", span)?;
+                let schema = self.lowered_cli_schema(values.remove(1), "cli.parse", span)?;
                 let argv = lowered_str_list_runtime_arg(values.remove(0), "cli.parse", span)?;
                 lowered_module_result_value(
                     cli_module::parse_cli(argv, schema, &command, span, cli_plan),
@@ -6323,7 +6353,7 @@ impl Evaluator {
                     "cli.applet",
                     span,
                 )?;
-                let schema = lowered_record_runtime_arg(values.remove(1), "cli.applet", span)?;
+                let schema = self.lowered_cli_schema(values.remove(1), "cli.applet", span)?;
                 let argv = lowered_str_list_runtime_arg(values.remove(0), "cli.applet", span)?;
                 lowered_module_result_value(
                     cli_module::parse_cli_applet(argv, schema, &command, span, cli_plan),
@@ -6341,7 +6371,7 @@ impl Evaluator {
                     Some(value) => lowered_record_runtime_arg(value, "cli.parse_full", span)?,
                     None => RecordMap::new(),
                 };
-                let schema = lowered_record_runtime_arg(values.remove(1), "cli.parse_full", span)?;
+                let schema = self.lowered_cli_schema(values.remove(1), "cli.parse_full", span)?;
                 let argv = lowered_str_list_runtime_arg(values.remove(0), "cli.parse_full", span)?;
                 lowered_module_result_value(
                     cli_module::parse_cli_full(argv, schema, env, &command, span, cli_plan),

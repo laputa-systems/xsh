@@ -672,7 +672,8 @@ recording base; a mismatch runs the full suite. Invalid, stale, unsafe, or
 empty selections also run the full suite. For files observed by a test, the
 index records absence or local file identity, mode, size and timestamps.
 Changing these inputs can select tests even when Git reports no change to
-the file. Moving to another checkout may select more tests.
+the file. The index includes a digest of the checkout path. Moving the
+checkout or changing the project directory runs the full suite.
 
 `--shadow` runs the full suite and compares its results with affected
 selection. `--explain` prints the selection reason for each test to stderr.
@@ -691,6 +692,7 @@ index and reports.
 Use the same whole-file filters (for example, `_test.xsh`) for recording and
 selection. Shadow executes that entire scope. Tests with unknown inputs,
 processes, environment reads or directory dependencies stay selected.
+This includes GNU option parsing and queries for mount or filesystem state.
 `--record-impact` cannot combine with `--affected`. Both impact modes reject
 individual test filters, `--exact`, `--exact-id`, `--exact-ids-file`, `--list`,
 `--list-json` and `--fail-fast`. `--record-impact` also rejects
