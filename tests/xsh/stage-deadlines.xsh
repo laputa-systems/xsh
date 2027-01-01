@@ -54,6 +54,13 @@ let zero = args.len()
 
 type Outcome = {route: Str, status: Status, stdout: Str, stderr: Str}
 
+## True when the stage ended before the signal was sent: it printed LATE, or the
+## signal landed after the stage ended (the `sent` marker existed when the later
+## operand ran) and its division by zero is the only fault.
+pure late_signal(outcome: Outcome) -> Bool {
+  outcome.stdout == LATE or outcome.stderr.find("division") != null
+}
+
 proc both_routes(ctx: TestContext, source: Str, name: Str) [fs, process, error] -> Result[List[Outcome], Error] {
   let xsh = ctx.xsh_bin
   let script = test.temp_file(ctx, name: "stage.xsh", contents: bytes.from_text(source))?
@@ -101,7 +108,7 @@ proc signalled_outcomes(ctx: TestContext, hook: Str, item: Long, signal: Str) [f
     for forced in [false, true] {
       var outcome = signalled_once(ctx, hook, item, signal, forced)?
       var retries = 4
-      while outcome.stdout == LATE and retries > 0 {
+      while late_signal(outcome) and retries > 0 {
         outcome = signalled_once(ctx, hook, item, signal, forced)?
         retries -= 1
       }
