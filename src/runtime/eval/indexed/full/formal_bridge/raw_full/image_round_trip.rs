@@ -141,12 +141,15 @@ fn awk_options() -> crate::execution::script::RunOptions {
 #[test]
 fn image_symbol_collection_matches_the_clone_based_reference() {
     super::super::super::tests::run_with_large_stack(|| {
-        for (script, args) in [(AWK_SCRIPT, &[AWK_PROGRAM][..]), (PROOF_TABLES_SCRIPT, &[][..])] {
+        for (script, args) in [(AWK_SCRIPT, &[AWK_PROGRAM][..]), (PROOF_TABLES_SCRIPT, &[][..]), (COLLISION_SCRIPT, &[][..])] {
             let entry = prepare_checked(script, args);
             let program = entry.evaluator.indexed_program.as_ref().unwrap();
             FullVerifier::verify(program).unwrap();
             let state = entry.evaluator.image_run_state(&entry.plan, entry.byte_arguments).unwrap();
-            assert_borrowed_symbol_collection_matches_clone(program, &state);
+            let dynamic_names = assert_borrowed_symbol_collection_matches_clone(program, &state);
+            if script == COLLISION_SCRIPT {
+                assert!(dynamic_names > 0, "the symbol rekey fixture exercises real dynamic names");
+            }
         }
     });
 }
