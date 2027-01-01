@@ -89,3 +89,45 @@ match outcome {
     assert output.stdout == "2\n", source + output.stdout
   }
 }
+
+# A stream field read on a record bound inside a top-level block has a checked
+# field fact whose receiver is a temporary slot. The verifier proves the field
+# type through the binding's initializer, so the fact matches its receiver.
+test test_top_level_stream_field_reads_in_nested_blocks { |ctx|
+  let output = test.run_script(ctx, r"""
+type Row = {value: Int}
+type Box = {rows: Stream[Row]}
+type Cursor = {columns: List[Str], rows: Stream[Row]}
+type Outcome = {cursor: Cursor}
+
+stream rows() -> Stream[Row] {
+  yield Row(value: 1)
+  yield Row(value: 2)
+}
+
+proc execute() -> Outcome {
+  Outcome(cursor: Cursor(columns: ["value"], rows: rows()))
+}
+
+var row_total = 0
+var rounds = 0
+while rounds < 2 {
+  let outcome_loop = execute()
+  for row in outcome_loop.cursor.rows {
+    row_total += row.value
+  }
+  rounds += 1
+}
+
+var box_total = 0
+if true {
+  let box = Box(rows: rows())
+  for row in box.rows {
+    box_total += row.value
+  }
+}
+print f"while={row_total} if={box_total}"
+""")?
+  assert output.status == 0, f"{output.stdout}{output.stderr}"
+  assert output.stdout == "while=6 if=3\n", output.stdout
+}
