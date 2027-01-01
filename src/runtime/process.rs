@@ -78,7 +78,7 @@ pub(crate) fn apply_sigpipe_disposition_to_child() {
 /// This is a Linux-only, best-effort snapshot of the fixed `/proc/self/status`
 /// kernel record. It is not the final process peak or an observation of child
 /// processes. Unavailable, malformed or oversized records return `None`.
-pub fn own_post_exec_peak_rss_bytes() -> Option<u64> {
+pub(crate) fn own_post_exec_peak_rss_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         read_vmhwm(std::fs::File::open("/proc/self/status").ok()?)
