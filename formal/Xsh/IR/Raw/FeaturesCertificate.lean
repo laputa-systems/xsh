@@ -56,22 +56,22 @@ theorem pattern_descent_is_rejected : verifyCodes swappedPatternCodes = false :=
 
 set_option maxRecDepth 10000 in
 theorem reserved_driver_slot_byte_is_rejected :
-    verifyCodes (mutatedFeatures "\"driverSlots\":[[\"0000000d\",\"0000000f\",\"00000000\",\"00000001\",\"00000001\",\"00000000\""
-      "\"driverSlots\":[[\"0000000d\",\"0000000f\",\"00000000\",\"00000001\",\"00000001\",\"00000001\"") = false := by
+    verifyCodes (mutatedFeatures "\"driverSlots\":[[\"0000000d\",\"00000010\",\"00000000\",\"00000001\",\"00000001\",\"00000000\""
+      "\"driverSlots\":[[\"0000000d\",\"00000010\",\"00000000\",\"00000001\",\"00000001\",\"00000001\"") = false := by
   decide +kernel
 
 set_option maxRecDepth 10000 in
 /-- Flag word 33 keeps the read bit and adds bit 5, which no flag defines. -/
 theorem undefined_driver_slot_flag_is_rejected :
-    verifyCodes (mutatedFeatures "\"driverSlots\":[[\"0000000d\",\"0000000f\",\"00000000\",\"00000001\",\"00000001\""
-      "\"driverSlots\":[[\"0000000d\",\"0000000f\",\"00000000\",\"00000001\",\"00000021\"") = false := by
+    verifyCodes (mutatedFeatures "\"driverSlots\":[[\"0000000d\",\"00000010\",\"00000000\",\"00000001\",\"00000001\""
+      "\"driverSlots\":[[\"0000000d\",\"00000010\",\"00000000\",\"00000001\",\"00000021\"") = false := by
   decide +kernel
 
 set_option maxRecDepth 10000 in
 /-- The last step has three slots; slot 999 is past them. -/
 theorem driver_slot_past_the_step_is_rejected :
-    verifyCodes (mutatedFeatures "\"driverSlots\":[[\"0000000d\",\"0000000f\",\"00000000\""
-      "\"driverSlots\":[[\"0000000d\",\"0000000f\",\"000003e7\"") = false := by
+    verifyCodes (mutatedFeatures "\"driverSlots\":[[\"0000000d\",\"00000010\",\"00000000\""
+      "\"driverSlots\":[[\"0000000d\",\"00000010\",\"000003e7\"") = false := by
   decide +kernel
 
 set_option maxRecDepth 10000 in
@@ -98,14 +98,14 @@ theorem doubly_owned_driver_writer_is_rejected :
 set_option maxRecDepth 10000 in
 /-- The region's one shared slot is only read; a sync row that also writes is not exact. -/
 theorem inexact_sync_flags_are_rejected :
-    verifyCodes (mutatedFeatures "\"driverSync\":[[\"0000000d\",\"0000000f\",\"00000001\""
-      "\"driverSync\":[[\"0000000d\",\"0000000f\",\"00000003\"") = false := by
+    verifyCodes (mutatedFeatures "\"driverSync\":[[\"0000000d\",\"00000010\",\"00000001\""
+      "\"driverSync\":[[\"0000000d\",\"00000010\",\"00000003\"") = false := by
   decide +kernel
 
 set_option maxRecDepth 10000 in
 theorem reserved_sync_byte_is_rejected :
-    verifyCodes (mutatedFeatures "\"driverSync\":[[\"0000000d\",\"0000000f\",\"00000001\",\"00000000\""
-      "\"driverSync\":[[\"0000000d\",\"0000000f\",\"00000001\",\"00000001\"") = false := by
+    verifyCodes (mutatedFeatures "\"driverSync\":[[\"0000000d\",\"00000010\",\"00000001\",\"00000000\""
+      "\"driverSync\":[[\"0000000d\",\"00000010\",\"00000001\",\"00000001\"") = false := by
   decide +kernel
 
 set_option maxRecDepth 10000 in

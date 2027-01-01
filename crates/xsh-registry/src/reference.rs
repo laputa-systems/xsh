@@ -116,6 +116,7 @@ pub const EFFECT_REFERENCES: &[EffectReference] = &[
             "effectful process.*",
             "unix.*",
             "linux.*",
+            "darwin.*",
             "applet.*",
         ],
     },

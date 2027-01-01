@@ -14,7 +14,7 @@ export proc bin_dir() [fs, env, error] -> Result[Path, Error] {
 }
 
 ## Installs signed Darwin release products and tolerates only a missing quarantine attribute.
-export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
+export proc install_darwin(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   guard ctx.target.triple == "aarch64-apple-darwin" else {
     return Err(
       stages.StageError.Failed(
@@ -238,7 +238,7 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
 
 ## Dispatches installation to the current supported host family.
 export proc install(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
-  return darwin(ctx) when ctx.host_os == .Darwin
+  return install_darwin(ctx) when ctx.host_os == .Darwin
 
   return linux_install(ctx) when ctx.host_os == .Linux
 

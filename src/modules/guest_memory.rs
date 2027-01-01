@@ -19,6 +19,22 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct MappingId(u64);
 
+/// What holds a registration: a KVM VM descriptor or a `darwin` VM handle.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Owner {
+    Fd(RawFd),
+    /// Built only by the aarch64-darwin `darwin.hv_vm_map` path.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    Vm(i64),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Pins {
+    count: usize,
+    /// How many registrations that name the mapping are `darwin` VM mappings.
+    mapped_by_vm: usize,
+}
+
 /// The range of one mapping that a slot reads as guest memory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Registration {
@@ -36,10 +52,10 @@ pub(crate) fn new_mapping_id() -> MappingId {
 
 #[derive(Default)]
 struct Registry {
-    /// Live guest-memory slots, keyed by the VM descriptor and slot number.
-    slots: BTreeMap<(RawFd, u32), Registration>,
+    /// Live guest-memory slots, keyed by the owner and slot number.
+    slots: BTreeMap<(Owner, u32), Registration>,
     /// How many live slots name each mapping.
-    pins: BTreeMap<MappingId, usize>,
+    pins: BTreeMap<MappingId, Pins>,
     /// Mappings whose script handle ended while a slot still named them.
     deferred: BTreeMap<MappingId, MappingMemory>,
 }
@@ -57,13 +73,16 @@ fn zero_span() -> Span {
 /// Drops one registration's claim on its mapping. Returns the mapping when
 /// this was its last claim and its handle already ended, so the caller unmaps
 /// it after releasing the lock.
-fn unpin(registry: &mut Registry, mapping: MappingId) -> Option<MappingMemory> {
-    let count = registry
+fn unpin(registry: &mut Registry, mapping: MappingId, owner: Owner) -> Option<MappingMemory> {
+    let pins = registry
         .pins
         .get_mut(&mapping)
         .expect("every registration counts against its mapping");
-    *count -= 1;
-    if *count > 0 {
+    pins.count -= 1;
+    if matches!(owner, Owner::Vm(_)) {
+        pins.mapped_by_vm -= 1;
+    }
+    if pins.count > 0 {
         return None;
     }
     registry.pins.remove(&mapping);
@@ -78,19 +97,24 @@ fn unmap(memory: MappingMemory) {
 /// Records that `(vm, slot)` reads `offset..offset + length` of the mapping.
 /// A registration the slot already held ends first, releasing its claim on
 /// the previous mapping.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn register_slot(vm: RawFd, slot: u32, mapping: MappingId, offset: u64, length: u64) {
+#[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"), test))]
+pub(crate) fn register_slot(owner: Owner, slot: u32, mapping: MappingId, offset: u64, length: u64) {
     debug_assert!(offset.checked_add(length).is_some(), "a guest-memory range cannot overflow");
+    let mapped_by_vm = matches!(owner, Owner::Vm(_));
     let released = {
         let mut registry = lock();
-        let released = match registry.slots.remove(&(vm, slot)) {
-            Some(previous) => unpin(&mut registry, previous.mapping),
+        let released = match registry.slots.remove(&(owner, slot)) {
+            Some(previous) => unpin(&mut registry, previous.mapping, owner),
             None => None,
         };
         registry
             .slots
-            .insert((vm, slot), Registration { mapping, offset, length });
-        *registry.pins.entry(mapping).or_insert(0) += 1;
+            .insert((owner, slot), Registration { mapping, offset, length });
+        let pins = registry.pins.entry(mapping).or_default();
+        pins.count += 1;
+        if mapped_by_vm {
+            pins.mapped_by_vm += 1;
+        }
         released
     };
     if let Some(memory) = released {
@@ -98,36 +122,37 @@ pub(crate) fn register_slot(vm: RawFd, slot: u32, mapping: MappingId, offset: u6
     }
 }
 
-/// Ends the registration of `(vm, slot)` after the kernel deleted its slot.
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn drop_slot(vm: RawFd, slot: u32) {
+/// Ends the registration of `(owner, slot)` after the kernel or the module released it.
+#[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"), test))]
+pub(crate) fn drop_slot(owner: Owner, slot: u32) {
     let released = {
         let mut registry = lock();
         registry
             .slots
-            .remove(&(vm, slot))
-            .and_then(|previous| unpin(&mut registry, previous.mapping))
+            .remove(&(owner, slot))
+            .and_then(|previous| unpin(&mut registry, previous.mapping, owner))
     };
     if let Some(memory) = released {
         unmap(memory);
     }
 }
 
-/// Ends every registration of a VM after its descriptor closed. A mapping
-/// whose handle already ended and whose last registration this was unmaps.
-pub(crate) fn close_vm(vm: RawFd) {
+/// Ends every registration of a VM after its descriptor closed or the VM was
+/// destroyed. A mapping whose handle already ended and whose last registration
+/// this was unmaps.
+pub(crate) fn close_vm(owner: Owner) {
     let released = {
         let mut registry = lock();
-        let slots: Vec<(RawFd, u32)> = registry
+        let slots: Vec<(Owner, u32)> = registry
             .slots
-            .range((vm, u32::MIN)..)
-            .take_while(|((descriptor, _), _)| *descriptor == vm)
+            .range((owner, u32::MIN)..)
+            .take_while(|((holder, _), _)| *holder == owner)
             .map(|(key, _)| *key)
             .collect();
         let mut released = Vec::new();
         for key in slots {
             if let Some(previous) = registry.slots.remove(&key)
-                && let Some(memory) = unpin(&mut registry, previous.mapping)
+                && let Some(memory) = unpin(&mut registry, previous.mapping, owner)
             {
                 released.push(memory);
             }
@@ -142,6 +167,11 @@ pub(crate) fn close_vm(vm: RawFd) {
 /// Whether any live slot names the mapping.
 pub(crate) fn is_pinned(mapping: MappingId) -> bool {
     lock().pins.contains_key(&mapping)
+}
+
+/// Whether any live registration that names the mapping is a `darwin` VM mapping.
+pub(crate) fn mapped_by_vm(mapping: MappingId) -> bool {
+    lock().pins.get(&mapping).is_some_and(|pins| pins.mapped_by_vm > 0)
 }
 
 /// Keeps the memory of a mapping whose handle ended while a slot still names
@@ -165,7 +195,7 @@ pub(crate) fn test_lock() -> MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registration, close_vm, drop_slot, is_pinned, new_mapping_id, register_slot, test_lock};
+    use super::{Owner, Registration, close_vm, drop_slot, is_pinned, new_mapping_id, register_slot, test_lock};
     use crate::modules::fs::{SharedMapping, map_shared, truncate_checked};
     use crate::source::{SourceId, Span};
     use std::fs::{File, OpenOptions};
@@ -201,18 +231,18 @@ mod tests {
         let _guard = test_lock();
         let first = new_mapping_id();
         let second = new_mapping_id();
-        register_slot(20, 1, first, 4096, 8192);
+        register_slot(Owner::Fd(20), 1, first, 4096, 8192);
         assert_eq!(
-            super::lock().slots.get(&(20, 1)).copied(),
+            super::lock().slots.get(&(Owner::Fd(20), 1)).copied(),
             Some(Registration { mapping: first, offset: 4096, length: 8192 }),
         );
-        register_slot(20, 1, second, 0, 4096);
+        register_slot(Owner::Fd(20), 1, second, 0, 4096);
         assert_eq!(
-            super::lock().slots.get(&(20, 1)).copied(),
+            super::lock().slots.get(&(Owner::Fd(20), 1)).copied(),
             Some(Registration { mapping: second, offset: 0, length: 4096 }),
         );
-        drop_slot(20, 1);
-        assert!(super::lock().slots.get(&(20, 1)).is_none());
+        drop_slot(Owner::Fd(20), 1);
+        assert!(super::lock().slots.get(&(Owner::Fd(20), 1)).is_none());
     }
 
     #[test]
@@ -221,10 +251,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (_file, mut mapping) = mapped(&directory, "delete", 8192);
         let id = mapping.id();
-        register_slot(9, 0, id, 0, 8192);
+        register_slot(Owner::Fd(9), 0, id, 0, 8192);
         assert!(is_pinned(id));
         assert_eq!(close_error(&mut mapping), CLOSE_ERROR);
-        drop_slot(9, 0);
+        drop_slot(Owner::Fd(9), 0);
         assert!(!is_pinned(id));
         mapping.close(test_span()).unwrap();
     }
@@ -235,16 +265,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (_file, mut mapping) = mapped(&directory, "vm-close", 16);
         let (_other_file, mut other) = mapped(&directory, "other-vm", 16);
-        register_slot(11, 0, mapping.id(), 0, 16);
-        register_slot(11, 2, mapping.id(), 4, 8);
-        register_slot(12, 0, other.id(), 0, 16);
+        register_slot(Owner::Fd(11), 0, mapping.id(), 0, 16);
+        register_slot(Owner::Fd(11), 2, mapping.id(), 4, 8);
+        register_slot(Owner::Fd(12), 0, other.id(), 0, 16);
         assert_eq!(close_error(&mut mapping), CLOSE_ERROR);
-        close_vm(11);
+        close_vm(Owner::Fd(11));
         assert!(!is_pinned(mapping.id()));
         assert!(is_pinned(other.id()));
         mapping.close(test_span()).unwrap();
         assert_eq!(close_error(&mut other), CLOSE_ERROR);
-        close_vm(12);
+        close_vm(Owner::Fd(12));
         other.close(test_span()).unwrap();
     }
 
@@ -254,13 +284,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (first_file, mut first) = mapped(&directory, "first", 16);
         let (_second_file, mut second) = mapped(&directory, "second", 16);
-        register_slot(3, 0, first.id(), 0, 16);
-        register_slot(3, 0, second.id(), 0, 16);
+        register_slot(Owner::Fd(3), 0, first.id(), 0, 16);
+        register_slot(Owner::Fd(3), 0, second.id(), 0, 16);
         assert!(!is_pinned(first.id()));
         assert!(is_pinned(second.id()));
         first.close(test_span()).unwrap();
         assert_eq!(close_error(&mut second), CLOSE_ERROR);
-        drop_slot(3, 0);
+        drop_slot(Owner::Fd(3), 0);
         second.close(test_span()).unwrap();
         truncate_checked(&first_file, 8, "fs-file", test_span()).unwrap();
     }
@@ -270,12 +300,12 @@ mod tests {
         let _guard = test_lock();
         let directory = tempfile::tempdir().unwrap();
         let (_file, mut mapping) = mapped(&directory, "two-slots", 16);
-        register_slot(5, 0, mapping.id(), 0, 16);
-        register_slot(5, 1, mapping.id(), 0, 8);
-        drop_slot(5, 0);
+        register_slot(Owner::Fd(5), 0, mapping.id(), 0, 16);
+        register_slot(Owner::Fd(5), 1, mapping.id(), 0, 8);
+        drop_slot(Owner::Fd(5), 0);
         assert!(is_pinned(mapping.id()));
         assert_eq!(close_error(&mut mapping), CLOSE_ERROR);
-        drop_slot(5, 1);
+        drop_slot(Owner::Fd(5), 1);
         assert!(!is_pinned(mapping.id()));
         mapping.close(test_span()).unwrap();
     }
@@ -286,16 +316,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (file, mapping) = mapped(&directory, "deferred", 16);
         let id = mapping.id();
-        register_slot(7, 0, id, 0, 16);
-        register_slot(7, 1, id, 0, 8);
+        register_slot(Owner::Fd(7), 0, id, 0, 16);
+        register_slot(Owner::Fd(7), 1, id, 0, 8);
         drop(mapping);
         assert!(is_pinned(id));
         let error = truncate_checked(&file, 8, "fs-file", test_span()).unwrap_err();
         assert_eq!(error.message, "cannot truncate a file below a live shared mapping of it");
-        drop_slot(7, 0);
+        drop_slot(Owner::Fd(7), 0);
         assert!(is_pinned(id));
         assert!(truncate_checked(&file, 8, "fs-file", test_span()).is_err());
-        drop_slot(7, 1);
+        drop_slot(Owner::Fd(7), 1);
         assert!(!is_pinned(id));
         truncate_checked(&file, 8, "fs-file", test_span()).unwrap();
     }
@@ -307,17 +337,17 @@ mod tests {
         let (first_file, first) = mapped(&directory, "deferred-replace", 16);
         let (_second_file, second) = mapped(&directory, "replacement", 16);
         let first_id = first.id();
-        register_slot(4, 0, first_id, 0, 16);
+        register_slot(Owner::Fd(4), 0, first_id, 0, 16);
         drop(first);
-        register_slot(4, 0, second.id(), 0, 16);
+        register_slot(Owner::Fd(4), 0, second.id(), 0, 16);
         assert!(!is_pinned(first_id));
         truncate_checked(&first_file, 8, "fs-file", test_span()).unwrap();
 
         let (_third_file, third) = mapped(&directory, "deferred-close", 16);
         let third_id = third.id();
-        register_slot(8, 0, third_id, 0, 16);
+        register_slot(Owner::Fd(8), 0, third_id, 0, 16);
         drop(third);
-        close_vm(8);
+        close_vm(Owner::Fd(8));
         assert!(!is_pinned(third_id));
     }
 

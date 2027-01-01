@@ -77,7 +77,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
@@ -129,6 +129,7 @@ pure expected_regeneration_stderr(file: Str) -> Bytes {
     "case_hybrid_module_path_kind: not covered: ExprModuleCall[fs.cwd]: its effects [fs] are admitted only in hybrid translation",
     "case_hybrid_module_io: not covered: ExprModuleCall[io.flush_stdout]: its effects [io] are admitted only in hybrid translation",
     "case_hybrid_module_process: not covered: ExprModuleCall[process.current_pid]: its effects [process] are admitted only in hybrid translation",
+    "case_hybrid_hv_vcpu: not covered: ExprModuleCall[darwin.hv_exited]: its effects [process] are admitted only in hybrid translation",
   ].join("\n") + "\n")
 }
 
@@ -225,6 +226,30 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     measure.write_json(fp"{work}/native-feature-unit.json", {revision, target: TARGET, profile: "verification", feature: "native-lex", argv: unit_argv,
       status: unit.status, observed: observed, running, summaries, passed, stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
     guard passed else { fail "native-lex feature unit gate must run and pass exactly one leaf_calls_agree_with_frames test" }
+    let cache_source = fp"{root}/src/native_executable_cache.rs"
+    let cache_source_sha = measure.sha256_file(cache_source)?
+    let cache_argv = [FORGE, "test", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--lib", "--features", "native-lex", "native_executable_cache::tests::", "--", "--format", "pretty", "--test-threads=1"]
+    let cache_unit = measure.launch(cache_argv, root, {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}, [], 1800s, scratch)?
+    fp"{work}/native-cache-unit.stdout.txt".write(cache_unit.stdout)
+    fp"{work}/native-cache-unit.stderr".write(cache_unit.stderr)
+    let cache_lines = (cache_unit.stdout as Str).lines()
+    let cache_tests = cache_lines |> where .starts_with("test ") and !.starts_with("test result: ") |> sort |> collect
+    let expected_tests = [
+      "test native_executable_cache::tests::concurrent_identical_publish_has_one_verified_winner ... ok",
+      "test native_executable_cache::tests::links_and_unsafe_mode_refused ... ok",
+      "test native_executable_cache::tests::same_size_corrupt_winner_refused_without_repair ... ok",
+      "test native_executable_cache::tests::stale_identity_and_invalid_enrollment_do_not_write ... ok",
+      "test native_executable_cache::tests::verified_snapshot_and_exact_duplicate ... ok",
+    ]
+    let cache_running = cache_lines |> where .starts_with("running ") and (.ends_with(" test") or .ends_with(" tests")) |> collect
+    let cache_summaries = cache_lines |> where .starts_with("test result: ") |> collect
+    let cache_source_after = measure.sha256_file(cache_source)?
+    let cache_passed = cache_unit.status == 0 and cache_running == ["running 5 tests"] and cache_tests == expected_tests and cache_summaries.len() == 1 and
+      cache_summaries[0].starts_with("test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured;") and cache_source_after == cache_source_sha
+    measure.write_json(fp"{work}/native-cache-unit.json", {revision, target: TARGET, profile: "verification", feature: "native-lex", argv: cache_argv,
+      status: cache_unit.status, expected: expected_tests, observed: cache_tests, running: cache_running, summaries: cache_summaries, passed: cache_passed,
+      source_sha256: cache_source_sha, source_after_sha256: cache_source_after, stdout_sha256: cache_unit.stdout.sha256().hex(), stderr_sha256: cache_unit.stderr.sha256().hex()})
+    guard cache_passed else { fail "native executable cache unit gate requires exact five verified tests" }
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
     guard output([interpreter.display(), "--version"], root, scratch)?.ends_with(expected) else {
