@@ -3052,6 +3052,39 @@ pure caller(n: Int) -> Result[Int] { callee(n) }
     }
 
     #[test]
+    fn boundary_call_rejects_a_mismatched_record_argument() {
+        let source = "\
+type Row = {a: Int, b: Str}
+pure callee(row: Row) -> Int { row.a }
+pure caller(row: Row) -> Int { callee(row) }
+";
+        let mut program = Program::load("record-boundary.xsh", source).expect("program");
+        let error = program.with_runtime(|rt| {
+            let record = |b: LoweredValue| {
+                let mut fields = vec![
+                    (Name::intern("a"), LoweredValue::Int(4)),
+                    (Name::intern("b"), b),
+                ];
+                fields.sort_by_key(|(name, _)| *name);
+                V(LoweredValue::RecordVec(super::super::record_fields_from_vec(fields)))
+            };
+            let good = record(LoweredValue::Str(Arc::from("two")));
+            let value = call(rt, "callee", 1, BoundaryReturn::Plain, vec![good], At(0, 0, 0))
+                .expect("a matching record crosses the boundary");
+            assert_eq!(value.borrow().int(), 4);
+            let bad = record(LoweredValue::Int(9));
+            let exit = call(rt, "callee", 1, BoundaryReturn::Plain, vec![bad], At(0, 0, 0))
+                .expect_err("a mismatched record is rejected at the boundary");
+            match *exit.0 {
+                ExitKind::Fault(error) => error,
+                other => panic!("expected a fault for the mismatched record, got {other:?}"),
+            }
+        });
+        assert_eq!(error.kind, "type-error");
+        assert!(error.message.contains("lowered call expected Row, found Record"), "{}", error.message);
+    }
+
+    #[test]
     fn boundary_depth_limit_reports_stack_overflow() {
         let source = "\
 pure deep(n: Int) -> Int { if n < 1 { 0 } else { deep(n - 1) } }
