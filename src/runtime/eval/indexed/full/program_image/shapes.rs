@@ -330,7 +330,7 @@ impl<'a> PayloadScan<'a> {
             }
             PayloadShape::Choice(variants) => {
                 let tag = self.take(cursor, end)?;
-                let (_, variant) = variants.iter().find(|(candidate, _)| *candidate == tag)
+                let variant = crate::runtime::eval::indexed::full::wire_shape::choice_variant(variants, tag)
                     .ok_or_else(|| format!("choice tag {tag} is not declared"))?;
                 self.field(variant, cursor, end)?;
             }
@@ -355,14 +355,14 @@ impl<'a> PayloadScan<'a> {
                 let (start, block_end) = self.block(raw, *flags)?;
                 self.exact(element, start, block_end)?;
             }
-            PayloadShape::Named(name, definition) => {
+            PayloadShape::Named(named) => {
                 if self.depth == MAX_NAMED_DEPTH {
                     return Err("payload shapes nest more deeply than a parsed program can".into());
                 }
                 self.depth += 1;
-                let nested = self.shape(definition(), cursor, end);
+                let nested = self.shape(named.shape(), cursor, end);
                 self.depth -= 1;
-                nested.map_err(|error| format!("{name}: {error}"))?;
+                nested.map_err(|error| format!("{}: {error}", named.name()))?;
             }
             PayloadShape::TextPattern => {
                 let holes = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(word(WordRole::Pattern)))));
@@ -410,6 +410,12 @@ impl<'a> PayloadScan<'a> {
             if role == WordRole::Symbol {
                 let at = start + offset as usize;
                 self.symbols[at >> 6] |= 1 << (at & 63);
+            }
+        }
+        for &(offset, count) in &shape.closed_choices {
+            let tag = self.extra[start + offset as usize];
+            if tag >= count {
+                return Err(format!("{}: choice tag {tag} is not declared", row()));
             }
         }
         Ok(())

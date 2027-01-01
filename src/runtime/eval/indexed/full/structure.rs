@@ -199,7 +199,7 @@ impl<'a> PayloadWalk<'a> {
             }
             PayloadShape::Choice(variants) => {
                 let tag = self.take(cursor, end)?;
-                let (_, variant) = variants.iter().find(|(candidate, _)| *candidate == tag)
+                let variant = super::wire_shape::choice_variant(variants, tag)
                     .ok_or_else(|| S::PayloadShapes.refuse(format_args!("choice tag {tag} is not declared")))?;
                 self.field(variant, cursor, end)?;
             }
@@ -224,12 +224,12 @@ impl<'a> PayloadWalk<'a> {
                 let (start, block_end) = self.block(raw, *flags)?;
                 self.exact(element, start, block_end)?;
             }
-            PayloadShape::Named(_, definition) => {
+            PayloadShape::Named(named) => {
                 if self.depth == MAX_NAMED_DEPTH {
                     return Err(S::PayloadShapes.refuse("payload shapes nest more deeply than a parsed program can"));
                 }
                 self.depth += 1;
-                let nested = self.shape(definition(), cursor, end);
+                let nested = self.shape(named.shape(), cursor, end);
                 self.depth -= 1;
                 nested?;
             }
@@ -286,6 +286,13 @@ impl<'a> PayloadWalk<'a> {
             let at = range.start + offset as usize;
             let word = self.store.extra[at];
             self.checked_word(role, word, at).map_err(|error| IrVerifyError::new(format!("{}: {}", row(), error.message)))?;
+        }
+        for &(offset, count) in &shape.closed_choices {
+            let tag = self.store.extra[range.start + offset as usize];
+            if tag >= count {
+                let error = S::PayloadShapes.refuse(format_args!("choice tag {tag} is not declared"));
+                return Err(IrVerifyError::new(format!("{}: {}", row(), error.message)));
+            }
         }
         Ok(())
     }
@@ -741,10 +748,10 @@ impl ProofBounds<'_> {
                 return Err(refuse_proof("names an immediate block inside another block"));
             }
         }
-        let mut row_seg = vec![0u32; rows.len()];
+        let mut row_seg = Vec::with_capacity(rows.len());
         let mut seg_count = 0usize;
-        for (index, row) in rows.iter().enumerate() {
-            row_seg[index] = seg_count as u32;
+        for row in rows {
+            row_seg.push(seg_count as u32);
             if *row == in_place::ImmediateRow::End {
                 seg_count += 1;
             }
@@ -826,9 +833,10 @@ impl ProofBounds<'_> {
             || [table.rows.len(), table.branches.len(), table.arms.len(), table.lazies.len(), table.nodes.len()].into_iter().any(|len| len >= IR_NONE as usize) {
             return Err(refuse_proof("tables differ in length from the program they prove"));
         }
-        for (&marked, &tag) in in_place.iter().zip(&store.tags) {
-            if marked
-                && tag.in_place_class() != super::schema::InPlaceClass::Operands
+        for (index, &marked) in in_place.iter().enumerate() {
+            if !marked { continue; }
+            let tag = store.tags[index];
+            if tag.in_place_class() != super::schema::InPlaceClass::Operands
                 && !matches!(tag, FullTag::ExprValueBlock | FullTag::StmtValue)
             {
                 return Err(refuse_proof("marks a scheduled instruction as in-place"));
@@ -912,7 +920,7 @@ impl FullVerifier {
             let slots = store.functions.iter().map(|function| function.slot_count)
                 .chain(store.driver_steps.iter().map(|step| step.slot_count)).max().unwrap_or(0);
             ProofBounds { store, rows: immediate.rows.len(), slots, table: &immediate }.check(&in_place)?;
-            let marks = InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::collect(store)));
+            let marks = InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::new()));
             store.in_place.set(marks).map_err(|_| refuse_proof("found a proof already installed"))
         });
         match installed {
@@ -1127,6 +1135,21 @@ assert kind == "many"
         refused(&forge(&|forged| forged.store.locations[0].len = u32::MAX), StructuralInvariant::Locations);
         refused(&forge(&|forged| forged.store.function_instruction_starts[0] = instructions + 1), StructuralInvariant::OwnerRanges);
         refused(&forge(&|forged| forged.store.driver_steps[0].instruction_start = instructions + 1), StructuralInvariant::OwnerRanges);
+    }
+
+    #[test]
+    fn the_structural_pass_refuses_a_forged_closed_choice_tag() {
+        let program = prepare("let flag = true\nassert flag\n");
+        FullVerifier::verify_structure(&program).unwrap();
+        let index = program.store.tags.iter().position(|tag| *tag == super::super::FullTag::ExprBool)
+            .expect("the source has a boolean value");
+        let shape = super::super::wire_shape::simple_payload_table()[super::super::FullTag::ExprBool as usize]
+            .expect("a boolean payload is flat");
+        let &(offset, count) = shape.closed_choices.first().expect("a boolean payload is a closed choice");
+        let mut forged = program.clone();
+        let word = forged.store.data[index].lhs as usize + offset as usize;
+        forged.store.extra[word] = count;
+        refused(&forged, StructuralInvariant::PayloadShapes);
     }
 
     #[test]
