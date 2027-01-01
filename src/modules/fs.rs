@@ -3433,7 +3433,7 @@ impl SharedMapping {
         self.memory().length as u64
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"), test))]
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     pub(crate) fn id(&self) -> crate::modules::guest_memory::MappingId {
         self.id
     }

@@ -23,6 +23,8 @@ pub(crate) struct MappingId(u64);
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Owner {
     Fd(RawFd),
+    /// Built only by the aarch64-darwin `darwin.hv_vm_map` path.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     Vm(i64),
 }
 
