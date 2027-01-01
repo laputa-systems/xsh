@@ -554,12 +554,6 @@ macro_rules! instruction_schema {
             FrameControl,
         }
 
-        pub(in crate::runtime::eval) const EAGER_ATOM_BY_ORDINAL: [bool; 256] = {
-            let mut table = [false; 256];
-            $($(table[FullTag::$tag as usize] = instruction_schema!(@eager_atom $($classification)?);)*)*
-            table
-        };
-
         pub(in crate::runtime::eval) const IN_PLACE_CLASS_BY_ORDINAL: [InPlaceClass; 256] = {
             let mut table = [InPlaceClass::Scheduled; 256];
             $($(table[FullTag::$tag as usize] = InPlaceClass::$class;)*)*
@@ -645,7 +639,9 @@ macro_rules! instruction_schema {
 
             #[inline]
             pub(in crate::runtime::eval) fn is_eager_atom(self) -> bool {
-                EAGER_ATOM_BY_ORDINAL[self as usize]
+                match self {
+                    $($(Self::$tag => instruction_schema!(@eager_atom $($classification)?),)*)*
+                }
             }
 
             #[inline]
