@@ -77,7 +77,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
@@ -108,6 +108,28 @@ export proc publish_evidence(work: Path) [fs, error] {
       publish_result_files(fp"{source}/{name}", fp"{dest}/{name}")
     }
   }
+}
+
+# Qualify the research capture tests in the same pinned feature-enabled
+# runtime as the existing leaf/frame gate. A zero-test or partial run cannot
+# establish package/source-observation evidence.
+proc qualify_manifest_units(root: Path, work: Path, scratch: Path, revision: Str, unit_filter: Str, receipt: Str, names: List[Str]) [fs, process, env, time, error] {
+  let argv = [FORGE, "test", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--lib", "--features", "native-lex", unit_filter, "--", "--format", "pretty", "--test-threads=1"]
+  let unit = measure.launch(argv, root, {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}, [], 1800s, scratch)?
+  fp"{work}/{receipt}.stdout.txt".write(unit.stdout)
+  fp"{work}/{receipt}.stderr".write(unit.stderr)
+  let unit_lines = (unit.stdout as Str).lines()
+  let expected = [f"test {name} ... ok" for name in names] |> sort |> collect
+  let observed = unit_lines |> where .starts_with("test ") and !.starts_with("test result: ") |> sort |> collect
+  let running = unit_lines |> where .starts_with("running ") and (.ends_with(" test") or .ends_with(" tests")) |> collect
+  let summaries = unit_lines |> where .starts_with("test result: ") |> collect
+  let count = names.len()
+  let passed = unit.status == 0 and running == [f"running {count} tests"] and observed == expected and summaries.len() == 1 and
+    summaries[0].starts_with(f"test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured;")
+  measure.write_json(fp"{work}/{receipt}.json", {revision, target: TARGET, profile: "verification", feature: "native-lex", argv,
+    status: unit.status, expected, observed, running, summaries, passed,
+    stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
+  guard passed else { fail f"native-lex {unit_filter} unit gate must run and pass exactly its named tests" }
 }
 
 # The default case translation intentionally excludes the hybrid-only roots.
@@ -250,6 +272,34 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       status: cache_unit.status, expected: expected_tests, observed: cache_tests, running: cache_running, summaries: cache_summaries, passed: cache_passed,
       source_sha256: cache_source_sha, source_after_sha256: cache_source_after, stdout_sha256: cache_unit.stdout.sha256().hex(), stderr_sha256: cache_unit.stderr.sha256().hex()})
     guard cache_passed else { fail "native executable cache unit gate requires exact five verified tests" }
+    qualify_manifest_units(root, work, scratch, revision, "runner::native_program::tests", "native-manifest-unit", [
+      "runner::native_program::tests::package_capture_preserves_native_package_and_replays_exact_sources",
+      "runner::native_program::tests::captured_manifest_uses_loaded_bytes_not_a_second_load",
+      "runner::native_program::tests::captured_shadow_absence_rejects_a_new_earlier_candidate",
+      "runner::native_program::tests::captured_stdlib_copy_must_remain_equal_to_the_embedded_library",
+      "runner::native_program::tests::unavailable_entry_and_help_projection_do_not_capture_a_manifest",
+      "runner::native_program::tests::captured_project_discovery_precedes_parsed_entry_callback",
+      "runner::native_program::tests::capture_records_project_roots_and_literal_alias_without_admitting_them",
+      "runner::native_program::tests::embedded_proof_routes_are_revision_bound_and_fail_closed",
+      "runner::native_program::tests::unrevisioned_package_keeps_full_verification",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "project::tests", "project-discovery-unit", [
+      "project::tests::project_module_roots_come_from_the_nearest_config_above_the_entry",
+      "project::tests::observed_relative_config_walk_records_cwd_and_exhaustion_without_selection",
+      "project::tests::observed_config_walk_uses_the_same_selection_and_stops_at_the_nearest_file",
+      "project::tests::observed_config_walk_distinguishes_nonregular_dangling_and_metadata_error",
+      "project::tests::parent_components_cancel_before_the_walk",
+      "project::tests::a_relative_entry_keeps_a_project_config_relative_to_the_working_directory",
+      "project::tests::an_entry_without_a_config_has_no_project_roots",
+      "project::tests::a_malformed_config_is_an_error_not_an_empty_module_path",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "runner::native_program::static_reuse_characterization_tests", "static-reuse-characterization-unit", [
+      "runner::native_program::static_reuse_characterization_tests::literal_screen_does_not_change_ordinary_package_or_execution",
+      "runner::native_program::static_reuse_characterization_tests::screen_reports_source_loading_and_runtime_identity_without_running_them",
+      "runner::native_program::static_reuse_characterization_tests::screen_refuses_retained_uninvoked_and_nested_callable_routes",
+      "runner::native_program::static_reuse_characterization_tests::screen_refuses_prepared_module_driver_and_byte_main_dispatch",
+      "runner::native_program::static_reuse_characterization_tests::static_screen_is_independent_of_project_config_eligibility",
+    ])
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
     guard output([interpreter.display(), "--version"], root, scratch)?.ends_with(expected) else {
