@@ -107,6 +107,32 @@ test test_impact_existing_test_change_is_selected { |ctx|
   events(root, [{id: "tests/b.xsh::beta", outcome: Failed}])
 }
 
+test test_impact_moved_checkout_runs_full_suite { |ctx|
+  let root = project(ctx)?
+  let expected = json.encode(root.display())?
+  let source = "test alpha [fs, error] { |_| assert fs.cwd()?.display() == " + expected + "; assert p\"fixture.txt\".read_text()? == \"original\\n\" }\n"
+  fp"{root}/tests/a.xsh".write(source)
+  let _ = git(root, ["commit", "-am", "cwd test"])?
+  let recorded = invoke(ctx, root, ["--record-impact", ".work/index"])?
+  assert recorded.status.exited_with(0), recorded.stdout + recorded.stderr
+  let moved = fp"{root}-moved"
+  root.rename(to: moved)
+  defer { moved.rename(to: root) }
+  fp"{moved}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  let flags = ["--affected", ".work/index", "--impact-json", ".work/impact.json", "--events-jsonl", ".work/events.jsonl"]
+  let selected = invoke(ctx, moved, flags)?
+  assert selected.status.exited_with(1), selected.stdout + selected.stderr
+  let result = impact(moved)?
+  assert result.fallback == "runner or project changed"
+  assert result.selected_ids == ["tests/a.xsh::alpha", "tests/b.xsh::beta"] and result.omitted_ids == []
+  events(moved, [{id: "tests/a.xsh::alpha", outcome: Failed}, {id: "tests/b.xsh::beta", outcome: Passed}])
+  let shadow = invoke(ctx, moved, [@flags, "--shadow"])?
+  assert shadow.status.exited_with(1), shadow.stdout + shadow.stderr
+  let compared = impact(moved)?
+  assert compared.fallback == "runner or project changed" and compared.missed_failures == [] and compared.omitted_ids == []
+  events(moved, [{id: "tests/a.xsh::alpha", outcome: Failed}, {id: "tests/b.xsh::beta", outcome: Passed}])
+}
+
 test test_impact_fixture_reads_and_negative_lookups_are_selected { |ctx|
   for negative in [false, true] {
     let root = project(ctx)?
