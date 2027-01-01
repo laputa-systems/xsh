@@ -16,6 +16,7 @@ enum Symbol {
     Rule(u32),
     Look(u32),
     NotContextScope,
+    OptionBoundary { run_option: bool, expected: bool },
     NameStatement(super::NameStatementForm),
     WordStart,
     End,
@@ -59,6 +60,9 @@ pub struct Recognizer {
     start: u32,
 }
 
+type ReadMode = (bool, bool);
+const DEFAULT_MODE: ReadMode = (false, false);
+
 struct Compiler<'g> {
     grammar: &'g Grammar,
     terminals: Vec<Term>,
@@ -66,9 +70,9 @@ struct Compiler<'g> {
     lookaheads: Vec<Lookahead>,
     names: Vec<String>,
     rule_ids: FxHashMap<&'g str, u32>,
-    /// Rule bodies differ only where grouping owns a closing parenthesis.
-    grouped_ids: FxHashMap<&'g str, u32>,
-    grouped_requests: Vec<&'g str>,
+    /// Rule bodies inherit independent grouped and run-option contexts.
+    mode_ids: FxHashMap<(&'g str, ReadMode), u32>,
+    mode_requests: Vec<(&'g str, ReadMode)>,
     productions: Vec<(u32, Vec<Symbol>)>,
     single_line: Vec<u32>,
 }
@@ -92,12 +96,13 @@ impl<'g> Compiler<'g> {
         (self.names.len() - 1) as u32
     }
 
-    fn rule_id(&mut self, name: &'g str, grouped: bool) -> u32 {
-        if grouped {
-            if let Some(id) = self.grouped_ids.get(name) { return *id }
-            let id = self.fresh(format!("{name}#group"));
-            self.grouped_ids.insert(name, id);
-            self.grouped_requests.push(name);
+    fn rule_id(&mut self, name: &'g str, mode: ReadMode) -> u32 {
+        if mode != DEFAULT_MODE {
+            if let Some(id) = self.mode_ids.get(&(name, mode)) { return *id }
+            assert!(self.rule_ids.contains_key(name), "grammar refers to undefined rule `{name}`");
+            let id = self.fresh(format!("{name}#mode[{},{}]", mode.0, mode.1));
+            self.mode_ids.insert((name, mode), id);
+            self.mode_requests.push((name, mode));
             return id;
         }
         *self
@@ -108,26 +113,26 @@ impl<'g> Compiler<'g> {
 
     /// Appends the symbols of `item` to `out`, introducing helper rules for
     /// alternation and repetition.
-    fn flatten(&mut self, owner: &str, item: &Item, out: &mut Vec<Symbol>, grouped: bool) {
+    fn flatten(&mut self, owner: &str, item: &Item, out: &mut Vec<Symbol>, mode: ReadMode) {
         match item {
             Item::Term(term) => {
-                let id = self.terminal(*term, grouped);
+                let id = self.terminal(*term, mode.0);
                 out.push(Symbol::Terminal(id));
             }
             Item::NotContextScope => out.push(Symbol::NotContextScope),
             Item::WordStart => out.push(Symbol::WordStart),
             Item::NameStatement(form) => out.push(Symbol::NameStatement(*form)),
-            Item::Rule(name) => out.push(Symbol::Rule(self.rule_id(name, grouped))),
+            Item::Rule(name) => out.push(Symbol::Rule(self.rule_id(name, mode))),
             Item::Seq(items) => {
                 for item in items {
-                    self.flatten(owner, item, out, grouped);
+                    self.flatten(owner, item, out, mode);
                 }
             }
             Item::Alt(items) => {
                 let id = self.fresh(format!("{owner}#alt"));
                 for item in items {
                     let mut rhs = Vec::new();
-                    self.flatten(owner, item, &mut rhs, grouped);
+                    self.flatten(owner, item, &mut rhs, mode);
                     self.productions.push((id, rhs));
                 }
                 out.push(Symbol::Rule(id));
@@ -136,14 +141,14 @@ impl<'g> Compiler<'g> {
                 let id = self.fresh(format!("{owner}#opt"));
                 self.productions.push((id, Vec::new()));
                 let mut rhs = Vec::new();
-                self.flatten(owner, inner, &mut rhs, grouped);
+                self.flatten(owner, inner, &mut rhs, mode);
                 self.productions.push((id, rhs));
                 out.push(Symbol::Rule(id));
             }
             Item::Star(inner) | Item::Plus(inner) => {
                 let id = self.fresh(format!("{owner}#rep"));
                 let mut once = Vec::new();
-                self.flatten(owner, inner, &mut once, grouped);
+                self.flatten(owner, inner, &mut once, mode);
                 let mut again = vec![Symbol::Rule(id)];
                 again.extend(once.iter().copied());
                 if matches!(item, Item::Star(_)) {
@@ -160,13 +165,15 @@ impl<'g> Compiler<'g> {
                 min_one,
             } => {
                 let expanded = list_items(inner, *lines, *min_one);
-                self.flatten(owner, &expanded, out, grouped);
+                self.flatten(owner, &expanded, out, mode);
             }
-            Item::Group(inner) => self.flatten(owner, inner, out, true),
+            Item::Group(inner) => self.flatten(owner, inner, out, (true, mode.1)),
+            Item::RunOption(inner) => self.flatten(owner, inner, out, (mode.0, true)),
+            Item::OptionBoundary(expected) => out.push(Symbol::OptionBoundary { run_option: mode.1, expected: *expected }),
             Item::Line(inner) => {
                 let id = self.fresh(format!("{owner}#line"));
                 let mut rhs = Vec::new();
-                self.flatten(owner, inner, &mut rhs, grouped);
+                self.flatten(owner, inner, &mut rhs, mode);
                 self.productions.push((id, rhs));
                 self.single_line.push(id);
                 out.push(Symbol::Rule(id));
@@ -174,7 +181,7 @@ impl<'g> Compiler<'g> {
             Item::Not(sequences) | Item::Peek(sequences) => {
                 let sequences = sequences
                     .iter()
-                    .map(|sequence| sequence.iter().map(|term| self.terminal(*term, grouped)).collect())
+                    .map(|sequence| sequence.iter().map(|term| self.terminal(*term, mode.0)).collect())
                     .collect();
                 self.lookaheads.push(Lookahead {
                     negative: matches!(item, Item::Not(_)),
@@ -232,8 +239,8 @@ impl Recognizer {
             lookaheads: Vec::new(),
             names: Vec::new(),
             rule_ids: FxHashMap::default(),
-            grouped_ids: FxHashMap::default(),
-            grouped_requests: Vec::new(),
+            mode_ids: FxHashMap::default(),
+            mode_requests: Vec::new(),
             productions: Vec::new(),
             single_line: Vec::new(),
         };
@@ -246,22 +253,22 @@ impl Recognizer {
             );
         }
         for rule in &compiler.grammar.rules {
-            let id = compiler.rule_id(rule.name, false);
+            let id = compiler.rule_id(rule.name, DEFAULT_MODE);
             let mut rhs = Vec::new();
-            compiler.flatten(rule.name, &rule.body, &mut rhs, false);
+            compiler.flatten(rule.name, &rule.body, &mut rhs, DEFAULT_MODE);
             compiler.productions.push((id, rhs));
         }
         let mut request = 0;
-        while request < compiler.grouped_requests.len() {
-            let name = compiler.grouped_requests[request];
-            let body = &grammar.rules.iter().find(|rule| rule.name == name).expect("grouped rule exists").body;
-            let id = compiler.rule_id(name, true);
+        while request < compiler.mode_requests.len() {
+            let (name, mode) = compiler.mode_requests[request];
+            let body = &grammar.rules.iter().find(|rule| rule.name == name).expect("mode-specialized rule exists").body;
+            let id = compiler.rule_id(name, mode);
             let mut rhs = Vec::new();
-            compiler.flatten(name, body, &mut rhs, true);
+            compiler.flatten(name, body, &mut rhs, mode);
             compiler.productions.push((id, rhs));
             request += 1;
         }
-        let program = compiler.rule_id(Grammar::START, false);
+        let program = compiler.rule_id(Grammar::START, DEFAULT_MODE);
         let start = compiler.fresh("start".to_string());
         compiler
             .productions
@@ -294,7 +301,7 @@ impl Recognizer {
                     let all = rhs.iter().all(|symbol| match symbol {
                         Symbol::Terminal(_) | Symbol::End => false,
                         Symbol::Rule(id) => empty[*id as usize],
-                        Symbol::Look(_) | Symbol::NotContextScope | Symbol::NameStatement(_) | Symbol::WordStart => !strict,
+                        Symbol::Look(_) | Symbol::OptionBoundary { .. } | Symbol::NotContextScope | Symbol::NameStatement(_) | Symbol::WordStart => !strict,
                     });
                     if all {
                         empty[*lhs as usize] = true;
@@ -330,7 +337,7 @@ impl Recognizer {
                                 break;
                             }
                         }
-                        Symbol::Look(_) | Symbol::NotContextScope | Symbol::NameStatement(_) | Symbol::WordStart | Symbol::End => {}
+                        Symbol::Look(_) | Symbol::OptionBoundary { .. } | Symbol::NotContextScope | Symbol::NameStatement(_) | Symbol::WordStart | Symbol::End => {}
                     }
                 }
                 let to = *lhs as usize * words;
@@ -366,7 +373,7 @@ impl Recognizer {
                             break;
                         }
                     }
-                    Symbol::Look(_) | Symbol::NotContextScope | Symbol::NameStatement(_) | Symbol::WordStart | Symbol::End => {}
+                    Symbol::Look(_) | Symbol::OptionBoundary { .. } | Symbol::NotContextScope | Symbol::NameStatement(_) | Symbol::WordStart | Symbol::End => {}
                 }
             }
             production_may_be_empty[index] = empty;
@@ -538,6 +545,11 @@ impl Recognizer {
                     }
                     Symbol::Look(look) => {
                         if look_passes(look, position) {
+                            add((dot + 1, origin), &mut current);
+                        }
+                    }
+                    Symbol::OptionBoundary { run_option, expected } => {
+                        if super::run_option_grouped_boundary(run_option, tokens.get(position).copied()) == expected {
                             add((dot + 1, origin), &mut current);
                         }
                     }

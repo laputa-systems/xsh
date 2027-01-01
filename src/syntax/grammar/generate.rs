@@ -33,6 +33,8 @@ impl Emitted {
             text: &self.text,
             glued: self.glued,
             next_glued: next.is_none_or(|token| token.glued || token.tag == TokenTag::Newline),
+            // Generation is speculative; the final recognizer sees the actual raw-lexer fact.
+            next_line_break: next.is_some_and(|token| matches!(token.tag, TokenTag::Newline | TokenTag::Comment)),
         }
     }
 }
@@ -47,6 +49,7 @@ pub struct Generator<'g> {
     /// Inside an item written on one line: optional line breaks are left out.
     single_line: u32,
     grouped: bool,
+    run_option: bool,
     /// The rules the last candidate expanded.
     expanded: FxHashSet<&'static str>,
     /// For a targeted candidate, each rule's least number of expansions to
@@ -88,6 +91,7 @@ impl<'g> Generator<'g> {
             merged: false,
             single_line: 0,
             grouped: false,
+            run_option: false,
             expanded: FxHashSet::default(),
             toward: None,
             steering: false,
@@ -173,6 +177,7 @@ impl<'g> Generator<'g> {
         self.merged = false;
         self.single_line = 0;
         self.grouped = false;
+        self.run_option = false;
         self.expanded.clear();
         self.targeted_generation = self.toward.is_some();
         let mut out = Vec::new();
@@ -266,7 +271,7 @@ impl<'g> Generator<'g> {
                 while index < items.len() {
                     // A guarded item is the one after its lookahead.
                     let guarded = usize::from(
-                        matches!(items[index], Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart)
+                        matches!(items[index], Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::OptionBoundary(_))
                             && index + 1 < items.len(),
                     );
                     self.steering = steering && closest == Some(index + guarded);
@@ -284,6 +289,19 @@ impl<'g> Generator<'g> {
                         }
                         (Item::WordStart, Some(next)) => {
                             self.guarded(next, item_depth, out, |emitted| !super::argument_starts_chain(|offset| emitted.get(offset).map(|token| token.token(emitted.get(offset + 1))), true));
+                            index += 2;
+                        }
+                        (Item::OptionBoundary(expected), Some(next)) => {
+                            let run_option = self.run_option;
+                            self.guarded(next, item_depth, out, |emitted| {
+                                // A partial generated prefix may omit the raw successor.
+                                // In that case defer the predicate to the final lexer/recognizer.
+                                let Some(token) = emitted.first() else { return true };
+                                if run_option && token.tag == TokenTag::LParen && !token.glued && emitted.get(1).is_none() {
+                                    return true;
+                                }
+                                super::run_option_grouped_boundary(run_option, Some(token.token(emitted.get(1)))) == *expected
+                            });
                             index += 2;
                         }
                         (Item::NotContextScope, Some(next)) => {
@@ -403,6 +421,12 @@ impl<'g> Generator<'g> {
                 self.expand(inner, depth, out);
                 self.grouped = grouped;
             }
+            Item::RunOption(inner) => {
+                let run_option = self.run_option;
+                self.run_option = true;
+                self.expand(inner, depth, out);
+                self.run_option = run_option;
+            }
             Item::Line(inner) => {
                 self.single_line += 1;
                 self.expand(inner, depth, out);
@@ -410,7 +434,7 @@ impl<'g> Generator<'g> {
             }
             // A lookahead at the end of a sequence constrains what follows
             // the enclosing rule; the recognizer filter enforces it.
-            Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+            Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => {}
         }
     }
 
@@ -602,18 +626,18 @@ fn item_distance(item: &Item, distance: &FxHashMap<&'static str, u32>) -> Option
             .iter()
             .filter_map(|item| item_distance(item, distance))
             .min(),
-        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => {
             item_distance(inner, distance)
         }
         Item::List { item, .. } => item_distance(item, distance),
-        Item::Term(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => None,
+        Item::Term(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => None,
     }
 }
 
 /// The least number of rule expansions that derive `item`, if any.
 fn item_height(item: &Item, heights: &FxHashMap<&'static str, u32>) -> Option<u32> {
     match item {
-        Item::Term(_) | Item::Opt(_) | Item::Star(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => Some(0),
+        Item::Term(_) | Item::Opt(_) | Item::Star(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => Some(0),
         Item::Rule(name) => heights.get(name).copied(),
         Item::Seq(items) => items.iter().try_fold(0, |height, item| {
             item_height(item, heights).map(|item| height.max(item))
@@ -622,7 +646,7 @@ fn item_height(item: &Item, heights: &FxHashMap<&'static str, u32>) -> Option<u3
             .iter()
             .filter_map(|item| item_height(item, heights))
             .min(),
-        Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => item_height(inner, heights),
+        Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => item_height(inner, heights),
         Item::List { item, min_one, .. } => {
             if *min_one {
                 item_height(item, heights)

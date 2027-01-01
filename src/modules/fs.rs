@@ -3433,9 +3433,17 @@ impl SharedMapping {
         self.memory().length as u64
     }
 
-    #[cfg(test)]
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     pub(crate) fn id(&self) -> crate::modules::guest_memory::MappingId {
         self.id
+    }
+
+    /// The host address and byte count of a range inside the live mapping.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn host_range(&self, offset: u64, length: u64, span: Span) -> Result<(usize, usize), RuntimeError> {
+        let memory = self.memory();
+        let (start, count) = self.range(offset, length, span)?;
+        Ok((memory.address + start, count))
     }
 
     /// Registers a range as guest memory for one slot. The mapping then stays
@@ -3454,9 +3462,9 @@ impl SharedMapping {
         unsafe { crate::modules::linux::kvm::set_memory(vm, slot, memory.address + start) }
             .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
         if length > 0 {
-            crate::modules::guest_memory::register_slot(vm, slot.number, self.id, offset, length as u64);
+            crate::modules::guest_memory::register_slot(crate::modules::guest_memory::Owner::Fd(vm), slot.number, self.id, offset, length as u64);
         } else {
-            crate::modules::guest_memory::drop_slot(vm, slot.number);
+            crate::modules::guest_memory::drop_slot(crate::modules::guest_memory::Owner::Fd(vm), slot.number);
         }
         Ok(())
     }
@@ -3576,7 +3584,12 @@ impl SharedMapping {
             return Ok(());
         }
         if crate::modules::guest_memory::is_pinned(self.id) {
-            return Err(map_error("the mapping holds guest memory registered by a KVM slot", span));
+            let message = if crate::modules::guest_memory::mapped_by_vm(self.id) {
+                "the mapping holds guest memory mapped into a VM by darwin.hv_vm_map"
+            } else {
+                "the mapping holds guest memory registered by a KVM slot"
+            };
+            return Err(map_error(message, span));
         }
         memory.unmap(span)
     }

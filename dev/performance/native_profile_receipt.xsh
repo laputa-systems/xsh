@@ -83,7 +83,7 @@ pure valid_hash(hash: Str) -> Bool {
 }
 
 pure validate(report: Report, expected: Expected, stdout: Str, stderr: Str) -> Result[Unit, Error] {
-  guard expected.mode in ["native", "hybrid"] and expected.limit in [1024, 16777216] and expected.rate_hz > 0 and expected.rate_hz <= 10000 else {
+  guard expected.mode in ["native", "hybrid"] and expected.limit in [1024, 268435456] and expected.rate_hz > 0 and expected.rate_hz <= 10000 else {
     fail "invalid owned fixture invocation"
   }
   guard stdout == f"{expected.limit * 255 / 2}\n{expected.limit * 1023 / 2 + 3}\n" else { fail "incorrect fixed arithmetic checksum" }
@@ -139,6 +139,9 @@ pure validate(report: Report, expected: Expected, stdout: Str, stderr: Str) -> R
     }
   }
   guard e.dropped == 0 and report.complete else { fail "recorded sample collection incomplete" }
+  # The hosted long fixture must have enough actual samples for the unchanged
+  # strict non-direct proportion check to be meaningful on fast runners.
+  guard expected.limit != 268435456 or e.samples >= 100 else { fail "too few samples for long profile qualification" }
   guard 10 * (a.frame_fallback_samples + a.unattributed_samples) < e.samples else { fail "non-direct sample attribution inconclusive" }
   Ok(())
 }

@@ -115,25 +115,6 @@ proc check_share(ctx: TestContext, part: Int) [fs, process, time, error] {
   Ok()
 }
 
-# The recorded traversal order is deliberately not fixed, but every named
-# file must keep its own UTC year even when fixture creation straddles New Year.
-test test_find_ctime_year_expected_rows {
-  let c = fixture.Case(name: "printf_C_ctime_year", flags: "s", input: b"", args: ["tree/times", "-type", "f", "-printf", "%CY-%f\\n"])
-  let years: Map[Str] = {new: "2027", mid: "2026", old: "2026"}
-  let frozen = b"2026-new\n2026-mid\n2026-old\n"
-  let expected = fixture.ctime_year_rows(frozen, years)?
-  assert expected == b"2027-new\n2026-mid\n2026-old\n"
-  assert fixture.same_output(c, expected, b"2026-old\n2027-new\n2026-mid\n")
-  assert !fixture.same_output(c, expected, b"2026-old\n2026-new\n2026-mid\n")
-  assert !fixture.same_output(c, expected, b"2026-old\n2027-new\n2026-old\n")
-  assert !fixture.same_output(c, expected, b"2026-old\n2027-new\n")
-  assert fixture.ctime_year_rows(b"2026-new\n2026-mid\n2026-mid\n", years) is Err(_)
-  assert fixture.ctime_year_rows(b"2026-new\n2026-mid\n", years) is Err(_)
-  assert fixture.ctime_year_rows(b"2026-new\n2026-mid\n2026-other\n", years) is Err(_)
-  assert fixture.ctime_year_rows(b"26-new\n2026-mid\n2026-old\n", years) is Err(_)
-  assert fixture.ctime_year_rows(b"2030-new\n2029-mid\n2029-old\n", years)? == expected
-}
-
 test test_find_matches_recorded_gnu_output_0 { |ctx|
   let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
   let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path

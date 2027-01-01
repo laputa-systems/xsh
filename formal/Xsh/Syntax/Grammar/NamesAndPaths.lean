@@ -13,7 +13,7 @@ def NamePosition.accepts : NamePosition → Tok → Bool
   | .member => Class.member.matches
 
 theorem keyword_label (k : Keyword) :
-    let token : Tok := ⟨.keyword, some k, k.spelling, false, false⟩
+    let token : Tok := ⟨.keyword, some k, k.spelling, false, false, false⟩
     NamePosition.label.accepts token = true ∧
     NamePosition.member.accepts token = true ∧
     NamePosition.binding.accepts token = false := ⟨rfl, rfl, rfl⟩

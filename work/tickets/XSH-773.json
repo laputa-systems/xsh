@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-773"
+  },
+  "title": "native-lex coverage reports strict counts, not hybrid",
+  "priority": "P3",
+  "state": "open",
+  "problem": "`native-lex coverage` reports strict translation for XNET's adapter (41/77) while `native-lex package --hybrid` compiles 48/77 — the coverage command defaults to strict mode, so the profile-weighted coverage numbers XNET and XTS read from it understate what the shipped hybrid pipeline compiles.",
+  "recommendation": "Make `native-lex coverage` report hybrid-mode numbers by default (matching `package --hybrid`), optionally printing the strict figure beside it. Keep the strict count available when asked.",
+  "done_when": [
+    "`native-lex coverage` on XNET's adapter at 094bae9 reports 48/77 compiled (hybrid), not 41/77.",
+    "The strict figure is still obtainable (flag or second column), and the tool's help says which mode its default reports."
+  ],
+  "scope": [
+    "experiments/native-lex"
+  ]
+}

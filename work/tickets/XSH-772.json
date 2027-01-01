@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-772"
+  },
+  "title": "Native-lex: admit typed module handles as parameters and results",
+  "priority": "P2",
+  "state": "open",
+  "problem": "XNET's compiled-adapter profile (xnet main 094bae9) shows 0% of the per-datagram adapter hot path compiled; beside captured top-level variables, typed handle values crossing function boundaries are not native-compiled: `UdpSocket.recv_from`/`send_to`, `net.wait_any`, `TcpConnection.*`, `net.connect`, `TcpListener.close`, `fs.open_root`/`FsRoot`. A function that takes or returns such a handle stays interpreted, so the loop's transport procedures never compile.",
+  "recommendation": "Admit typed module handles (the fd/identity-carrying records: UdpSocket, TcpConnection, TcpListener, FsRoot, and the net.wait_any result) as parameters and results of compiled functions in hybrid mode, reusing the existing native-lex boundary validation for handle ownership and fd validity; fail closed for handle types without a defined ABI. Keep the compile-time type check at the boundary so a handle cannot be forged.",
+  "done_when": [
+    "The XNET adapter hot-path procedures that take or return a module handle compile under `native-lex package --hybrid` (xnet main 094bae9 manifest).",
+    "`compare-cases`, `--hybrid` and `compare` report 0 differ; a differential test passes a handle through a compiled function while the callee is interpreted and both observe the same reads and writes.",
+    "A forged or foreign handle value is rejected at the boundary by the existing check."
+  ],
+  "scope": [
+    "experiments/native-lex",
+    "src/runtime/eval/lowered_run",
+    "tests"
+  ]
+}

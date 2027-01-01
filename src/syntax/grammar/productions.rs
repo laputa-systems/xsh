@@ -695,10 +695,13 @@ fn r28_test_declaration() -> Item {
         Item::Star(Box::new(Item::Rule("separator"))),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Pipe), false)),
-            Item::Seq(vec![
-                Item::Term(term(Class::Tag(TokenTag::Ident), false)),
-                Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Comma), false)))),
-            ]),
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+            ]))),
             Item::Term(term(Class::Tag(TokenTag::Pipe), false)),
         ]))),
         Item::Rule("statements"),
@@ -1678,6 +1681,7 @@ fn r83_unary() -> Item {
         Item::Seq(vec![
             Item::Rule("primary"),
             Item::Star(Box::new(Item::Rule("postfix"))),
+            Item::Not(vec![vec![term(Class::Tag(TokenTag::Newline), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)]]),
         ]),
     ])
 }
@@ -1687,6 +1691,28 @@ fn r84_postfix() -> Item {
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Dot), false)),
             Item::Rule("member_access"),
+        ]),
+        Item::Seq(vec![
+            Item::Term(term(Class::Tag(TokenTag::Newline), false)),
+            Item::Term(term(Class::Tag(TokenTag::Dot), false)),
+            Item::Alt(vec![
+                Item::Seq(vec![
+                    Item::Alt(vec![
+                        Item::Term(term(Class::Word("require"), false)),
+                        Item::Term(term(Class::Word("require_exact"), false)),
+                        Item::Term(term(Class::Word("require_stripped"), false)),
+                    ]),
+                    Item::Term(term(Class::Tag(TokenTag::LParen), false)),
+                    Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+                    Item::Opt(Box::new(Item::Rule("type_expr"))),
+                    Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+                    Item::Term(term(Class::Tag(TokenTag::RParen), false)),
+                ]),
+                Item::Seq(vec![
+                    Item::Not(vec![vec![term(Class::Word("require"), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("require_exact"), false), term(Class::Tag(TokenTag::LParen), false)], vec![term(Class::Word("require_stripped"), false), term(Class::Tag(TokenTag::LParen), false)]]),
+                    Item::Term(term(Class::Member, false)),
+                ]),
+            ]),
         ]),
         Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Question), false)),
@@ -1705,6 +1731,7 @@ fn r84_postfix() -> Item {
             Item::Term(term(Class::Tag(TokenTag::RBracket), false)),
         ]),
         Item::Seq(vec![
+            Item::OptionBoundary(false),
             Item::Term(term(Class::Tag(TokenTag::LParen), false)),
             Item::Rule("call_arguments"),
             Item::Term(term(Class::Tag(TokenTag::RParen), false)),
@@ -1873,9 +1900,12 @@ fn r90_primary() -> Item {
             Item::Rule("operand"),
         ]),
         Item::Seq(vec![
-            Item::Term(term(Class::Word("ctx"), false)),
-            Item::Line(Box::new(Item::Rule("condition_expression"))),
-            Item::Rule("block"),
+            Item::NameStatement(NameStatementForm::Context),
+            Item::Seq(vec![
+                Item::Term(term(Class::Word("ctx"), false)),
+                Item::Rule("condition_expression"),
+                Item::Rule("block"),
+            ]),
         ]),
         Item::Rule("context_scope"),
         Item::Rule("tempdir_scope"),
@@ -2233,6 +2263,7 @@ fn r104_operand() -> Item {
                     Item::Term(term(Class::Tag(TokenTag::Minus), false)),
                 ]),
                 Item::Rule("unary"),
+                Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::Newline), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::LBracket), false)], vec![term(Class::Tag(TokenTag::LParen), false)]]),
             ]),
             Item::Seq(vec![
                 Item::Rule("primary"),
@@ -2252,9 +2283,37 @@ fn r104_operand() -> Item {
                         Item::Term(term(Class::Tag(TokenTag::RParen), false)),
                     ]),
                 ]))),
+                Item::Alt(vec![
+                    Item::Seq(vec![
+                        Item::Term(term(Class::Tag(TokenTag::Newline), false)),
+                        Item::Term(term(Class::Tag(TokenTag::Dot), false)),
+                        Item::Term(term(Class::Member, false)),
+                        Item::Star(Box::new(Item::Alt(vec![
+                            Item::Seq(vec![
+                                Item::Term(term(Class::Tag(TokenTag::Dot), false)),
+                                Item::Term(term(Class::Member, false)),
+                            ]),
+                            Item::Seq(vec![
+                                Item::Term(term(Class::Tag(TokenTag::LBracket), false)),
+                                Item::Rule("index"),
+                                Item::Term(term(Class::Tag(TokenTag::RBracket), false)),
+                            ]),
+                            Item::Seq(vec![
+                                Item::OptionBoundary(false),
+                                Item::Term(term(Class::Tag(TokenTag::LParen), false)),
+                                Item::Rule("call_arguments"),
+                                Item::Term(term(Class::Tag(TokenTag::RParen), false)),
+                            ]),
+                        ]))),
+                        Item::Alt(vec![
+                            Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::Newline), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::LBracket), false)], vec![term(Class::Tag(TokenTag::LParen), false)]]),
+                            Item::OptionBoundary(true),
+                        ]),
+                    ]),
+                    Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::Newline), false), term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::LBracket), false)], vec![term(Class::Tag(TokenTag::LParen), false)]]),
+                ]),
             ]),
         ]),
-        Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), false), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::LBracket), false)], vec![term(Class::Tag(TokenTag::LParen), false)]]),
     ])
 }
 
@@ -4024,7 +4083,7 @@ fn r167_run_member() -> Item {
 }
 
 fn r168_run_option_value() -> Item {
-    Item::Alt(vec![
+    Item::RunOption(Box::new(Item::Alt(vec![
         Item::Rule("codec_schema_argument"),
         Item::Term(term(Class::Tag(TokenTag::Int), false)),
         Item::Term(term(Class::Tag(TokenTag::Duration), false)),
@@ -4045,7 +4104,7 @@ fn r168_run_option_value() -> Item {
             Item::Star(Box::new(Item::Rule("glued_postfix"))),
             Item::Not(vec![vec![term(Class::Tag(TokenTag::Dot), true), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::Question), true), term(Class::Tag(TokenTag::Dot), true), term(Class::Member, false)], vec![term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Tag(TokenTag::Question), true), term(Class::Tag(TokenTag::LBracket), true)], vec![term(Class::Tag(TokenTag::LParen), true)], vec![term(Class::Tag(TokenTag::Question), true)]]),
         ]),
-    ])
+    ])))
 }
 
 fn r169_run_argument() -> Item {

@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-779"
+  },
+  "title": "Duplex process round-trips pay a 10 ms poll sleep per request",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xsqlite's profiling of its 1000-row corpus files found every duplex request/response round-trip costs ~11.7 ms even for a no-op echo (`sh -c 'while read l; do echo \"$l\"; done'`): 50 round-trips = 585 ms via both `read_stdout_line` and `read_stdout`. Cause: `src/runtime/process.rs` defines `WAIT_POLL = 10 ms`, and the duplex read loop in `src/runtime/eval/lowered_run/module_process.rs` (~line 356) does `std::thread::sleep(tick)` with `tick = until…min(WAIT_POLL)` after `PipeStep::Pending` (O_NONBLOCK read hit EAGAIN) instead of waiting for readability on the child's stdout fd (poll/select with the deadline). `await_any_exit` (same file, ~line 559) has the same 10 ms cap even when it has an exit descriptor. Roundtrip = max(driver_exec, ~10 ms) + ~1.7 ms, so xsqlite's 900 s-cap corpus files (11k–20k statements each) lose up to ~200 s (delete/10000), ~120 s (random/1000_6), ~110 s (in/1000_0), ~110 s (orderby/1000) — 12–25% of each budget — on every exec round-trip whose driver time is under 10 ms (trivial queries, single-row INSERTs, const-false).",
+  "recommendation": "In the duplex read loop wait for readability on the child stdout handle with the operation deadline (poll/select) instead of sleeping `WAIT_POLL`, and wake on the exit descriptor in `await_any_exit` rather than capping at 10 ms; use the same wait-events approach for any other `thread::sleep(tick)` on `PipeStep::Pending`. Keep the existing timeout/cancel semantics and the fallback when a child has no pollable descriptor. Verify a 50-round-trip echo loop drops from ~585 ms to single-digit ms per round-trip; this changes the xsh runtime digest, so xsqlite's pin needs a new release after the fix lands.",
+  "done_when": [
+    "A duplex echo round-trip (read_stdout_line and read_stdout) completes in well under 1 ms of added latency; a 50 round-trip echo loop is measured far below 585 ms (dated measurement).",
+    "Timeout and cancellation tests for duplex pipes still pass; no busy-loop CPU when idle.",
+    "The fix lands on master and reaches a release that xsqlite can pin."
+  ],
+  "scope": [
+    "src/runtime/process.rs",
+    "src/runtime/eval/lowered_run/module_process.rs"
+  ]
+}

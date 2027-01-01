@@ -27,7 +27,7 @@ def Item.refs : Item → List String
   | .rule name => [name]
   | .seq items => Item.refsList items
   | .alt items => Item.refsList items
-  | .opt item | .star item | .plus item | .line item | .group item | .list _ _ item => item.refs
+  | .opt item | .star item | .plus item | .line item | .group item | .runOption item | .list _ _ item => item.refs
   | _ => []
 
 def Item.refsList : List Item → List String
@@ -105,7 +105,7 @@ theorem binary_operator_precedence_order :
   decide +kernel
 
 /-- A derivation ends at or after its start. -/
-theorem Derives.le {G : Grammar} {ops : List BinaryOperator} {ts : List Tok} {g : Bool}
+theorem Derives.le {G : Grammar} {ops : List BinaryOperator} {ts : List Tok} {g : ReadMode}
     {item : Item} {i j : Nat} (h : Derives G ops ts g item i j) : i ≤ j := by
   induction h <;> omega
 
