@@ -1003,6 +1003,84 @@ mod tests {
     }
 
     #[test]
+    fn semantic_memo_occupancy_changes_mutation_allocation_not_checked_result() {
+        use crate::mem_track::{begin_stage, enable_tracking, end_stage};
+        SymbolOwner::new().with_current(|| {
+            let mut pools = SemanticPools::default();
+            let list_id = SemanticPoolBuilder::default().intern_type(&mut pools, &Type::List(Box::new(Type::Int))).unwrap();
+            pools.verify().unwrap();
+            let check = |items: &Arc<Vec<LoweredValue>>| {
+                let value = LoweredValue::SharedList(Arc::clone(items));
+                value_fits_semantic_type(ValueView::Lowered(&value), &pools, list_id).unwrap()
+            };
+            // The bounded set associativity guarantees a set with one more
+            // live distinct address than it has ways. Keep every allocation
+            // alive while selecting colliders; do not assume allocator layout.
+            let run = |evict: bool| {
+                let reset = || SEMANTIC_ACCEPTED.with_borrow_mut(|table| {
+                    *table = AcceptedSemanticTable {
+                        entries: [const { None }; ACCEPTED_SEMANTIC_CONTAINERS],
+                        next: [0; ACCEPTED_SEMANTIC_SETS],
+                    };
+                });
+                reset();
+                let mut lists: Vec<_> = (0..=ACCEPTED_SEMANTIC_CONTAINERS)
+                    .map(|_| Some(Arc::new(vec![LoweredValue::Int(1); ACCEPTED_SEMANTIC_MIN_LEN])))
+                    .collect();
+                let mut sets = BTreeMap::<usize, Vec<usize>>::new();
+                let selected = lists.iter().enumerate().find_map(|(index, items)| {
+                    let address = Arc::as_ptr(items.as_ref().unwrap()) as usize;
+                    let members = sets.entry(accepted_set(address)).or_default();
+                    members.push(index);
+                    (members.len() == ACCEPTED_SEMANTIC_WAYS + 1).then(|| members.clone())
+                }).expect("live addresses must fill a set beyond its capacity");
+                let mut target = lists[selected[0]].take().unwrap();
+                let before = Arc::as_ptr(&target) as usize;
+                assert_eq!(check(&target), Some(true));
+                assert!(container_was_accepted(pools.identity(), list_id, before));
+                if evict {
+                    // Fill the remaining ways, then use the first replacement
+                    // slot. Round-robin selects the target's original way.
+                    for &index in &selected[1..] {
+                        assert_eq!(check(lists[index].as_ref().unwrap()), Some(true));
+                    }
+                }
+                assert_eq!(container_was_accepted(pools.identity(), list_id, before), !evict);
+                assert_eq!(Arc::strong_count(&target), 1);
+                assert_eq!(Arc::weak_count(&target), if evict { 0 } else { 1 });
+                // Only the existing runtime mutation is inside the execution
+                // allocation stage. Setup and correctness checks are outside.
+                enable_tracking();
+                begin_stage();
+                super::super::super::replace_shared_list_item(&mut target, 0, LoweredValue::Int(2));
+                let traffic = end_stage();
+                let moved = Arc::as_ptr(&target) as usize != before;
+                assert!(traffic.tracking_active);
+                assert_eq!(target.len(), ACCEPTED_SEMANTIC_MIN_LEN);
+                assert!(matches!(target[0], LoweredValue::Int(2)));
+                assert!(target[1..].iter().all(|item| matches!(item, LoweredValue::Int(1))));
+                assert_eq!(check(&target), Some(true));
+                super::super::super::replace_shared_list_item(&mut target, 0, LoweredValue::Bool(false));
+                assert_eq!(check(&target), Some(false), "a remembered valid value must not hide an invalid write");
+                reset();
+                (traffic, moved)
+            };
+            // Fresh local candidates and freshly reset sets for every arm.
+            // Neither first-use effects nor a fixed retained-first ordering
+            // may be the only explanation for the measured difference.
+            for first_evict in [false, true] {
+                let first = run(first_evict);
+                let second = run(!first_evict);
+                let ((retained, retained_moved), (evicted, evicted_moved)) =
+                    if first_evict { (second, first) } else { (first, second) };
+                assert!(!retained_moved && !evicted_moved, "current mutation takes semantic evidence before writing");
+                assert!(retained.alloc_count > evicted.alloc_count, "allocation count must differ in both orders");
+                assert!(retained.alloc_bytes > evicted.alloc_bytes, "allocation bytes must differ in both orders");
+            }
+        });
+    }
+
+    #[test]
     fn a_lone_map_is_not_pinned_by_the_check() {
         let owner = SymbolOwner::new();
         owner.with_current(|| {

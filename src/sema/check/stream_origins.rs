@@ -963,6 +963,11 @@ impl StreamOriginTransferClosure {
 impl StreamOriginSummaries {
     fn without_transfers(&mut self) {
         for summary in self.declarations.values_mut() {
+            // The retained transfer-recording snapshot shares these Arcs.
+            // A summary with no transfer metadata needs no write or deep clone.
+            if summary.returned.1.is_empty() && summary.defaults.values().all(|origin| origin.1.is_empty()) {
+                continue;
+            }
             let summary = std::sync::Arc::make_mut(summary);
             summary.returned.without_transfers();
             for origin in summary.defaults.values_mut() { origin.without_transfers(); }
@@ -2080,6 +2085,84 @@ mod tests {
                 } else { assert!(errors.is_empty(), "{source}\n{errors:?}"); }
             }
         }
+    }
+
+    #[test]
+    fn transfer_free_origin_summaries_keep_shared_identity_when_stripped() {
+        use std::sync::Arc;
+        // Original path, including unconditional Arc::make_mut, is the value oracle.
+        fn reference(summaries: &mut super::StreamOriginSummaries) {
+            for summary in summaries.declarations.values_mut() {
+                let summary = std::sync::Arc::make_mut(summary);
+                summary.returned.without_transfers();
+                for origin in summary.defaults.values_mut() { origin.without_transfers(); }
+            }
+            for header in summaries.loops.values_mut() {
+                for origin in header.values_mut() { origin.without_transfers(); }
+            }
+        }
+
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let body = crate::source::Span::new(crate::source::SourceId::new(0), 0, 1);
+            let owners = ["clean", "returned", "default", "both"].map(|name| super::EffectDeclarationId {
+                namespace: Some(crate::symbol::Name::intern(name)), body,
+            });
+            let path = super::ProjectionPath::default();
+            let domain = super::ProjectionDomain::from_type(&super::Type::Stream(Box::new(super::Type::Int))).unwrap();
+            let transfers = super::StreamOriginTransfers::default();
+            let transfer = transfers.record(super::OriginTransfer::Occupied(StreamOrigins::opaque()));
+            let use_transfer = |origin: &mut StreamOrigins| {
+                origin.1.insert(path.clone(), super::TransferUse::whole(transfer));
+            };
+            let mut initial = super::StreamOriginSummaries::new();
+            for (index, owner) in owners.into_iter().enumerate() {
+                // Checked known origins, including an error, must survive metadata stripping.
+                let mut returned = if index == 3 { StreamOrigins::error() } else { StreamOrigins::formal(owner, 0, false) };
+                let mut default = StreamOrigins::opaque();
+                if index == 1 || index == 3 { use_transfer(&mut returned); }
+                if index == 2 || index == 3 { use_transfer(&mut default); }
+                initial.declarations.insert(owner, Arc::new(super::StreamReturnSummary {
+                    returned,
+                    defaults: BTreeMap::from([(0, default), (1, StreamOrigins::error())]),
+                    output: domain.clone(), parameters: vec![domain.clone(), domain.clone()],
+                }));
+                let loop_id = super::StreamLoopId {
+                    owner: Some(owner), namespace: owner.namespace,
+                    block: crate::syntax::arena::BlockId::from_index(0), body,
+                };
+                let mut loop_origin = StreamOrigins::error();
+                if index != 0 { use_transfer(&mut loop_origin); }
+                initial.loops.insert(loop_id, BTreeMap::from([(super::super::BindingId::args(), loop_origin)]));
+            }
+
+            let recorded = initial.clone();
+            let mut expected = initial.clone();
+            reference(&mut expected);
+            let mut actual = initial.clone();
+            actual.without_transfers();
+            assert_eq!(actual, expected, "published origins match original stripping");
+            assert_eq!(recorded, initial, "the retained transfer snapshot is untouched");
+            assert!(Arc::ptr_eq(&actual.declarations[&owners[0]], &recorded.declarations[&owners[0]]));
+            for (index, owner) in owners.into_iter().enumerate().skip(1) {
+                let kept = &recorded.declarations[&owner];
+                assert!(!Arc::ptr_eq(&actual.declarations[&owner], kept));
+                assert_eq!(!kept.returned.1.is_empty(), index == 1 || index == 3);
+                assert_eq!(!kept.defaults[&0].1.is_empty(), index == 2 || index == 3);
+                assert!(actual.declarations[&owner].returned.1.is_empty());
+                assert!(actual.declarations[&owner].defaults.values().all(|origin| origin.1.is_empty()));
+            }
+            assert!(recorded.loops.values().flat_map(|header| header.values()).any(|origin| !origin.1.is_empty()));
+            assert!(actual.loops.values().flat_map(|header| header.values()).all(|origin| origin.1.is_empty()));
+
+            // A second discard of already stripped summaries keeps all the shared rows.
+            let published = actual.clone();
+            actual.without_transfers();
+            reference(&mut expected);
+            assert_eq!(actual, expected);
+            for owner in owners {
+                assert!(Arc::ptr_eq(&actual.declarations[&owner], &published.declarations[&owner]));
+            }
+        });
     }
 
     #[test]

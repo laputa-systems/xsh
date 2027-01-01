@@ -24,8 +24,18 @@ pub(crate) struct MappingId(u64);
 pub(crate) enum Owner {
     Fd(RawFd),
     /// Built only by the aarch64-darwin `darwin.hv_vm_map` path.
-    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Vm(i64),
+}
+
+impl Owner {
+    fn is_vm(self) -> bool {
+        match self {
+            Self::Fd(_) => false,
+            #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
+            Self::Vm(_) => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -79,7 +89,7 @@ fn unpin(registry: &mut Registry, mapping: MappingId, owner: Owner) -> Option<Ma
         .get_mut(&mapping)
         .expect("every registration counts against its mapping");
     pins.count -= 1;
-    if matches!(owner, Owner::Vm(_)) {
+    if owner.is_vm() {
         pins.mapped_by_vm -= 1;
     }
     if pins.count > 0 {
@@ -100,7 +110,7 @@ fn unmap(memory: MappingMemory) {
 #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64"), test))]
 pub(crate) fn register_slot(owner: Owner, slot: u32, mapping: MappingId, offset: u64, length: u64) {
     debug_assert!(offset.checked_add(length).is_some(), "a guest-memory range cannot overflow");
-    let mapped_by_vm = matches!(owner, Owner::Vm(_));
+    let mapped_by_vm = owner.is_vm();
     let released = {
         let mut registry = lock();
         let released = match registry.slots.remove(&(owner, slot)) {
@@ -195,7 +205,7 @@ pub(crate) fn test_lock() -> MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Owner, Registration, close_vm, drop_slot, is_pinned, new_mapping_id, register_slot, test_lock};
+    use super::{Owner, Registration, close_vm, drop_slot, is_pinned, mapped_by_vm, new_mapping_id, register_slot, test_lock};
     use crate::modules::fs::{SharedMapping, map_shared, truncate_checked};
     use crate::source::{SourceId, Span};
     use std::fs::{File, OpenOptions};
@@ -327,6 +337,35 @@ mod tests {
         assert!(truncate_checked(&file, 8, "fs-file", test_span()).is_err());
         drop_slot(Owner::Fd(7), 1);
         assert!(!is_pinned(id));
+        truncate_checked(&file, 8, "fs-file", test_span()).unwrap();
+    }
+
+    #[test]
+    fn mixed_vm_and_descriptor_slots_keep_distinct_mapping_claims() {
+        let _guard = test_lock();
+        let directory = tempfile::tempdir().unwrap();
+        let (file, mapping) = mapped(&directory, "mixed-owners", 16);
+        let id = mapping.id();
+        let fd = Owner::Fd(31);
+        let vm = Owner::Vm(31);
+        register_slot(fd, 0, id, 0, 16);
+        assert!(is_pinned(id));
+        assert!(!mapped_by_vm(id));
+        register_slot(vm, 0, id, 0, 16);
+        register_slot(vm, 1, id, 0, 8);
+        assert!(mapped_by_vm(id));
+
+        drop(mapping);
+        drop_slot(vm, 0);
+        assert!(mapped_by_vm(id));
+        assert!(truncate_checked(&file, 8, "fs-file", test_span()).is_err());
+        close_vm(vm);
+        assert!(is_pinned(id));
+        assert!(!mapped_by_vm(id));
+        assert!(truncate_checked(&file, 8, "fs-file", test_span()).is_err());
+        close_vm(fd);
+        assert!(!is_pinned(id));
+        assert!(!mapped_by_vm(id));
         truncate_checked(&file, 8, "fs-file", test_span()).unwrap();
     }
 
