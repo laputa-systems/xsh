@@ -37,7 +37,7 @@ export type Pin = {
 ## Build result before atomic executable publication.
 export type Compiled = {
   built: Path, output: Path, package_report: Str, package_members: List[Member],
-  program_sha256: Str, output_sha256: Str, package_format: Str,
+  program_sha256: Str, output_sha256: Str, output_size: Int, package_format: Str,
 }
 
 proc identity(path: Path) -> Result[Tool, Error] {
@@ -289,5 +289,14 @@ export proc compile(kit: Path, pin: Pin, program: Path, work: Path, out: Path) [
   }
   let _ = verified_tools(kit, pin)?
   guard output_path(output, kit, manifest, work)? == output else { fail "native output path changed during compile" }
-  Compiled(built:, output:, package_report:, package_members:, program_sha256:, output_sha256: hash.sha256(built)?.hex(), package_format:)
+  let before = fs.stat(built, follow_symlinks: false)?
+  guard before.kind == "file" and before.size > 0 else { fail "native built output is not a nonempty regular file" }
+  let output_sha256 = hash.sha256(built)?.hex()
+  let after = fs.stat(built, follow_symlinks: false)?
+  guard after.kind == "file" and
+    before.dev == after.dev and before.ino == after.ino and before.mode == after.mode and
+    before.size == after.size and before.mtime_ns == after.mtime_ns and before.ctime_ns == after.ctime_ns else {
+    fail "native built output changed during identity observation"
+  }
+  Compiled(built:, output:, package_report:, package_members:, program_sha256:, output_sha256:, output_size: before.size, package_format:)
 }
