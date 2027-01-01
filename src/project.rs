@@ -56,6 +56,115 @@ fn nearest_project_config_dir_with(
     })
 }
 
+/// A research-only observation of the exact project-config discovery walk.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProjectConfigDiscovery {
+    /// For a relative entry, the cwd used by discovery, not a later sample.
+    pub cwd: Option<PathBuf>,
+    pub cwd_error: Option<io::ErrorKind>,
+    pub probes: Vec<ProjectConfigProbe>,
+    /// The directory returned by ordinary discovery (possibly relative).
+    /// Any selection is outside the first static-reuse eligibility scope,
+    /// regardless of whether the config later returns roots or disappears.
+    pub selected: Option<PathBuf>,
+    pub reached_filesystem_root: bool,
+    pub resolution: Option<ProjectConfigResolution>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectConfigProbe {
+    pub path: PathBuf,
+    pub followed: ProjectConfigProbeKind,
+    /// When followed metadata returned NotFound, inspect this same candidate
+    /// without following its final link. This is evidence only; it never
+    /// changes the ordinary discovery decision or asserts atomic absence.
+    /// Followed regular-file results may be links to files; no independent
+    /// no-follow observation is collected for those selected candidates.
+    pub no_follow_after_not_found: Option<ProjectConfigProbeKind>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectConfigProbeKind {
+    RegularFile,
+    Symlink,
+    OtherEntry,
+    NotFound,
+    MetadataError(io::ErrorKind),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectConfigResolution {
+    NoSelectedConfig,
+    /// The ordinary selected-config read returned roots, possibly empty if
+    /// the selected file vanished before the read. This is not a read proof.
+    SelectedReturnedRoots,
+    SelectedUnreadable,
+    SelectedError,
+}
+
+fn config_probe_kind(result: io::Result<fs::Metadata>) -> ProjectConfigProbeKind {
+    match result {
+        Ok(metadata) if metadata.is_file() => ProjectConfigProbeKind::RegularFile,
+        Ok(metadata) if metadata.file_type().is_symlink() => ProjectConfigProbeKind::Symlink,
+        Ok(_) => ProjectConfigProbeKind::OtherEntry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => ProjectConfigProbeKind::NotFound,
+        Err(error) => ProjectConfigProbeKind::MetadataError(error.kind()),
+    }
+}
+
+fn observe_config_candidate(path: &Path) -> ProjectConfigProbe {
+    // Path::is_file also uses followed metadata: this one result is the
+    // actual selection input, including errors ordinarily treated as false.
+    let followed = config_probe_kind(fs::metadata(path));
+    let no_follow_after_not_found = (followed == ProjectConfigProbeKind::NotFound)
+        .then(|| config_probe_kind(fs::symlink_metadata(path)));
+    ProjectConfigProbe { path: path.to_owned(), followed, no_follow_after_not_found }
+}
+
+fn nearest_project_config_dir_observed(file: &Path, discovery: &mut ProjectConfigDiscovery) -> Option<PathBuf> {
+    let cwd = if file.is_absolute() {
+        None
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => Some(cwd),
+            Err(error) => {
+                discovery.cwd_error = Some(error.kind());
+                return None;
+            }
+        }
+    };
+    nearest_project_config_dir_observed_with(file, cwd, discovery, observe_config_candidate)
+}
+
+fn nearest_project_config_dir_observed_with(
+    file: &Path,
+    cwd: Option<PathBuf>,
+    discovery: &mut ProjectConfigDiscovery,
+    mut observe: impl FnMut(&Path) -> ProjectConfigProbe,
+) -> Option<PathBuf> {
+    discovery.cwd = cwd.clone();
+    let selected = nearest_project_config_dir_with(file, cwd.as_deref(), |path| {
+        let probe = observe(path);
+        let found = probe.followed == ProjectConfigProbeKind::RegularFile;
+        discovery.probes.push(probe);
+        found
+    });
+    discovery.reached_filesystem_root = discovery.probes.last().is_some_and(|probe| {
+        probe.path.parent().is_some_and(|dir| dir.is_absolute() && dir.parent().is_none())
+    });
+    discovery.selected = selected.clone();
+    selected
+}
+
+impl ProjectConfigDiscovery {
+    /// Relative entry discovery must have used the same cwd as the later
+    /// import-load capture. A failed/changed sample only refuses the opt-in
+    /// witness; it does not alter ordinary project discovery or execution.
+    pub(crate) fn matches_capture_cwd(&self, entry: &Path, cwd: &Path) -> bool {
+        entry.is_absolute() || (self.cwd_error.is_none() && self.cwd.as_deref() == Some(cwd))
+    }
+}
+
 /// `path` with `.` components dropped and each `..` cancelling the component
 /// before it. Symbolic links are not consulted: a script reached through a
 /// link belongs to the project the link is in.
@@ -155,7 +264,25 @@ pub fn project_module_roots(entry: &Path) -> Result<Vec<PathBuf>, String> {
 /// from them must run without it; its error comes back for the caller to report
 /// when the program does not load.
 pub(crate) fn runnable_project_module_roots(entry: &Path) -> Result<(Vec<PathBuf>, Option<String>), String> {
-    let Some(config_dir) = nearest_project_config_dir(entry) else {
+    runnable_project_module_roots_from_config_dir(nearest_project_config_dir(entry))
+}
+
+pub(crate) fn runnable_project_module_roots_observed(entry: &Path, discovery: &mut ProjectConfigDiscovery) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    *discovery = ProjectConfigDiscovery::default();
+    let config_dir = nearest_project_config_dir_observed(entry, discovery);
+    let selected = config_dir.is_some();
+    let result = runnable_project_module_roots_from_config_dir(config_dir);
+    discovery.resolution = Some(match (&result, selected) {
+        (_, false) => ProjectConfigResolution::NoSelectedConfig,
+        (Ok((_, Some(_))), true) => ProjectConfigResolution::SelectedUnreadable,
+        (Ok((_, None)), true) => ProjectConfigResolution::SelectedReturnedRoots,
+        (Err(_), true) => ProjectConfigResolution::SelectedError,
+    });
+    result
+}
+
+fn runnable_project_module_roots_from_config_dir(config_dir: Option<PathBuf>) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    let Some(config_dir) = config_dir else {
         return Ok((Vec::new(), None));
     };
     let config_file = config_dir.join(PROJECT_CONFIG_FILE_NAME);
@@ -219,6 +346,95 @@ mod tests {
             project_module_roots(&entry),
             Ok(vec![project.join("bin").join(".")])
         );
+        fs::remove_dir_all(&project).expect("remove project tree");
+    }
+
+    #[test]
+    fn observed_relative_config_walk_records_cwd_and_exhaustion_without_selection() {
+        // Inject the observed-candidate outcome for this pure walk control;
+        // avoid process-global cwd changes and assumptions about root config.
+        let cwd = PathBuf::from("/project/work");
+        let entry = Path::new("bin/run.xsh");
+        let mut discovery = ProjectConfigDiscovery::default();
+        let selected = nearest_project_config_dir_observed_with(entry, Some(cwd.clone()), &mut discovery, |path| {
+            ProjectConfigProbe {
+                path: path.to_owned(),
+                followed: ProjectConfigProbeKind::NotFound,
+                no_follow_after_not_found: Some(ProjectConfigProbeKind::NotFound),
+            }
+        });
+        assert!(selected.is_none());
+        assert_eq!(discovery.selected, None);
+        assert!(discovery.reached_filesystem_root);
+        assert_eq!(discovery.cwd, Some(cwd.clone()));
+        assert_eq!(discovery.probes.iter().map(|probe| probe.path.clone()).collect::<Vec<_>>(), vec![
+            PathBuf::from("/project/work/bin/xsht-config.ini"),
+            PathBuf::from("/project/work/xsht-config.ini"),
+            PathBuf::from("/project/xsht-config.ini"),
+            PathBuf::from("/xsht-config.ini"),
+        ]);
+        assert!(discovery.matches_capture_cwd(entry, &cwd));
+        assert!(!discovery.matches_capture_cwd(entry, Path::new("/different")));
+        assert!(discovery.matches_capture_cwd(Path::new("/absolute/run.xsh"), Path::new("/different")));
+        discovery.cwd_error = Some(io::ErrorKind::NotFound);
+        assert!(!discovery.matches_capture_cwd(entry, &cwd));
+        discovery.cwd_error = None;
+        discovery.cwd = None;
+        assert!(!discovery.matches_capture_cwd(entry, &cwd));
+    }
+
+    #[test]
+    fn observed_config_walk_uses_the_same_selection_and_stops_at_the_nearest_file() {
+        let project = temp_project("observed");
+        let nearest = project.join("bin").join(PROJECT_CONFIG_FILE_NAME);
+        let missing = project.join("bin/tools").join(PROJECT_CONFIG_FILE_NAME);
+        fs::write(&nearest, "module_path = lib\n").expect("nearest config");
+        fs::write(project.join(PROJECT_CONFIG_FILE_NAME), "module_path = outer\n").expect("outer config");
+        let entry = project.join("bin/tools/run.xsh");
+        let mut discovery = ProjectConfigDiscovery::default();
+        let ordinary = runnable_project_module_roots(&entry);
+        assert_eq!(runnable_project_module_roots_observed(&entry, &mut discovery), ordinary);
+        assert_eq!(ordinary, Ok((vec![project.join("bin/lib")], None)));
+        assert_eq!(discovery.selected, Some(project.join("bin")));
+        assert_eq!(discovery.resolution, Some(ProjectConfigResolution::SelectedReturnedRoots));
+        assert!(!discovery.reached_filesystem_root);
+        assert_eq!(discovery.probes, vec![
+            ProjectConfigProbe { path: missing, followed: ProjectConfigProbeKind::NotFound, no_follow_after_not_found: Some(ProjectConfigProbeKind::NotFound) },
+            ProjectConfigProbe { path: nearest, followed: ProjectConfigProbeKind::RegularFile, no_follow_after_not_found: None },
+        ]);
+        fs::remove_dir_all(&project).expect("remove project tree");
+    }
+
+    #[test]
+    fn observed_config_walk_distinguishes_nonregular_dangling_and_metadata_error() {
+        let project = temp_project("observed-nonregular");
+        let nearest = project.join("bin/tools").join(PROJECT_CONFIG_FILE_NAME);
+        let middle = project.join("bin").join(PROJECT_CONFIG_FILE_NAME);
+        let outer = project.join(PROJECT_CONFIG_FILE_NAME);
+        std::os::unix::fs::symlink(project.join("missing-target"), &nearest).expect("dangling config");
+        fs::create_dir(&middle).expect("directory config");
+        fs::write(&outer, "").expect("empty regular config");
+        let entry = project.join("bin/tools/run.xsh");
+        let mut discovery = ProjectConfigDiscovery::default();
+        let ordinary = runnable_project_module_roots(&entry);
+        assert_eq!(runnable_project_module_roots_observed(&entry, &mut discovery), ordinary);
+        assert_eq!(ordinary, Ok((vec![project.join(".")], None)));
+        assert_eq!(discovery.selected, Some(project.clone()));
+        assert_eq!(discovery.probes, vec![
+            ProjectConfigProbe { path: nearest, followed: ProjectConfigProbeKind::NotFound, no_follow_after_not_found: Some(ProjectConfigProbeKind::Symlink) },
+            ProjectConfigProbe { path: middle, followed: ProjectConfigProbeKind::OtherEntry, no_follow_after_not_found: None },
+            ProjectConfigProbe { path: outer.clone(), followed: ProjectConfigProbeKind::RegularFile, no_follow_after_not_found: None },
+        ]);
+        assert!(matches!(observe_config_candidate(&outer.join("child")).followed,
+            ProjectConfigProbeKind::MetadataError(io::ErrorKind::NotADirectory)));
+        assert_eq!(config_probe_kind(Err(io::Error::from(io::ErrorKind::PermissionDenied))),
+            ProjectConfigProbeKind::MetadataError(io::ErrorKind::PermissionDenied));
+        fs::write(&outer, [0xff, 0xfe]).expect("unreadable config encoding");
+        let ordinary = runnable_project_module_roots(&entry);
+        assert!(ordinary.is_err());
+        assert_eq!(runnable_project_module_roots_observed(&entry, &mut discovery), ordinary);
+        assert_eq!(discovery.resolution, Some(ProjectConfigResolution::SelectedError));
+        assert_eq!(discovery.probes.len(), 3);
         fs::remove_dir_all(&project).expect("remove project tree");
     }
 
