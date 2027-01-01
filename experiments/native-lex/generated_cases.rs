@@ -28,6 +28,7 @@ pub struct Image {
     shape21: Shape<2>,
     shape22: Shape<2>,
     shape23: Shape<2>,
+    shape24: Shape<1>,
     constants: Vec<V>,
     checks: Vec<Requirement>,
 }
@@ -58,6 +59,7 @@ impl Image {
         let shape21 = rt.shape(["a", "left"]);
         let shape22 = rt.shape(["a", "right"]);
         let shape23 = rt.shape(["a", "hidden"]);
+        let shape24 = rt.shape(["count"]);
         let mut constants = Vec::with_capacity(185);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
@@ -275,6 +277,7 @@ impl Image {
             shape21,
             shape22,
             shape23,
+            shape24,
             constants,
             checks,
         })
@@ -2291,6 +2294,72 @@ let _profile_frame = rt.profile_frame(213);
 return Ok({ let base = { let a0 = s0; rt.enter_call(212); let result = xsh_212_spread_fault_base(rt, image, a0); result }?; let mut record = rt.record_spread(base)?; let field = V::int(rt.div((20_i64), rt.sub(s0, (1_i64), At(0, 77890, 77895))?, At(0, 77884, 77896))?); record.field("a", field); let field = V::int(rt.div((30_i64), rt.sub(s0, (2_i64), At(0, 77907, 77912))?, At(0, 77901, 77913))?); record.field("a", field); let field = V::int((7_i64)); record.field("a", field); record.finish()? });
 }
 
+fn xsh_220_probe_capture_read(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(220);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: i64 = rt.capture_int(220, 2)?;
+return Ok(rt.add(s2, s0, At(0, 81555, 81573))?);
+}
+
+fn xsh_221_probe_capture_write(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(221);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: i64 = rt.capture_int(221, 2)?;
+{ s2 = s0;
+__capture_stamp = rt.publish_capture_int(221, 2, s2)?; }
+return Ok(s2);
+}
+
+fn xsh_222_probe_capture_step(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(222);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: i64 = rt.capture_int(222, 2)?;
+{ s2 = rt.add(s2, s0, At(0, 81715, 81733))?;
+__capture_stamp = rt.publish_capture_int(222, 2, s2)?; }
+return Ok(s2);
+}
+
+fn xsh_223_probe_capture_roundtrip(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(223);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: i64 = rt.capture_int(223, 2)?;
+let mut s3 = s2;
+let _ = { let a0 = s0; rt.enter_call(222); let result = xsh_222_probe_capture_step(rt, image, a0); if __capture_stamp != rt.capture_stamp() { s2 = rt.capture_int(223, 2)?; __capture_stamp = rt.capture_stamp(); } result }?;
+return Ok(rt.sub(s2, s3, At(0, 81863, 81886))?);
+}
+
+fn xsh_224_probe_capture_row_read(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(224);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: V = rt.capture_value(224, 2)?;
+return Ok(rt.add({ let base = s2; let element = image.shape24.field(base.borrow(), 0, At(0, 82001, 82019))?.int(); element }, s0, At(0, 82001, 82023))?);
+}
+
+fn xsh_225_probe_capture_row_store(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(225);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: V = rt.capture_value(225, 2)?;
+{ { let value = V::int(s0); image.shape24.store(&mut s2, 0, value, At(0, 82073, 82096))?; }
+__capture_stamp = rt.publish_capture_value(225, 2, s2.clone())?; }
+return Ok({ let base = s2; let element = image.shape24.field(base.borrow(), 0, At(0, 82097, 82115))?.int(); element });
+}
+
+fn xsh_226_probe_capture_items_add(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(226);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: V = rt.capture_value(226, 2)?;
+{ { let item = V::int(s0); rt.list_push(&mut s2, item); }
+__capture_stamp = rt.publish_capture_value(226, 2, s2.clone())?; }
+return Ok((s2).borrow().list_int_count());
+}
+
+fn xsh_227_probe_capture_items_sum(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(227);
+let mut __capture_stamp: u64 = rt.capture_stamp();
+let mut s2: V = rt.capture_value(227, 2)?;
+return Ok(rt.add((s2).borrow().list_int_count(), s0, At(0, 82258, 82282))?);
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -2473,4 +2542,12 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 211, name: "case_spread_width_join", depth: 2, fallible: false, run: |rt, image, args| xsh_211_case_spread_width_join(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
     Native { index: 212, name: "spread_fault_base", depth: 1, fallible: false, run: |rt, image, args| xsh_212_spread_fault_base(rt, image, args.at(0).int()), boundaries: &[] },
     Native { index: 213, name: "case_spread_fault_order", depth: 2, fallible: false, run: |rt, image, args| xsh_213_case_spread_fault_order(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 220, name: "probe_capture_read", depth: 1, fallible: false, run: |rt, image, args| xsh_220_probe_capture_read(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 221, name: "probe_capture_write", depth: 1, fallible: false, run: |rt, image, args| xsh_221_probe_capture_write(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 222, name: "probe_capture_step", depth: 1, fallible: false, run: |rt, image, args| xsh_222_probe_capture_step(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 223, name: "probe_capture_roundtrip", depth: 2, fallible: false, run: |rt, image, args| xsh_223_probe_capture_roundtrip(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 224, name: "probe_capture_row_read", depth: 1, fallible: false, run: |rt, image, args| xsh_224_probe_capture_row_read(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 225, name: "probe_capture_row_store", depth: 1, fallible: false, run: |rt, image, args| xsh_225_probe_capture_row_store(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 226, name: "probe_capture_items_add", depth: 1, fallible: false, run: |rt, image, args| xsh_226_probe_capture_items_add(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 227, name: "probe_capture_items_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_227_probe_capture_items_sum(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
 ];

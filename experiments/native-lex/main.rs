@@ -61,7 +61,7 @@ const SQLITE_REFUSED: [(&str, &str); 2] = [
 
 /// Functions that the translator must refuse, and what it must name.
 const REFUSED: [(&str, &str); 12] = [
-    ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
+    ("var counter: UInt = 0\nproc f() -> UInt { counter }", "captured variable counter of UInt"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
     ("pure f(n: Int) -> UInt { n }", "a UInt result"),
@@ -249,7 +249,7 @@ fn translate_roots(path: &str, source: &str, root: impl Fn(&str) -> bool) -> Res
 }
 
 fn translate_cases(path: &str, hybrid: bool) -> Result<(String, Vec<String>), String> {
-    translate_roots_with(path, &read(path)?, is_case, hybrid)
+    translate_roots_with(path, &read(path)?, |name| is_case(name) || name.starts_with("probe_"), hybrid)
 }
 
 fn translate_function(path: &str, function: &str) -> Result<String, String> {
@@ -799,12 +799,63 @@ fn compare(paths: &[String]) -> Result<(), String> {
     }
     let captured = Program::load("captured-hybrid.xsh", "var counter = 0\nproc captured() [] -> Int { counter }\nproc caller() [] -> Int { captured() }\n")?.read()?;
     let captured_roots: Vec<usize> = captured.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
-    let refused = translate::translate_hybrid(&captured, &translate::reachable(&captured, &captured_roots))?;
-    if refused.covered != 0 || !refused.boundaries.is_empty()
-        || !refused.refusals.iter().any(|(index, construct)| *index == captured_roots[0] && construct.contains("it uses the captured variable counter"))
+    let admitted = translate::translate_hybrid(&captured, &translate::reachable(&captured, &captured_roots))?;
+    if admitted.covered != captured.len() || !admitted.boundaries.is_empty() || !admitted.refusals.is_empty()
+        || !admitted.code.contains("rt.capture_int(")
     {
-        return Err(format!("a captured callee crossed a boundary: covered {} boundaries {:?} refusals {:?}", refused.covered, refused.boundaries.len(), refused.refusals));
+        return Err(format!("a captured callee was not compiled: covered {} boundaries {:?} refusals {:?}", admitted.covered, admitted.boundaries.len(), admitted.refusals));
     }
+    // Interpreted mutation of a captured top-level binding is visible to compiled code at entry
+    // and after compiled calls, and compiled writes are visible to interpreted code and later calls.
+    let mut state = load(CASES, generated_cases_hybrid::Image::new)?;
+    state.program.run_top_level()?;
+    let read_probe = native(generated_cases_hybrid::NATIVE, "probe_capture_read");
+    let write_probe = native(generated_cases_hybrid::NATIVE, "probe_capture_write");
+    let roundtrip_probe = native(generated_cases_hybrid::NATIVE, "probe_capture_roundtrip");
+    let int_of = |value: V| value.borrow().int();
+    let shown_error = |error: RuntimeError| format!("{error:?}");
+    let Compiled { program, image } = &mut state;
+    let initial = int_of(program.native(read_probe, image, &[V::int(1)]).map_err(shown_error)?);
+    if initial != 1 { return Err(format!("the compiled capture read returned {initial}, expected 1")); }
+    let bumped = int_of(program.interpret("captured_add", vec![V::int(41)]).map_err(shown_error)?);
+    if bumped != 41 { return Err(format!("the interpreted capture write returned {bumped}, expected 41")); }
+    let seen = int_of(program.native(read_probe, image, &[V::int(1)]).map_err(shown_error)?);
+    if seen != 42 { return Err(format!("compiled code read {seen} after interpreted code set the captured binding; expected 42")); }
+    let interpreted = int_of(program.interpret("probe_capture_read", vec![V::int(1)]).map_err(shown_error)?);
+    if interpreted != 42 { return Err(format!("interpreted code read {interpreted} after its own capture write, expected 42")); }
+    let written = int_of(program.native(write_probe, image, &[V::int(55)]).map_err(shown_error)?);
+    if written != 55 { return Err(format!("the compiled capture write returned {written}, expected 55")); }
+    let seen_by_interpreter = int_of(program.interpret("probe_capture_read", vec![V::int(0)]).map_err(shown_error)?);
+    if seen_by_interpreter != 55 { return Err(format!("interpreted code read {seen_by_interpreter} after compiled code set the captured binding; expected 55")); }
+    let seen_by_compiled = int_of(program.native(read_probe, image, &[V::int(0)]).map_err(shown_error)?);
+    if seen_by_compiled != 55 { return Err(format!("compiled code read {seen_by_compiled} after compiled code set the captured binding; expected 55")); }
+    program.native(write_probe, image, &[V::int(10)]).map_err(shown_error)?;
+    let delta = int_of(program.native(roundtrip_probe, image, &[V::int(5)]).map_err(shown_error)?);
+    if delta != 5 { return Err(format!("compiled code read stale capture state across a compiled call: delta {delta}, expected 5")); }
+    let after = int_of(program.native(read_probe, image, &[V::int(0)]).map_err(shown_error)?);
+    if after != 15 { return Err(format!("compiled code read {after} after a compiled call changed the capture; expected 15")); }
+    let row_read = native(generated_cases_hybrid::NATIVE, "probe_capture_row_read");
+    let row_store = native(generated_cases_hybrid::NATIVE, "probe_capture_row_store");
+    let items_add = native(generated_cases_hybrid::NATIVE, "probe_capture_items_add");
+    let items_sum = native(generated_cases_hybrid::NATIVE, "probe_capture_items_sum");
+    let check = |value: V, wanted: i64, what: &str| -> Result<(), String> {
+        let value = value.borrow().int();
+        if value != wanted { return Err(format!("{what} returned {value}, expected {wanted}")); }
+        Ok(())
+    };
+    check(program.native(row_read, image, &[V::int(1)]).map_err(shown_error)?, 1, "the compiled record capture read")?;
+    check(program.native(row_store, image, &[V::int(7)]).map_err(shown_error)?, 7, "the compiled record capture field store")?;
+    check(program.interpret("probe_capture_row_read", vec![V::int(0)]).map_err(shown_error)?, 7, "an interpreted record capture read")?;
+    check(program.native(row_read, image, &[V::int(0)]).map_err(shown_error)?, 7, "a compiled record capture read")?;
+    check(program.interpret("probe_capture_row_store", vec![V::int(9)]).map_err(shown_error)?, 9, "the interpreted record capture field store")?;
+    check(program.native(row_read, image, &[V::int(0)]).map_err(shown_error)?, 9, "a compiled read after an interpreted record store")?;
+    check(program.native(items_add, image, &[V::int(5)]).map_err(shown_error)?, 1, "the compiled list capture push")?;
+    check(program.interpret("probe_capture_items_sum", vec![V::int(0)]).map_err(shown_error)?, 1, "an interpreted list capture read")?;
+    check(program.native(items_sum, image, &[V::int(0)]).map_err(shown_error)?, 1, "a compiled list capture read")?;
+    check(program.interpret("probe_capture_items_add", vec![V::int(6)]).map_err(shown_error)?, 2, "the interpreted list capture push")?;
+    check(program.native(items_sum, image, &[V::int(0)]).map_err(shown_error)?, 2, "a compiled read after an interpreted list push")?;
+    check(program.native(items_add, image, &[V::int(7)]).map_err(shown_error)?, 3, "a second compiled list capture push")?;
+    check(program.interpret("probe_capture_items_sum", vec![V::int(0)]).map_err(shown_error)?, 3, "an interpreted read after a compiled list push")?;
     let indirect = Program::load("indirect-hybrid.xsh", "pure target(n: Int) -> Int { n }\npure caller(n: Int) -> Int { let f: pure(n: Int) -> Int = target; f(n) }\n")?.read()?;
     let indirect_roots: Vec<usize> = indirect.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
     let indirect_refused = translate::translate_hybrid(&indirect, &translate::reachable(&indirect, &indirect_roots))?;
