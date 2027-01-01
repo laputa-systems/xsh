@@ -77,7 +77,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
@@ -299,6 +299,11 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       "runner::native_program::static_reuse_characterization_tests::screen_refuses_retained_uninvoked_and_nested_callable_routes",
       "runner::native_program::static_reuse_characterization_tests::screen_refuses_prepared_module_driver_and_byte_main_dispatch",
       "runner::native_program::static_reuse_characterization_tests::static_screen_is_independent_of_project_config_eligibility",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "runner::native_program::entry_observation_sidecar_tests", "entry-observation-sidecar-unit", [
+      "runner::native_program::entry_observation_sidecar_tests::entry_observation_binds_existing_package_without_another_load",
+      "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_unqualified_context_and_resolution_rows",
+      "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_package_or_proof_identity_mismatch",
     ])
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
