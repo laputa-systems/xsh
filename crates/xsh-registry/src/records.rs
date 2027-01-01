@@ -621,6 +621,38 @@ pub fn fs_file_type() -> Type {
     Type::FsFile
 }
 
+/// The fault details of an exception exit from `darwin.hv_take_exit`.
+pub fn hv_exception_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("syndrome", Type::Int),
+        ("virtual_address", Type::Int),
+        ("physical_address", Type::Int),
+    ]))
+}
+
+/// The guest-memory permissions of `darwin.hv_vm_map`.
+pub fn hv_perms_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("read", Type::Bool),
+        ("write", Type::Bool),
+        ("exec", Type::Bool),
+    ]))
+}
+
+/// The GIC parameters a device tree needs, as `darwin.hv_gic_config` reports them.
+pub fn hv_gic_config_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("distributor_size", Type::Int),
+        ("distributor_base_alignment", Type::Int),
+        ("redistributor_size", Type::Int),
+        ("redistributor_region_size", Type::Int),
+        ("redistributor_base_alignment", Type::Int),
+        ("spi_base", Type::Int),
+        ("spi_count", Type::Int),
+        ("timer_irq", Type::Int),
+    ]))
+}
+
 pub fn fs_shared_map_type() -> Type {
     Type::SharedMap
 }

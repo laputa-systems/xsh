@@ -137,6 +137,28 @@ fn is_sqlite_case(name: &str) -> bool {
     name.starts_with("case_sqlite_") || name.starts_with("case_hybrid_sqlite_")
 }
 
+fn is_hv_case(name: &str) -> bool {
+    name.starts_with("case_hv_") || name.starts_with("case_hybrid_hv_")
+}
+
+/// The VM and vCPU handles the interpreted fixture created, or the refusal it
+/// met off Apple Silicon.
+fn hv_fixture(program: &mut Program) -> Result<(i64, i64), RuntimeError> {
+    let value = program.interpret("hv_guest_fixture", Vec::new())?;
+    match xsh::native_lex::unwrap(value) {
+        Ok(value) => {
+            let borrowed = value.borrow();
+            let vm = borrowed.field_entry("vm").map(|field| field.int());
+            let vcpu = borrowed.field_entry("vcpu").map(|field| field.int());
+            match (vm, vcpu) {
+                (Some(vm), Some(vcpu)) => Ok((vm, vcpu)),
+                _ => Err(RuntimeError::new("hv-fixture", "the fixture did not return vm and vcpu")),
+            }
+        }
+        Err(exit) => Err(RuntimeError::new("hv-fixture", format!("{exit:?}"))),
+    }
+}
+
 /// A fresh in-memory sqlite handle, opened by the interpreted fixture of the cases module.
 fn sqlite_fixture(program: &mut Program) -> Result<V, RuntimeError> {
     let value = program.interpret("sqlite_fixture", Vec::new())?;
@@ -156,6 +178,14 @@ fn run_case<I>(
     if is_sqlite_case(&case.name) {
         let fixture = sqlite_fixture(program)?;
         let arguments = [fixture, V::int(number), V::str(text)];
+        return match engine {
+            Engine::Interpreter => program.interpret(case.name, arguments.to_vec()),
+            Engine::Native => program.native(case, image, &arguments),
+        };
+    }
+    if is_hv_case(&case.name) {
+        let (vm, vcpu) = hv_fixture(program)?;
+        let arguments = [V::int(vm), V::int(vcpu), V::int(number), V::str(text)];
         return match engine {
             Engine::Interpreter => program.interpret(case.name, arguments.to_vec()),
             Engine::Native => program.native(case, image, &arguments),

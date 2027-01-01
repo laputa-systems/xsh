@@ -130,7 +130,7 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 36] = [
         effects: &[Effect::Process, Effect::Net],
     },
     ModuleCallRow {
-        modules: &["process", "unix", "linux"],
+        modules: &["process", "unix", "linux", "darwin"],
         functions: Functions::Any,
         linux_only: false,
         effects: &[Effect::Process],
