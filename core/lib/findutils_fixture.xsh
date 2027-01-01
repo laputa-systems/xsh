@@ -473,6 +473,47 @@ proc update_expected_directory_sizes(c: Case, expected: Bytes, root: Path) [fs, 
   Ok(expected)
 }
 
+## The fixture fixes atime/mtime, but the filesystem owns ctime. Keep every
+## recorded GNU row and replace only its year with that file's UTC ctime year.
+export pure ctime_year_rows(expected: Bytes, years: Map[Str]) -> Result[Bytes, Error] {
+  let rows = (expected.utf8() ?? "").split("\n")
+  if rows.len() != 4 or rows[3] != "" {
+    return Err(error.failure("printf_C_ctime_year: expected three terminated frozen rows"))
+  }
+  var names: List[Str] = []
+  var output: List[Str] = []
+  for index in range(3) {
+    let row = rows[index]
+    if !rx"^[0-9]{4}-(new|mid|old)$".matches(row) {
+      return Err(error.failure("printf_C_ctime_year: invalid frozen row"))
+    }
+    let name = row.byte_slice(5)
+    if name in names { return Err(error.failure("printf_C_ctime_year: duplicate frozen row")) }
+    names += [name]
+    let year = years.get(name) ?? ""
+    if !rx"^[0-9]{4}$".matches(year) {
+      return Err(error.failure("printf_C_ctime_year: missing or invalid fixture year"))
+    }
+    output += [f"{year}-{name}\n"]
+  }
+  Ok(bytes.from_text(output.join("")))
+}
+
+proc expected_ctime_year(c: Case, expected: Bytes, root: Path) [fs, time, error] -> Result[Bytes, Error] {
+  if c.args != ["tree/times", "-type", "f", "-printf", "%CY-%f\\n"] or c.flags != "s" {
+    return Err(error.failure("printf_C_ctime_year: unsupported frozen command"))
+  }
+  var years: Map[Str] = {}
+  for name in ["new", "mid", "old"] {
+    let metadata = fs.stat(fp"{root}/tree/times/{name}", follow_symlinks: false)?
+    if metadata.kind != "file" {
+      return Err(error.failure(f"printf_C_ctime_year: expected fixture file {name}"))
+    }
+    years[name] = time.format(metadata.ctime_ns, "%F", utc: true)?.byte_slice(0, 4)
+  }
+  ctime_year_rows(expected, years)
+}
+
 ## Run the cases of a JSON Lines corpus whose position leaves `part` when
 ## divided by `parts` (so several tests can share the work) and describe each
 ## difference from the recorded GNU output; an empty list means the applet
@@ -488,9 +529,11 @@ export proc run_corpus(xsh_bin: Path, script: Path, corpus: Path, root: Path, wo
       let stored = json.decode(line)?.require(Stored)?
       let c: Case = Case(name: stored.name, flags: stored.flags, input: stored_bytes(stored.input, stored.input_hex), args: stored.args)
       continue when "n" in c.flags and identity.euid == 0
+      let frozen_out = resolve_ids(stored.stdout, identity.uid, identity.gid) |> stored_bytes(_, stored.stdout_hex)
+      let adjusted_out = if c.name == "printf_C_ctime_year" { expected_ctime_year(c, frozen_out, root)? } else { frozen_out }
       let seen = invoke(xsh_bin, script, root, work, c)?
       let status = stored.status
-      let expected_out = resolve_ids(stored.stdout, identity.uid, identity.gid) |> stored_bytes(_, stored.stdout_hex) |> update_expected_directory_sizes(c, _, root)?
+      let expected_out = update_expected_directory_sizes(c, adjusted_out, root)?
       let expected_err = stored_bytes(stored.stderr, stored.stderr_hex)
       yield f"{c.name}: exit {seen.status}, expected {status}" when seen.status != status
       if ! same_output(c, expected_out, seen.stdout) {
