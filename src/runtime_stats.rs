@@ -95,6 +95,7 @@ pub(crate) struct RuntimePhaseTimes {
     pub wall_time_ns: RuntimePhaseDurations,
     pub cpu_time_ns: RuntimePhaseDurations,
     pub allocation: RuntimePhaseAllocation,
+    pub checker_detail: Option<CheckerPhaseDetail>,
 }
 
 /// Allocation requests one thread made inside a preparation phase.
@@ -125,7 +126,116 @@ pub(crate) struct PhaseDurationSlot<'a> {
     pub traffic: Option<&'a mut PhaseTraffic>,
 }
 
+/// Nested elapsed observations for one checked preparation. The outer
+/// checker duration owns the entire interval; do not count these again.
+#[derive(Clone, Copy)]
+pub(crate) enum CheckerPhase {
+    ArgsDomain,
+    ModuleRecords,
+    ModuleCheck,
+    EntryCheck,
+    OutputPublication,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CheckerPhaseDetail {
+    wall: [Option<u128>; 5],
+    cpu: [Option<u128>; 5],
+}
+
+#[cfg(any(test, feature = "native-lex"))]
+#[derive(deser::Serialize)]
+#[cfg_attr(test, derive(deser::Deserialize))]
+struct CheckerPhaseClockReport {
+    outer_check_inclusive: u128,
+    args_domain_and_headers: u128,
+    module_records_prepare: u128,
+    module_check_aggregate: u128,
+    entry_check_aggregate: u128,
+    check_output_publication: u128,
+    other_exclusive: u128,
+}
+
+#[cfg(any(test, feature = "native-lex"))]
+impl CheckerPhaseClockReport {
+    fn complete(outer: Option<u128>, phases: [Option<u128>; 5]) -> Option<Self> {
+        let outer = outer?;
+        let [a, b, c, d, e] = phases;
+        let (a, b, c, d, e) = (a?, b?, c?, d?, e?);
+        let sum = [a, b, c, d, e].into_iter().try_fold(0u128, u128::checked_add)?;
+        Some(Self {
+            outer_check_inclusive: outer,
+            args_domain_and_headers: a,
+            module_records_prepare: b,
+            module_check_aggregate: c,
+            entry_check_aggregate: d,
+            check_output_publication: e,
+            other_exclusive: outer.checked_sub(sum)?,
+        })
+    }
+}
+
+impl CheckerPhaseDetail {
+    pub(crate) fn slot(&mut self, phase: CheckerPhase) -> PhaseDurationSlot<'_> {
+        let index = phase as usize;
+        PhaseDurationSlot { wall_ns: &mut self.wall[index], cpu_ns: &mut self.cpu[index], traffic: None }
+    }
+}
+
+#[cfg(feature = "native-lex")]
+#[derive(deser::Serialize)]
+#[cfg_attr(test, derive(deser::Deserialize))]
+struct CheckerPhaseReport {
+    format: String,
+    source_bundle_sha256: String,
+    image_sha256: String,
+    proof_sha256: String,
+    compiled_sha256: String,
+    proof_identity: Option<String>,
+    monotonic_wall_ns: CheckerPhaseClockReport,
+    process_cpu_ns: CheckerPhaseClockReport,
+}
+
+#[cfg(all(test, feature = "native-lex"))]
+pub(crate) fn assert_checker_phase_report(bytes: &[u8], hashes: [&str; 4], identity: Option<&str>) {
+    let record: CheckerPhaseReport = deser_json::from_str(std::str::from_utf8(bytes).expect("UTF-8")).expect("typed checker receipt");
+    let canonical = deser_json::to_string(&record).expect("canonical checker receipt") + "\n";
+    assert_eq!(canonical.as_bytes(), bytes);
+    assert_eq!(record.format, "xsh-native-checker-phases/1");
+    assert_eq!(record.source_bundle_sha256, hashes[0]);
+    assert_eq!(record.image_sha256, hashes[1]);
+    assert_eq!(record.proof_sha256, hashes[2]);
+    assert_eq!(record.compiled_sha256, hashes[3]);
+    assert_eq!(record.proof_identity.as_deref(), identity);
+    for clock in [record.monotonic_wall_ns, record.process_cpu_ns] {
+        let children = [clock.args_domain_and_headers, clock.module_records_prepare, clock.module_check_aggregate,
+            clock.entry_check_aggregate, clock.check_output_publication, clock.other_exclusive];
+        assert_eq!(children.into_iter().try_fold(0u128, u128::checked_add), Some(clock.outer_check_inclusive));
+    }
+}
+
 impl RuntimePhaseTimes {
+    /// Separate versioned diagnostic receipt; reject partial partitions.
+    #[cfg(feature = "native-lex")]
+    pub(crate) fn checker_phase_report(&self, source_bundle_sha256: String, image_sha256: String, proof_sha256: String, compiled_sha256: String, proof_identity: Option<String>) -> Result<Vec<u8>, String> {
+        let detail = self.checker_detail.as_ref().ok_or("checker phase observation is unavailable")?;
+        let report = CheckerPhaseReport {
+            format: "xsh-native-checker-phases/1".into(),
+            source_bundle_sha256,
+            image_sha256,
+            proof_sha256,
+            compiled_sha256,
+            proof_identity,
+            monotonic_wall_ns: CheckerPhaseClockReport::complete(self.wall_time_ns.check_solve_fact_build_exclusive, detail.wall)
+                .ok_or("checker wall phase observation is incomplete or inconsistent")?,
+            process_cpu_ns: CheckerPhaseClockReport::complete(self.cpu_time_ns.check_solve_fact_build_exclusive, detail.cpu)
+                .ok_or("checker CPU phase observation is incomplete or inconsistent")?,
+        };
+        let mut bytes = deser_json::to_string(&report).map_err(|error| error.to_string())?.into_bytes();
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
     pub fn slot(&mut self, select: fn(&mut RuntimePhaseDurations) -> &mut Option<u128>) -> PhaseDurationSlot<'_> {
         PhaseDurationSlot {
             wall_ns: select(&mut self.wall_time_ns),
@@ -423,6 +533,25 @@ mod tests {
         changed.add_file("a.xsh", "two");
         changed.add_file("b.xsh", "é\n");
         assert_ne!(super::profile_source_bundle_sha256(&sources), super::profile_source_bundle_sha256(&changed));
+    }
+
+    #[test]
+    fn checker_nested_phases_require_complete_nonoverlapping_clock_intervals() {
+        let complete = [Some(1), Some(2), Some(3), Some(4), Some(5)];
+        let report = super::CheckerPhaseClockReport::complete(Some(20), complete).unwrap();
+        assert_eq!(report.outer_check_inclusive, 20);
+        assert_eq!(report.other_exclusive, 5);
+        assert!(super::CheckerPhaseClockReport::complete(None, complete).is_none());
+        assert!(super::CheckerPhaseClockReport::complete(Some(14), complete).is_none());
+        assert!(super::CheckerPhaseClockReport::complete(Some(20), [None, Some(2), Some(3), Some(4), Some(5)]).is_none());
+        assert!(super::CheckerPhaseClockReport::complete(Some(u128::MAX), [Some(u128::MAX), Some(1), Some(0), Some(0), Some(0)]).is_none());
+        let mut detail = super::CheckerPhaseDetail::default();
+        assert_eq!(detail.wall, [None; 5]);
+        let slot = detail.slot(super::CheckerPhase::EntryCheck);
+        *slot.wall_ns = Some(7);
+        *slot.cpu_ns = Some(11);
+        assert_eq!(detail.wall, [None, None, None, Some(7), None]);
+        assert_eq!(detail.cpu, [None, None, None, Some(11), None]);
     }
 
     #[test]

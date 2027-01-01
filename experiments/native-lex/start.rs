@@ -214,17 +214,69 @@ fn encode_entry_observation(package: &Package, witness: &EntryManifestWitness) -
     deser_json::to_string(&record).map(String::into_bytes).map_err(|error| error.to_string())
 }
 
+/// Diagnostic-only same-load observation. A successful result carries the
+/// ordinary package and a separate versioned nested checker receipt.
+pub fn package_with_checker_phases(script: &str) -> Result<(Package, CheckerPhaseObservation), String> {
+    package_for_with_checker_phases(script, embedded_proof_identity().as_deref())
+}
+
+/// Elapsed preparation observation only; never authorizes artifact reuse.
+pub struct CheckerPhaseObservation {
+    phases: crate::runtime_stats::RuntimePhaseTimes,
+    source_bundle_sha256: String,
+    image_sha256: String,
+    proof_sha256: String,
+    proof_identity: Option<String>,
+}
+
+impl CheckerPhaseObservation {
+    /// Finish using the exact generated Rust bytes from the normal package
+    /// writer. Other member observations were bound to the original package.
+    pub fn receipt(self, compiled: &[u8]) -> Result<Vec<u8>, String> {
+        self.phases.checker_phase_report(
+            self.source_bundle_sha256,
+            self.image_sha256,
+            self.proof_sha256,
+            observation_sha256(compiled),
+            self.proof_identity,
+        )
+    }
+}
+
+fn package_for_with_checker_phases(script: &str, identity: Option<&str>) -> Result<(Package, CheckerPhaseObservation), String> {
+    let mut phases = crate::runtime_stats::RuntimePhaseTimes {
+        checker_detail: Some(crate::runtime_stats::CheckerPhaseDetail::default()),
+        ..Default::default()
+    };
+    let package = package_for_observed(script, identity, None, Some(&mut phases))?;
+    let observation = CheckerPhaseObservation {
+        phases,
+        source_bundle_sha256: observation_sha256(&package.sources),
+        image_sha256: observation_sha256(&package.image),
+        proof_sha256: observation_sha256(&package.proof),
+        proof_identity: package.proof_identity.clone(),
+    };
+    Ok((package, observation))
+}
+
 fn package_for(script: &str, identity: Option<&str>) -> Result<Package, String> {
     package_for_with_manifest(script, identity, None)
 }
 
 fn package_for_with_manifest(
+    script: &str, identity: Option<&str>, manifest_capture: Option<&mut Option<EntryManifestWitness>>,
+) -> Result<Package, String> {
+    package_for_observed(script, identity, manifest_capture, None)
+}
+
+fn package_for_observed(
     script: &str, identity: Option<&str>, mut manifest_capture: Option<&mut Option<EntryManifestWitness>>,
+    phases: Option<&mut crate::runtime_stats::RuntimePhaseTimes>,
 ) -> Result<Package, String> {
     let options = RunOptions { script: script.into(), args: Vec::new(), coverage_trace_dir: None };
     let failed = |output: ScriptOutput| String::from_utf8_lossy(&output.stderr).into_owned();
     let prepared = match try_prepare_program_observed_with_manifest(
-        &options, None, CliLowering::EveryEntry, || {}, manifest_capture.as_deref_mut(),
+        &options, phases, CliLowering::EveryEntry, || {}, manifest_capture.as_deref_mut(),
     ) {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(attempt)) => return Err(failed(finish_run_attempt(&options, attempt))),
@@ -404,6 +456,20 @@ mod tests {
         assert_eq!(captured.proof, plain.proof);
         assert_eq!(captured.sources, plain.sources);
         assert_eq!(format!("{:?}", captured.functions), format!("{:?}", plain.functions));
+        let (observed, receipt) = package_for_with_checker_phases(script.to_str().expect("path"), Some(REVISION))
+            .expect("observed package");
+        assert_eq!(observed.image, plain.image);
+        assert_eq!(observed.proof, plain.proof);
+        assert_eq!(observed.sources, plain.sources);
+        assert_eq!(format!("{:?}", observed.functions), format!("{:?}", plain.functions));
+        // The translator itself supplies actual compiled.rs in the CLI gate.
+        // This library-level control exercises exact receipt serialization.
+        let compiled_fixture = b"receipt digest control";
+        let bytes = receipt.receipt(compiled_fixture).expect("complete checker receipt");
+        crate::runtime_stats::assert_checker_phase_report(&bytes, [
+            &observation_sha256(&plain.sources), &observation_sha256(&plain.image),
+            &observation_sha256(&plain.proof), &observation_sha256(compiled_fixture),
+        ], Some(REVISION));
         assert_eq!(witness.schema, 1);
         assert_eq!(witness.operand, script);
         assert_eq!(witness.canonical, script);
@@ -419,6 +485,11 @@ mod tests {
         assert_ne!(witness.source_digests, source_digests(&sources));
         std::fs::remove_file(&helper).expect("remove helper");
         assert!(replay().is_none());
+        std::fs::write(&script, "let rejected: Int = \"not an integer\"\n").expect("write rejected entry");
+        let plain_error = package_for(script.to_str().expect("path"), Some(REVISION)).err().expect("ordinary check rejection");
+        let observed_error = package_for_with_checker_phases(script.to_str().expect("path"), Some(REVISION)).err().expect("observed check rejection");
+        assert_eq!(observed_error, plain_error);
+        assert!(!plain_error.is_empty());
     }
 
     #[test]
