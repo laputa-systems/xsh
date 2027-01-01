@@ -7,7 +7,7 @@ use super::{
     decode_module_image_lazy, IrVerifyError,
 };
 use super::super::{FullVerifier, VerifiedProgram};
-use crate::prepared_cache::receipt::{ImagePhase, image_phase};
+use crate::prepared_cache::receipt::{EntryImagePhase, ImagePhase, entry_image_load, entry_image_phase, image_phase};
 use crate::runtime::eval::prepared_image::{ImageProof, ProofPolicy};
 use crate::runtime::eval::indexed::full::in_place::{
     CallStore, ImmediateArm, ImmediateBranch, ImmediateLazy, ImmediateNode, ImmediateOperand, ImmediateRange, ImmediateRow, OperandMode,
@@ -193,16 +193,18 @@ fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) 
 pub(in crate::runtime::eval) fn load_entry_image(
     image: &[u8], image_digest: [u8; 32], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
 ) -> Option<(VerifiedProgram, ImageRunState, ImageProof)> {
-    let decode = || image_phase(ImagePhase::Decode, || super::decode_entry_image_lazy(image, Arc::clone(sources), digests));
-    let (program, state) = decode().ok()?;
-    let (program, outcome) = verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program))?;
-    let driver = || program.program().verify_script_driver(state.signature_cli.as_ref(), entry);
-    match (&outcome, policy) {
-        (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
-        (ImageProof::Trusted, _) => {}
-        _ => driver().ok()?,
-    }
-    Some((program, state, outcome))
+    entry_image_load(|| {
+        let decode = || image_phase(ImagePhase::Decode, || super::decode_entry_image_lazy(image, Arc::clone(sources), digests));
+        let (program, state) = decode().ok()?;
+        let (program, outcome) = verify_decoded(program, ImageKind::Entry, image_digest, proof, policy, || decode().map(|(program, _)| program))?;
+        let driver = || entry_image_phase(EntryImagePhase::Driver, || program.program().verify_script_driver(state.signature_cli.as_ref(), entry));
+        match (&outcome, policy) {
+            (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
+            (ImageProof::Trusted, _) => {}
+            _ => driver().ok()?,
+        }
+        Some((program, state, outcome))
+    })
 }
 
 /// Decodes a stored module or unit image into the workspace that owns
@@ -232,7 +234,8 @@ fn verify_decoded(
         None => (program, false),
         Some(persisted) => {
             let trusted = FullVerifier::trust_image(program, kind, |program| {
-                decode_proof(persisted, program, &binding).map_err(|error| IrVerifyError::new(format!("{error:?}")))
+                entry_image_phase(EntryImagePhase::ProofDecode, || decode_proof(persisted, program, &binding))
+                    .map_err(|error| IrVerifyError::new(format!("{error:?}")))
             });
             match trusted {
                 Ok(program) => {
