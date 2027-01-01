@@ -51,6 +51,64 @@ pub fn interpreted_boundary_stats() -> (u64, u64) {
     (INTERPRETED_BOUNDARY_CALLS.load(Ordering::Relaxed), INTERPRETED_BOUNDARY_NS.load(Ordering::Relaxed))
 }
 
+/// Compiled recursion may descend this far below the outermost compiled frame of the thread.
+/// Direct recursive calls past it fall back to interpreted execution, which runs on the
+/// evaluator's own frames, so compiled recursion never exhausts the machine stack.
+const NATIVE_STACK_BUDGET: usize = 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct NativeStack {
+    /// How many compiled runs are open on this thread.
+    open: usize,
+    /// The stack address of the outermost open compiled run, captured when `open` was 0.
+    base: usize,
+}
+
+thread_local! {
+    static NATIVE_STACK: Cell<NativeStack> = const { Cell::new(NativeStack { open: 0, base: 0 }) };
+}
+
+/// Anchors this thread's compiled stack budget at the calling frame and returns the anchor.
+///
+/// A compiled run keeps the anchor in its `Runtime`; only entering compiled code from
+/// interpreted code touches the thread-local state, not every compiled call.
+#[inline]
+fn open_native_stack() -> usize {
+    NATIVE_STACK.with(|stack| {
+        let mut state = stack.get();
+        if state.open == 0 { state.base = stack_probe(); }
+        state.open += 1;
+        stack.set(state);
+        state.base
+    })
+}
+
+#[inline]
+fn close_native_stack() {
+    NATIVE_STACK.with(|stack| {
+        let mut state = stack.get();
+        state.open -= 1;
+        if state.open == 0 { state.base = 0; }
+        stack.set(state);
+    });
+}
+
+/// The address of a local of the calling frame, close to the current stack depth.
+#[inline(always)]
+fn stack_probe() -> usize {
+    let probe = 0u8;
+    std::ptr::addr_of!(probe) as usize
+}
+
+/// Whether entering another compiled function would descend past the compiled stack budget.
+pub fn native_stack_exhausted() -> bool {
+    NATIVE_STACK.with(|stack| {
+        let state = stack.get();
+        if state.open == 0 { return false; }
+        state.base.checked_sub(stack_probe()).unwrap_or(0) >= NATIVE_STACK_BUDGET
+    })
+}
+
 /// The shape of the value a boundary call expects from its interpreted callee.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoundaryReturn {
@@ -250,8 +308,11 @@ pub enum Flow<T, Ret> {
 
 #[derive(Debug)]
 enum ExitKind {
-    /// A checked `Err` that the enclosing function returns.
+    /// A checked `Err` that a function returning `Result` hands to its caller.
     Raised(Raised),
+    /// A checked error that left a plain-returning function. It unwinds through callers
+    /// without becoming a `Result` until a `try` captures it or the program boundary reports it.
+    Unwound(Unwound),
     /// A runtime fault, which no `Result` catches.
     Fault(RuntimeError),
 }
@@ -262,6 +323,14 @@ pub struct Raised {
     error: Value,
     /// Where a `?` first propagated the error, and the calls it has left since, innermost first.
     path: Option<(Span, Vec<TracebackFrame>)>,
+}
+
+/// A checked error that left a plain-returning function and is unwinding fatally.
+#[derive(Debug)]
+struct Unwound {
+    raised: Raised,
+    /// The call site of the plain function whose boundary the error left.
+    span: Span,
 }
 
 impl Exit {
@@ -289,6 +358,9 @@ pub struct Native<I> {
     pub run: fn(&mut Runtime<'_>, &I, Args<'_>) -> Result<V, Exit>,
     /// The interpreted callees this function may call through a verified boundary.
     pub boundaries: &'static [Boundary],
+    /// The interpreted fallbacks of guarded recursive calls. They are verified against the
+    /// program when the guard first falls back, not when the program is loaded.
+    pub fallbacks: &'static [Boundary],
 }
 
 /// The checked arguments of a call.
@@ -374,7 +446,7 @@ impl Table {
 
 impl Entry {
     /// Whether the call may open as many calls as the function and those below it do, and `limit` may be open.
-    pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit }
+    pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit && !native_stack_exhausted() }
 
     #[cold]
     fn witness(&self) {
@@ -409,7 +481,7 @@ impl Entry {
         runtime.call_span = Some(call_span);
         if runtime.witness { self.witness(); }
         let result = (self.run)(&mut runtime, Args(slots));
-        let raised = match result {
+        let (raised, escaped) = match result {
             // A checkpoint may already have delivered a signal or deadline.
             // Replaying after a fault can swallow that interruption (and
             // discard its original source attribution).
@@ -417,18 +489,27 @@ impl Entry {
                 ExitKind::Fault(error) => return Ran::Failed(error),
                 // Replaying assumes compiled code performed no effect; a boundary that
                 // admitted an effectful callee cannot be run a second time.
+                ExitKind::Unwound(unwound) => {
+                    if runtime.caught.get() && !runtime.effectful.get() { return Ran::Handled; }
+                    (unwound.raised, Some(unwound.span))
+                }
                 ExitKind::Raised(raised) => {
                     if runtime.caught.get() && !runtime.effectful.get() { return Ran::Handled; }
-                    raised
+                    // A plain-returning function's propagated error leaves this call as a failure.
+                    (raised, (!self.fallible).then_some(call_span))
                 }
             },
             Ok(_) if runtime.caught.get() && !runtime.effectful.get() => return Ran::Handled,
             Ok(value) => return Ran::Returned(if self.fallible { V::ok(value).0 } else { value.0 }),
         };
+        drop(runtime);
         if let Some((span, path)) = raised.path {
             let mut frames = evaluator.call_stack.clone();
             frames.extend(path.into_iter().rev());
             evaluator.record_returned_failure(&raised.error, span, frames);
+        }
+        if let Some(span) = escaped {
+            return Ran::Failed(lowered_ops::lowered_propagated_runtime_error(raised.error, span));
         }
         Ran::Returned(LoweredValue::ResultErr(Box::new(raised.error)))
     }
@@ -734,6 +815,12 @@ pub struct Runtime<'e> {
     checkpoint: u8,
     /// The traceback path of a deferred action's failure that became primary.
     defer_path: Option<(Span, Vec<TracebackFrame>)>,
+    /// The stack address this compiled run anchored its recursion budget at.
+    native_base: usize,
+}
+
+impl Drop for Runtime<'_> {
+    fn drop(&mut self) { close_native_stack(); }
 }
 
 impl<'e> Runtime<'e> {
@@ -741,8 +828,15 @@ impl<'e> Runtime<'e> {
         let witness = program.native.get().is_some_and(|table| table.1);
         Self {
             evaluator, program, caught: Cell::new(false), effectful: Cell::new(false), call_span: None, witness,
-            checkpoint: 0, defer_path: None,
+            checkpoint: 0, defer_path: None, native_base: open_native_stack(),
         }
+    }
+
+    /// Whether a recursive direct call still fits in the compiled stack budget. When it does
+    /// not, the call falls back to the interpreted implementation.
+    #[inline]
+    pub fn native_room(&self) -> bool {
+        self.native_base.checked_sub(stack_probe()).unwrap_or(0) < NATIVE_STACK_BUDGET
     }
 
     /// Records that a compiled function entered the function at an index.
@@ -763,18 +857,17 @@ impl<'e> Runtime<'e> {
     #[inline(always)]
     pub fn entry_call_site(&self) -> CallSite { CallSite(self.call_span) }
 
-    /// Drops an error that the program handles. A fault still leaves the function.
+    /// Drops a checked error that the program handles. A fault or a plain function's
+    /// fatal unwind still leaves the function.
     pub fn caught(&self, exit: Exit) -> Result<(), Exit> {
-        match *exit.0 {
-            ExitKind::Raised(raised) => {
-                if raised.path.is_some() { self.caught.set(true); }
-                Ok(())
-            }
-            ExitKind::Fault(fault) => Err(Exit::fault(fault)),
+        if let ExitKind::Raised(raised) = &*exit.0 {
+            if raised.path.is_some() { self.caught.set(true); }
+            return Ok(());
         }
+        Err(exit)
     }
 
-    /// A `Result` as a value. A fault still leaves the function.
+    /// A `Result` as a value. A fault or a plain function's fatal unwind still leaves the function.
     pub fn settle(&self, result: Result<V, Exit>) -> Result<V, Exit> {
         match result {
             Ok(value) => Ok(V::ok(value)),
@@ -783,7 +876,8 @@ impl<'e> Runtime<'e> {
                     if raised.path.is_some() { self.caught.set(true); }
                     Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
                 }
-                ExitKind::Fault(fault) => Err(Exit::fault(fault)),
+                ExitKind::Unwound(unwound) => Err(Exit(Box::new(ExitKind::Unwound(unwound)))),
+                ExitKind::Fault(fault) => Err(Exit(Box::new(ExitKind::Fault(fault)))),
             },
         }
     }
@@ -821,6 +915,16 @@ impl<'e> Runtime<'e> {
         INTERPRETED_BOUNDARY_NS.fetch_add(ns, Ordering::Relaxed);
         native_profile::record_boundary("interpreted", boundary.target as u32, at.0, at.1, at.2, ns);
         result
+    }
+
+    /// Calls an interpreted function through a recursive fallback boundary the program did not
+    /// admit at install, admitting it first: the guard falls back only after compiled recursion
+    /// has spent the stack budget, so this path is cold.
+    pub fn call_interpreted_deferred(&mut self, caller: usize, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
+        if let Err(error) = verify_deferred_boundary(self.program, caller, &boundary) {
+            return Err(Exit::fault(RuntimeError::new("native-boundary", error).with_span(at.span())));
+        }
+        self.call_interpreted(boundary, args, at)
     }
 
     fn call_interpreted_inner(&mut self, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
@@ -879,6 +983,7 @@ impl<'e> Runtime<'e> {
     }
 
     /// Records that the `?` or the statement at `at` propagates the error, unless an earlier one did.
+    /// A plain function's fatal unwind keeps the location where it left that function.
     #[cold]
     pub fn propagated(&self, mut exit: Exit, at: At) -> Exit {
         if let ExitKind::Raised(raised) = &mut *exit.0 {
@@ -890,10 +995,63 @@ impl<'e> Runtime<'e> {
     /// Records that a propagated error leaves the call at `at` of the function at an index.
     #[cold]
     pub fn left(&self, mut exit: Exit, function: usize, at: At) -> Exit {
-        if let ExitKind::Raised(raised) = &mut *exit.0 && let Some((_, frames)) = &mut raised.path {
+        let path = match &mut *exit.0 {
+            ExitKind::Raised(raised) => Some(&mut raised.path),
+            ExitKind::Unwound(unwound) => Some(&mut unwound.raised.path),
+            ExitKind::Fault(_) => None,
+        };
+        if let Some(Some((_, frames))) = path {
             frames.push(read::frame(self.program, function, at.span()));
         }
         exit
+    }
+
+    /// Records that a checked error left a plain-returning function.
+    ///
+    /// The first plain boundary at `function`, called at `at`, fixes the runtime error's
+    /// location; later boundaries only add call frames.
+    #[cold]
+    pub fn escaped(&self, exit: Exit, function: usize, at: At) -> Exit {
+        match *exit.0 {
+            ExitKind::Raised(mut raised) => {
+                if let Some((_, frames)) = &mut raised.path {
+                    frames.push(read::frame(self.program, function, at.span()));
+                }
+                Exit(Box::new(ExitKind::Unwound(Unwound { raised, span: at.span() })))
+            }
+            ExitKind::Unwound(mut unwound) => {
+                if let Some((_, frames)) = &mut unwound.raised.path {
+                    frames.push(read::frame(self.program, function, at.span()));
+                }
+                Exit(Box::new(ExitKind::Unwound(unwound)))
+            }
+            ExitKind::Fault(error) => Exit(Box::new(ExitKind::Fault(error))),
+        }
+    }
+
+    /// Captures an error at a `try` boundary as a fresh checked `Err`.
+    ///
+    /// A handled error's traceback starts at its next `?`, so the propagation record is
+    /// cleared and a fatal unwind carries the plain boundary's span as its error data.
+    pub fn captured(&self, exit: Exit) -> Exit {
+        match *exit.0 {
+            ExitKind::Raised(raised) => Exit::raised(raised.error),
+            ExitKind::Unwound(unwound) => {
+                // The runtime error that the plain boundary built becomes Result error data.
+                let mut error = lowered_ops::lowered_propagated_runtime_error(unwound.raised.error, unwound.span);
+                error.propagated = false;
+                error.enclosing_result = false;
+                let value = if let Some(mut original) = error.propagated_run_error.take() {
+                    original.contexts = error.contexts.clone();
+                    original.cause = error.cause.clone();
+                    Value::RunError(original)
+                } else {
+                    Value::Error(Box::new(error))
+                };
+                Exit::raised(value)
+            }
+            ExitKind::Fault(error) => Exit(Box::new(ExitKind::Fault(error))),
+        }
     }
 
     /// Answers signals, deadlines and cancellation at a loop's back edge.
@@ -1149,6 +1307,24 @@ impl<'e> Runtime<'e> {
         V::list(map.entries().keys().map(|key| V(lowered_ops::lowered_map_key_value(key))).collect())
     }
 
+    /// `map[key] = value` on a map the compiled code owns.
+    pub fn map_insert(&self, map: &mut V, key: &V, value: V, at: At) -> Result<(), Exit> {
+        let LoweredValue::Map(entries) = &mut map.0 else {
+            return Err(Exit::fault(RuntimeError::new("type-error", format!("a map of {}", map.0.type_name())).with_span(at.span())));
+        };
+        match &key.0 {
+            LoweredValue::Str(text) => lowered_run::store_map_entry(entries, MapKeyRef::Str(text), value.0),
+            LoweredValue::Int(number) => lowered_run::store_map_entry(entries, MapKeyRef::Int(*number), value.0),
+            LoweredValue::Bool(flag) => lowered_run::store_map_entry(entries, MapKeyRef::Bool(*flag), value.0),
+            LoweredValue::Bytes(bytes) => lowered_run::store_map_entry(entries, MapKeyRef::Bytes(bytes.as_ref()), value.0),
+            LoweredValue::Path(path) => lowered_run::store_map_entry(entries, MapKeyRef::Path(&path.bytes), value.0),
+            other => {
+                return Err(Exit::fault(RuntimeError::new("type-error", format!("a map key of {}", other.type_name())).with_span(at.span())));
+            }
+        }
+        Ok(())
+    }
+
     /// `data.compare(other)`: the interpreter's comparison record.
     pub fn bytes_compare(&self, left: R<'_>, right: R<'_>) -> V {
         let value = crate::modules::bytes::compare_record(left.bytes(), right.bytes());
@@ -1246,6 +1422,11 @@ impl<'e> Runtime<'e> {
                 self.defer_path = raised.path.take();
                 lowered_ops::lowered_propagated_runtime_error(raised.error, span)
             }
+            ExitKind::Unwound(unwound) => {
+                let mut raised = unwound.raised;
+                self.defer_path = raised.path.take();
+                lowered_ops::lowered_propagated_runtime_error(raised.error, unwound.span)
+            }
             ExitKind::Fault(error) => error,
         }
     }
@@ -1296,7 +1477,7 @@ impl<'e> Runtime<'e> {
     /// Whether leaving with this `Exit` makes a block leave with an error.
     pub fn exit_leaves_with_error(&self, exit: &Exit) -> bool {
         match &*exit.0 {
-            ExitKind::Raised(_) => true,
+            ExitKind::Raised(_) | ExitKind::Unwound(_) => true,
             ExitKind::Fault(error) => !error.abort.as_ref().is_some_and(|signal| signal.status == 0),
         }
     }
@@ -1870,6 +2051,10 @@ impl V {
     pub fn empty_map() -> Self { Self(LoweredValue::Map(Arc::new(BTreeMap::new()))) }
     #[inline]
     pub fn null() -> Self { Self(LoweredValue::Null) }
+
+    /// An argument left to a computed parameter default, which the callee evaluates.
+    #[inline]
+    pub fn omitted() -> Self { Self(LoweredValue::OmittedArgument) }
     #[inline]
     pub fn unit() -> Self { Self(LoweredValue::Unit) }
     #[inline]
@@ -1914,6 +2099,10 @@ impl<'a> R<'a> {
         let ReadValue::Borrowed(value) = self.0 else { unreachable!("expected a non-scalar") };
         value
     }
+
+    /// Whether the value is the omitted argument of a parameter with a computed default.
+    #[inline]
+    pub fn is_omitted(self) -> bool { matches!(self.borrowed(), LoweredValue::OmittedArgument) }
 
     #[inline]
     fn value(self) -> std::borrow::Cow<'a, LoweredValue> {
@@ -2530,7 +2719,8 @@ impl Evaluator {
 ///
 /// A boundary is admitted only when its target exists in the function table, takes the declared
 /// number of fixed arguments, has the declared return shape, and requires only effects the
-/// boundary declares within the caller's own effect contract.
+/// boundary declares within the caller's own effect contract. Recursive fallbacks are not
+/// admitted here: `call_interpreted_deferred` admits one when the guard first falls back.
 pub fn verify_boundaries(functions: &[read::Function], groups: &[(usize, &[Boundary])]) -> Result<(), String> {
     let mut cache: BTreeMap<usize, read::Facts> = BTreeMap::new();
     for (caller, boundaries) in groups {
@@ -2581,6 +2771,16 @@ fn verify_boundary(caller: usize, caller_facts: &read::Facts, boundary: &Boundar
     if target.arity != boundary.arity {
         return Err(format!("{from} passes {} arguments, but {} takes {}", boundary.arity, target.name, target.arity));
     }
+    if let Some((position, name)) = target.params.iter().enumerate()
+        .find_map(|(position, ty)| ty.missing_abi().map(|name| (position, name)))
+    {
+        return Err(format!("{from}: target parameter {position} is {name}, which has no boundary ABI"));
+    }
+    if let read::Returns::Plain(ty) | read::Returns::Result(ty) = &target.returns
+        && let Some(name) = ty.missing_abi()
+    {
+        return Err(format!("{from}: target result {name} has no boundary ABI"));
+    }
     let shape = match &target.returns {
         read::Returns::Plain(read::Ty::Unit) => BoundaryReturn::Unit,
         read::Returns::Plain(_) => BoundaryReturn::Plain,
@@ -2611,6 +2811,14 @@ fn verify_boundary(caller: usize, caller_facts: &read::Facts, boundary: &Boundar
         ));
     }
     Ok(())
+}
+
+/// Admits a recursive fallback boundary for the compiled function at `caller` against the
+/// program's verified functions.
+fn verify_deferred_boundary(program: &FullProgram, caller: usize, boundary: &Boundary) -> Result<(), String> {
+    let caller_facts = read::facts(program, caller)?;
+    let target_facts = read::facts(program, boundary.target)?;
+    verify_boundary(caller, &caller_facts, boundary, &target_facts)
 }
 
 /// What stops a running program from outside.
@@ -2751,19 +2959,29 @@ impl Program {
         let source = self.source;
         let arguments: Vec<LoweredValue> = arguments.iter().map(|value| value.0.clone()).collect();
         self.evaluator.pending_traceback = None;
-        let raised = match self.with_runtime(|runtime| {
+        let (raised, escaped) = match self.with_runtime(|runtime| {
             runtime.call_span = Some(Span::new(source, 0, 0));
-            (native.run)(runtime, image, Args(&arguments)).map_err(|exit| runtime.left(exit, native.index, start))
+            (native.run)(runtime, image, Args(&arguments)).map_err(|exit| {
+                if native.fallible {
+                    runtime.left(exit, native.index, start)
+                } else {
+                    runtime.escaped(exit, native.index, start)
+                }
+            })
         }) {
             Ok(value) => return Ok(if native.fallible { V::ok(value) } else { value }),
             Err(exit) => match *exit.0 {
-                ExitKind::Raised(raised) => raised,
+                ExitKind::Raised(raised) => (raised, None),
+                ExitKind::Unwound(unwound) => (unwound.raised, Some(unwound.span)),
                 ExitKind::Fault(error) => return Err(error),
             },
         };
         if let Some((span, mut frames)) = raised.path {
             frames.reverse();
             self.evaluator.record_returned_failure(&raised.error, span, frames);
+        }
+        if let Some(span) = escaped {
+            return Err(lowered_ops::lowered_propagated_runtime_error(raised.error, span));
         }
         Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
     }
@@ -2819,7 +3037,7 @@ fn a_field_list_store_keeps_a_sole_owner_in_place_and_copies_a_shared_record() {
         let error = shape.field_list_store(&mut record, 0, 70, V::int(1), at).expect_err("out of range");
         match *error.0 {
             ExitKind::Fault(error) => assert_eq!(error.kind, "index-out-of-range"),
-            ExitKind::Raised(_) => panic!("a fault"),
+            ExitKind::Raised(_) | ExitKind::Unwound(_) => panic!("a fault"),
         }
         assert_eq!(addresses(&shape, &record), copied, "a failed store changes nothing");
     });
@@ -2888,6 +3106,7 @@ fn compiled_bytes_zero_and_concat_return_shared_bytes() {
 #[cfg(test)]
 mod boundary_tests {
     use super::super::lowered_run::indexed_run::explicit_run::MAX_CALL_DEPTH;
+    use crate::runtime::value::{FsRootValue, NetEndpoint, NetSocketValue};
     use super::*;
 
     fn index_of(program: &FullProgram, name: &str) -> usize {
@@ -2912,7 +3131,7 @@ mod boundary_tests {
         let index = index_of(&program.program, caller);
         let name: &'static str = Box::leak(caller.to_string().into_boxed_str());
         let boundaries: &'static [Boundary] = Box::leak(vec![boundary].into_boxed_slice());
-        let natives: &'static [Native<()>] = Box::leak(vec![Native { index, name, depth, fallible, run, boundaries }].into_boxed_slice());
+        let natives: &'static [Native<()>] = Box::leak(vec![Native { index, name, depth, fallible, run, boundaries, fallbacks: &[] }].into_boxed_slice());
         program.evaluator.install_native(natives, constants)
     }
 
@@ -2976,6 +3195,7 @@ pure callee(n: Int) -> Result[Int] { Ok(n) }
 proc effectful(n: Int) [fs] -> Int { n }
 pure takes_rest(...items: List[Int]) -> Int { 0 }
 pure unit_fn() -> Unit { () }
+pure takes_file(file: FsFile) -> Int { 0 }
 ";
         let program = Program::load("verify.xsh", source).expect("program");
         let functions = program.read().expect("functions");
@@ -3017,6 +3237,11 @@ pure unit_fn() -> Unit { () }
         let unit_shape = Boundary { returns: BoundaryReturn::Plain, ..unit_boundary };
         let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&unit_shape))]).unwrap_err();
         assert!(error.contains("expects Plain") && error.contains("returns Unit"), "{error}");
+
+        let takes_file = index_of(&program.program, "takes_file");
+        let file_boundary = Boundary { target: takes_file, arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&file_boundary))]).unwrap_err();
+        assert!(error.contains("no boundary ABI") && error.contains("FsFile"), "{error}");
     }
 
     #[test]
@@ -3032,6 +3257,66 @@ pure caller(n: Int) -> Result[Int] { callee(n) }
         let mut program = Program::load("installed.xsh", source).expect("program");
         let good = boundary_for(&program.program, "callee", 1, BoundaryReturn::Result);
         install(&mut program, "caller", 2, true, run_mid, good).expect("verified boundary installs");
+    }
+
+    #[test]
+    fn boundary_call_rejects_a_mismatched_record_argument() {
+        let source = "\
+type Row = {a: Int, b: Str}
+pure callee(row: Row) -> Int { row.a }
+pure caller(row: Row) -> Int { callee(row) }
+";
+        let mut program = Program::load("record-boundary.xsh", source).expect("program");
+        let error = program.with_runtime(|rt| {
+            let record = |b: LoweredValue| {
+                let mut fields = vec![
+                    (Name::intern("a"), LoweredValue::Int(4)),
+                    (Name::intern("b"), b),
+                ];
+                fields.sort_by_key(|(name, _)| *name);
+                V(LoweredValue::RecordVec(super::super::record_fields_from_vec(fields)))
+            };
+            let good = record(LoweredValue::Str(Arc::from("two")));
+            let value = call(rt, "callee", 1, BoundaryReturn::Plain, vec![good], At(0, 0, 0))
+                .expect("a matching record crosses the boundary");
+            assert_eq!(value.borrow().int(), 4);
+            let bad = record(LoweredValue::Int(9));
+            let exit = call(rt, "callee", 1, BoundaryReturn::Plain, vec![bad], At(0, 0, 0))
+                .expect_err("a mismatched record is rejected at the boundary");
+            match *exit.0 {
+                ExitKind::Fault(error) => error,
+                other => panic!("expected a fault for the mismatched record, got {other:?}"),
+            }
+        });
+        assert_eq!(error.kind, "type-error");
+        assert!(error.message.contains("lowered call expected Row, found Record"), "{}", error.message);
+    }
+
+    #[test]
+    fn native_recursion_falls_back_to_the_interpreter_within_its_stack_budget() {
+        use std::sync::atomic::AtomicU64;
+        static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+        let source = "pure deep(n: Int) -> Int { if n < 1 { 0 } else { deep(n - 1) + 1 } }\n";
+        fn bounded(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+            let n = args.at(0).int();
+            if n < 1 { return Ok(V::int(0)); }
+            let next = rt.sub(n, 1, At(0, 0, 0))?;
+            let value = if rt.native_room() {
+                let slots = [V::int(next).0];
+                bounded(rt, &(), Args(&slots))?
+            } else {
+                FALLBACKS.fetch_add(1, Ordering::Relaxed);
+                let target = runtime_index(rt, "deep");
+                let boundary = Boundary { target, arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
+                rt.call_interpreted_deferred(target, boundary, vec![V::int(next)], At(0, 0, 0))?
+            };
+            Ok(V::int(value.borrow().int() + 1))
+        }
+        let mut program = Program::load("deep.xsh", source).expect("program");
+        install_simple(&mut program, "deep", "deep", 1, BoundaryReturn::Plain, 2, false, bounded).expect("install");
+        let value = program.interpret("deep", vec![V::int(12000)]).expect("deep").borrow().int();
+        assert_eq!(value, 12000);
+        assert!(FALLBACKS.load(Ordering::Relaxed) > 0, "compiled recursion used its stack budget without falling back");
     }
 
     #[test]
@@ -3052,7 +3337,7 @@ pure caller(n: Int) -> Int { deep(n) }
             }
         };
         program.evaluator.call_stack.resize(MAX_CALL_DEPTH - 1, marker);
-        let native = Native { index: index_of(&program.program, "caller"), name: "caller", depth: 2, fallible: false, run: run_deep, boundaries: &[] };
+        let native = Native { index: index_of(&program.program, "caller"), name: "caller", depth: 2, fallible: false, run: run_deep, boundaries: &[], fallbacks: &[] };
         let error = program.native(&native, &(), &[V::int(2)]).unwrap_err();
         assert_eq!(error.kind, "stack-overflow", "{error:?}");
         assert!(error.message.contains("more than") && error.message.contains("deep"), "{}", error.message);
@@ -3086,7 +3371,9 @@ pure caller(text: Str) -> Int { spin(text) }
             let error = match outcome {
                 Err(exit) => match *exit.0 {
                     ExitKind::Fault(error) => error,
-                    ExitKind::Raised(raised) => panic!("expected a fault for {by:?}, got {raised:?}"),
+                    ExitKind::Raised(raised) | ExitKind::Unwound(Unwound { raised, .. }) => {
+                        panic!("expected a fault for {by:?}, got {raised:?}")
+                    }
                 },
                 other => panic!("expected a fault for {by:?}, got {other:?}"),
             };
@@ -3162,5 +3449,118 @@ proc drive(n: Int) [error] -> List[Int] {
         install_simple(&mut hybrid, "mid", "leaf", 1, BoundaryReturn::Result, 2, true, run_mid).expect("install");
         assert_eq!(marks(&mut hybrid, -1), [1]);
         assert_eq!(marks(&mut hybrid, 3), [1, 3]);
+    }
+
+    #[test]
+    fn handle_boundaries_reject_forged_and_foreign_values() {
+        let source = "\
+proc read_root(root: FsRoot) [fs, error] -> Result[Int, Error] {
+  Ok(root.host_path()?.bytes().len())
+}
+proc caller(root: FsRoot) [fs, error] -> Result[Int, Error] { read_root(root) }
+";
+        fn run_root(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+            let at = At(0, 0, 0);
+            match call(rt, "read_root", 1, BoundaryReturn::Result, vec![args.at(0).to_owned()], at) {
+                Ok(value) => Ok(value),
+                Err(exit) => Err(rt.propagated(exit, at)),
+            }
+        }
+        let mut program = Program::load("handles.xsh", source).expect("program");
+        let boundary = Boundary {
+            target: index_of(&program.program, "read_root"),
+            arity: 1,
+            returns: BoundaryReturn::Result,
+            effects: effect_bits(&[Effect::Fs, Effect::Error]),
+        };
+        install(&mut program, "caller", 2, true, run_root, boundary).expect("verified boundary installs");
+        // A value of another type cannot enter the interpreted callee through the boundary.
+        let forged = program.interpret("caller", vec![V::int(0)]).unwrap_err();
+        assert_eq!(forged.kind, "type-error", "{forged:?}");
+        assert!(
+            forged.message.contains("lowered call expected FsRoot, found Int"),
+            "{}",
+            forged.message
+        );
+        // A UdpSocket where an FsRoot is expected is refused by the same boundary check.
+        let socket = V(LoweredValue::NetSocket(Box::new(NetSocketValue {
+            id: 1,
+            owner: Arc::new(()),
+            endpoint: NetEndpoint::UdpSocket { local: "127.0.0.1:0".parse().expect("address") },
+        })));
+        let wrong_kind = program.interpret("caller", vec![socket]).unwrap_err();
+        assert_eq!(wrong_kind.kind, "type-error", "{wrong_kind:?}");
+        assert!(wrong_kind.message.contains("found UdpSocket"), "{}", wrong_kind.message);
+        // A forged handle with a foreign owner passes the type check and is refused by
+        // the evaluator's existing ownership check inside the interpreted callee.
+        let forged_root = V(LoweredValue::FsRoot(FsRootValue { id: 1, owner: Arc::new(()) }));
+        let outcome = program.interpret("caller", vec![forged_root]);
+        let (failed, shown) = program.shown(&outcome);
+        assert!(failed && shown.contains("root handle is not active"), "{shown}");
+        // A handle another evaluator opened is refused the same way.
+        let mut foreign = Program::load(
+            "foreign-handle.xsh",
+            "proc make() [fs, error] -> Result[FsRoot, Error] { fs.tempdir() }",
+        )
+        .expect("foreign program");
+        let handle = unwrap(foreign.interpret("make", Vec::new()).expect("fixture")).expect("root handle");
+        let outcome = program.interpret("caller", vec![handle]);
+        let (failed, shown) = program.shown(&outcome);
+        assert!(failed && shown.contains("root handle is not active"), "{shown}");
+    }
+
+    #[test]
+    fn plain_return_propagated_error_unwinds_like_the_interpreter() {
+        let source = "\
+error Case = Failed(message: Str, code: Int)
+proc mid(n: Int) [] -> List[Int] {
+  var items = []
+  var index = 0
+  while index < 1 {
+    items += [n]
+    index += 1
+  }
+  items
+}
+proc catches(n: Int) [error] -> List[Int] {
+  let caught = try { mid(n) }
+  match caught {
+    Ok(value) => value
+    Err(problem) => [n + 40]
+  }
+}
+proc fails(n: Int) [error] -> Result[List[Int]] {
+  let items = mid(n)
+  Ok(items)
+}
+";
+        fn run_mid(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+            let _ = args.at(0);
+            Err(rt.propagated(failure("bad"), At(0, 0, 0)))
+        }
+        let mut program = Program::load("plain.xsh", source).expect("program");
+        install_simple(&mut program, "mid", "mid", 1, BoundaryReturn::Plain, 2, false, run_mid).expect("install");
+        // `try` in the caller captures the plain function's escaped error as data.
+        let caught = program.interpret("catches", vec![V::int(2)]).expect("catches");
+        assert_eq!(caught.borrow().int_items().expect("items"), [42]);
+        // A Result-returning caller does not capture it: the call fails with the plain error.
+        let outcome = program.interpret("fails", vec![V::int(2)]);
+        let error = outcome.as_ref().expect_err("the plain function's error is fatal");
+        assert_eq!(error_key(error), "validation: bad None", "{error:?}");
+        assert!(error.propagated && !error.enclosing_result, "{error:?}");
+        let start = source.rfind("mid(n)").expect("mid call");
+        assert_eq!(error.span, Some(Span::new(program.source, start, start + "mid(n)".len())), "{error:?}");
+        let traceback = program.evaluator.pending_traceback.as_ref().expect("recorded traceback");
+        assert_eq!(traceback.operation_kind, "result.propagate");
+        assert_eq!(traceback.frames.len(), 2);
+        let (failed, shown) = program.shown(&outcome);
+        assert!(failed, "{shown}");
+        // The direct compiled boundary reports the same fatal error, not a Result value.
+        let index = index_of(&program.program, "mid");
+        let native = Native { index, name: "mid", depth: 2, fallible: false, run: run_mid, boundaries: &[], fallbacks: &[] };
+        let direct = program.native(&native, &(), &[V::int(2)]).expect_err("direct plain failure");
+        assert_eq!(error_key(&direct), "validation: bad None", "{direct:?}");
+        assert!(direct.propagated, "{direct:?}");
+        assert_eq!(direct.span, Some(Span::new(program.source, 0, 0)), "{direct:?}");
     }
 }

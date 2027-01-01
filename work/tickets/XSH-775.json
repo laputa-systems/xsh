@@ -7,7 +7,7 @@
   },
   "title": "Stop re-validating record arguments at every interpreted call (lowered_value_fits, 126 ms on voxl)",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: `voxl-bundles` spends 404 ms (33.3%) in the interpreted-execution engine, and `lowered_value_fits` alone is 126 ms — every interpreted call / compiled-leaf boundary re-walks a `Cursor` record against its annotated type (`CheckedRecordArguments::accepts` → `lowered_value_fits`); plus `eval_expr` 30, `eval_indexed_expr_inner` 23, `step` 19. This is the per-call parameter validation XSH-752/#1849 began to answer from the semantic pool; the compiled-leaf boundary path still re-walks.",
   "recommendation": "Hoist or cache the per-callsite parameter check: keep a per-callsite (record identity, type id) acceptance in the semantic accepted-container weak cache that XSH-752/#1849 added, re-validating only the fields a write invalidated (PendingCheck), and skip the walk entirely for callees whose parameters were proven by the compiler. Do not weaken rejection of mismatched records.",
   "done_when": [
@@ -19,5 +19,10 @@
     "src/runtime/eval/indexed/full",
     "experiments/native-lex",
     "docs/measurements"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "cc893b718153508fa8fa74b8188d0d9876a00512",
+    "verified": "Master already carried the runtime fix (#1849: d3f81532f + 3378c6fa0, merge 83a25580f). Dated sentry measurement (2027-01-01, verification xsh, XTS fdd00a72 + voxl 0bc92e48, warm prepared cache, sample 1 ms x3 rounds): voxl client step lowered_value_fits 162/1417 self samples (11.4%, ~88 ms of 769.8 ms client CPU) at 2df4dca7e vs 0/920 (0.0%, 0 ms of 546.2 ms) at 0fa81ca58; four steps 199/1645 (12.1%) vs 0/1122 (0.0%), process CPU 1283.5 -> 890.2 ms (-30.6%); 1M-call 8-field Row micro probe median user CPU 855.8 -> 820.2 ms (-4.2%). New tests: record_arguments_are_rechecked_after_writes_and_rejected_when_mismatched (explicit_run; shared/sole write-after-acceptance rejected at lowered_value_matches_param, bind_lowered_values_owned and native eval_indexed_boundary) and boundary_call_rejects_a_mismatched_record_argument (native-lex compiled boundary); cargo test --profile verification -p xsh --lib lowered_run: 139 passed; --features native-lex --lib native_lex: 16 passed; native-lex compare: 3674 inputs, 0 differ; compare-cases 3612/4004 inputs, 0 differ. Details: docs/measurements/XSH-775.md."
+  }
 }

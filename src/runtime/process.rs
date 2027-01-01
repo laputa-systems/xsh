@@ -5153,10 +5153,7 @@ fn wait_children(
                 return Err(with_optional_cleanup(error, cleanup));
             }
         };
-        if remaining == 0 {
-            break;
-        }
-        if timeout_elapsed(deadline) {
+        if remaining > 0 && timeout_elapsed(deadline) {
             return Err(pipeline_timeout(children, group, segment_statuses));
         }
         check_cancellation(group, children, &mut cancellation, policy);
@@ -5164,6 +5161,9 @@ fn wait_children(
             let cleanup = stop_pipeline(children, group, segment_statuses);
             policy.process_group_finished(group);
             return Err(with_optional_cleanup(canceled.error(None), cleanup));
+        }
+        if remaining == 0 {
+            break;
         }
         if ending {
             std::thread::sleep(WAIT_POLL);
@@ -6597,6 +6597,67 @@ mod tests {
         for pid in pids {
             wait_until_reaped(pid);
         }
+    }
+
+    #[test]
+    fn wait_children_observes_a_cancellation_recorded_as_the_last_stage_finishes() {
+        struct CancelAfterLastStage {
+            pids: Vec<u32>,
+            signal: i32,
+            checks: usize,
+            finished: usize,
+        }
+
+        impl CancellationPolicy for CancelAfterLastStage {
+            fn check_process_group(&mut self, _group: ProcessGroup) -> CancellationDecision {
+                self.checks += 1;
+                let all_reaped = self.pids.iter().all(|&pid| {
+                    let pid = rprocess::Pid::from_raw(pid as i32).expect("stage pid fits");
+                    matches!(
+                        rprocess::waitid(
+                            rprocess::WaitId::Pid(pid),
+                            rprocess::WaitIdOptions::NOHANG
+                                | rprocess::WaitIdOptions::EXITED
+                                | rprocess::WaitIdOptions::NOWAIT,
+                        ),
+                        Err(rustix::io::Errno::CHILD)
+                    )
+                });
+                if all_reaped {
+                    CancellationDecision::Forward(self.signal)
+                } else {
+                    CancellationDecision::Continue
+                }
+            }
+
+            fn process_group_finished(&mut self, _group: ProcessGroup) {
+                self.finished += 1;
+            }
+        }
+
+        let mut invocation = sleep_invocation();
+        invocation.argv = vec![b"0".to_vec()];
+        let invocations = [invocation.clone(), invocation];
+        let mut started = start_pipeline(
+            &invocations, false, None, StageFailure::Halt, &mut DefaultCancellationPolicy,
+        ).unwrap();
+        let mut policy = CancelAfterLastStage {
+            pids: started.children.iter().map(|stage| stage.child.id()).collect(),
+            signal: libc::SIGTERM,
+            checks: 0,
+            finished: 0,
+        };
+        let cancellation = wait_children(
+            &mut started.children,
+            started.group.expect("pipeline group"),
+            &mut started.segment_statuses,
+            None,
+            &mut policy,
+        ).unwrap().expect("a cancellation recorded as the last stage finished cancels the wait");
+        assert!(policy.checks > 0);
+        assert_eq!(policy.finished, 1);
+        assert_eq!(cancellation.signal, libc::SIGTERM);
+        assert_eq!(cancellation.error(None).kind, "canceled");
     }
 
     #[test]

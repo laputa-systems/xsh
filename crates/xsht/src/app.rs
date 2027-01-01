@@ -469,6 +469,17 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
         if exact_ids_file.is_some() && (!filters.is_empty() || exact || !exact_ids.is_empty()) {
             return Err("`--exact-ids-file` cannot combine with FILTER, `--exact`, or `--exact-id`".to_string());
         }
+        for flag in ["--record-impact", "--affected", "--affected-since", "--impact-json"] {
+            if parsed.occurrences(flag).len() > 1 {
+                return Err(format!("`{flag}` may only be used once"));
+            }
+        }
+        let record_impact = parsed.value("--record-impact").map(std::path::PathBuf::from);
+        let affected = parsed.value("--affected").map(std::path::PathBuf::from);
+        let affected_since = parsed.value("--affected-since").map(str::to_owned);
+        let shadow = parsed.flag("--shadow");
+        let explain = parsed.flag("--explain");
+        let impact_json = parsed.value("--impact-json").map(std::path::PathBuf::from);
         let events_jsonl = parsed.value("--events-jsonl").map(std::path::PathBuf::from);
         if list && events_jsonl.is_some() {
             return Err("`--events-jsonl` cannot combine with `--list`".to_string());
@@ -486,6 +497,12 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
                 list_json,
                 exact,
                 exact_ids,
+                record_impact,
+                affected,
+                affected_since,
+                shadow,
+                explain,
+                impact_json,
                 isolate_files: parsed.flag("--isolate-files"),
                 worker_directory: None,
                 exact_ids_file,
@@ -1075,6 +1092,26 @@ mod tests {
                 .contains("--force-frames")
         );
         assert!(parse_test(&["--force-frames", "--force-frames"].map(str::to_string)).is_err());
+    }
+
+    #[test]
+    fn test_impact_options_preserve_paths_and_values() {
+        let args = [
+            "--record-impact", "impact.json", "--affected", "impact.json",
+            "--affected-since", "base-revision", "--shadow", "--explain",
+            "--impact-json", "result.json",
+        ].map(str::to_string);
+        let Command::Test { options } = parse_test(&args).expect("parse impact options") else {
+            panic!("test parser returned the wrong command");
+        };
+        assert_eq!(options.record_impact, Some("impact.json".into()));
+        assert_eq!(options.affected, Some("impact.json".into()));
+        assert_eq!(options.affected_since.as_deref(), Some("base-revision"));
+        assert!(options.shadow);
+        assert!(options.explain);
+        assert_eq!(options.impact_json, Some("result.json".into()));
+        assert!(parse_test(&["--affected"].map(str::to_string)).is_err());
+        assert!(parse_test(&["--affected", "a", "--affected", "b"].map(str::to_string)).is_err());
     }
 
     #[test]

@@ -10561,7 +10561,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     };
                     self.check_context_assignment_with_list_prefix(index, slot, &value, list_prefix, span)?;
                     let owner_scope = self.calls[index].slot_scope(slot);
-                    let incoming = (transfers_resource && (op != AssignOp::Set || root_prefix.is_some()))
+                    let transfers = transfers_resource && self.evaluator.may_own_below(owner_scope);
+                    let incoming = (transfers && (op != AssignOp::Set || root_prefix.is_some()))
                         .then(|| value.clone());
                     let assignment = if let Some(check) = check.as_ref() {
                         debug_assert!(root_prefix.is_none());
@@ -10580,9 +10581,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     } else {
                         self.apply_slot_assignment(index, slot, op, value, singleton, span)?
                     };
-                    if transfers_resource {
+                    if transfers {
                         self.evaluator
-                            .transfer_owned_host_resources_in_lowered_value(
+                            .transfer_owned_host_resources_in_lowered_value_unchecked(
                                 incoming.as_ref().unwrap_or(match &assignment {
                                     SlotAssignment::Pending(value) => value,
                                     SlotAssignment::Published => &self.calls[index].slots[slot],
@@ -17283,6 +17284,104 @@ proc queued() -> Str {
                 let index = program.function_view(LoweredFunctionKey::Name(Name::intern(name)), kind).unwrap().unwrap().index();
                 assert_eq!(program.leaf_row(index).is_some(), leaf, "{name}");
             }
+        });
+    }
+
+    #[test]
+    fn record_arguments_are_rechecked_after_writes_and_rejected_when_mismatched() {
+        crate::runtime::eval::run_eval(|| {
+            let source = "type Row = {a: Int, b: Str, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int}\n\
+                pure leaf(row: Row) -> Int { row.a }\n\
+                pure caller(row: Row) -> Int { leaf(row) }\n";
+            let (program, source_id) = full_program(source);
+            program.symbol_owner().with_current(|| {
+                let view = program.function_view(LoweredFunctionKey::Name(Name::intern("leaf")), CallableKind::Pure)
+                    .unwrap().unwrap();
+                let header = view.header().unwrap();
+                assert!(header.param_type_ids[0].is_some(), "the record parameter has a semantic type");
+                let names: Vec<Name> = ["a", "b", "c", "d", "e", "f", "g", "h"].into_iter().map(Name::intern).collect();
+                let span = Span::at(source_id, 0);
+                let row = |b: LoweredValue| {
+                    let mut fields = vec![
+                        (names[0], LoweredValue::Int(1)),
+                        (names[1], b),
+                        (names[2], LoweredValue::Int(3)),
+                        (names[3], LoweredValue::Int(4)),
+                        (names[4], LoweredValue::Int(5)),
+                        (names[5], LoweredValue::Int(6)),
+                        (names[6], LoweredValue::Int(7)),
+                        (names[7], LoweredValue::Int(8)),
+                    ];
+                    fields.sort_by_key(|(name, _)| *name);
+                    crate::runtime::eval::record_fields_from_vec(fields)
+                };
+                let fits = |value: &LoweredValue| {
+                    crate::runtime::eval::lowered_run::lowered_value_matches_param(
+                        header, 0, header.param_kinds[0], value, Some(program.as_ref()),
+                    )
+                };
+                let fields = row(LoweredValue::Str(Arc::from("two")));
+                let accepted = LoweredValue::RecordVec(Arc::clone(&fields));
+                let recorded = accepted.clone();
+                assert!(fits(&accepted));
+                // A write through the runtime's record field path copies a shared record
+                // and moves it off the accepted address, so the next call checks it again.
+                let mut written = accepted.clone();
+                let field = crate::runtime::eval::lowered_ops::lowered_record_field_mut(&mut written, names[1], span)
+                    .expect("the field is present");
+                *field = LoweredValue::Int(9);
+                let LoweredValue::RecordVec(written_fields) = &written else { unreachable!() };
+                assert!(!Arc::ptr_eq(&fields, written_fields));
+                assert!(!fits(&written), "a record written after acceptance is checked again");
+                assert!(fits(&recorded), "the accepted record is still intact");
+
+                // A record whose only remaining strong owner writes after acceptance still
+                // copies off its weak cache entries and is re-validated at its new address.
+                let mut sole = LoweredValue::RecordVec(row(LoweredValue::Str(Arc::from("two"))));
+                let alias = sole.clone();
+                assert!(fits(&sole));
+                drop(alias);
+                let field = crate::runtime::eval::lowered_ops::lowered_record_field_mut(&mut sole, names[1], span)
+                    .expect("the field is present");
+                *field = LoweredValue::Int(7);
+                assert!(!fits(&sole), "a sole record written after acceptance is checked again");
+
+                // run_leaf and run_native bind arguments with bind_lowered_values_owned,
+                // so a mismatched record is rejected before the callee runs.
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.shared_sources()).clone());
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let good = LoweredValue::RecordVec(row(LoweredValue::Str(Arc::from("two"))));
+                let slots = evaluator
+                    .bind_lowered_values_owned(header, vec![good.clone()], span, Some(program.as_ref()))
+                    .expect("a matching record binds at a leaf call");
+                assert!(matches!(slots[0], LoweredValue::RecordVec(_)));
+                let bad = LoweredValue::RecordVec(row(LoweredValue::Int(9)));
+                let error = evaluator
+                    .bind_lowered_values_owned(header, vec![bad.clone()], span, Some(program.as_ref()))
+                    .expect_err("a mismatched record is rejected at a leaf call");
+                assert_eq!(error.kind, "type-error");
+                assert!(error.message.contains("lowered call expected Row, found Record"), "{}", error.message);
+                let error = evaluator
+                    .bind_lowered_values_owned(header, vec![written.clone()], span, Some(program.as_ref()))
+                    .expect_err("a record written after acceptance is rejected at a leaf call");
+                assert_eq!(error.kind, "type-error");
+                assert!(error.message.contains("lowered call expected Row, found Record"), "{}", error.message);
+
+                #[cfg(feature = "native-lex")]
+                {
+                    let mut boundary = Evaluator::new_with_sources(Vec::new(), (*program.shared_sources()).clone());
+                    boundary.indexed_program = Some(Arc::clone(&program));
+                    let value = boundary
+                        .eval_indexed_boundary(&program, view.index(), vec![bad], span)
+                        .expect_err("a mismatched record is rejected at a compiled boundary");
+                    assert_eq!(value.kind, "type-error");
+                    assert!(value.message.contains("lowered call expected Row, found Record"), "{}", value.message);
+                    let value = boundary
+                        .eval_indexed_boundary(&program, view.index(), vec![good], span)
+                        .expect("a matching record crosses the boundary");
+                    assert!(matches!(value, LoweredValue::Int(1)));
+                }
+            });
         });
     }
 

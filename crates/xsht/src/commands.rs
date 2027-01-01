@@ -691,6 +691,42 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 description: "Select exact test IDs from a nonempty JSON string array (cannot combine with FILTER, --exact, or --exact-id)",
             },
             OptionSpec {
+                names: &["--record-impact"],
+                arg: OptionArg::value("PATH"),
+                repeatable: false,
+                description: "Record per-test impact data after a successful full run",
+            },
+            OptionSpec {
+                names: &["--affected"],
+                arg: OptionArg::value("PATH"),
+                repeatable: false,
+                description: "Run tests selected from an impact index and current changes",
+            },
+            OptionSpec {
+                names: &["--affected-since"],
+                arg: OptionArg::value("REV"),
+                repeatable: false,
+                description: "Require the impact index to use REV as its recording base",
+            },
+            OptionSpec {
+                names: &["--shadow"],
+                arg: OptionArg::Flag,
+                repeatable: false,
+                description: "Run the full suite and compare it with affected selection",
+            },
+            OptionSpec {
+                names: &["--explain"],
+                arg: OptionArg::Flag,
+                repeatable: false,
+                description: "Print per-test selection reasons to stderr",
+            },
+            OptionSpec {
+                names: &["--impact-json"],
+                arg: OptionArg::value("PATH"),
+                repeatable: false,
+                description: "Write schema-1 impact selection results as JSON",
+            },
+            OptionSpec {
                 names: &["--isolate-files"],
                 arg: OptionArg::Flag,
                 repeatable: false,

@@ -7,6 +7,7 @@ impl Evaluator {
     pub(super) fn eval_lowered_module_load_values(
         &mut self, mut values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        self.invalidate_impact_paths();
         let value = {
             let path = lowered_path_arg(
                 values.pop().expect("checked value length"),

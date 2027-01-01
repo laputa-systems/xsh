@@ -7,8 +7,8 @@
   },
   "title": "Cut value clone/drop traffic on the interpreted-call boundary and attribute native-run RSS (~1.45 GB)",
   "priority": "P3",
-  "state": "open",
-  "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: `voxl-bundles` runtime values are 92 ms — `LoweredValue::clone` 28 ms, `Evaluator::may_own_below` 16 ms, `lowered_record_field` 4 — plus drop glue 28 ms and alloc/memcpy 53 ms; and a native run's resident memory reaches ~1.45 GB, which is not yet attributed to its owner (prepared image arena, checked/lowered IR, or runtime values).",
+  "state": "closed",
+  "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: `voxl-bundles` runtime values are 92 ms \u2014 `LoweredValue::clone` 28 ms, `Evaluator::may_own_below` 16 ms, `lowered_record_field` 4 \u2014 plus drop glue 28 ms and alloc/memcpy 53 ms; and a native run's resident memory reaches ~1.45 GB, which is not yet attributed to its owner (prepared image arena, checked/lowered IR, or runtime values).",
   "recommendation": "Reduce LoweredValue clone/drop traffic on the interpreted-call boundary (borrow arguments instead of cloning where the callee is compiled; share record payloads) and attribute the ~1.45 GB RSS before cutting it: record the owners and sizes in a dated measurement.",
   "done_when": [
     "Clone/drop self time on the voxl profile is measured lower, and the ~1.45 GB native-run RSS is attributed to named owners with sizes in docs/measurements/.",
@@ -18,5 +18,10 @@
     "src/runtime/eval",
     "src/runtime/eval/lowered_run",
     "docs/measurements"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "c980f69d804a6242a9c677721f8220c5d4a6dded",
+    "verified": "Fix commit c980f69d8 (branch perf/xsh-778-clone-drop-rss). macOS arm64 sentry, verification profile, XTS 1e3b1e69 + voxl 0bc92e48, warm prepared cache. Slot-fill micro-probe (4-param ~25-slot function, 3M calls, 5 interleaved pairs): process user median 2.79 -> 2.66 s (-4.7%, ~43 ns/call); 9M calls: 8.03 -> 7.77 s (-3.2%). voxl-bundles four steps interleaved 3 rounds: interpreter user total 1.09 -> 1.04 s (-4.6%, client 0.74 -> 0.69 s), native 0.77 -> 0.75 s (-2.6%, client 0.49 -> 0.48 s); RSS unchanged (interp client 77,792 -> 76,208 KiB, native 81,696 -> 81,344 KiB). Sampled self time (1 ms, 5 rounds, per 1000 eval self samples): LoweredValue::clone 33.6 -> 24.7 (interp) and 18.9 -> 13.9 (native); Vec SpecExtendWith 2.3/1.5 -> 0; transfer_owned+may_own_below 30.8 -> 1.5 (interp), 13.7 -> 0.3 (native); drop glue and lowered_record_field unchanged. RSS attribution (docs/measurements/XSH-778.md): the ~1.45 GB Linux ru_maxrss is the XTS harness parent's resident set (consumers.xsh imports src.checker.* and src.resolve.resolver; preparation peak 1.29 GB per XSH-760) inherited by every forked child (Linux probe in the pinned test image: parent VmRSS 614,756 KiB -> /bin/true child ru_maxrss 614,692 KiB), explaining the identical warm/precompiled receipts (voxl 1,519,349,760 B). The native run itself on macOS: max RSS 83.7 MB = 34.5 MB mapped executable (23.93 MB embedded image+proof+sources, ~9.7 MB code/const) + 41.0 MB malloc heap (15.8 MB decoded image rows) + ~8 MB shared libraries; peak attributed live in compiled frames 6.9 MB, 254 MB cumulative allocations. Tests: cargo test --locked -p xsh --lib runtime::eval 2209 passed/0 failed; integration bytes_zero_and_concat 1 passed, runtime::collections 23 passed; native-lex compare 3898/757 fail/0 differ, compare-cases 3836/710/0, --hybrid 4284/803/0; outputs byte-identical."
+  }
 }
