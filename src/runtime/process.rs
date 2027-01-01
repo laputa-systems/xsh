@@ -1020,6 +1020,18 @@ pub(crate) fn signal_wake_reader() -> io::Result<BorrowedFd<'static>> {
     }
 }
 
+/// The signal wake reader when its pipe is already open. The pipe is created on
+/// demand by the waits that need it; a process wait polls it only when it
+/// exists so a script that never opened it keeps its descriptor count (the
+/// cancellation handlers fall back to the periodic checkpoint when no wake
+/// pipe is open).
+pub(crate) fn open_signal_wake_reader() -> Option<BorrowedFd<'static>> {
+    match SIGNAL_WAKE.get() {
+        Some(Ok(wake)) => Some(wake.reader.as_fd()),
+        _ => None,
+    }
+}
+
 pub(crate) fn drain_signal_wake() {
     if let Some(Ok(wake)) = SIGNAL_WAKE.get() {
         let mut sink = [0u8; 64];
@@ -1736,6 +1748,8 @@ pub struct ManagedChild {
     input: Option<InputDelivery>,
     input_error: Option<RunError>,
     duplex: bool,
+    duplex_exit_fd: Option<OwnedFd>,
+    duplex_exit_seen: bool,
     stdout_readahead: StdoutReadahead,
     accepted_exit_codes: Option<AcceptedExitCodes>,
 }
@@ -2534,6 +2548,9 @@ pub(crate) const DUPLEX_CHUNK: usize = 64 * 1024;
 #[derive(Clone, Copy)]
 pub(crate) enum DuplexOutput { Stdout, Stderr }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DuplexWait { Read(DuplexOutput), Write }
+
 pub(crate) enum PipeStep { Progress(usize), Pending, Eof }
 
 pub(crate) enum LineStep { Line(Vec<u8>), More, Pending, Eof }
@@ -2577,6 +2594,7 @@ pub(crate) fn spawn_duplex_child(
     }
     child.duplex = true;
     child.deadline = Some(deadline);
+    child.duplex_exit_fd = open_child_exit_fd(child.pid);
     Ok(child)
 }
 
@@ -2586,6 +2604,61 @@ impl ManagedChild {
     pub(crate) fn close_duplex_stdin(&mut self) {
         debug_assert!(self.duplex);
         self.child.stdin = None;
+    }
+
+    /// Blocks until the duplex pipe can make progress, the child exits, a
+    /// signal wakes a wait or `limit` passes. A wait with no pipe to watch
+    /// returns at once so the next step reports its own error or end.
+    pub(crate) fn wait_duplex_ready(&mut self, wait: DuplexWait, limit: Duration) -> Result<(), RunError> {
+        debug_assert!(self.duplex);
+        if limit.is_zero() {
+            return Ok(());
+        }
+        let (fd, events) = match wait {
+            DuplexWait::Read(DuplexOutput::Stdout) =>
+                (self.child.stdout.as_ref().map(AsFd::as_fd), revent::PollFlags::IN),
+            DuplexWait::Read(DuplexOutput::Stderr) =>
+                (self.child.stderr.as_ref().map(AsFd::as_fd), revent::PollFlags::IN),
+            DuplexWait::Write =>
+                (self.child.stdin.as_ref().map(AsFd::as_fd), revent::PollFlags::OUT),
+        };
+        let Some(fd) = fd else { return Ok(()) };
+        let wake = open_signal_wake_reader();
+        let (exit_ready, woken) = {
+            let mut pollfds = Vec::with_capacity(3);
+            pollfds.push(revent::PollFd::from_borrowed_fd(fd, events));
+            let exit_index = if self.duplex_exit_seen {
+                None
+            } else {
+                self.duplex_exit_fd.as_ref().map(|exit| {
+                    let index = pollfds.len();
+                    pollfds.push(revent::PollFd::from_borrowed_fd(exit.as_fd(), revent::PollFlags::IN));
+                    index
+                })
+            };
+            let wake_index = wake.map(|wake| {
+                let index = pollfds.len();
+                pollfds.push(revent::PollFd::from_borrowed_fd(wake, revent::PollFlags::IN));
+                index
+            });
+            let timeout = revent::Timespec::try_from(limit).expect("a duplex wait fits Timespec");
+            match revent::poll(&mut pollfds, Some(&timeout)) {
+                Ok(_) => {
+                    let exit_ready = exit_index.is_some_and(|index| !pollfds[index].revents().is_empty());
+                    let woken = wake_index.is_some_and(|index| !pollfds[index].revents().is_empty());
+                    (exit_ready, woken)
+                }
+                Err(rio::Errno::INTR) => (false, false),
+                Err(error) => return Err(RunError::host("io", &error)),
+            }
+        };
+        if woken {
+            drain_signal_wake();
+        }
+        if exit_ready {
+            self.duplex_exit_seen = true;
+        }
+        Ok(())
     }
 
     pub(crate) fn step_duplex_write(&mut self, bytes: &[u8]) -> Result<PipeStep, RunError> {
@@ -2790,6 +2863,8 @@ fn spawn_managed_inner(
         input,
         input_error: None,
         duplex: false,
+        duplex_exit_fd: None,
+        duplex_exit_seen: false,
         stdout_readahead: StdoutReadahead::default(),
         accepted_exit_codes: invocation.accepted_exit_codes,
     };
@@ -4057,16 +4132,27 @@ pub(crate) fn open_child_exit_fd(_pid: u32) -> Option<OwnedFd> {
 }
 
 pub(crate) fn await_child_exit<'fd>(exit_fds: impl Iterator<Item = &'fd OwnedFd>, limit: Duration) {
+    let wake = open_signal_wake_reader();
     let mut pollfds: Vec<revent::PollFd<'fd>> = exit_fds
-        .map(|fd| revent::PollFd::new(fd, revent::PollFlags::IN))
+        .map(|fd| revent::PollFd::from_borrowed_fd(fd.as_fd(), revent::PollFlags::IN))
         .collect();
     if pollfds.is_empty() {
         std::thread::sleep(limit);
         return;
     }
+    let wake_index = wake.map(|wake| {
+        let index = pollfds.len();
+        pollfds.push(revent::PollFd::from_borrowed_fd(wake, revent::PollFlags::IN));
+        index
+    });
     let timeout = revent::Timespec::try_from(limit).expect("a wait poll fits Timespec");
     match revent::poll(&mut pollfds, Some(&timeout)) {
-        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+        Ok(_) => {
+            if wake_index.is_some_and(|index| !pollfds[index].revents().is_empty()) {
+                drain_signal_wake();
+            }
+        }
+        Err(rustix::io::Errno::INTR) => {}
         Err(_) => std::thread::sleep(limit),
     }
 }
