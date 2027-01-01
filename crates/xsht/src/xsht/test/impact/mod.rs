@@ -287,6 +287,7 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
         }
         let (selected, snapshot, fallback) = match select(path, cases, options) {
             Ok((selected, snapshot)) => (selected, Some(snapshot), None),
+            Err(error) if xsh::process::cancellation_requested_signal().is_some() => return Err(error),
             Err(error) => (BTreeMap::new(), None, Some(error)),
         };
         let mut selected_ids = Vec::new();

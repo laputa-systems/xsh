@@ -1,10 +1,13 @@
+enum TestEvent: Str { RunStarted = "run_started", CaseStarted = "case_started", CaseFinished = "case_finished", RunFinished = "run_finished" }
+enum Terminal: Str { Passed = "passed", Failed = "failed", Skipped = "skipped", TimedOut = "timed_out", Cancelled = "cancelled", NotExecuted = "not_executed" }
+
 type Captured = {status: Status, stdout: Str, stderr: Str}
 type Impact = {selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str], fallback: Str?}
-type Header = {event: Str}
+type Header = {event: TestEvent}
 type Started = {selected: List[Str]}
-type CaseEnd = {case_id: Str, outcome: Str}
+type CaseEnd = {case_id: Str, outcome: Terminal}
 type Finished = {status: Int, selected: Int, completed: Int}
-type Outcome = {id: Str, outcome: Str}
+type Outcome = {id: Str, outcome: Terminal}
 
 proc git(root: Path, args: List[Str]) {
   let out = fp"{root}/.work/git-out"
@@ -41,13 +44,13 @@ proc project(ctx: TestContext) -> Result[Path] {
 proc check_events(root: Path, expected: List[Outcome], status: Int) {
   let rows = fp"{root}/.work/events".read_text()?.split("\n")
   let first = json.decode(rows[0])?
-  assert first.require(Header)?.event == "run_started"
+  assert first.require(Header)?.event == .RunStarted
   let started = first.require(Started)?
   assert started.selected.len() == expected.len()
   let ended: List[Outcome] = collect {
     for line in rows[1..-2] {
       let row = json.decode(line)?
-      if row.require(Header)?.event == "case_finished" {
+      if row.require(Header)?.event == .CaseFinished {
         let case = row.require(CaseEnd)?
         yield {id: case.case_id, outcome: case.outcome}
       }
@@ -56,7 +59,7 @@ proc check_events(root: Path, expected: List[Outcome], status: Int) {
   assert ended.len() == expected.len()
   for case in expected { assert case.id in started.selected and case in ended }
   let last = json.decode(rows[-2])?
-  assert last.require(Header)?.event == "run_finished"
+  assert last.require(Header)?.event == .RunFinished
   let finished = last.require(Finished)?
   assert finished.status == status and finished.selected == expected.len() and finished.completed == expected.len()
 }
@@ -86,8 +89,8 @@ proc cancel_impact(ctx: TestContext, shadow: Bool) {
   process.kill(child.pid, signal: "TERM")
   let status = wait child?
   assert status.exited_with(130), fp"{root}/.work/err".read_text()?
-  let alpha = Outcome(id: "tests/a.xsh::alpha", outcome: "cancelled")
-  let expected = if shadow { [alpha, {id: "tests/b.xsh::beta", outcome: "not_executed"}] } else { [alpha] }
+  let alpha = Outcome("tests/a.xsh::alpha", Cancelled)
+  let expected = if shadow { [alpha, {id: "tests/b.xsh::beta", outcome: NotExecuted}] } else { [alpha] }
   check_events(root, expected, 130)
   assert !fp"{root}/.work/report".exists()?, "cancelled run left a stale impact report"
 }
@@ -101,8 +104,8 @@ proc timeout_impact(ctx: TestContext, shadow: Bool) {
   let extra = if shadow { ["--shadow"] } else { [] }
   let result = invoke(ctx, root, ["--affected", ".work/index", "--timeout", "200ms", "--impact-json", ".work/report", "--events-jsonl", ".work/events", @extra])?
   assert result.status.exited_with(1), result.stdout + result.stderr
-  let alpha = Outcome(id: "tests/a.xsh::alpha", outcome: "timed_out")
-  let expected = if shadow { [alpha, {id: "tests/b.xsh::beta", outcome: "passed"}] } else { [alpha] }
+  let alpha = Outcome("tests/a.xsh::alpha", TimedOut)
+  let expected = if shadow { [alpha, {id: "tests/b.xsh::beta", outcome: Passed}] } else { [alpha] }
   check_events(root, expected, 1)
   let impact = json.read(fp"{root}/.work/report")?.require(Impact)?
   assert impact.selected_ids == ["tests/a.xsh::alpha"] and impact.omitted_ids == ["tests/b.xsh::beta"]
@@ -120,7 +123,7 @@ test test_failed_recording_cannot_reuse_old_evidence { |ctx|
   git(root, ["commit", "-qm", "failure"])
   let failed = invoke(ctx, root, ["--record-impact", ".work/fresh", "--events-jsonl", ".work/events"])?
   assert failed.status.exited_with(1), failed.stdout + failed.stderr
-  check_events(root, [{id: "tests/a.xsh::alpha", outcome: "failed"}, {id: "tests/b.xsh::beta", outcome: "passed"}], 1)
+  check_events(root, [{id: "tests/a.xsh::alpha", outcome: Failed}, {id: "tests/b.xsh::beta", outcome: Passed}], 1)
   assert !fp"{root}/.work/fresh".exists()?
   let replacing = invoke(ctx, root, ["--record-impact", ".work/index"])?
   assert replacing.status.exited_with(1), replacing.stdout + replacing.stderr
@@ -138,7 +141,7 @@ test test_new_change_during_execution_invalidates_affected_run { |ctx|
   let result = invoke(ctx, root, ["--affected", ".work/index", "--impact-json", ".work/report", "--events-jsonl", ".work/events"])?
   assert result.status.exited_with(2), result.stdout + result.stderr
   assert "workspace changed" in result.stderr, result.stderr
-  check_events(root, [{id: "tests/a.xsh::alpha", outcome: "passed"}], 2)
+  check_events(root, [{id: "tests/a.xsh::alpha", outcome: Passed}], 2)
   assert !fp"{root}/.work/report".exists()?
 }
 
@@ -157,12 +160,18 @@ test test_incomplete_event_ledger_cannot_leave_stale_report { |ctx|
   assert !fp"{root}/.work/report".exists()?, "incomplete event ledger left a stale impact report"
 }
 
-proc cancel_git_read(ctx: TestContext, recording: Bool) {
+enum Query { Read, Recording, Recheck }
+
+proc cancel_git_read(ctx: TestContext, query: Query) {
   let root = project(ctx)?
+  if query == .Recheck {
+    fp"{root}/tests/a.xsh".write("test alpha [fs, error] { |_| p\".work/recheck\".write(\"ready\") }\n")
+  }
   let directory = fp"{root}/.work/bin"
   directory.mkdir()
   let stub = fp"{directory}/git"
   stub.write(r"""#!/bin/sh
+if test "$WAIT_RECHECK" = 1 && ! test -f .work/recheck; then PATH=/usr/bin:/bin; exec git "$@"; fi
 printf '%s\n' "$$" > .work/git-pid
 exec 3<>.work/git-gate
 : > .work/git-ready
@@ -173,8 +182,8 @@ exit 1
   let gate = fp"{root}/.work/git-gate"
   fs.mkfifo(gate, 0o600)
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
-  let options = if recording { ["--record-impact", ".work/fresh"] } else { ["--affected", ".work/index", "--impact-json", ".work/report"] }
-  let command = process.command_argv(tool, [tool, "test", "--jobs", "1", @options], cwd: root, env: {PATH: f"{directory}:/usr/bin:/bin"}, stdout: fp"{root}/.work/out", stderr: fp"{root}/.work/err", new_session: true)
+  let options = if query == .Recording { ["--record-impact", ".work/fresh"] } else { ["--affected", ".work/index", "--impact-json", ".work/report"] }
+  let command = process.command_argv(tool, [tool, "test", "--jobs", "1", @options], cwd: root, env: {PATH: f"{directory}:/usr/bin:/bin", WAIT_RECHECK: if query == .Recheck { "1" } else { "0" }}, stdout: fp"{root}/.work/out", stderr: fp"{root}/.work/err", new_session: true)
   let child = spawn command?
   defer child.cancel(signal: "KILL", kill_after: 0ms)
   wait until fp"{root}/.work/git-ready".exists() within 5s every 10ms
@@ -189,9 +198,11 @@ exit 1
   assert stub_exited, "xsht left the Git process running"
   assert completion != null
   assert completion.status.exited_with(130), fp"{root}/.work/err".read_text()?
+  assert "git command failed" not in fp"{root}/.work/err".read_text()?
   assert !fp"{root}/.work/fresh".exists()?
   assert !fp"{root}/.work/report".exists()?
 }
 
-test test_cancel_during_git_read_affected { |ctx| cancel_git_read(ctx, false) }
-test test_cancel_during_git_read_recording { |ctx| cancel_git_read(ctx, true) }
+test test_cancel_during_git_read_affected { |ctx| cancel_git_read(ctx, .Read) }
+test test_cancel_during_git_read_recording { |ctx| cancel_git_read(ctx, .Recording) }
+test test_cancel_during_git_recheck { |ctx| cancel_git_read(ctx, .Recheck) }

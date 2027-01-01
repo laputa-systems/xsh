@@ -1,9 +1,13 @@
+enum SelectionMode: Str { Affected = "affected", Shadow = "shadow" }
+enum TestEvent: Str { RunStarted = "run_started", CaseStarted = "case_started", CaseFinished = "case_finished", RunFinished = "run_finished" }
+enum Terminal: Str { Passed = "passed", Failed = "failed", Skipped = "skipped", TimedOut = "timed_out", Cancelled = "cancelled", NotExecuted = "not_executed" }
+
 type Captured = {status: Status, stdout: Str, stderr: Str}
-type Impact = {schema: Int, mode: Str, selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str], fallback: Str?, selected_us: Int, total_us: Int, selection_us: Int}
-type Event = {event: Str}
-type RunStarted = {selected: List[Str]}
-type CaseFinished = {case_id: Str, outcome: Str}
-type Outcome = {id: Str, outcome: Str}
+type Impact = {schema: Int, mode: SelectionMode, selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str], fallback: Str?, selected_us: Int, total_us: Int, selection_us: Int}
+type Event = {event: TestEvent}
+type RunInventory = {selected: List[Str]}
+type FinishedCase = {case_id: Str, outcome: Terminal}
+type Outcome = {id: Str, outcome: Terminal}
 
 proc invoke(ctx: TestContext, root: Path, args: List[Str]) -> Result[Captured] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
@@ -48,18 +52,19 @@ proc impact(root: Path) -> Result[Impact] {
   Ok(result)
 }
 
-proc events(root: Path, expected: List[Outcome]) -> Result[Unit] {
+proc events(root: Path, expected: List[Outcome]) {
   let rows = fp"{root}/.work/events.jsonl".read_text()?.split("\n")
   let first = json.decode(rows[0])?
-  assert first.require(Event)?.event == "run_started"
-  let started = first.require(RunStarted)?
+  assert first.require(Event)?.event == .RunStarted
+  let started = first.require(RunInventory)?
   assert started.selected.len() == expected.len()
-  var finished: List[Outcome] = []
-  for line in rows[1..-1] {
-    let row = json.decode(line)?
-    if row.require(Event)?.event == "case_finished" {
-      let case = row.require(CaseFinished)?
-      finished += [{id: case.case_id, outcome: case.outcome}]
+  let finished: List[Outcome] = collect {
+    for line in rows[1..-1] {
+      let row = json.decode(line)?
+      if row.require(Event)?.event == .CaseFinished {
+        let case = row.require(FinishedCase)?
+        yield {id: case.case_id, outcome: case.outcome}
+      }
     }
   }
   assert finished.len() == expected.len()
@@ -76,19 +81,19 @@ test test_impact_transitive_selection_and_shadow_execute_real_cases { |ctx|
   let selected = invoke(ctx, root, args)?
   assert selected.status.exited_with(1), selected.stdout + selected.stderr
   let result = impact(root)?
-  assert result.mode == "affected" and result.fallback == null
+  assert result.mode == .Affected and result.fallback == null
   assert result.selected_ids == ["tests/a.xsh::alpha"]
   assert result.omitted_ids == ["tests/b.xsh::beta"]
   assert "tests/a.xsh::alpha" in selected.stderr and "tests/b.xsh::beta" in selected.stderr
-  events(root, [{id: "tests/a.xsh::alpha", outcome: "failed"}])?
+  events(root, [{id: "tests/a.xsh::alpha", outcome: Failed}])
 
   let shadow = invoke(ctx, root, [@args, "--shadow"])?
   assert shadow.status.exited_with(1), shadow.stdout + shadow.stderr
   let compared = impact(root)?
-  assert compared.mode == "shadow" and compared.fallback == null
+  assert compared.mode == .Shadow and compared.fallback == null
   assert compared.selected_ids == ["tests/a.xsh::alpha"] and compared.omitted_ids == ["tests/b.xsh::beta"]
   assert compared.missed_failures == []
-  events(root, [{id: "tests/a.xsh::alpha", outcome: "failed"}, {id: "tests/b.xsh::beta", outcome: "passed"}])?
+  events(root, [{id: "tests/a.xsh::alpha", outcome: Failed}, {id: "tests/b.xsh::beta", outcome: Passed}])
 }
 
 test test_impact_existing_test_change_is_selected { |ctx|
@@ -99,7 +104,7 @@ test test_impact_existing_test_change_is_selected { |ctx|
   let result = impact(root)?
   assert result.fallback == null
   assert result.selected_ids == ["tests/b.xsh::beta"] and result.omitted_ids == ["tests/a.xsh::alpha"]
-  events(root, [{id: "tests/b.xsh::beta", outcome: "failed"}])?
+  events(root, [{id: "tests/b.xsh::beta", outcome: Failed}])
 }
 
 test test_impact_fixture_reads_and_negative_lookups_are_selected { |ctx|
@@ -125,7 +130,7 @@ test test_impact_fixture_reads_and_negative_lookups_are_selected { |ctx|
     let result = impact(root)?
     assert result.fallback == null
     assert result.selected_ids == ["tests/a.xsh::alpha"] and result.omitted_ids == ["tests/b.xsh::beta"]
-    events(root, [{id: "tests/a.xsh::alpha", outcome: "failed"}])?
+    events(root, [{id: "tests/a.xsh::alpha", outcome: Failed}])
   }
 }
 
@@ -173,7 +178,7 @@ test test_impact_unsafe_or_empty_selection_runs_full_suite { |ctx|
     let result = impact(root)?
     assert result.fallback != null, scenario
     assert result.selected_ids == ["tests/a.xsh::alpha", "tests/b.xsh::beta"] and result.omitted_ids == [], scenario
-    events(root, [{id: "tests/a.xsh::alpha", outcome: "passed"}, {id: "tests/b.xsh::beta", outcome: "passed"}])?
+    events(root, [{id: "tests/a.xsh::alpha", outcome: Passed}, {id: "tests/b.xsh::beta", outcome: Passed}])
     if scenario == "fixture" { fp"{root}/fixture.txt".write("original\n") }
     if scenario == "config" { fp"{root}/.gitignore".write(".work/\n") }
     if scenario == "untracked" { fp"{root}/unknown.txt".remove() }

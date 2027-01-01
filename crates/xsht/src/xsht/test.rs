@@ -790,20 +790,13 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
         && let Some(run) = &mut impact
         && let Err(error) = run.recheck(coverage.as_ref())
+        && cancellation_requested_signal().is_none()
     {
         lifecycle_error = Some(error);
     }
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
     let required_skipped = skipped > 0 && (!options.exact_ids.is_empty()
         || impact.as_ref().is_some_and(impact::Run::selected_only));
-    let status_text = if interrupted.is_some() { "CANCELLED" }
-        else if failed > 0 { "FAILED" }
-        else if lifecycle_error.is_some() || cleanup_error.is_some() || required_skipped { "INCOMPLETE" }
-        else { "ok" };
-    stdout.push_str(&format!(
-        "test result: {status_text}. {passed} passed; {failed} failed; {skipped} skipped\n"
-    ));
-
     let completion = RunCompletion::select(interrupted.is_some(), cleanup_error.as_deref(), lifecycle_error.as_deref(),
         coverage_error.as_deref(), case_failed, required_skipped);
     let mut status = completion.status();
@@ -811,11 +804,23 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     let mut stderr = stderr;
     if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
         && let Some(run) = impact
-        && let Err(error) = run.finish(&options, status == 0)
     {
-        stderr.push_str(&format!("xsht: {error}\n"));
-        if status == 0 { status = 2; }
+        let result = run.finish(&options, status == 0);
+        if let Some(output) = native_cancellation_output() {
+            status = output.status;
+            interrupted = Some(output);
+        } else if let Err(error) = result {
+            stderr.push_str(&format!("xsht: {error}\n"));
+            if status == 0 { status = 2; }
+        }
     }
+    let status_text = if interrupted.is_some() { "CANCELLED" }
+        else if failed > 0 { "FAILED" }
+        else if status != 0 { "INCOMPLETE" }
+        else { "ok" };
+    stdout.push_str(&format!(
+        "test result: {status_text}. {passed} passed; {failed} failed; {skipped} skipped\n"
+    ));
     if let Some(output) = interrupted { stderr.push_str(&bytes_text_lossy(&output.stderr)); }
     for error in lifecycle_error.into_iter().chain(cleanup_error) { stderr.push_str(&format!("xsht: {error}\n")); }
     // The runner reports what a worker's receipt already says.
