@@ -7,7 +7,7 @@
   },
   "title": "Apple Silicon HVF: XSH exposes a Hypervisor.framework capability for macOS virtualization",
   "priority": "P1",
-  "state": "open",
+  "state": "closed",
   "problem": "XSH has no Hypervisor.framework (HVF) binding. Linux virtualization in XSH goes through the linux.kvm_* primitives (kvm_set_memory, kvm_dirty_log, kvm_map_vcpu, kvm_exit_fd, kvm_run, kvm_take_exit, kvm_stop over an /dev/kvm fd, with VM/vCPU creation via linux ioctls), so an in-process VMM can be written in XSH on Linux; on Apple Silicon there is nothing equivalent. The owner's steering (XVMM review, 2026-12-30): Apple Silicon hardware is available, so macOS virtualization development must not be serialized behind unavailable Linux ARM64 KVM hardware - XSH should establish the generic native HVF interface and XVMM implements its macOS backend on it. XVMM is currently booting a macOS backend and is blocked on this capability. Without it, a macOS VMM either shells out or cannot run guests in-process at all.",
   "recommendation": "Add a built-in capability module (name per registry conventions, e.g. `darwin.hv` or `hyp`) as direct Hypervisor.framework FFI on aarch64-darwin, fail-closed with a clear unsupported error elsewhere. Shape confirmed with the xvmm captain (2026-12-30): opaque Int handles (Vm, Vcpu); XSH owns the real hv_vm_t/hv_vcpu_t and one host thread per vCPU (hv_vcpu_run must run on the creating thread). Errors: Denied (no hypervisor entitlement / HV_DENIED), Unsupported (feature absent, e.g. no GIC), Invalid (bad alignment, size, overlap or register id). Async like linux.kvm: resume(vcpu) non-blocking, exited(vcpu) -> readable fd when the vCPU has an exit, take_exit(vcpu) -> Exit (Canceled | Exception{syndrome, virtual_address, physical_address}), stop(vm) via hv_vcpus_exit. Primitives: vm_create/vm_destroy, max_vcpu_count, page_size (16 KiB); vm_map(vm, SharedMap, offset, length, ipa, perms) / vm_unmap; vcpu_create/vcpu_destroy; typed get/set for GPR and SYS register enums (enumerable list; read-only sysregs error on set) and SIMD/FP Q regs; set_pending_interrupt; vtimer mask/offset; get_exec_time (optional); GIC config/create/destroy + set_spi/set_irq (Unsupported when unavailable). Fail-closed rules: 16 KiB-aligned non-overlapping IPAs, no wrap; unknown register ids error; resume with an untaken exit errors; destroy while running stops first. Declare ops under an effect so the checker and native-lex gate them (SqliteDb pattern); native-lex admits a hybrid function driving a vCPU. Tests: validation and fail-closed on other platforms; an Apple Silicon smoke runs a minimal AArch64 stub and observes the exit; XVMM's macOS backend boots its first guest.",
   "done_when": [
@@ -22,5 +22,10 @@
     "src/runtime/eval/lowered_run",
     "experiments/native-lex",
     "tests"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "f49cf7e37a8ccbcb1c323a4b221c2b62fb844435",
+    "verified": "PR #1899 (head 0fb6da986, CLEAN 16/16) merged at f49cf7e37 (M2): darwin module with 32 darwin.hv_* ops, HvError{Denied,Unsupported,Invalid,Busy,Closed,Host}, HvReg/HvSimdReg/HvSysReg/HvInterrupt/HvExit enums, [process] effect, fail-closed Unsupported off Apple Silicon. Sentry (macOS 27.3.1 arm64): unit tests 9 passed; stdlib 2 passed signed (1 passed/1 skipped unsigned); smoke boots xvmm's probe stub on Firecracker's arm64 board, serial probe/ready/end then PSCI SYSTEM_OFF exit 0; native-lex hybrid case drives the vCPU (3612 + hybrid 4004 inputs, 0 differ). Acceptance: xvmm (origin/arm64-boot 1a77de4) wired darwin.hv into its arm64 monitor and booted the pinned arm64 Linux kernel on sentry (2 vCPUs, GICv3, arch timer, PSCI SYSTEM_OFF via HVC). Live findings: HVC exit leaves PC at hvc+4 (do not skip again); hv get/set_sys_reg(CNTHCTL_EL2) is Unsupported 0xfae9400f; CNTV_CTL_EL0 reads 4 (ISTATUS) after write 0 with CVAL=0 where KVM gives 0; hv_gic_config: dist 65536, redist region 32 MiB, align 65536, spi_base 32 count 988 timer_irq 27; GIC at 0x3fff0000/0x3dff0000 works. Release binaries lack com.apple.security.hypervisor, so hv_vm_create returns Denied until signed with it."
+  }
 }
