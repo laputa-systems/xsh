@@ -10,10 +10,8 @@
 //! executable path or a pathname/FD with an immutability claim.
 
 use sha2::{Digest, Sha256};
-use std::fs::{File, Metadata, Permissions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use xsh_root::{OpenOptions, RenameMode, Root};
+use xsh_root::{OpenOptions, RenameMode, Root, RootedFile, RootedFileStamp};
 
 const MAX_EXECUTABLE_BYTES: usize = 256 * 1024 * 1024;
 const FILE_MODE: u32 = 0o400;
@@ -99,54 +97,53 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn private_root(root: &Root) -> io::Result<File> {
-    let dir = root.open_readable_dir(".")?;
-    let meta = dir.metadata()?;
+fn private_root(root: &Root) -> io::Result<RootedFile> {
+    let dir = root.open_readable_dir_handle(".")?;
+    let meta = dir.stamp()?;
     if rustix::process::getuid() != rustix::process::geteuid()
-        || !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o7777 != ROOT_MODE
+        || !meta.is_dir || meta.uid != rustix::process::geteuid().as_raw()
+        || meta.mode & 0o7777 != ROOT_MODE
     {
         return Err(invalid("native executable cache root is not owner-private"));
     }
     Ok(dir)
 }
 
-fn file_matches(meta: &Metadata, root: &Metadata, size: usize) -> bool {
-    meta.is_file() && meta.uid() == root.uid() && meta.dev() == root.dev()
-        && meta.nlink() == 1 && meta.mode() & 0o7777 == FILE_MODE
-        && meta.len() == size as u64
+fn file_matches(meta: &RootedFileStamp, root: &RootedFileStamp, size: usize) -> bool {
+    meta.is_file && meta.uid == root.uid && meta.device == root.device
+        && meta.link_count == 1 && meta.mode & 0o7777 == FILE_MODE
+        && meta.size == size as u64
 }
 
-fn same_stamp(before: &Metadata, after: &Metadata) -> bool {
-    before.ino() == after.ino()
-        && before.mtime() == after.mtime() && before.mtime_nsec() == after.mtime_nsec()
-        && before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec()
+fn same_stamp(before: &RootedFileStamp, after: &RootedFileStamp) -> bool {
+    before.inode == after.inode
+        && before.modified == after.modified
+        && before.changed == after.changed
 }
 
 fn read_verified(
-    root: &Root, dir: &File, name: &str, expected: &ExpectedExecutableBytes,
+    root: &Root, dir: &RootedFile, name: &str, expected: &ExpectedExecutableBytes,
 ) -> io::Result<Option<VerifiedExecutableBytes>> {
     let size = expected.size()?;
-    let file = match root.open_with(name, OpenOptions::new().read(true).no_symlinks(true).non_blocking(true)) {
+    let mut file = match root.open_handle(name, OpenOptions::new().read(true).no_symlinks(true).non_blocking(true)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let dir_meta = dir.metadata()?;
-    let before = file.metadata()?;
+    let dir_meta = dir.stamp()?;
+    let before = file.stamp()?;
     if !file_matches(&before, &dir_meta, size) {
         return Err(invalid("native executable cache member metadata differs"));
     }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).map_err(|_| io::Error::other("native executable snapshot allocation failed"))?;
     bytes.resize(size, 0);
-    let mut reader = &file;
-    reader.read_exact(&mut bytes)?;
+    file.read_exact(&mut bytes)?;
     let mut extra = [0; 1];
-    if reader.read(&mut extra)? != 0 {
+    if file.read(&mut extra)? != 0 {
         return Err(invalid("native executable cache member exceeds expected size"));
     }
-    let after = file.metadata()?;
+    let after = file.stamp()?;
     if !file_matches(&after, &dir_meta, size) || !same_stamp(&before, &after) {
         return Err(invalid("native executable cache member changed while reading"));
     }
@@ -178,7 +175,7 @@ pub fn store_verified(root: &Root, expected: &ExpectedExecutableBytes, bytes: &[
     let mut staged_owned = true;
     let result = (|| {
         file.write_all(bytes)?;
-        file.set_permissions(Permissions::from_mode(FILE_MODE))?;
+        file.set_mode(FILE_MODE)?;
         file.sync_all()?;
         drop(file);
         if read_verified(root, &directory, &staged, expected)?.is_none() {
@@ -207,10 +204,10 @@ pub fn store_verified(root: &Root, expected: &ExpectedExecutableBytes, bytes: &[
     result
 }
 
-fn create_stage(root: &Root) -> io::Result<(String, File)> {
+fn create_stage(root: &Root) -> io::Result<(String, RootedFile)> {
     for _ in 0..16 {
         let name = format!(".native-stage-{}-{:016x}", std::process::id(), fastrand::u64(..));
-        match root.open_with(&name, OpenOptions::new().write(true).create_new(true).no_symlinks(true).mode(0o600)) {
+        match root.open_handle(&name, OpenOptions::new().write(true).create_new(true).no_symlinks(true).mode(0o600)) {
             Ok(file) => return Ok((name, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -222,7 +219,8 @@ fn create_stage(root: &Root) -> io::Result<(String, File)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{FileTypeExt, symlink};
+    use std::fs::Permissions;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 
     // Deliberately inert fixture bytes: this cache layer does not build, load
     // or execute them. Eligibility belongs to the independent caller.
@@ -257,6 +255,19 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert_eq!(lookup(&root, &expected).unwrap().unwrap().as_bytes(), BYTES);
+
+        // The rooted handle must continue to refer to the original inode
+        // even if a different file is installed under the old name.
+        let mut held = root.open_handle(expected.name(), OpenOptions::new().read(true).no_symlinks(true)).unwrap();
+        assert_eq!(held.stamp().unwrap().inode, inode);
+        root.rename(expected.name(), "held", RenameMode::NoReplace).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        assert_eq!(held.stamp().unwrap().inode, inode);
+        assert_eq!(held.stamp().unwrap().size, BYTES.len() as u64);
+        let mut original = Vec::new();
+        held.read_to_end(&mut original).unwrap();
+        assert_eq!(original.as_slice(), BYTES);
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
     }
 
     #[test]
