@@ -77,7 +77,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
@@ -124,7 +124,8 @@ proc qualify_manifest_units(root: Path, work: Path, scratch: Path, revision: Str
   let running = unit_lines |> where .starts_with("running ") and (.ends_with(" test") or .ends_with(" tests")) |> collect
   let summaries = unit_lines |> where .starts_with("test result: ") |> collect
   let count = names.len()
-  let passed = unit.status == 0 and running == [f"running {count} tests"] and observed == expected and summaries.len() == 1 and
+  let expected_running = if count == 1 { "running 1 test" } else { f"running {count} tests" }
+  let passed = unit.status == 0 and running == [expected_running] and observed == expected and summaries.len() == 1 and
     summaries[0].starts_with(f"test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured;")
   measure.write_json(fp"{work}/{receipt}.json", {revision, target: TARGET, profile: "verification", feature: "native-lex", argv,
     status: unit.status, expected, observed, running, summaries, passed,
@@ -304,6 +305,9 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_binds_existing_package_without_another_load",
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_unqualified_context_and_resolution_rows",
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_package_or_proof_identity_mismatch",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "runner::selected_entry_observation_tests", "selected-entry-observation-unit", [
+      "runner::selected_entry_observation_tests::ordinary_selected_entry_observes_checked_arguments_and_refuses_other_routes",
     ])
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
