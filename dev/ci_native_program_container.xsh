@@ -80,6 +80,8 @@ export proc publish_evidence(work: Path) [fs, error] {
   for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
+  # One-shot diagnostic branch only; retain raw small receipt and source inventory.
+  publish_result_files(fp"{work}/checker-phases-xts", fp"{published}/checker-phases-xts")
   let generated = fp"{work}/regenerated"
   if generated.exists(follow_symlinks: false) and fs.stat(generated, follow_symlinks: false)?.kind == "dir" {
     let dest = fp"{published}/regenerated"
@@ -144,8 +146,7 @@ type CheckerPhaseReceipt = {
 }
 
 # This is an actual package comparison, never a prepared-cache or launch authority.
-proc qualify_checker_phases(native: Path, root: Path, work: Path, scratch: Path, revision: Str) [fs, process, env, time, error] {
-  let fixture = fp"{root}/dev/fixtures/native-program/width-spread.xsh"
+proc qualify_checker_phases(native: Path, fixture: Path, cwd: Path, work: Path, scratch: Path, revision: Str, overlay: Map[Str], diagnostic: Bool) [fs, process, env, time, error] {
   let fixture_sha256 = measure.sha256_file(fixture)?
   let native_sha256 = measure.sha256_file(native)?
   let plain = fp"{work}/checker-phases-plain"
@@ -154,8 +155,8 @@ proc qualify_checker_phases(native: Path, root: Path, work: Path, scratch: Path,
   private_work(observed)
   let plain_argv = [native.display(), "package", fixture.display(), plain.display()]
   let observed_argv = [native.display(), "package-checker-phases", fixture.display(), observed.display()]
-  let a = measure.launch(plain_argv, root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
-  let b = measure.launch(observed_argv, root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
+  let a = measure.launch(plain_argv, cwd, overlay, [], 180s, scratch)?
+  let b = measure.launch(observed_argv, cwd, overlay, [], 180s, scratch)?
   fp"{work}/checker-phases-plain.stdout.txt".write(a.stdout)
   fp"{work}/checker-phases-plain.stderr".write(a.stderr)
   fp"{work}/checker-phases-observed.stdout.txt".write(b.stdout)
@@ -228,9 +229,71 @@ proc qualify_checker_phases(native: Path, root: Path, work: Path, scratch: Path,
     }
   }
   guard fixture_sha256 == measure.sha256_file(fixture)? and native_sha256 == measure.sha256_file(native)? else { fail "checker phase fixture or translator changed" }
+  if diagnostic {
+    # Child package time includes all preparation, translation and output writes.
+    # Only the observed arm has a nested checker partition. No speedup ratio.
+    guard a.wall_ns > 0 and b.wall_ns > 0 and a.user_ns >= 0 and a.system_ns >= 0 and b.user_ns >= 0 and b.system_ns >= 0 and
+      receipt.monotonic_wall_ns.outer_check_inclusive <= b.wall_ns and
+      receipt.process_cpu_ns.outer_check_inclusive <= b.user_ns + b.system_ns else {
+      fail "checker partition is inconsistent with actual package launch clocks"
+    }
+    measure.write_json(fp"{work}/checker-phases-clocks.json", {
+      revision, cwd: cwd.display(), overlay,
+      plain: {wall_ns: a.wall_ns, user_ns: a.user_ns, system_ns: a.system_ns},
+      observed: {wall_ns: b.wall_ns, user_ns: b.user_ns, system_ns: b.system_ns},
+      package_sizes: {name: fs.stat(fp"{observed}/{name}", follow_symlinks: false)?.size for name in package_names},
+      allocation: null, allocation_unavailable: "native-lex uses the product allocator; not an allocation instrument",
+      workload_execution: false,
+    })
+  }
   measure.write_json(fp"{work}/checker-phases-qualification.json", {
     revision, fixture_sha256, native_sha256, package_names, observed_names,
     actual, receipt_sha256: receipt_bytes.sha256().hex(), passed: true,
+  })
+}
+
+# One-shot real entry diagnostic. Use the exact already approved scanner
+# checkout, not a substitute for the newer historical E/F or production XTS pin.
+proc qualify_xts_checker_phases(native: Path, work: Path, scratch: Path, revision: Str) {
+  let xts = fp"{work}/xts"
+  let scope = fp"{work}/checker-phases-xts"
+  private_work(scope)
+  let source_revision = "7f12fb213ae291620fe7fce193a1c1f7b1031a40"
+  let source_entry = fp"{xts}/src/xts.xsh"
+  let entry_blob = "5118d101ac201dc52cd86f133d9b11523da93b1e"
+  let entry_sha256 = "f7ac5199a324f735481f6c1f56a5c90c5c8f277333367a5bbd634a563684b520"
+  guard output(["git", "rev-parse", "HEAD"], xts, scratch)? == source_revision and
+    output(["git", "rev-parse", "HEAD:src/xts.xsh"], xts, scratch)? == entry_blob and
+    output(["git", "status", "--porcelain", "--untracked-files=all", "--ignored"], xts, scratch)? == "" and
+    fs.stat(source_entry, follow_symlinks: false)?.kind == "file" and measure.sha256_file(source_entry)? == entry_sha256 else {
+    fail "real XTS checker phases require the exact unchanged approved scanner checkout"
+  }
+  let tree_ref = "HEAD^{tree}"
+  let tree = output(["git", "rev-parse", tree_ref], xts, scratch)?
+  let manifest_argv = ["git", "ls-files", "--stage"]
+  let before = measure.launch(manifest_argv, xts, {LC_ALL: "C"}, [], 30s, scratch)?
+  guard before.status == 0 and before.stderr.is_empty() and !before.stdout.is_empty() and
+    ((before.stdout as Str).lines() |> all .starts_with("100644 ") or .starts_with("100755 ")) else {
+    fail "real XTS source inventory is unavailable or contains nonregular tracked entries"
+  }
+  fp"{scope}/source-inventory.txt".write(before.stdout)
+  measure.write_json(fp"{scope}/source-identity.json", {
+    source_revision, tree, entry_blob, entry_sha256, manifest_argv,
+    manifest_sha256: before.stdout.sha256().hex(), manifest_bytes: before.stdout.len(),
+    xsh_revision: revision, source_kind: "existing pinned scanner checkout real src/xts.xsh entry",
+  })
+  qualify_checker_phases(native, source_entry, xts, scope, scratch, revision,
+    {XSH_PREPARED_CACHE: "off", LC_ALL: "C", XSH_MODULE_PATH: xts.display()}, true)
+  let after = measure.launch(manifest_argv, xts, {LC_ALL: "C"}, [], 30s, scratch)?
+  guard after.status == 0 and after.stderr.is_empty() and after.stdout == before.stdout and
+    output(["git", "rev-parse", "HEAD"], xts, scratch)? == source_revision and
+    output(["git", "rev-parse", tree_ref], xts, scratch)? == tree and
+    output(["git", "status", "--porcelain", "--untracked-files=all", "--ignored"], xts, scratch)? == "" and
+    measure.sha256_file(source_entry)? == entry_sha256 else {
+    fail "real XTS checker phase diagnostic changed its source inventory"
+  }
+  measure.write_json(fp"{scope}/source-after.json", {
+    source_revision, tree, entry_blob, entry_sha256, manifest_sha256: after.stdout.sha256().hex(), passed: true,
   })
 }
 
@@ -416,7 +479,9 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       fail "matched interpreter must come from the exact clean source revision"
     }
     verify_regeneration(native, root, work, scratch, revision)
-    qualify_checker_phases(native, root, work, scratch, revision)
+    qualify_checker_phases(native, fp"{root}/dev/fixtures/native-program/width-spread.xsh", root, work, scratch, revision,
+      {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, false)
+    qualify_xts_checker_phases(native, work, scratch, revision)
     let differential = measure.launch([native.display(), "compare"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
     fp"{work}/native-compare.txt".write(differential.stdout)
     fp"{work}/native-compare.stderr".write(differential.stderr)
