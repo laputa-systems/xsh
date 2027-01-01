@@ -25,6 +25,7 @@ fn scalar(ty: &Ty) -> bool { matches!(ty, Ty::Int | Ty::Bool) }
 
 /// The name of a type in a refusal.
 fn described(ty: &Ty) -> String {
+    if let Some(name) = ty.missing_abi() { return name.to_string(); }
     match ty {
         Ty::Other(name) => name.clone(),
         Ty::Error(name) if name.is_empty() => "Error".into(),
@@ -32,25 +33,16 @@ fn described(ty: &Ty) -> String {
     }
 }
 
-/// Whether a parameter or result is an opaque runtime value: `Path`, a `SqliteDb` handle or generic `Error`.
-fn opaque(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error(_) => true,
-        Ty::Other(name) => name == "Path" || name == "SqliteDb",
-        _ => false,
-    }
-}
-
 fn sqlite_db() -> Ty { Ty::Other("SqliteDb".into()) }
 
 /// Whether a parameter is refused for its type.
 fn refused_param(ty: &Ty) -> bool {
-    unsigned(ty) || matches!(ty, Ty::Unit | Ty::Union(_)) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+    unsigned(ty) || matches!(ty, Ty::Unit | Ty::Union(_)) || !ty.value_abi()
 }
 
 /// Whether a result is refused for its type.
 fn refused_result(ty: &Ty) -> bool {
-    unsigned(ty) || matches!(ty, Ty::Union(_)) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+    unsigned(ty) || matches!(ty, Ty::Union(_)) || !ty.value_abi()
 }
 
 /// Whether a type is a plain cell value that can join a union of cells.
@@ -810,7 +802,13 @@ impl Translator<'_> {
                 Some(arg) => {
                     let ty = self.ty(arg)?;
                     if ty == Ty::Unit { return refuse(format!("ExprModuleCall[{}]: a Unit argument", sig.label)); }
-                    if !sig.params.get(index).is_some_and(|param| call_fits(&ty, &param.ty)) {
+                    let Some(param) = sig.params.get(index) else {
+                        return refuse(format!("ExprModuleCall[{}]: an argument of {ty:?}", sig.label));
+                    };
+                    if let Some(reason) = &param.unsupported {
+                        return refuse(format!("ExprModuleCall[{}]: {reason}", sig.label));
+                    }
+                    if !call_fits(&ty, &param.ty) {
                         return refuse(format!("ExprModuleCall[{}]: an argument of {ty:?}", sig.label));
                     }
                     let value = self.value(arg, &Ty::Any)?;
@@ -2953,8 +2951,10 @@ impl Translator<'_> {
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
                 };
-                if !fits(&ty, want) || *want == Ty::Unit { return refuse(format!("{ty:?} as {want:?}")); }
-                if scalar(want) { format!("{code}.map(|value| value.borrow(){})", part(want)) } else { code }
+                if !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
+                if *want == Ty::Unit { format!("{code}.map(|_| ())") }
+                else if scalar(want) { format!("{code}.map(|value| value.borrow(){})", part(want)) }
+                else { code }
             }
         })
     }
@@ -3931,12 +3931,14 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         if unsigned(&capture.ty) { return refuse(format!("the captured variable {} of UInt", capture.name)); }
         if capture.ty == Ty::Unknown { return refuse(format!("the captured variable {} of unknown type", capture.name)); }
         if capture.ty == Ty::Unit { return refuse(format!("the captured variable {} of Unit", capture.name)); }
+        if let Some(name) = capture.ty.missing_handle_abi() { return refuse(format!("the captured variable {} of {name}", capture.name)); }
     }
     let returned = match &function.returns {
         Returns::Plain(ty) | Returns::Result(ty) if unsigned(ty) => return refuse("a UInt result"),
         Returns::Plain(ty) | Returns::Result(ty) => ty,
         Returns::Other(kind) => return refuse(format!("a function that returns {kind}")),
     };
+    if let Some(name) = returned.missing_handle_abi() { return refuse(format!("a result of {name}")); }
     if let Some(ty) = function.params.iter().find(|ty| refused_param(ty)) {
         return refuse(format!("a parameter of {}", described(ty)));
     }
