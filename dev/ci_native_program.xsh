@@ -408,7 +408,7 @@ proc observe_inventory_rss(ctx: Context, program: Program, input: Path, admitted
   let status = done.status.shell_code()?
   let stdout = out.read_bytes()?
   let stderr = err.read_bytes()?
-  let text = stderr.utf8()?
+  let text = stderr as Str
   let lines = text.split("\n")
   guard lines.len() >= 2 and lines[-1] == "" and (lines |> where .starts_with("xsh-own-rss-observation ") |> count()) == 1 else {
     fail "own RSS observation requires exactly one complete final marker"
