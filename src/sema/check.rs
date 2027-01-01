@@ -240,15 +240,15 @@ impl<'a> CheckBundleView<'a> {
     /// order. A pass over one module's rows must not cost the whole shared
     /// arena, so this reads the arena's per-source index.
     pub(super) fn expr_ids(&self) -> Vec<ExprId> {
-        self.view_ids(self.program.arena.expr_tags.len(), ExprId::from_index, |rows, source| {
-            rows.expr_ids(source).collect()
+        self.view_ids(self.program.arena.expr_tags.len(), ExprId::from_index, |rows, source, ids| {
+            ids.extend(rows.expr_ids(source));
         })
     }
 
     /// The statements whose span lies in a source of this view, in table order.
     pub(super) fn stmt_ids(&self) -> Vec<StmtId> {
-        self.view_ids(self.program.arena.stmt_tags.len(), StmtId::from_index, |rows, source| {
-            rows.stmt_ids(source).collect()
+        self.view_ids(self.program.arena.stmt_tags.len(), StmtId::from_index, |rows, source, ids| {
+            ids.extend(rows.stmt_ids(source));
         })
     }
 
@@ -256,17 +256,18 @@ impl<'a> CheckBundleView<'a> {
         &self,
         table_len: usize,
         from_index: fn(usize) -> I,
-        in_source: impl Fn(&crate::syntax::arena::SourceRows, SourceId) -> Vec<I>,
+        in_source: impl Fn(&crate::syntax::arena::SourceRows, SourceId, &mut Vec<I>),
     ) -> Vec<I> {
         if self.all_sources {
             return (0..table_len).map(from_index).collect();
         }
         let rows = self.program.arena.source_rows();
-        let mut ids = self
-            .source_ids
-            .iter()
-            .flat_map(|&source| in_source(&rows, source))
-            .collect::<Vec<_>>();
+        // Each indexed source iterator can append directly to the result;
+        // no temporary row vector is needed before the table-order sort.
+        let mut ids = Vec::new();
+        for &source in &self.source_ids {
+            in_source(&rows, source, &mut ids);
+        }
         ids.sort_unstable();
         ids
     }

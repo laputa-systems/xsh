@@ -3017,14 +3017,157 @@ pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut Im
     let mut collector = ImageWriter {
         symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), extent: Some(ImageExtent::default()), ..ImageWriter::default()
     };
-    let mut packed = rows.clone();
-    map_packed_symbols(&mut packed, |word| {
+    // Collection is a read-only pass over the same validated positions used
+    // by the later canonical remap. Do not clone the owned rows for an
+    // identity remap: the original rows are encoded just below.
+    let (extra, semantic) = packed_symbol_positions(rows)?;
+    for position in extra {
+        collector.symbol(Name::from_symbol(Symbol::from_raw(rows.extra[position])))?;
+    }
+    for position in semantic {
+        let word = position.read_word(&rows.semantic.tables);
         collector.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
-        Ok(word)
-    })?;
+    }
     encode(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
     Ok((spelling_ordered(names), collector.extent.unwrap_or_default()))
+}
+
+#[cfg(test)]
+pub(super) fn assert_borrowed_symbol_collection_matches_clone(program: &FullProgram, state: &ImageRunState) -> usize {
+    let _symbols = program.symbols.enter();
+    let rows = RawFullRows::capture(program).unwrap();
+    let encode = |output: &mut ImageWriter| -> ImageResult<()> {
+        program.function_definition_spans.put(output)?;
+        put_statement_spans(&program.statement_spans, output)?;
+        rows.put_image(output)?;
+        program.script_driver.put(output)?;
+        state.put(output)
+    };
+    // This is the full collection callback used by encode_image, including
+    // the entry driver and run state. The clone-based oracle is test-only.
+    let (actual_table, actual_extent) = canonical_symbol_table(&rows, &encode).unwrap();
+    let (extra, semantic) = packed_symbol_positions(&rows).unwrap();
+    // Some legitimate checked fixtures have no packed extra-symbol words.
+    // The complete real-image oracle still applies; a shape-controlled probe
+    // below independently requires both kinds of packed symbol positions.
+    let actual_words = extra.into_iter().map(|position| rows.extra[position])
+        .chain(semantic.into_iter().map(|position| position.read_word(&rows.semantic.tables)))
+        .collect::<Vec<_>>();
+    let mut legacy = ImageWriter {
+        symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), extent: Some(ImageExtent::default()), ..ImageWriter::default()
+    };
+    let mut packed = rows.clone();
+    let mut legacy_words = Vec::new();
+    map_packed_symbols(&mut packed, |word| {
+        legacy_words.push(word);
+        legacy.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
+        Ok(word)
+    }).unwrap();
+    assert_eq!(actual_words, legacy_words);
+    encode(&mut legacy).unwrap();
+    let SymbolCanon::Collect(names) = legacy.symbols else { panic!("collector changed mode") };
+    let expected_table = spelling_ordered(names);
+    let dynamic_names = expected_table.len();
+    assert_eq!(actual_table, expected_table);
+    let expected_extent = legacy.extent.unwrap();
+    assert_eq!(actual_extent.sources, expected_extent.sources);
+    assert_eq!(actual_extent.definitions, expected_extent.definitions);
+
+    // Reconstruct the full prior entry-image writer using the old clone
+    // collector's table. Compare every byte, including canonical remapped
+    // row words, bitmap, spans, source digests, driver and run state.
+    let (expected_map, expected_rows, expected_bitmap) = canonical_packed_rows(packed, &expected_table).unwrap();
+    let mut expected_writer = ImageWriter {
+        symbols: SymbolCanon::Canonical(expected_map), sources: Some(Arc::clone(&program.sources)), ..ImageWriter::default()
+    };
+    expected_writer.bytes.extend_from_slice(IMAGE_MAGIC);
+    source_digests(&program.sources).put(&mut expected_writer).unwrap();
+    expected_table.iter().map(|name| name.as_str().as_str().to_owned()).collect::<Vec<String>>()
+        .put(&mut expected_writer).unwrap();
+    program.function_definition_spans.put(&mut expected_writer).unwrap();
+    put_statement_spans(&program.statement_spans, &mut expected_writer).unwrap();
+    put_symbol_bitmap(&expected_bitmap, &mut expected_writer).unwrap();
+    expected_rows.put_image(&mut expected_writer).unwrap();
+    program.script_driver.put(&mut expected_writer).unwrap();
+    state.put(&mut expected_writer).unwrap();
+    assert_eq!(encode_image(program, state).unwrap().bytes, expected_writer.bytes);
+
+    assert_borrowed_symbol_shape_probe(program, &rows);
+
+    // The exact same malformed positions must refuse before the callback.
+    let mut malformed_rows = rows;
+    assert!(malformed_rows.semantic.tables.type_tags.pop().is_some());
+    let mut legacy_malformed = malformed_rows.clone();
+    let legacy_error = map_packed_symbols(&mut legacy_malformed, Ok).unwrap_err();
+    let actual_error = canonical_symbol_table(&malformed_rows, |_| panic!("malformed positions reached encoding"))
+        .err().expect("malformed positions must refuse");
+    assert_eq!(actual_error, legacy_error);
+    dynamic_names
+}
+
+#[cfg(test)]
+fn assert_borrowed_symbol_shape_probe(program: &FullProgram, rows: &RawFullRows) {
+    // This synthetic row exists only in a private collection probe, never
+    // in a verified program or passed to an image writer/installer. ExprField
+    // has the exact packed shape Expr, Symbol, Location.
+    let spellings = ["canonical_collection_probe_field", "canonical_collection_probe_family", "canonical_collection_probe_variant"];
+    let names = spellings.map(|text| program.symbols.intern(text));
+    assert!(names.iter().all(|name| !name.is_preloaded()));
+    let [field, family, variant] = names;
+    let (original_extra, original_semantic) = packed_symbol_positions(rows).unwrap();
+    let mut probe = rows.clone();
+    let start = probe.extra.len();
+    probe.extra.extend([0, field.symbol().raw(), 0]);
+    probe.tags.push(FullTag::ExprField);
+    probe.data.push(IrData { lhs: u32::try_from(start).unwrap(), rhs: 3 });
+
+    // ErrorVariant has exactly two symbol-bearing semantic-data words.
+    let index = probe.semantic.tables.type_data.len();
+    probe.semantic.tables.type_tags.push(TypeTag::ErrorVariant);
+    probe.semantic.tables.type_data.push(IrData { lhs: family.symbol().raw(), rhs: variant.symbol().raw() });
+    let (extra, semantic) = packed_symbol_positions(&probe).unwrap();
+    assert_eq!(extra.len(), original_extra.len() + 1);
+    assert_eq!(&extra[..original_extra.len()], original_extra.as_slice());
+    assert_eq!(extra.last(), Some(&(start + 1)));
+    assert_eq!(probe.extra[start + 1], field.symbol().raw());
+    assert_eq!(semantic.len(), original_semantic.len() + 2);
+    let added = [shapes::SemanticSymbol::TypeLhs(index), shapes::SemanticSymbol::TypeRhs(index)];
+    assert!(added.iter().all(|position| semantic.contains(position)));
+    assert!(semantic.iter().copied().filter(|position| !added.contains(position))
+        .eq(original_semantic.iter().copied()));
+
+    // Feed a real source ID to the collector to exercise nonempty extent,
+    // without encoding the synthetic row into any image.
+    let source = program.sources.files().first().unwrap().id();
+    let encode = |output: &mut ImageWriter| source.put(output);
+    let (actual_table, actual_extent) = canonical_symbol_table(&probe, &encode).unwrap();
+    let actual_words = extra.into_iter().map(|position| probe.extra[position])
+        .chain(semantic.into_iter().map(|position| position.read_word(&probe.semantic.tables)))
+        .collect::<Vec<_>>();
+    let mut legacy = ImageWriter {
+        symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), extent: Some(ImageExtent::default()), ..ImageWriter::default()
+    };
+    let mut packed = probe.clone();
+    let mut legacy_words = Vec::new();
+    map_packed_symbols(&mut packed, |word| {
+        legacy_words.push(word);
+        legacy.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
+        Ok(word)
+    }).unwrap();
+    assert_eq!(actual_words, legacy_words);
+    encode(&mut legacy).unwrap();
+    let SymbolCanon::Collect(expected_names) = legacy.symbols else { panic!("collector changed mode") };
+    assert_eq!(actual_table, spelling_ordered(expected_names));
+    for (name, spelling) in names.into_iter().zip(spellings) {
+        assert!(actual_table.contains(&name), "missing packed symbol {spelling}");
+        assert_eq!(name.as_str().as_str(), spelling);
+    }
+    let expected_extent = legacy.extent.unwrap();
+    assert_eq!(actual_extent.sources, expected_extent.sources);
+    assert_eq!(actual_extent.definitions, expected_extent.definitions);
+    assert_eq!(actual_extent.sources.len(), 1);
+    assert!(actual_extent.sources.contains(&source));
 }
 
 pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows, Vec<u64>)> {
