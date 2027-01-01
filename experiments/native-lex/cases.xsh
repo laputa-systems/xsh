@@ -2239,3 +2239,118 @@ test test_module_handle_round_trips {
   assert case_hybrid_handle_boundary(handle_fixture()?, 2, "ab")? == [2, 2, 3, 2, 2, 2]
   assert case_hybrid_handle_optional(handle_fixture()?, 2, "ab")? == [102, -1, 2, 2]
 }
+
+# --- plain-return propagated errors -----------------------------------------
+
+# A Result error propagated inside a plain-returning function fails the call;
+# it unwinds through callers until a `try` or the program boundary reports it.
+pure plain_escape_leaf(n: Int, text: Str) -> Result[Int] {
+  return Err(Case.Failed(message: f"plain {text.byte_len()}", code: n)) when n < 0
+  Ok(n + text.byte_len())
+}
+
+proc plain_escape_mid(n: Int, text: Str) [error] -> Int {
+  defer { print f"mid cleanup {n} {text.byte_len()}" }
+  let value = plain_escape_leaf(n, text)?
+  value + text.byte_len()
+}
+
+proc case_plain_escape(n: Int, text: Str) [error] -> Int {
+  defer { print f"case cleanup {n} {text.byte_len()}" }
+  plain_escape_mid(n, text) + 1
+}
+
+proc plain_escape_holder(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(plain_escape_mid(n, text) + 2)
+}
+
+# A Result-returning caller does not capture an error that left a plain function.
+proc case_plain_escape_result(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(plain_escape_holder(n, text)?)
+}
+
+proc case_plain_escape_cleanup(n: Int, text: Str) [error] -> Result[Int] {
+  defer { print f"result cleanup {n} {text.byte_len()}" }
+  Ok(plain_escape_mid(n, text) + 6)
+}
+
+proc case_plain_escape_try(n: Int, text: Str) [error] -> Result[Int] {
+  let caught = try { plain_escape_mid(n, text) }
+  match caught {
+    Ok(value) => Ok(value + 3)
+    Err(problem) => Err(problem)
+  }
+}
+
+proc case_plain_escape_caught(n: Int, text: Str) [error] -> List[Int] {
+  let caught = try { plain_escape_mid(n, text) }
+  match caught {
+    Ok(value) => [0, value]
+    Err(problem) => [1, problem.message.byte_len(), n]
+  }
+}
+
+proc case_plain_escape_try_question(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(try { plain_escape_mid(n, text) }? + 4)
+}
+
+# `??` on a Result value handles the Result's Err, not a fatal unwind from inside the callee.
+proc case_plain_escape_fallback(n: Int, text: Str) [error] -> Int {
+  plain_escape_holder(n, text) ?? 11
+}
+
+proc plain_escape_step(n: Int, text: Str) [error] {
+  fail f"step {text.byte_len()}" when n < 0
+}
+
+# A statement-position Result[Unit] call propagates out of a plain function.
+proc case_plain_escape_statement(n: Int, text: Str) [error] -> Int {
+  plain_escape_step(n, text)
+  n + text.byte_len()
+}
+
+test test_plain_return_propagation {
+  assert plain_escape_leaf(1, "ab")? == 3
+  assert plain_escape_mid(1, "ab") == 5
+  assert case_plain_escape(1, "ab") == 6
+  assert case_plain_escape_result(1, "ab")? == 7
+  assert case_plain_escape_cleanup(1, "ab")? == 11
+  assert case_plain_escape_try(1, "ab")? == 8
+  assert case_plain_escape_caught(1, "ab") == [0, 5]
+  assert case_plain_escape_try_question(1, "ab")? == 9
+  assert case_plain_escape_fallback(1, "ab") == 7
+  assert case_plain_escape_statement(1, "ab") == 3
+  let caught = try { plain_escape_mid(-1, "ab") }
+  match caught {
+    Ok(_) => assert false
+    Err(problem) => {
+      if let Case.Failed { code, .. } = problem {
+        assert code == -1
+      } else {
+        assert false
+      }
+    }
+  }
+  let result = try { case_plain_escape_result(-1, "ab")? }
+  match result {
+    Ok(_) => assert false
+    Err(problem) => {
+      if let Case.Failed { code, .. } = problem {
+        assert code == -1
+      } else {
+        assert false
+      }
+    }
+  }
+  let statement = try { case_plain_escape_fallback(-1, "ab") }
+  match statement {
+    Ok(_) => assert false
+    Err(problem) => {
+      if let Case.Failed { code, .. } = problem {
+        assert code == -1
+      } else {
+        assert false
+      }
+    }
+  }
+}
