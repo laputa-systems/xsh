@@ -2032,3 +2032,57 @@ test test_spread_width_controls {
   assert json.encode(case_spread_width_join(0, "witness"))? == "{\"a\":0,\"b\":3,\"right\":[1,2]}"
   assert json.encode(case_spread_fault_order(3, "witness"))? == "{\"a\":7,\"hidden\":11}"
 }
+
+
+# A VM whose one-page guest runs `movz x0, #42; hvc #0`, from the interpreted
+# fixture. The compiled case below drives the vCPU and tears the VM down; off
+# Apple Silicon the fixture fails closed and both engines see the same failure.
+type HvHandles = {vm: Int, vcpu: Int}
+
+proc hv_guest_fixture() [process, fs, error] -> Result[HvHandles, Error] {
+  let dir = fs.tempdir()?
+  let file = fs.open_file(fp"{dir.host_path()?}/guest", create: true)?
+  file.resize(16384)
+  let memory = fs.map_shared(file, 16384)?
+  file.close()
+  memory.write_at(0, b"\x40\x05\x80\xd2\x02\x00\x00\xd4")
+  let vm = darwin.hv_vm_create()?
+  darwin.hv_vm_map(vm, memory, 0, 16384, 1075838976, {read: true, write: true, exec: true})
+  let vcpu = darwin.hv_vcpu_create(vm)?
+  darwin.hv_set_reg(vcpu, .PC, 1075838976)
+  darwin.hv_set_reg(vcpu, .CPSR, 965)
+  Ok({vm, vcpu})
+}
+
+# A vCPU handle from the interpreted fixture is driven by compiled code:
+# set a register, resume, poll until the guest's HVC exception is taken,
+# read the registers and tear the VM down.
+proc case_hybrid_hv_vcpu(vm: Int, vcpu: Int, n: Int, text: Str) [process, error] -> Result[List[Int], Error] {
+  darwin.hv_set_reg(vcpu, .X1, n)
+  let _ = darwin.hv_resume(vcpu)?
+  var taken = 0
+  var canceled = 1
+  while taken == 0 {
+    if let Ok(exit) = darwin.hv_take_exit(vcpu) {
+      taken = 1
+      canceled = if exit == .Canceled { 1 } else { 0 }
+    }
+  }
+  let x0 = darwin.hv_get_reg(vcpu, .X0)?
+  let x1 = darwin.hv_get_reg(vcpu, .X1)?
+  let pc = darwin.hv_get_reg(vcpu, .PC)?
+  darwin.hv_vcpu_destroy(vcpu)
+  darwin.hv_vm_destroy(vm)
+  Ok([x0, x1, canceled, pc - 1075838976, n + text.byte_len()])
+}
+
+test test_hv_vcpu_handle {
+  match hv_guest_fixture() {
+    Err(_) => {
+      test.skip("darwin.hv is unavailable on this host or binary")
+    }
+    Ok(handles) => {
+      assert case_hybrid_hv_vcpu(handles.vm, handles.vcpu, 2, "ab")? == [42, 2, 0, 8, 4]
+    }
+  }
+}

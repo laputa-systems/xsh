@@ -129,6 +129,7 @@ pure expected_regeneration_stderr(file: Str) -> Bytes {
     "case_hybrid_module_path_kind: not covered: ExprModuleCall[fs.cwd]: its effects [fs] are admitted only in hybrid translation",
     "case_hybrid_module_io: not covered: ExprModuleCall[io.flush_stdout]: its effects [io] are admitted only in hybrid translation",
     "case_hybrid_module_process: not covered: ExprModuleCall[process.current_pid]: its effects [process] are admitted only in hybrid translation",
+    "case_hybrid_hv_vcpu: not covered: ExprModuleCall[darwin.hv_take_exit]: its effects [process] are admitted only in hybrid translation",
   ].join("\n") + "\n")
 }
 
