@@ -15,7 +15,7 @@ use super::lowered_run;
 use super::require;
 use super::type_view::ValueView;
 use super::prepared_image::PreparedImageSelection;
-use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTagValue, LoweredTypeCheck, LoweredValue};
+use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTagValue, LoweredType, LoweredTypeCheck, LoweredValue, RuntimeBindingIdentity};
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::modules::text::split_text;
 pub use crate::runtime::value::RuntimeError;
@@ -968,6 +968,98 @@ impl<'e> Runtime<'e> {
         let value = header.param_defaults.get(slot).cloned().flatten()
             .ok_or_else(|| format!("function {function} has no default for parameter {slot}"))?;
         Ok(V(value))
+    }
+
+    /// The evaluator revision that counts writes to shared bindings.
+    #[inline(always)]
+    pub fn capture_stamp(&self) -> u64 { self.evaluator.scope_write_revision }
+
+    fn capture_span(&self) -> Span {
+        self.call_span.unwrap_or_else(|| Span::new(SourceId::new(0), 0, 0))
+    }
+
+    fn capture_fault(&self, kind: &str, message: impl Into<String>) -> Exit {
+        Exit::fault(RuntimeError::new(kind, message).with_span(self.capture_span()))
+    }
+
+    /// The binding identity, lowered kind, name and mutability of a function's captured slot.
+    fn capture_info(&self, function: usize, slot: usize) -> Result<(Arc<RuntimeBindingIdentity>, LoweredType, String, bool), Exit> {
+        let program = self.program;
+        let view = program.function_view_at(function)
+            .ok_or_else(|| self.capture_fault("native-capture", format!("no function {function}")))?;
+        let header = view.header().map_err(|error| self.capture_fault("indexed-ir", error.message.to_string()))?;
+        let capture = header.captures.iter().find(|capture| capture.slot == slot)
+            .ok_or_else(|| self.capture_fault("native-capture", format!("function {function} has no capture in slot {slot}")))?;
+        let identity = capture.runtime_identity.as_ref()
+            .ok_or_else(|| self.capture_fault("indexed-ir", "capture has no lexical binding identity"))?.clone();
+        Ok((identity, capture.kind, capture.name.to_string(), capture.mutable))
+    }
+
+    /// The current value of a captured top-level binding, checked against its lowered kind.
+    fn capture_current(&mut self, function: usize, slot: usize) -> Result<LoweredValue, Exit> {
+        let (identity, kind, name, _) = self.capture_info(function, slot)?;
+        let span = self.capture_span();
+        let Some(binding) = self.evaluator.binding_by_identity(&identity) else {
+            return Err(Exit::fault(RuntimeError::new("unknown-name", format!("unknown captured name `{name}`")).with_span(span)));
+        };
+        let Some(value) = lowered_ops::lowered_binding_for_kind(&binding.value, kind) else {
+            let found = binding.value.clone().into_value().type_name();
+            let detail = if kind == LoweredType::Module {
+                format!(" (found runtime value of type `{found}`; the module namespace may have been overwritten by a same-named export or top-level binding)")
+            } else {
+                format!(" (found runtime value of type `{found}`)")
+            };
+            return Err(Exit::fault(RuntimeError::new("type-error",
+                format!("captured name `{name}` no longer matches lowered type {kind:?}{detail}")).with_span(span)));
+        };
+        Ok(value)
+    }
+
+    /// A captured `Int` binding's current value.
+    pub fn capture_int(&mut self, function: usize, slot: usize) -> Result<i64, Exit> {
+        match self.capture_current(function, slot)? {
+            LoweredValue::Int(value) => Ok(value),
+            other => Err(self.capture_fault("type-error", format!("a captured Int binding holds {}", other.type_name()))),
+        }
+    }
+
+    /// A captured `Bool` binding's current value.
+    pub fn capture_bool(&mut self, function: usize, slot: usize) -> Result<bool, Exit> {
+        match self.capture_current(function, slot)? {
+            LoweredValue::Bool(value) => Ok(value),
+            other => Err(self.capture_fault("type-error", format!("a captured Bool binding holds {}", other.type_name()))),
+        }
+    }
+
+    /// A captured binding's current value.
+    pub fn capture_value(&mut self, function: usize, slot: usize) -> Result<V, Exit> {
+        self.capture_current(function, slot).map(V)
+    }
+
+    fn publish_capture(&mut self, function: usize, slot: usize, value: LoweredValue) -> Result<u64, Exit> {
+        let (identity, _, _, mutable) = self.capture_info(function, slot)?;
+        let span = self.capture_span();
+        if !mutable {
+            return Err(Exit::fault(RuntimeError::new("immutable-binding", "cannot assign to immutable binding").with_span(span)));
+        }
+        let value = lowered_ops::stored_binding_value(value);
+        self.evaluator.assign_binding_identity(&identity, value, span).map_err(Exit::fault)?;
+        Ok(self.evaluator.scope_write_revision)
+    }
+
+    /// Stores a compiled function's `Int` capture into its shared binding and returns the new stamp.
+    pub fn publish_capture_int(&mut self, function: usize, slot: usize, value: i64) -> Result<u64, Exit> {
+        self.publish_capture(function, slot, LoweredValue::Int(value))
+    }
+
+    /// Stores a compiled function's `Bool` capture into its shared binding and returns the new stamp.
+    pub fn publish_capture_bool(&mut self, function: usize, slot: usize, value: bool) -> Result<u64, Exit> {
+        self.publish_capture(function, slot, LoweredValue::Bool(value))
+    }
+
+    /// Stores a compiled function's value capture into its shared binding and returns the new stamp.
+    pub fn publish_capture_value(&mut self, function: usize, slot: usize, value: V) -> Result<u64, Exit> {
+        self.publish_capture(function, slot, value.0)
     }
 
     /// A sqlite operation on a handle: its `Ok` value, or its `Err` raised to the caller.
@@ -2565,6 +2657,18 @@ impl Program {
 
     /// The verified code of every function, each at its own index.
     pub fn read(&self) -> Result<Vec<read::Function>, String> { read::functions(&self.program) }
+
+    /// Runs the program's top-level statements, which define the script's top-level bindings.
+    pub fn run_top_level(&mut self) -> Result<(), String> {
+        let span = Span::new(self.source, 0, 0);
+        let steps = self.program.driver_step_count().map_err(|error| error.message.to_string())?;
+        for step in 0..steps {
+            if let Some(result) = self.evaluator.eval_indexed_driver_step(step, span) {
+                result.map_err(|error| error.message.clone())?;
+            }
+        }
+        Ok(())
+    }
 
     /// The function that a name of the program's own module declares.
     fn index(&self, function: &str) -> usize {
