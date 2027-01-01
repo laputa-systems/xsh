@@ -473,6 +473,26 @@ proc update_expected_directory_sizes(c: Case, expected: Bytes, root: Path) [fs, 
   Ok(expected)
 }
 
+# `%CY` prints the year of the inode change time, and the fixture's ctime is
+# the moment the tree was built, so the recorded GNU output holds the year it
+# was recorded in. Compare that line against the current UTC year (the applet
+# runs under TZ=UTC) so the corpus does not go stale when the year turns.
+proc expected_with_current_utc_year(c: Case, expected: Bytes) [time, error] -> Result[Bytes, Error] {
+  return Ok(expected) when c.name != "printf_C_ctime_year"
+  let year = f"{time.to_calendar(time.now() * 1000000, utc: true)?.year}"
+  let text = expected.utf8() ?? ""
+  let lines = collect {
+    for line in text.split("\n") {
+      if line.byte_len() >= 5 and line.byte_slice(4, 1) == "-" {
+        yield f"{year}{line.byte_slice(4)}"
+      } else {
+        yield line
+      }
+    }
+  }
+  Ok(bytes.from_text(lines.join("\n")))
+}
+
 ## Run the cases of a JSON Lines corpus whose position leaves `part` when
 ## divided by `parts` (so several tests can share the work) and describe each
 ## difference from the recorded GNU output; an empty list means the applet
@@ -490,7 +510,7 @@ export proc run_corpus(xsh_bin: Path, script: Path, corpus: Path, root: Path, wo
       continue when "n" in c.flags and identity.euid == 0
       let seen = invoke(xsh_bin, script, root, work, c)?
       let status = stored.status
-      let expected_out = resolve_ids(stored.stdout, identity.uid, identity.gid) |> stored_bytes(_, stored.stdout_hex) |> update_expected_directory_sizes(c, _, root)?
+      let expected_out = resolve_ids(stored.stdout, identity.uid, identity.gid) |> stored_bytes(_, stored.stdout_hex) |> update_expected_directory_sizes(c, _, root)? |> expected_with_current_utc_year(c, _)?
       let expected_err = stored_bytes(stored.stderr, stored.stderr_hex)
       yield f"{c.name}: exit {seen.status}, expected {status}" when seen.status != status
       if ! same_output(c, expected_out, seen.stdout) {
