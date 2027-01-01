@@ -39,8 +39,8 @@ def lineSpan (ts : List Tok) (i j : Nat) : Bool :=
 
 variable (G : Grammar) (ops : List BinaryOperator) (ts : List Tok)
 
-inductive Derives : Bool → Item → Nat → Nat → Prop
-  | term {g term i tok} : ts[i]? = some tok → (term.inMode g).matches tok = true →
+inductive Derives : ReadMode → Item → Nat → Nat → Prop
+  | term {g term i tok} : ts[i]? = some tok → (term.inMode g.1).matches tok = true →
       Derives g (.term term) i (i + 1)
   | nameStatement {g form i} : nameStatementMatches ops form (ts.drop i) = true →
       Derives g (.nameStatement form) i i
@@ -62,16 +62,19 @@ inductive Derives : Bool → Item → Nat → Nat → Prop
       Derives g (.plus item) i j
   | list {g lines minOne item i j} : Derives g (listExpansion lines minOne item) i j →
       Derives g (.list lines minOne item) i j
-  | not {g sequences i} : sequences.all (fun s => !beginsWith g s (ts.drop i)) = true →
+  | not {g sequences i} : sequences.all (fun s => !beginsWith g.1 s (ts.drop i)) = true →
       Derives g (.not sequences) i i
   | peek {g sequences i} :
-      (sequences.any (fun s => beginsWith g s (ts.drop i)) || i == ts.length) = true →
+      (sequences.any (fun s => beginsWith g.1 s (ts.drop i)) || i == ts.length) = true →
       Derives g (.peek sequences) i i
   | line {g item i j} : Derives g item i j → lineSpan ts i j = true →
       Derives g (.line item) i j
-  | group {g item i j} : Derives true item i j → Derives g (.group item) i j
+  | group {g item i j} : Derives (true, g.2) item i j → Derives g (.group item) i j
+  | runOption {g item i j} : Derives (g.1, true) item i j → Derives g (.runOption item) i j
+  | optionBoundary {g expected i} : runOptionGroupedBoundary g ts[i]? = expected →
+      Derives g (.optionBoundary expected) i i
 
 /-- `ts` is a sentence: the start rule derives all of it. -/
-def Sentence : Prop := Derives G ops ts false (.rule G.start) 0 ts.length
+def Sentence : Prop := Derives G ops ts (false, false) (.rule G.start) 0 ts.length
 
 end Xsh.Syntax.Grammar

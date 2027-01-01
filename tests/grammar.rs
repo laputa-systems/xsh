@@ -61,11 +61,11 @@ fn rule_references(item: &Item, out: &mut Vec<&'static str>) {
         Item::Seq(items) | Item::Alt(items) => {
             items.iter().for_each(|item| rule_references(item, out))
         }
-        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => {
             rule_references(inner, out)
         }
         Item::List { item, .. } => rule_references(item, out),
-        Item::Term(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+        Item::Term(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => {}
     }
 }
 
@@ -77,11 +77,11 @@ fn words(item: &Item, out: &mut Vec<&'static str>) {
             terms.extend(sequences.iter().flatten().copied())
         }
         Item::Seq(items) | Item::Alt(items) => items.iter().for_each(|item| words(item, out)),
-        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => {
             words(inner, out)
         }
         Item::List { item, .. } => words(item, out),
-        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => {}
     }
     out.extend(terms.into_iter().filter_map(|term| match term.class {
         Class::Word(word) => Some(word),
@@ -153,11 +153,11 @@ fn spelled_terms(item: &Item, out: &mut Vec<&'static str>) {
         Item::Term(term) => terms.push(*term),
         Item::Not(sequences) | Item::Peek(sequences) => terms.extend(sequences.iter().flatten().copied()),
         Item::Seq(items) | Item::Alt(items) => items.iter().for_each(|item| spelled_terms(item, out)),
-        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => {
             spelled_terms(inner, out)
         }
         Item::List { item, .. } => spelled_terms(item, out),
-        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => {}
     }
     out.extend(terms.into_iter().filter_map(|term| match term.class {
         Class::Word(word) => Some(word),
@@ -474,6 +474,122 @@ fn assert_parser_and_grammar_agree(source: &str, accepted: bool) {
     let tokens = lex_grammar_tokens(source).expect("regression source lexes");
     let recognized = Recognizer::new(grammar()).recognize(&tokens);
     assert_eq!(recognized.is_ok(), accepted, "{source:?}: {recognized:?}");
+}
+
+const MEMBER_NEWLINE_REGRESSIONS: &[(&str, &str, bool)] = &[
+    ("seed999-no-final-lf", "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message", true),
+    ("seed999-final-lf", "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message\n", true),
+    ("original", "error FirstError = Invalid\nerror SecondError = Invalid\n\npure check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n}\n\nprint check_failure(\"invalid input\").message\n", true),
+    ("command-brace", "echo {\n.Invalid(message)\n", true),
+    ("command-word", "echo literal\n.Invalid(message)\n", true),
+    ("command-comment", "echo literal\n# comment\n\n.Invalid(message)\n", true),
+    ("block-member", "pure check_failure(message: Str) -> FirstError {\n# comment\n\n.Invalid(message)\n}\n", true),
+    ("expression-member", "let value = f()\n  .name\n", true),
+    ("expression-member-comment", "let value = f()\n# comment\n\n  .name\n", true),
+    ("same-line-member", "let value = f().name\n", true),
+    ("tight-call", "f(1, 2)\n", true),
+    ("loose-call", "let value = f (1, 2)\n", true),
+    ("loose-command-call", "f (1, 2)\n", false),
+    ("malformed-dot", "f .\n", false),
+    ("direct-tail", "let value = run.text echo x{\n  .name\n", true),
+    ("grouped-tail", "let value = (run.text echo x{\n  .name)\n", true),
+    ("grouped-target", "let value = (run.text echo{\n  .name)\n", true),
+    ("grouped-comment", "let value = (run.text echo x{\n# comment\n\n  .name)\n", true),
+    ("try-run", "let value = try run.text echo x{\n  .name\n", true),
+    ("grouped-try-run", "let value = (try run.text echo x{\n  .name)\n", true),
+    ("spawn-run", "let value = spawn run.text echo x{\n  .name\n", true),
+    ("grouped-spawn-run", "let value = (spawn run.text echo x{\n  .name)\n", true),
+    ("wait-run-operand", "let value = wait run.text echo x{\n  .name\n", true),
+    ("grouped-wait-run", "let value = (wait run.text echo x{\n  .name)\n", true),
+    ("grouped-valid-require-type", "let value = (run.text echo x{\n  .require(Str))\n", true),
+    ("grouped-malformed-require-type", "let value = (run.text echo x{\n  .require(1))\n", false),
+    ("try-malformed-require-type", "let value = try run.text echo x{\n  .require(1)\n", false),
+    ("direct-require-item", "let value = run.text echo x{\n  .require(1)\n", true),
+    ("grouped-malformed-call", "let value = (run.text echo x{\n  .name(, 1))\n", false),
+    ("grouped-closed-brace-receiver", "let value = ({a: 1}\n  .a)\n", true),
+    ("require-empty", "let value = (run.text echo x{\n .require())\n", true),
+    ("require-exact-malformed", "let value = (run.text echo x{\n .require_exact(1))\n", false),
+    ("require-stripped-malformed", "let value = (run.text echo x{\n .require_stripped(1))\n", false),
+    ("wait-loose-call", "let value = (wait run.text echo x{\n .name (1))\n", true),
+    ("wait-index", "let value = (wait run.text echo x{\n .name [0])\n", true),
+    ("wait-dot", "let value = (wait run.text echo x{\n .name .field)\n", true),
+    ("wait-multiline-call", "let value = (wait run.text echo x{\n .name (\n 1))\n", true),
+    ("wait-malformed-call", "let value = (wait run.text echo x{\n .name(,1))\n", false),
+    ("wait-malformed-index", "let value = (wait run.text echo x{\n .name[)\n", false),
+    ("opt-timeout-loose-tail", "run --timeout=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
+    ("opt-timeout-loose", "run --timeout=wait run.text echo x{\n  .name (\n  1\n)\n", true),
+    ("opt-timeout-loose-printf", "run --timeout=wait run.text echo x{\n  .name (\n  printf ready\n)\n", true),
+    ("opt-timeout-tight-tail", "run --timeout=wait run.text echo x{\n  .name(\n  1\n) true\n", true),
+    ("opt-timeout-no-newline-tail", "run --timeout=wait run.text echo x{\n  .name (1) true\n", true),
+    ("opt-timeout-comment-tail", "run --timeout=wait run.text echo x{\n  .name ( # comment\n  1\n) true\n", false),
+    ("opt-cpumax-loose-tail", "run --cpumax=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
+    ("opt-accept-loose-tail", "run --accept=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
+    ("opt-timeout-spawn-wait", "run --timeout=spawn (wait run.text echo x{\n .name (\n 1\n)) true\n", false),
+    ("seed208-depth16", "- - ! try { } < x * - { | x |\n}? and ctx ( ) < ( ) and ( ) < y and value |> enumerate\n. type |> batch\n. c? { ; | value | } as pure ( ) -> value . a ? / { [ ( ) <= c ] : Thing for { } in c > ( ) } == env ( ( ) > c ) { ; | Thing , | } not in retry backoff 2m .. 5s within 1h { | a | } % with Thing = y\n{\n} / ctx items { enum y { items } } as Stream [ proc ( ) -> a ] [ proc ( ) -> items , proc ( ) -> a ] ? not in\n- ctx a > ( ) { | x\n| } * ! wait ! y as Stream [ pure ( ) -> items ] [ items ? ] ? & true not in [ ] and ( a or ( ) ) <=\n! - { Thing : a < ( ) for value in ( ) >= b } as pure ( ) -> Set [ c ] ? as proc ( ) -> proc ( ) [ ] -> a %\n{ } unless within c . items { ; | a | } . require_stripped ( ) % [ ] <=\nx? as Set [ a ? ] ?\n", false),
+    ("ctx-member-newline", "ctx a\n.c {}\n", false),
+    ("ctx-propagated-member-newline", "ctx a\n.c? {}\n", false),
+    ("ctx-comment-member-newline", "ctx a # c\n.c? {}\n", false),
+    ("ctx-member-same-line", "ctx a .c? {}\n", true),
+    ("ctx-nested-continuation", "ctx (a\n .c?) {}\n", true),
+    ("ctx-command-member-no-block", "ctx a\n .c?\n", true),
+    ("ctx-let-member-newline", "let value = ctx a\n.c? {}\n", false),
+    ("ctx-let-member-same-line", "let value = ctx a .c? {}\n", true),
+    ("ctx-pipe-member-newline", "- ctx a |> enumerate\n.c? {}\n", false),
+    ("ctx-after-depth-close", "ctx (a)\n .c {}\n", false),
+    ("ctx-nested-comment", "ctx (a # comment\n .c) {}\n", true),
+    ("ctx-nested-call-newline", "ctx a(\n b) {}\n", true),
+    ("ctx-nested-call-body-newline", "let value = ctx a(\n b)\n {}\n", false),
+    ("ctx-body-separate-statement", "ctx a\n {}\n", true),
+    ("ctx-comment-body-separate-statement", "ctx a # comment\n {}\n", true),
+    ("ctx-let-body-newline", "let value = ctx a\n {}\n", false),
+    ("ctx-top-level-operator-continuation", "ctx a\n + b {}\n", false),
+    ("ctx-nested-operator-continuation", "ctx (a\n + b) {}\n", true),
+];
+
+#[test]
+fn command_statement_separators_and_expression_member_newlines_agree() {
+    let recognizer = Recognizer::new(grammar());
+    let mut failures = Vec::new();
+    for &(name, source, expected) in MEMBER_NEWLINE_REGRESSIONS {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        let parser = parsed.diagnostics.is_empty();
+        let recognition = lex_grammar_tokens(source)
+            .map(|tokens| recognizer.recognize(&tokens));
+        let grammar = recognition.as_ref().is_some_and(Result::is_ok);
+        eprintln!(
+            "member-newline {name}: expected={expected} parser={parser} grammar={grammar} parser_diagnostics={:?} recognition={recognition:?}",
+            parsed.diagnostics,
+        );
+        if parser != expected || grammar != expected || recognition.is_none() {
+            failures.push(name);
+        }
+    }
+    assert!(failures.is_empty(), "member newline failures: {failures:?}");
+}
+
+#[test]
+fn context_lookahead_preserves_raw_top_level_line_boundaries() {
+    use xsh::frontend::syntax::grammar::{NameStatementForm, name_statement_matches};
+
+    for (source, expected) in [
+        ("ctx a .c? {}\n", true),
+        ("ctx a\n.c? {}\n", false),
+        ("ctx a # c\n.c? {}\n", false),
+        ("ctx (a\n .c?) {}\n", true),
+        ("ctx (a)\n .c {}\n", false),
+        ("ctx a(\n b) {}\n", true),
+        ("ctx a(\n b)\n {}\n", false),
+        ("ctx a\n {}\n", false),
+        ("ctx a # comment\n {}\n", false),
+        ("ctx a\n + b {}\n", false),
+    ] {
+        let tokens = lex_grammar_tokens(source).expect("ctx regression lexes");
+        assert_eq!(
+            name_statement_matches(NameStatementForm::Context, |offset| tokens.get(offset).copied()),
+            expected,
+            "{source:?}",
+        );
+    }
 }
 
 #[test]
@@ -1705,7 +1821,7 @@ fn an_error_facet_before_a_range_is_not_a_qualified_facet() {
 }
 
 /// One JSON line of the Lean corpus: the grammar tokens of a part and whether
-/// the parser accepts it. Tokens are `[tag, keyword, text, glued, next_glued]`
+/// the parser accepts it. Tokens are `[tag, keyword, text, glued, next_glued, next_line_break]`
 /// with tags and keywords as positions in `TokenTag::ALL` and `Keyword::ALL`
 /// (`-1` for no keyword).
 fn lean_corpus_line(
@@ -1742,7 +1858,7 @@ fn lean_corpus_line(
             .map_or(-1, |keyword| Keyword::ALL.iter().position(|k| *k == keyword).expect("listed keyword") as i64);
         let _ = write!(line, "[{tag},{keyword},");
         string(&mut line, token.text);
-        let _ = write!(line, ",{},{}]", token.glued, token.next_glued);
+        let _ = write!(line, ",{},{},{}]", token.glued, token.next_glued, token.next_line_break);
     }
     line.push_str("],\"lookaheads\":\"");
     line.push_str(&lookahead_record(tokens));
@@ -1750,25 +1866,29 @@ fn lean_corpus_line(
     line
 }
 
-/// The Rust lookaheads at every position of `tokens`, six characters each:
-/// `name_statement_matches` for the expression, command and proc-command
+/// The Rust lookaheads at every position of `tokens`, nine characters each:
+/// `name_statement_matches` for the expression, command, proc-command and ctx-block
 /// forms, `argument_starts_chain` attached and spaced (`0` or `1`), and
-/// `context_scope_suffix_lookahead` (`n` for none, else `0` or `1`).
+/// `context_scope_suffix_lookahead` (`n` for none, else `0` or `1`), and
+/// `run_option_grouped_boundary` in ordinary and run-option context.
 /// `formal/scripts/GrammarCorpus.lean` checks each against `Lookahead.lean`.
 fn lookahead_record(tokens: &[xsh::frontend::syntax::grammar::GrammarToken<'_>]) -> String {
     use xsh::frontend::syntax::grammar::{
         NameStatementForm, argument_starts_chain, context_scope_suffix_lookahead, name_statement_matches,
+        run_option_grouped_boundary,
     };
     let bit = |value: bool| if value { '1' } else { '0' };
-    let mut out = String::with_capacity(tokens.len() * 6);
+    let mut out = String::with_capacity(tokens.len() * 9);
     for position in 0..tokens.len() {
         let peek = |offset: usize| tokens.get(position + offset).copied();
-        for form in [NameStatementForm::Expression, NameStatementForm::Command, NameStatementForm::ProcCommand] {
+        for form in [NameStatementForm::Expression, NameStatementForm::Command, NameStatementForm::ProcCommand, NameStatementForm::Context] {
             out.push(bit(name_statement_matches(form, peek)));
         }
         out.push(bit(argument_starts_chain(peek, true)));
         out.push(bit(argument_starts_chain(peek, false)));
         out.push(context_scope_suffix_lookahead(peek).map_or('n', bit));
+        out.push(bit(run_option_grouped_boundary(false, peek(0))));
+        out.push(bit(run_option_grouped_boundary(true, peek(0))));
     }
     out
 }
@@ -1826,6 +1946,13 @@ fn write_lean_grammar_corpus() {
             let tokens = lex_grammar_tokens(source).expect("parameter comment case lexes");
             lines.push(lean_corpus_line(&format!("parameter-comments:{accepted}:{index}"), &tokens, accepted));
         }
+    }
+    // Preserve the parser's actual verdict for the independent Lean corpus.
+    // Do not skip a source because the generated Rust grammar disagrees.
+    for &(name, source, _) in MEMBER_NEWLINE_REGRESSIONS {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        let tokens = lex_grammar_tokens(source).expect("member newline regression lexes");
+        lines.push(lean_corpus_line(&format!("member-newline:{name}"), &tokens, parsed.diagnostics.is_empty()));
     }
     let out = root.join(".work/grammar-corpus.jsonl");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();

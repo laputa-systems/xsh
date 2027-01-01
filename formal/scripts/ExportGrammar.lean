@@ -71,6 +71,7 @@ private def nameStatementText : NameStatementForm → String
   | .expression => "NameStatementForm::Expression"
   | .command => "NameStatementForm::Command"
   | .procCommand => "NameStatementForm::ProcCommand"
+  | .context => "NameStatementForm::Context"
 
 private def indent (depth : Nat) : String := String.ofList (List.replicate (4 * depth) ' ')
 
@@ -91,6 +92,8 @@ private partial def itemText (depth : Nat) : Item → String
   | .peek sequences => s!"Item::Peek({sequencesText sequences})"
   | .line item => boxed "Item::Line" item
   | .group item => boxed "Item::Group" item
+  | .runOption item => boxed "Item::RunOption" item
+  | .optionBoundary expected => s!"Item::OptionBoundary({rustBool expected})"
 where
   listText (constructor : String) (items : List Item) : String :=
     if items.isEmpty then s!"{constructor}(vec![])" else
