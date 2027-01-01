@@ -147,10 +147,10 @@ pub enum LineContinuation {
 }
 
 /// Whether a line beginning with `first` (followed by `second`) continues the
-/// expression on the line before it. No continuation token can begin a
-/// statement, so a line break never silently joins two statements; the item
-/// expression `.name` is the one exception, and it is always postfix at the
-/// start of a line.
+/// expression on the line before it. A leading `.name` is also an item
+/// expression. An opening brace may end a literal command or run word, so
+/// the grammar projection retains the physical newline there; the grammar
+/// decides whether this is a separator or an expression member suffix.
 pub fn line_continuation(
     first: TokenTag,
     first_keyword: Option<Keyword>,
@@ -800,7 +800,7 @@ pub const PATTERN_MEMBER: [Term; 2] = [token_term(TokenTag::Dot, false), token_t
 pub enum PostfixForm { Member, SafeMember, Index, SafeIndex, Call, Propagation }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NameStatementForm { Expression, Command, ProcCommand }
+pub enum NameStatementForm { Expression, Command, ProcCommand, Context }
 
 impl PostfixForm {
     pub const ALL: [Self; 6] = [Self::Member, Self::SafeMember, Self::Index, Self::SafeIndex, Self::Call, Self::Propagation];
@@ -822,6 +822,12 @@ impl PostfixForm {
             term
         })
     }
+}
+
+/// The parser stops a run-option expression before a loose grouped opener
+/// whose immediate raw successor begins a line break.
+pub fn run_option_grouped_boundary(run_option: bool, token: Option<GrammarToken<'_>>) -> bool {
+    run_option && token.is_some_and(|token| token.tag == TokenTag::LParen && !token.glued && token.next_line_break)
 }
 
 /// Name-led statements select expression parsing only for an attached suffix
@@ -873,6 +879,11 @@ pub fn name_starts_context<'s>(mut peek: impl FnMut(usize) -> Option<GrammarToke
     }
     let mut depth = 0;
     for offset in 1.. {
+        // The grammar projection can fold a physical continuation newline;
+        // the parser selects ctx only before a raw top-level line break.
+        if depth == 0 && peek(offset - 1).is_some_and(|token| token.next_line_break) {
+            return false;
+        }
         match peek(offset).map(|token| token.tag) {
             Some(TokenTag::LParen | TokenTag::LBracket) => depth += 1,
             Some(TokenTag::RParen | TokenTag::RBracket) if depth > 0 => depth -= 1,
@@ -1077,11 +1088,11 @@ pub fn removed_scope_command_at<'s>(mut peek: impl FnMut(usize) -> Option<Gramma
 }
 
 pub fn name_statement_matches<'s>(form: NameStatementForm, mut peek: impl FnMut(usize) -> Option<GrammarToken<'s>>) -> bool {
-    let expression = name_statement_is_expression(&mut peek);
     match form {
-        NameStatementForm::Expression => expression,
-        NameStatementForm::Command => !expression,
-        NameStatementForm::ProcCommand => !expression && core_command_at(&mut peek).is_none() && removed_scope_command_at(peek).is_none(),
+        NameStatementForm::Expression => name_statement_is_expression(peek),
+        NameStatementForm::Command => !name_statement_is_expression(peek),
+        NameStatementForm::ProcCommand => !name_statement_is_expression(&mut peek) && core_command_at(&mut peek).is_none() && removed_scope_command_at(peek).is_none(),
+        NameStatementForm::Context => name_starts_context(peek),
     }
 }
 
@@ -1113,6 +1124,8 @@ pub enum Item {
     /// Zero-width: this is not the start of a complete `cd (...) { ... }` or
     /// `env (...) { ... }` scope.
     NotContextScope,
+    /// Zero-width: compare the inherited run-option grouped-call boundary.
+    OptionBoundary(bool),
     Rule(&'static str),
     Seq(Vec<Item>),
     Alt(Vec<Item>),
@@ -1136,6 +1149,8 @@ pub enum Item {
     Line(Box<Item>),
     /// Parentheses parsed as an expression own their closing delimiter.
     Group(Box<Item>),
+    /// Read the item with the run-option context inherited by all descendants.
+    RunOption(Box<Item>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -1213,11 +1228,14 @@ pub struct GrammarToken<'s> {
     /// The next lexer token touches this one, before comments and line breaks
     /// are normalized. A standalone command flag depends on that boundary.
     pub next_glued: bool,
+    /// Immediate next raw lexer token is a newline or comment.
+    pub next_line_break: bool,
 }
 
 /// The terminals the productions read for `source`: comments are dropped, a
-/// continuation line is joined to the line before it, and each other run of
-/// line breaks becomes one `NEWLINE`. A command line continued with `\` has
+/// continuation line is joined to the line before it (except a member
+/// continuation after an opening brace), and each other run of line breaks
+/// becomes one `NEWLINE`. A command line continued with `\` has
 /// no line break to join: the lexer emits no token for the backslash or its
 /// line break. The end-of-input token is not included.
 pub fn grammar_tokens<'s>(source: &'s str, table: &TokenTable) -> Vec<GrammarToken<'s>> {
@@ -1253,7 +1271,10 @@ pub fn grammar_tokens<'s>(source: &'s str, table: &TokenTable) -> Vec<GrammarTok
                         table.tag_at(next + 1).filter(|_| next + 1 < length),
                         table.keyword_at(next + 1),
                     )
-                    .is_some();
+                    .is_some_and(|continuation| {
+                        continuation != LineContinuation::Member
+                            || tokens.last().is_none_or(|token| token.tag != TokenTag::LBrace)
+                    });
                 if joins {
                     continued = true;
                 } else if tokens
@@ -1266,6 +1287,7 @@ pub fn grammar_tokens<'s>(source: &'s str, table: &TokenTable) -> Vec<GrammarTok
                         text: "\n",
                         glued: false,
                         next_glued: table.end_at(index, source) == table.start_at(index + 1),
+                        next_line_break: matches!(table.tag_at(index + 1), Some(TokenTag::Newline | TokenTag::Comment)),
                     });
                 }
                 index = next;
@@ -1284,6 +1306,7 @@ pub fn grammar_tokens<'s>(source: &'s str, table: &TokenTable) -> Vec<GrammarTok
                     text: text(index),
                     glued: adjacent || continued,
                     next_glued: table.end_at(index, source) == table.start_at(index + 1),
+                    next_line_break: matches!(table.tag_at(index + 1), Some(TokenTag::Newline | TokenTag::Comment)),
                 });
                 continued = false;
                 index += 1;

@@ -37,7 +37,16 @@ structure Tok where
   glued : Bool
   /-- The next lexer token touches this one. -/
   nextGlued : Bool
+  /-- The immediate raw lexer token is a newline or comment. -/
+  nextLineBreak : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- Grouped token classes and the inherited run-option expression context. -/
+abbrev ReadMode := Bool × Bool
+
+/-- The parser leaves a spaced grouped run target unconsumed in option expressions. -/
+def runOptionGroupedBoundary (mode : ReadMode) (tok : Option Tok) : Bool :=
+  mode.2 && (tok.map fun t => t.tag == .lParen && !t.glued && t.nextLineBreak).getD false
 
 /-- The token classes a terminal can match (`Class`). -/
 inductive Class where
@@ -70,6 +79,7 @@ inductive NameStatementForm where
   | expression
   | command
   | procCommand
+  | context
   deriving DecidableEq, Repr, Inhabited
 
 /-- A production body in extended BNF (`Item`). -/
@@ -100,6 +110,10 @@ inductive Item where
   | line (item : Item)
   /-- Parentheses parsed as an expression own their closing delimiter. -/
   | group (item : Item)
+  /-- Run option expressions retain their context through nested groups. -/
+  | runOption (item : Item)
+  /-- Zero-width: the grouped run target boundary has the requested verdict. -/
+  | optionBoundary (expected : Bool)
   deriving Repr, Inhabited
 
 inductive Section where
