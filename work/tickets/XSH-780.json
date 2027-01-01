@@ -21,7 +21,7 @@
   ],
   "resolution": "done",
   "completion": {
-    "revision": "3fb8d61296a97238c1989139c0f69f42dd17a9f0",
+    "revision": "a6cde11ecb53a322c6135b6fa8f6aad7552ec7be",
     "verified": "Master already carries the shared enum representation (212583246: Tag(Arc<LoweredTagValue>), Arc::make_mut COW; 5e576fae2 inline SmallVec payloads); xsqlite's pinned aefac4c6 (2026-12-25) predates it. Dated sentry measurement (2027-01-01, verification xsh, 3 paired alternating rounds, host load 4-9): 401-node left-deep count_nodes 4.479 -> 0.352 ms (12.72x); rebuild(401) 9.210 -> 0.804 ms (11.46x); xsqlite ast.Expr count_nodes(401) 4.447 -> 0.341 ms (13.04x), compile-shaped rewrite(99 left) 0.710 -> 0.217 ms vs balanced 0.212 ms; real xsqlite c46b2c8 engine compile 50-atom left-deep OR 5.952 -> 2.327 ms vs balanced 2.211 ms (ratio 1.78x -> 1.05x), 200-atom left-deep 63.529 -> 8.271 ms (7.68x). Value semantics: new shared_tag_value_tests (401-node binding shares Arc and leaves child strong_count 1; COW mutation through visit_children_mut leaves original unchanged), semantics.xsh ok; xsht native suites 87 passed; cargo test --lib 3847 passed, 0 failed, 17 ignored; native-lex compare 3675 inputs, 0 differ. Details: docs/measurements/XSH-780.md."
   }
 }
