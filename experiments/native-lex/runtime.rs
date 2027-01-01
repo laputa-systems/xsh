@@ -25,7 +25,7 @@ use crate::sema::types::CallableKind;
 use crate::symbol::Name;
 use crate::syntax::node::{BinaryOp, Effect};
 use crate::syntax::parser::Parser;
-use crate::trace::{TracebackFrame, TracebackRenderer};
+use crate::trace::{TraceError, Traceback, TracebackFrame, TracebackRenderer};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -506,7 +506,7 @@ impl Entry {
         if let Some((span, path)) = raised.path {
             let mut frames = evaluator.call_stack.clone();
             frames.extend(path.into_iter().rev());
-            evaluator.record_returned_failure(&raised.error, span, frames);
+            record_returned_failure(evaluator, &raised.error, span, frames);
         }
         if let Some(span) = escaped {
             return Ran::Failed(lowered_ops::lowered_propagated_runtime_error(raised.error, span));
@@ -983,11 +983,17 @@ impl<'e> Runtime<'e> {
     }
 
     /// Records that the `?` or the statement at `at` propagates the error, unless an earlier one did.
-    /// A plain function's fatal unwind keeps the location where it left that function.
+    /// A plain function's fatal unwind keeps the location where it left that function. An error
+    /// payload that is not a runtime error reports the outermost `?`, as the interpreter's
+    /// question propagation replaces its pending traceback at each one.
     #[cold]
     pub fn propagated(&self, mut exit: Exit, at: At) -> Exit {
         if let ExitKind::Raised(raised) = &mut *exit.0 {
-            raised.path.get_or_insert_with(|| (at.span(), Vec::new()));
+            if matches!(raised.error, Value::Error(_) | Value::RunError(_)) {
+                raised.path.get_or_insert_with(|| (at.span(), Vec::new()));
+            } else {
+                raised.path = Some((at.span(), Vec::new()));
+            }
         }
         exit
     }
@@ -1356,6 +1362,38 @@ impl<'e> Runtime<'e> {
     pub fn member(&self, needle: R<'_>, list: R<'_>, at: At) -> Result<bool, Exit> {
         let span = at.span();
         lowered_ops::lowered_membership_value(&needle.value(), list.borrowed(), span).map_err(Exit::fault)
+    }
+
+    /// `set.add(item)`: the set with the item, updated in place when this handle is its
+    /// only holder.
+    pub fn set_add(&self, set: V, item: V, at: At) -> Result<V, Exit> {
+        self.set_method(set, "add", Some(item), at)
+    }
+
+    /// `set.remove(item)`: the set without the item.
+    pub fn set_remove(&self, set: V, item: V, at: At) -> Result<V, Exit> {
+        self.set_method(set, "remove", Some(item), at)
+    }
+
+    /// `set.to_list()`: the set's elements in order.
+    pub fn set_to_list(&self, set: V, at: At) -> Result<V, Exit> {
+        self.set_method(set, "to_list", None, at)
+    }
+
+    /// `list.to_set()`: the set of the list's elements.
+    pub fn list_to_set(&self, list: V, at: At) -> Result<V, Exit> {
+        lowered_ops::lowered_method_value(list.0, "to_set", super::MethodArgs::new(), at.span()).map(V).map_err(Exit::fault)
+    }
+
+    /// `left | right`, `left & right` and `left - right` on two sets.
+    pub fn set_binary(&self, op: BinaryOp, left: V, right: V, at: At) -> Result<V, Exit> {
+        lowered_ops::lowered_binary_value(op, left.0, right.0, at.span()).map(V).map_err(Exit::fault)
+    }
+
+    fn set_method(&self, set: V, name: &str, argument: Option<V>, at: At) -> Result<V, Exit> {
+        let mut args: super::MethodArgs = super::MethodArgs::new();
+        if let Some(argument) = argument { args.push(argument.0); }
+        lowered_ops::lowered_method_value(set.0, name, args, at.span()).map(V).map_err(Exit::fault)
     }
 
     /// Appends what an interpolation of the value shows.
@@ -2123,6 +2161,7 @@ impl<'a> R<'a> {
             LoweredValue::BytesView(view) => view.as_slice().len(),
             LoweredValue::Str(text) => text.len(),
             LoweredValue::Map(entries) => entries.len(),
+            LoweredValue::Set(elements) => elements.len(),
             _ => self.items().len(),
         }
     }
@@ -2449,10 +2488,22 @@ pub fn error_value(family: &str, identity: &str, variant: &str, fields: Vec<(&st
 
 /// `Err(error)` of an error value that a call returned.
 #[cold]
-pub fn raise_value(value: V) -> Exit {
-    match value.0 {
-        LoweredValue::Error(error) => Exit::raised(*error),
-        other => unreachable!("a checked error value, not {}", other.type_name()),
+pub fn raise_value(value: V) -> Exit { Exit::raised(value.0.into_value()) }
+
+/// Records the traceback of a compiled call's returned failure the way the interpreter does:
+/// a runtime error payload keeps its propagation traceback, and any other error payload is
+/// reported as that value's error face.
+fn record_returned_failure(evaluator: &mut Evaluator, error: &Value, span: Span, frames: Vec<TracebackFrame>) {
+    if matches!(error, Value::Error(_) | Value::RunError(_)) {
+        evaluator.record_returned_failure(error, span, frames);
+    } else {
+        evaluator.pending_traceback = Some(Traceback {
+            failing_span: Some(span),
+            exe_path: evaluator.exe_path_for_traceback(),
+            operation_kind: "result.propagate".to_string(),
+            error: TraceError::from_value(error),
+            frames,
+        });
     }
 }
 
@@ -2978,7 +3029,7 @@ impl Program {
         };
         if let Some((span, mut frames)) = raised.path {
             frames.reverse();
-            self.evaluator.record_returned_failure(&raised.error, span, frames);
+            record_returned_failure(&mut self.evaluator, &raised.error, span, frames);
         }
         if let Some(span) = escaped {
             return Err(lowered_ops::lowered_propagated_runtime_error(raised.error, span));
