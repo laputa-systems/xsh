@@ -7,7 +7,7 @@
   },
   "title": "Recursive enum values copy bound subtrees (AST traversal pays O(subtree) per binding)",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "xsqlite's compile-side profiling found recursive enum value semantics copy the bound subtree: binding `ast.Binary(op, left, right)` copies the bound subtree, so a pure traversal of a 401-node left-deep `OR` AST tree (count_nodes) costs 11.7 ms against ~0.1 ms expected; a rebuild costs 10 ms; scaling is n^1.7–2. A 50-atom left-deep OR filter compiles in 17.6 ms vs 3.4 ms for the same 50 atoms as a balanced parenthesized tree; a 200-atom OR parses in 122–175 ms and compiles in 92–181 ms; with subqueries (rec 1148) compile_expr is 261 ms of a ~280–560 ms step; rec 1534 compile_expr 160 ms. `match` itself copies, and xsqlite found no idiom to avoid it. Impact: xsqlite's compile pass is dominated by this, and any script traversing an AST or tree built from recursive enums pays the same.",
   "recommendation": "Avoid copying bound recursive-enum payloads on every binding and match: represent them as a shared/refcounted handle or flat arena index (so binding or matching hands over a reference), or provide a non-copying binding/match idiom documented for AST traversals. Preserve value semantics for mutation (copy-on-write where a subtree is modified) so programs stay observably the same. Measure with the same 401-node left-deep OR count_nodes micro-bench and the 50/200-atom OR filter compile times.",
   "done_when": [
@@ -18,5 +18,10 @@
     "src/runtime/eval",
     "src/runtime/eval/indexed",
     "docs/measurements"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "3fb8d61296a97238c1989139c0f69f42dd17a9f0",
+    "verified": "Master already carries the shared enum representation (212583246: Tag(Arc<LoweredTagValue>), Arc::make_mut COW; 5e576fae2 inline SmallVec payloads); xsqlite's pinned aefac4c6 (2026-12-25) predates it. Dated sentry measurement (2027-01-01, verification xsh, 3 paired alternating rounds, host load 4-9): 401-node left-deep count_nodes 4.479 -> 0.352 ms (12.72x); rebuild(401) 9.210 -> 0.804 ms (11.46x); xsqlite ast.Expr count_nodes(401) 4.447 -> 0.341 ms (13.04x), compile-shaped rewrite(99 left) 0.710 -> 0.217 ms vs balanced 0.212 ms; real xsqlite c46b2c8 engine compile 50-atom left-deep OR 5.952 -> 2.327 ms vs balanced 2.211 ms (ratio 1.78x -> 1.05x), 200-atom left-deep 63.529 -> 8.271 ms (7.68x). Value semantics: new shared_tag_value_tests (401-node binding shares Arc and leaves child strong_count 1; COW mutation through visit_children_mut leaves original unchanged), semantics.xsh ok; xsht native suites 87 passed; cargo test --lib 3847 passed, 0 failed, 17 ignored; native-lex compare 3675 inputs, 0 differ. Details: docs/measurements/XSH-780.md."
+  }
 }
