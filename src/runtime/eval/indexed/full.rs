@@ -16487,7 +16487,10 @@ impl<'a> FullDecoder<'a> {
                             &declared,
                             &ty,
                         )? || self.checked_imported_callable_relationship(instruction, &declared, &ty)?,
-                        None => self.checked_imported_callable_relationship(instruction, &self.derive_checked_field_type(instruction)?, &ty)?,
+                        None => {
+                            let declared = self.derive_checked_field_type(instruction)?;
+                            declared == ty || self.checked_imported_callable_relationship(instruction, &declared, &ty)?
+                        }
                     }
                 } else {
                     let declared = self.derive_checked_field_type(instruction)?;
