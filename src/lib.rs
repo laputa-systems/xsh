@@ -1,5 +1,7 @@
 #![recursion_limit = "256"]
 #![feature(allocator_ext)]
+// Hypervisor.framework passes and returns a 16-byte SIMD register by value.
+#![feature(simd_ffi)]
 extern crate self as xsh;
 
 #[doc(hidden)]

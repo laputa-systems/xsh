@@ -34,5 +34,5 @@ pub(crate) unsafe fn close(fd: RawFd) {
     // SAFETY: the caller guarantees the script owns this descriptor.
     unsafe { rustix::io::close(fd) };
     // A closed VM descriptor ends every guest-memory slot that named it.
-    crate::modules::guest_memory::close_vm(fd);
+    crate::modules::guest_memory::close_vm(crate::modules::guest_memory::Owner::Fd(fd));
 }

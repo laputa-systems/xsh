@@ -908,8 +908,7 @@ impl Evaluator {
     }
 
     /// The mapping a SharedMap names, or the error of one that is closed.
-    #[cfg(target_os = "linux")]
-    fn lowered_active_map(
+    pub(super) fn lowered_active_map(
         &self, value: Option<&LoweredValue>, span: Span,
     ) -> Result<Result<&fs_module::SharedMapping, RuntimeError>, RuntimeError> {
         let Some(LoweredValue::SharedMap(handle)) = value else {

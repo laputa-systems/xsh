@@ -132,6 +132,10 @@ fn module_docs(module: &str) -> ApiDocs {
         "locale" => ("Locale numeric and month metadata.", "Reads an explicit locale without changing process or thread locale. Bytes retain their encoding. musl uses a committed GNU libc metadata projection with exact supported names and aliases; other targets query installed native locales. Unavailable names return errors. This does not provide collation or character classes."),
         "numeric" => ("Native C long double text conversion.", "Uses an isolated C locale and the target C long double precision and range; values never pass through XSH Float."),
         "cpu" => ("CPU capability queries.", ""),
+        "darwin" => (
+            "Apple Silicon Hypervisor.framework virtualization: VMs, guest memory, vCPUs, registers, interrupts and the GIC.",
+            "Every entry acts on the host through Hypervisor.framework and requires the com.apple.security.hypervisor entitlement; the process effect makes those calls explicit. On any other platform, and on Intel macOS, each entry fails with HvError.Unsupported, and hv_registers, hv_sys_registers and hv_simd_registers still list the register names. A binary without the entitlement fails with HvError.Denied. The module owns at most one VM per process and one host thread per vCPU, because Hypervisor.framework binds a vCPU and its registers to the thread that created it: hv_vcpu_create starts that thread, hv_resume arms it without waiting, hv_exited returns a descriptor that becomes readable when the vCPU has an exit, hv_take_exit reports the exit once and clears it, and hv_stop asks every running vCPU of the VM to leave the guest, which reports Canceled. A vCPU's registers, system registers and timer state are readable and writable only while it is stopped, which is the state after hv_take_exit and before hv_resume; hv_resume refuses a vCPU whose exit has not been taken. vm, vcpu and the descriptor hv_exited returns are integers the script owns: hv_vm_destroy destroys any remaining vCPUs, hv_vcpu_destroy stops a running vCPU first, and the descriptor is closed with unix.close_fd. hv_vm_map pins the SharedMap it maps: memory.close fails with fs-map while a VM maps any of it, and hv_vm_unmap, hv_vm_destroy or closing the mapping's range release the pin. Guest addresses, host offsets and lengths are multiples of hv_page_size, a positive length cannot wrap, and two live mappings cannot share guest addresses or host pages. GIC entries report HvError.Unsupported when the host lacks the GIC v3 device; Hypervisor.framework has no destroy for it, so hv_gic_destroy releases XSH's claim and the device ends with the VM.",
+        ),
         "diff" => ("Unified diff generation.", ""),
         "dns" => (
             "DNS lookup and name resolution helpers.",
@@ -2526,6 +2530,166 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads or writes a process-scoped utility cache entry.",
             "Cache state belongs to the current process and is not a durable configuration or cross-process store.",
             &["utils", "cache", "process-state"],
+        )),
+        ("darwin", "hv_vm_create") => Some((
+            "Creates the process's VM and returns its handle.",
+            "At most one VM exists per process. A second call while one exists fails with HvError.Invalid. Without the com.apple.security.hypervisor entitlement or when the host refuses VM creation the call fails with HvError.Denied.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_vm_destroy") => Some((
+            "Destroys a VM and any vCPU it still has.",
+            "Running vCPUs are stopped first, every guest mapping is unmapped and released, and the GIC ends with the VM. The handle and every vCPU handle of that VM are then HvError.Closed.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_max_vcpu_count") => Some((
+            "Returns the maximum number of vCPUs the host allows.",
+            "Read from Hypervisor.framework; it is fixed for the machine.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_page_size") => Some((
+            "Returns the host page size guest mappings must align to.",
+            "16384 on Apple Silicon. Guest addresses, host offsets and lengths of hv_vm_map and hv_vm_unmap are multiples of it.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_vm_map") => Some((
+            "Maps a range of a shared mapping into the guest physical address space.",
+            "memory is a SharedMap from fs.map_shared, offset and length select the host range inside it, ipa is the guest physical address and perms selects read, write and execute access. offset, length and ipa are positive multiples of the page size, the range lies inside the mapping, neither address arithmetic wraps, and the guest range and host range must not overlap a live mapping of the VM; otherwise the call fails with HvError.Invalid. The mapping stays pinned until hv_vm_unmap, hv_vm_destroy or the VM's end: memory.close fails with fs-map while a guest mapping names it, and dropping the map handle while pinned keeps it mapped until the pin ends.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_vm_unmap") => Some((
+            "Unmaps a guest physical range and releases its pin.",
+            "The range must be exactly one that hv_vm_map mapped, or the call fails with HvError.Invalid. The pinned SharedMap is released with the mapping.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_vcpu_create") => Some((
+            "Creates a vCPU and the host thread that owns it and returns its handle.",
+            "Hypervisor.framework binds a vCPU to its creating thread, so XSH creates it on a dedicated thread and runs every vCPU operation there. A VM may fail to create a vCPU when the GIC was created afterwards or the host's vCPU limit is reached.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_vcpu_destroy") => Some((
+            "Destroys a vCPU and joins its thread.",
+            "A running vCPU is stopped first and its untaken exit is discarded. The handle is HvError.Closed afterwards.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_resume") => Some((
+            "Arms a stopped vCPU to run the guest on its thread without waiting.",
+            "The call returns at once; poll hv_exited and call hv_take_exit to receive the exit. A vCPU whose exit has not been taken fails with HvError.Invalid; a vCPU that is already running is left as it is.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_exited") => Some((
+            "Opens a descriptor that becomes readable when a vCPU has an exit to take.",
+            "Pass the descriptor to unix.poll_fds together with any others the monitor serves. Reading from it would hide an exit. The script owns the descriptor and closes it with unix.close_fd.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_take_exit") => Some((
+            "Takes the exit of a stopped vCPU once and clears it.",
+            "Returns .Canceled after hv_stop, .Exception with the syndrome (ESR), faulting virtual address (FAR) and faulting physical address for an exception such as HVC, WFI, MMIO or a stage-2 abort, .VtimerActivated when the virtual timer became pending, or .Unknown. A vCPU that is running or has no untaken exit fails with HvError.Invalid; a run that Hypervisor.framework refused fails with HvError.Host and its code.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_stop") => Some((
+            "Stops every running vCPU of a VM.",
+            "Calls hv_vcpus_exit for each running vCPU and waits for each to leave the guest. Each then reports .Canceled from hv_take_exit. Stopped vCPUs are not disturbed and their next hv_resume enters the guest.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_get_reg") => Some((
+            "Reads a general-purpose register of a stopped vCPU.",
+            "reg selects X0 to X30, PC, CPSR, FPCR or FPSR. Reading a running vCPU fails with HvError.Invalid.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_reg") => Some((
+            "Writes a general-purpose register of a stopped vCPU.",
+            "reg selects X0 to X30, PC, CPSR, FPCR or FPSR; value is the register's 64-bit unsigned value as an integer. Writing a running vCPU fails with HvError.Invalid.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_get_sys_reg") => Some((
+            "Reads a system register of a stopped vCPU.",
+            "reg names a register from hv_sys_registers. A register the host does not support, such as the physical timer without a GIC, fails with HvError.Unsupported.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_sys_reg") => Some((
+            "Writes a system register of a stopped vCPU.",
+            "reg names a register from hv_sys_registers; writing an identification register marked read-only, such as MIDR_EL1 or ID_AA64PFR0_EL1, fails with HvError.Invalid before Hypervisor.framework is called. The physical timer registers need a GIC.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_get_simd_reg") => Some((
+            "Reads a SIMD and floating-point register of a stopped vCPU.",
+            "reg selects Q0 to Q31. Returns its 16 bytes.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_simd_reg") => Some((
+            "Writes a SIMD and floating-point register of a stopped vCPU.",
+            "reg selects Q0 to Q31; value must be exactly 16 bytes, or the call fails with HvError.Invalid.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_registers") => Some((
+            "Lists the general-purpose register names hv_get_reg and hv_set_reg accept.",
+            "Requires Hypervisor.framework like the rest of the module; off Apple Silicon it fails with HvError.Unsupported.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_sys_registers") => Some((
+            "Lists the system register names hv_get_sys_reg and hv_set_sys_reg accept.",
+            "Requires Hypervisor.framework like the rest of the module; off Apple Silicon it fails with HvError.Unsupported.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_simd_registers") => Some((
+            "Lists the SIMD register names hv_get_simd_reg and hv_set_simd_reg accept.",
+            "Requires Hypervisor.framework like the rest of the module; off Apple Silicon it fails with HvError.Unsupported.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_pending_interrupt") => Some((
+            "Sets the pending state of a virtual interrupt line of a vCPU.",
+            "Hypervisor.framework clears a pending interrupt after hv_resume returns, so set it before each resume. The call fails with HvError.Unsupported once the VM has a GIC, whose lines are driven by hv_set_spi and the guest's GIC registers instead.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_get_vtimer_mask") => Some((
+            "Returns whether a vCPU's virtual timer is masked.",
+            "The mask suppresses exits when the virtual timer becomes pending.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_vtimer_mask") => Some((
+            "Masks or unmasks a vCPU's virtual timer.",
+            "A .VtimerActivated exit sets the mask; clear it once the guest's virtual timer interrupt has been acknowledged so the timer can exit again.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_get_vtimer_offset") => Some((
+            "Returns the offset between the guest virtual counter and the host counter.",
+            "CNTVCT_EL0 = mach_absolute_time() - offset.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_vtimer_offset") => Some((
+            "Sets the offset between the guest virtual counter and the host counter.",
+            "CNTVCT_EL0 = mach_absolute_time() - offset, so the difference of two readings is unaffected and a snapshot restores the guest clock by restoring the offset.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_get_exec_time") => Some((
+            "Returns the cumulative execution time of a vCPU in mach_absolute_time units.",
+            "The value is monotonic while the vCPU exists.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_config") => Some((
+            "Returns the GIC v3 geometry a device tree needs.",
+            "Reports the distributor size and alignment, the per-vCPU redistributor size and the redistributor region size and alignment, the SPI interrupt range and the guest virtual timer's interrupt id. Fails with HvError.Unsupported when the host has no GIC v3 device.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_create") => Some((
+            "Creates the VM's GIC v3 device.",
+            "Call it after hv_vm_create and before hv_vcpu_create. distributor_base and redistributor_base are guest physical addresses aligned to the values hv_gic_config reports, and the GIC regions must not overlap guest memory. A VM has one GIC; creating it twice or on a VM with vCPUs fails with HvError.Invalid or the host's refusal.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_destroy") => Some((
+            "Releases the VM's GIC.",
+            "Hypervisor.framework has no destroy for the GIC device: it lives until hv_vm_destroy. This call releases XSH's claim, refuses an unknown or GIC-less VM, and a second call fails with HvError.Invalid. It does not reset the guest-visible distributor state.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_spi") => Some((
+            "Sets the level of a Shared Peripheral Interrupt of the VM's GIC.",
+            "intid must lie in the SPI range hv_gic_config reports; any other interrupt id fails with HvError.Invalid. The VM must have a GIC.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_set_irq") => Some((
+            "Sets the level of an SPI interrupt line, an alias of hv_set_spi.",
+            "Hypervisor.framework drives only SPI lines through the host, so intid is validated against the SPI range exactly as hv_set_spi does.",
+            &["darwin", "hv", "virtualization"],
         )),
         _ => None,
     };
