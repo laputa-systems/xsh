@@ -86,6 +86,12 @@ impl TypeMaterializationBudget {
             })?;
         Ok(())
     }
+
+    /// Charges the expanded node count of a type materialized earlier in the
+    /// same pools, so a cached use counts against the same work limit.
+    fn charge_expanded(&mut self, amount: usize) -> Result<(), IrVerifyError> {
+        self.charge(amount)
+    }
 }
 
 pub(super) struct MaterializedTypes<'a> {
@@ -242,7 +248,6 @@ impl TypeTag {
 /// cannot be read against another pool's type ids.
 static NEXT_SEMANTIC_POOL_IDENTITY: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug)]
 pub(super) struct SemanticPools {
     // Copied on clone: a clone holds the same type ids for the same types, so
     // checks cached against the original stay valid for it.
@@ -256,6 +261,46 @@ pub(super) struct SemanticPools {
     signature_extra: Vec<u32>,
     shapes: Vec<IrRange>,
     shape_fields: Vec<Name>,
+    /// The materialized `Type` of each type id and its expanded node count,
+    /// filled on first materialization so verification reuses one tree and one
+    /// record field table per type instead of building another per check.
+    materialized_types: std::sync::OnceLock<Box<[std::sync::OnceLock<(Type, usize)>]>>,
+}
+
+impl Clone for SemanticPools {
+    fn clone(&self) -> Self {
+        Self {
+            identity: self.identity,
+            scheme_callable_owner: self.scheme_callable_owner,
+            scheme_callable_count: self.scheme_callable_count,
+            type_tags: self.type_tags.clone(),
+            type_data: self.type_data.clone(),
+            type_extra: self.type_extra.clone(),
+            signature_data: self.signature_data.clone(),
+            signature_extra: self.signature_extra.clone(),
+            shapes: self.shapes.clone(),
+            shape_fields: self.shape_fields.clone(),
+            materialized_types: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for SemanticPools {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SemanticPools")
+            .field("identity", &self.identity)
+            .field("scheme_callable_owner", &self.scheme_callable_owner)
+            .field("scheme_callable_count", &self.scheme_callable_count)
+            .field("type_tags", &self.type_tags)
+            .field("type_data", &self.type_data)
+            .field("type_extra", &self.type_extra)
+            .field("signature_data", &self.signature_data)
+            .field("signature_extra", &self.signature_extra)
+            .field("shapes", &self.shapes)
+            .field("shape_fields", &self.shape_fields)
+            .finish()
+    }
 }
 
 impl Default for SemanticPools {
@@ -271,6 +316,7 @@ impl Default for SemanticPools {
             signature_extra: Vec::new(),
             shapes: Vec::new(),
             shape_fields: Vec::new(),
+            materialized_types: std::sync::OnceLock::new(),
         }
     }
 }
@@ -325,6 +371,7 @@ impl SemanticPools {
             signature_extra: tables.signature_extra,
             shapes: tables.shapes,
             shape_fields: tables.shape_fields,
+            materialized_types: std::sync::OnceLock::new(),
         }, raw.symbols)
     }
 }
@@ -506,6 +553,7 @@ impl SemanticPools {
 
     #[cfg(test)]
     pub(super) fn set_signature_param_flags_for_test(&mut self, id: SignatureId, index: usize, flags: u32) {
+        self.materialized_types = std::sync::OnceLock::new();
         let range = self.signature_data[id.index()].range().bounds(self.signature_extra.len()).unwrap();
         let effects = signature_effect_count(&self.signature_extra[range.clone()]).unwrap();
         self.signature_extra[range.start + 3 + effects + index * 3 + 2] = flags;
@@ -872,6 +920,7 @@ impl SemanticPools {
     /// instead of an integer type. Reports whether the pool has one.
     #[cfg(test)]
     pub(super) fn corrupt_first_bounded_for_test(&mut self, rebase: bool) -> bool {
+        self.materialized_types = std::sync::OnceLock::new();
         let Some(index) = self
             .type_tags
             .iter()
@@ -894,6 +943,7 @@ impl SemanticPools {
     /// corrupted program would, and reports whether the pool has a union.
     #[cfg(test)]
     pub(super) fn truncate_first_union_for_test(&mut self) -> bool {
+        self.materialized_types = std::sync::OnceLock::new();
         let Some(index) = self.type_tags.iter().position(|tag| *tag == TypeTag::Union) else {
             return false;
         };
@@ -906,6 +956,7 @@ impl SemanticPools {
     /// has a typed callable with a parameter.
     #[cfg(test)]
     pub(super) fn default_first_typed_callable_param_for_test(&mut self) -> bool {
+        self.materialized_types = std::sync::OnceLock::new();
         let Some(index) = self
             .type_tags
             .iter()
@@ -936,6 +987,7 @@ impl SemanticPools {
     /// element type instead of its base. Reports whether the pool has one.
     #[cfg(test)]
     pub(super) fn corrupt_first_validated_for_test(&mut self, rebase: bool) -> bool {
+        self.materialized_types = std::sync::OnceLock::new();
         let Some(index) = self
             .type_tags
             .iter()
@@ -966,7 +1018,21 @@ impl SemanticPools {
         id: TypeId,
         budget: &mut TypeMaterializationBudget,
     ) -> Result<Type, IrVerifyError> {
-        self.to_type_inner(id, 0, budget)
+        let slots = self
+            .materialized_types
+            .get_or_init(|| (0..self.type_tags.len()).map(|_| std::sync::OnceLock::new()).collect());
+        let Some(slot) = slots.get(id.index()) else {
+            return self.to_type_inner(id, 0, budget);
+        };
+        if let Some((ty, work)) = slot.get() {
+            budget.charge_expanded(*work)?;
+            return Ok(ty.clone());
+        }
+        let start = budget.expanded_nodes;
+        let ty = self.to_type_inner(id, 0, budget)?;
+        let work = budget.expanded_nodes - start;
+        let (stored, _) = slot.get_or_init(|| (ty, work));
+        Ok(stored.clone())
     }
 
     fn to_type_inner(
@@ -1743,6 +1809,7 @@ impl SemanticPoolBuilder {
     }
 
     pub(super) fn rewind(&mut self, pools: &mut SemanticPools, checkpoint: SemanticCheckpoint) {
+        pools.materialized_types = std::sync::OnceLock::new();
         pools.scheme_callable_count = checkpoint.scheme_callables;
         pools.type_tags.truncate(checkpoint.types);
         pools.type_data.truncate(checkpoint.types);
