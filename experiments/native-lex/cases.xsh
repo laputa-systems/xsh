@@ -2039,50 +2039,72 @@ test test_spread_width_controls {
 # Apple Silicon the fixture fails closed and both engines see the same failure.
 type HvHandles = {vm: Int, vcpu: Int}
 
-proc hv_guest_fixture() [process, fs, error] -> Result[HvHandles, Error] {
+# Adds a one-page guest stub (movz x0, #42; hvc #0) to the VM and creates its
+# vCPU.
+proc hv_guest_vcpu(vm: Int) [process, fs, error] -> Result[Int, Error] {
   let dir = fs.tempdir()?
   let file = fs.open_file(fp"{dir.host_path()?}/guest", create: true)?
   file.resize(16384)
   let memory = fs.map_shared(file, 16384)?
   file.close()
   memory.write_at(0, b"\x40\x05\x80\xd2\x02\x00\x00\xd4")
-  let vm = darwin.hv_vm_create()?
   darwin.hv_vm_map(vm, memory, 0, 16384, 1075838976, {read: true, write: true, exec: true})
   let vcpu = darwin.hv_vcpu_create(vm)?
   darwin.hv_set_reg(vcpu, .PC, 1075838976)
   darwin.hv_set_reg(vcpu, .CPSR, 965)
-  Ok({vm, vcpu})
+  Ok(vcpu)
+}
+
+# A VM from the interpreted fixture; a failure after the VM exists destroys it
+# so the process keeps its one VM.
+proc hv_guest_fixture() [process, fs, error] -> Result[HvHandles, Error] {
+  let vm = darwin.hv_vm_create()?
+  match hv_guest_vcpu(vm) {
+    Ok(vcpu) => Ok({vm, vcpu})
+    Err(failure) => {
+      let _ = darwin.hv_vm_destroy(vm)
+      Err(failure)
+    }
+  }
 }
 
 # A vCPU handle from the interpreted fixture is driven by compiled code:
-# set a register, resume, poll until the guest's HVC exception is taken,
+# set a register, resume, wait on the exit descriptor, take the exception,
 # read the registers and tear the VM down.
-proc case_hybrid_hv_vcpu(vm: Int, vcpu: Int, n: Int, text: Str) [process, error] -> Result[List[Int], Error] {
+proc case_hybrid_hv_vcpu(vm: Int, vcpu: Int, n: Int, text: Str) [process, net, error] -> Result[List[Int], Error] {
   darwin.hv_set_reg(vcpu, .X1, n)
-  let _ = darwin.hv_resume(vcpu)?
-  var taken = 0
-  var canceled = 1
-  while taken == 0 {
-    if let Ok(exit) = darwin.hv_take_exit(vcpu) {
-      taken = 1
-      canceled = if exit == .Canceled { 1 } else { 0 }
-    }
-  }
+  let exited = darwin.hv_exited(vcpu)?
+  darwin.hv_resume(vcpu)
+  let ready = unix.poll_fds([{fd: exited, events: ["readable"]}], timeout: time.millis(10000))?
+  let exit = darwin.hv_take_exit(vcpu)?
+  let canceled = if exit == .Canceled { 1 } else { 0 }
   let x0 = darwin.hv_get_reg(vcpu, .X0)?
   let x1 = darwin.hv_get_reg(vcpu, .X1)?
   let pc = darwin.hv_get_reg(vcpu, .PC)?
   darwin.hv_vcpu_destroy(vcpu)
   darwin.hv_vm_destroy(vm)
-  Ok([x0, x1, canceled, pc - 1075838976, n + text.byte_len()])
+  let _ = unix.close_fd(exited)
+  Ok([ready.len(), canceled, x0, x1, pc - 1075838976, n + text.byte_len()])
 }
 
 test test_hv_vcpu_handle {
-  match hv_guest_fixture() {
-    Err(_) => {
+  match darwin.hv_vm_create() {
+    Ok(vm) => darwin.hv_vm_destroy(vm)
+    Err(.Denied {..}) | Err(.Unsupported {..}) => {
       test.skip("darwin.hv is unavailable on this host or binary")
+      return
     }
+    Err(other) => {
+      test.fail(f"hv_vm_create failed: {other.message}")
+      return
+    }
+  }
+  match hv_guest_fixture() {
     Ok(handles) => {
-      assert case_hybrid_hv_vcpu(handles.vm, handles.vcpu, 2, "ab")? == [42, 2, 0, 8, 4]
+      assert case_hybrid_hv_vcpu(handles.vm, handles.vcpu, 2, "ab")? == [1, 0, 42, 2, 8, 4]
+    }
+    Err(other) => {
+      test.fail(f"hv_guest_fixture failed: {other.message}")
     }
   }
 }
