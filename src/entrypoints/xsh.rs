@@ -41,7 +41,20 @@ pub fn as_process(program: impl FnOnce(Vec<OsString>) -> ExitCode) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    program(std::env::args_os().skip(1).collect())
+    let observe = std::env::var_os("XSH_OWN_RSS_OBSERVATION").is_some_and(|value| value == "1");
+    let status = program(std::env::args_os().skip(1).collect());
+    if observe {
+        write_own_rss_observation(&mut std::io::stderr().lock(), std::process::id(), xsh::process::own_post_exec_peak_rss_bytes());
+    }
+    status
+}
+
+// Best effort on the existing stderr stream: a missing observation or failed
+// write cannot change the program's exit status.
+fn write_own_rss_observation(writer: &mut impl std::io::Write, pid: u32, peak_rss_bytes: Option<u64>) {
+    let peak = peak_rss_bytes.map_or_else(|| "null".to_owned(), |bytes| bytes.to_string());
+    let _ = writeln!(writer,
+        "xsh-own-rss-observation version=1 pid={pid} source=linux-proc-self-status-vmhwm point=after-program-return peak_rss_bytes={peak}");
 }
 
 pub fn main() -> ExitCode { as_process(run) }
@@ -184,6 +197,20 @@ pub fn finish(output: ScriptOutput) -> ExitCode {
 #[cfg(test)]
 mod help_tests {
     use super::*;
+
+    #[test]
+    fn own_rss_observation_is_labelled_and_unavailability_is_explicit() {
+        let mut output = Vec::new();
+        write_own_rss_observation(&mut output, 42, Some(32768));
+        write_own_rss_observation(&mut output, 42, None);
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "xsh-own-rss-observation version=1 pid=42 source=linux-proc-self-status-vmhwm point=after-program-return peak_rss_bytes=32768\n",
+                "xsh-own-rss-observation version=1 pid=42 source=linux-proc-self-status-vmhwm point=after-program-return peak_rss_bytes=null\n",
+            ),
+        );
+    }
 
     #[test]
     fn examples_parse_without_running_scripts() {

@@ -73,6 +73,76 @@ pub(crate) fn apply_sigpipe_disposition_to_child() {
     }
 }
 
+/// Observe this process's current post-exec resident-set high-water mark, in bytes.
+///
+/// This is a Linux-only, best-effort snapshot of the fixed `/proc/self/status`
+/// kernel record. It is not the final process peak or an observation of child
+/// processes. Unavailable, malformed or oversized records return `None`.
+pub fn own_post_exec_peak_rss_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        read_vmhwm(std::fs::File::open("/proc/self/status").ok()?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_vmhwm(reader: impl io::Read) -> Option<u64> {
+    use std::io::Read;
+    const MAX_STATUS_BYTES: usize = 64 * 1024;
+    let mut status = String::new();
+    reader.take((MAX_STATUS_BYTES + 1) as u64).read_to_string(&mut status).ok()?;
+    if status.len() > MAX_STATUS_BYTES {
+        return None;
+    }
+    parse_vmhwm(&status)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_vmhwm(status: &str) -> Option<u64> {
+    let mut fields = status.lines().filter_map(|line| line.strip_prefix("VmHWM:"));
+    let mut words = fields.next()?.split_ascii_whitespace();
+    let digits = words.next()?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let kibibytes = digits.parse::<u64>().ok()?;
+    if words.next()? != "kB" || words.next().is_some() || fields.next().is_some() {
+        return None;
+    }
+    kibibytes.checked_mul(1024)
+}
+
+#[cfg(test)]
+mod own_peak_rss_tests {
+    use super::read_vmhwm;
+
+    #[test]
+    fn vmhwm_requires_an_exact_unique_field_and_checked_units() {
+        assert_eq!(read_vmhwm("VmRSS: 24 kB\nVmHWM:\t32 kB\n".as_bytes()), Some(32768));
+        for status in [
+            "", "VmRSS: 32 kB\n", "NotVmHWM: 32 kB\n", "VmHWM: -1 kB\n", "VmHWM: +1 kB\n",
+            "VmHWM: 32 MB\n", "VmHWM: 32 kB extra\n", "VmHWM: 32 kB\nVmHWM: 32 kB\n",
+            "VmHWM: 18446744073709551615 kB\n",
+        ] {
+            assert_eq!(read_vmhwm(status.as_bytes()), None, "{status}");
+        }
+    }
+
+    #[test]
+    fn vmhwm_refuses_truncated_and_non_utf8_records() {
+        let mut status = b"VmHWM: 32 kB\n".to_vec();
+        status.resize(64 * 1024, b'x');
+        assert_eq!(read_vmhwm(status.as_slice()), Some(32768));
+        status.push(b'x');
+        assert_eq!(read_vmhwm(status.as_slice()), None);
+        assert_eq!(read_vmhwm(b"VmHWM: 32 kB\n\xff".as_slice()), None);
+    }
+}
+
 pub fn install_cancellation_signal_handlers() -> io::Result<SignalHandlerGuard> {
     restore_default_sigchld()?;
     SignalHandlerGuard::install_many_preserving_ignored(&[libc::SIGINT, libc::SIGTERM])
