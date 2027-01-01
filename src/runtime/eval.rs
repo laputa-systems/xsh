@@ -4931,8 +4931,12 @@ impl PreparedTestProgram {
         cancellation: TestCancellation,
     ) -> (TestEvalOutput, Option<std::collections::BTreeSet<PathBuf>>) {
         let paths = Arc::new(Mutex::new(None));
-        let output = self.eval_test_observed(test_name, ctx, TestObservation::Impact(Arc::clone(&paths)), force_frames, env_overlay, cancellation);
-        let paths = paths.lock().ok().and_then(|mut paths| paths.take());
+        let output = self.eval_test_observed(test_name, ctx, TestObservation::Impact(Arc::clone(&paths)), force_frames, env_overlay, cancellation.clone());
+        let paths = if cancellation.level() == 0 && output.output.status == 0 && output.output.diagnostics.is_empty() {
+            paths.lock().ok().and_then(|mut paths| paths.take())
+        } else {
+            None
+        };
         (output, paths)
     }
 
@@ -10422,6 +10426,16 @@ impl Evaluator {
         }
         #[cfg(not(feature = "native-tests"))]
         let _ = path;
+    }
+
+    #[inline]
+    fn invalidate_impact_paths(&self) {
+        #[cfg(feature = "native-tests")]
+        if let Some(paths) = self.coverage.as_ref().and_then(|coverage| coverage.shared.impact.as_ref()) {
+            if let Ok(mut paths) = paths.lock() {
+                *paths = None;
+            }
+        }
     }
 }
 

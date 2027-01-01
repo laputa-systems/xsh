@@ -679,8 +679,11 @@ selection. `--explain` prints the selection reason for each test to stderr.
 sums, `mode` is `affected` or `shadow`, and `fallback` is null or a reason.
 These options do not change the test lifecycle event stream.
 
+Use the same whole-file filters (for example, `_test.xsh`) for recording and
+selection. Shadow executes that entire scope. Tests with unknown inputs,
+processes, environment reads or directory dependencies stay selected.
 `--record-impact` cannot combine with `--affected`. Both impact modes reject
-positional filters, `--exact`, `--exact-id`, `--exact-ids-file`, `--list`,
+individual test filters, `--exact`, `--exact-id`, `--exact-ids-file`, `--list`,
 `--list-json` and `--fail-fast`. `--record-impact` also rejects
 `--isolate-files`. `--affected-since`, `--shadow`, `--explain` and
 `--impact-json` require `--affected`. Invalid option combinations exit 2.

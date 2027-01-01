@@ -46,16 +46,22 @@ pub(super) fn validate(options: &TestOptions) -> Result<(), String> {
         return Err("`--record-impact` cannot combine with `--affected` or `--isolate-files`".into());
     }
     if options.exact || !options.exact_ids.is_empty() || options.exact_ids_file.is_some()
-        || !options.filters.is_empty() || options.list || options.list_json || options.fail_fast
+        || options.list || options.list_json || options.fail_fast
     {
-        return Err("impact analysis needs the complete inventory without filters, listing or fail-fast".into());
+        return Err("impact analysis requires a complete suite without exact selection, listing or fail-fast".into());
     }
     let mut targets = BTreeSet::new();
     for path in [options.record_impact.as_deref(), options.affected.as_deref(),
         options.impact_json.as_deref(), options.events_jsonl.as_deref(), options.coverage_json_out.as_deref().map(Path::new)]
         .into_iter().flatten()
     {
-        let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let key = fs::canonicalize(path).unwrap_or_else(|_| {
+            match (absolute.parent().and_then(|p| p.canonicalize().ok()), absolute.file_name()) {
+                (Some(dir), Some(name)) => dir.join(name),
+                _ => lexical_normalize(&absolute),
+            }
+        });
         if !targets.insert(key) { return Err("impact, coverage and event paths must be distinct".into()); }
     }
     Ok(())
@@ -74,6 +80,7 @@ struct Index {
     schema: u32,
     revision: String,
     project: String,
+    filters: Vec<String>,
     runner: String,
     force_frames: bool,
     tests: Vec<Entry>,
@@ -112,7 +119,7 @@ fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Resu
         let inputs = match case {
             TestCase::Native(native) => &native.inputs,
             TestCase::Listed { inputs, .. } => inputs,
-            TestCase::Invalid { .. } => return Err("invalid module in inventory".into()),
+            TestCase::Invalid { id, message, .. } => return Err(format!("invalid module {id}: {message}")),
         }.as_ref().ok_or("missing discovery evidence")?;
         let mut sources = BTreeSet::new();
         for source in std::iter::once(case.file()).chain(inputs.imports.iter().map(String::as_str)) {
@@ -130,7 +137,7 @@ fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Resu
             always: inputs.opaque.or(inputs.filesystem.then_some("unobserved filesystem")).map(String::from),
         });
     }
-    Ok(Index { schema: 1, revision: repo.revision.clone(), project, runner: runner()?,
+    Ok(Index { schema: 1, revision: repo.revision.clone(), project, filters: options.filters.clone(), runner: runner()?,
         force_frames: options.force_frames, tests })
 }
 
@@ -175,6 +182,12 @@ fn full_required(path: &Path) -> bool {
         || name.ends_with(".lock") || name.ends_with("-lock.json"))
 }
 
+fn missing(root: &Path, name: &str) -> bool {
+    let input = Path::new(name);
+    input.components().all(|part| matches!(part, Component::Normal(_)))
+        && fs::symlink_metadata(root.join(input)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<BTreeMap<String, String>, String> {
     let saved = Index::load(path)?;
     let repo = checkout::current()?;
@@ -182,8 +195,10 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<BTre
     if saved.project != current.project || saved.runner != current.runner || saved.force_frames != current.force_frames {
         return Err("runner or project changed".into());
     }
-    if saved.tests.len() != current.tests.len() { return Err("test inventory changed".into()); }
-    let changed = repo.changes(&saved.revision, options.affected_since.as_deref())?;
+    if saved.filters != current.filters || saved.tests.len() != current.tests.len() {
+        return Err("test inventory changed".into());
+    }
+    let checkout::Changes { paths: changed, tracked } = repo.changes(&saved.revision, options.affected_since.as_deref())?;
     if changed.is_empty() { return Err("no observed changes".into()); }
     if changed.iter().any(|path| full_required(path)) { return Err("global inputs changed".into()); }
     let mut unexplained = changed.clone();
@@ -200,6 +215,9 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<BTre
             }
         }
         for input in &prior.observed {
+            if reason.is_none() && !tracked.contains(Path::new(input)) && !missing(&repo.root, input) {
+                reason = Some("observed path appeared outside the index".into());
+            }
             for path in &changed {
                 if path.starts_with(input) || Path::new(input).starts_with(path) {
                     unexplained.remove(path);
@@ -224,6 +242,13 @@ enum Mode {
 pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<Option<Run>, String> {
     if options.record_impact.is_none() && options.affected.is_none() { return Ok(None); }
     if cases.is_empty() { return Err("no native tests for impact analysis".into()); }
+    for filter in &options.filters {
+        if !cases.iter().any(|case| case.file().contains(filter))
+            || cases.iter().any(|case| case.id().contains(filter) && !case.file().contains(filter))
+        {
+            return Err("impact filters must match whole test files".into());
+        }
+    }
     if let Some(path) = &options.affected {
         let timer = Instant::now();
         let (selected, fallback) = match select(path, cases, options) {
@@ -253,7 +278,7 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
         }))))
     } else {
         let repo = checkout::current()?;
-        if !repo.changes(&repo.revision, None)?.is_empty() {
+        if !repo.changes(&repo.revision, None)?.paths.is_empty() {
             return Err("recording test impact needs a clean Git checkout".into());
         }
         let index = inventory(&repo, cases, options)?;
@@ -323,6 +348,10 @@ impl Run {
             Mode::Record { repo, mut index } if success => {
                 let sources = coverage.ok_or("missing test coverage")?.impact_sources();
                 let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+                let snapshot = repo.changes(&repo.revision, None)?;
+                if !snapshot.paths.is_empty() {
+                    return Err("workspace changed during recording".into());
+                }
                 for test in &mut index.tests {
                     let Some(Some(paths)) = sources.get(&test.id) else {
                         test.always = Some("incomplete line attribution".into());
@@ -335,9 +364,11 @@ impl Run {
                     }
                     test.observed.sort();
                     test.observed.dedup();
-                }
-                if !repo.changes(&repo.revision, None)?.is_empty() {
-                    return Err("workspace changed during recording".into());
+                    if test.sources.iter().any(|name| !snapshot.tracked.contains(Path::new(name)))
+                        || test.observed.iter().any(|name| !snapshot.tracked.contains(Path::new(name)) && !missing(&repo.root, name))
+                    {
+                        test.always.get_or_insert_with(|| "directory or input outside the Git index".into());
+                    }
                 }
                 index.publish(options.record_impact.as_deref().expect("recording destination"))?;
             }

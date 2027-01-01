@@ -1,0 +1,77 @@
+type Captured = {status: Status, stdout: Str, stderr: Str}
+type Impact = {selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str]}
+enum Effect { Environment, Subprocess, Glob, Ignored, Symlink }
+
+proc invoke(ctx: TestContext, root: Path, args: List[Str], value: Str) -> Result[Captured] {
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let out = fp"{root}/.work/stdout"
+  let err = fp"{root}/.work/stderr"
+  let command = process.command_argv(tool, [tool, "test", @args], cwd: root, env: {XSH_IMPACT_TOKEN: value}, stdout: out, stderr: err)
+  let status = process.run(command)?
+  Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
+}
+
+proc git(root: Path, args: List[Str]) {
+  let out = fp"{root}/.work/git-out"
+  let err = fp"{root}/.work/git-err"
+  let command = process.command_argv("git", ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", @args], cwd: root, env: {GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null"}, stdout: out, stderr: err)
+  let status = process.run(command)?
+  assert status.exited_with(0), err.read_text()?
+}
+
+proc project(ctx: TestContext, source: Str) -> Result[Path] {
+  let root = test.temp_dir(ctx)?.resolve()?
+  fp"{root}/.work".mkdir()
+  fp"{root}/tests".mkdir()
+  fp"{root}/data".mkdir()
+  fp"{root}/.gitignore".write(".work/\nignored.txt\n")
+  fp"{root}/ignored.txt".write("original\n")
+  fp"{root}/data/tracked.txt".write("tracked\n")
+  fp"{root}/link.txt".symlink(to: p"ignored.txt")
+  fp"{root}/tests/a.xsh".write(source)
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert true }\n")
+  git(root, ["init", "-q"])
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "baseline"])
+  let recorded = invoke(ctx, root, ["--record-impact", ".work/index"], "original")?
+  assert recorded.status.exited_with(0), recorded.stdout + recorded.stderr
+  Ok(root)
+}
+
+proc uncertain_effect(ctx: TestContext, effect: Effect, shadow: Bool) {
+  let secret = "sk_synthetic_secret_impact_784"
+  let source = match effect {
+    Environment => "test alpha [env, error] { |_| assert env.get_or(\"XSH_IMPACT_TOKEN\", \"missing\")?.starts_with(\"original\") }\n"
+    Subprocess => "test alpha [process, error] { |_| let value = run.text cat ignored.txt; assert value.starts_with(\"original\") }\n"
+    Glob => "test alpha [fs, error] { |_| let files = p\"data\".glob(\"*.txt\")?; assert files.len() == 1; assert p\"ignored.txt\".read_text()?.starts_with(\"original\") }\n"
+    Symlink => "test alpha [fs, error] { |_| assert p\"link.txt\".read_text()?.starts_with(\"original\") }\n"
+    Ignored => "test alpha [fs, error] { |_| assert p\"ignored.txt\".read_text()?.starts_with(\"original\") }\n"
+  }
+  let root = project(ctx, source)?
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  if effect != Environment { fp"{root}/ignored.txt".write(f"{secret}\n") }
+  let value = if effect == Environment { secret } else { "original" }
+  let options = ["--affected", ".work/index", "--impact-json", ".work/impact.json", "--events-jsonl", ".work/events.jsonl", "--explain"]
+  let extra = if shadow { ["--shadow"] } else { [] }
+  let result = invoke(ctx, root, [@options, @extra], value)?
+  let report = fp"{root}/.work/impact.json".read_text()?
+  let impact = json.decode(report)?.require(Impact)?
+  assert secret not in fp"{root}/.work/index".read_text()?
+  assert secret not in report and secret not in fp"{root}/.work/events.jsonl".read_text()?
+  assert secret not in result.stdout and secret not in result.stderr
+  assert result.status.exited_with(1), result.stdout + result.stderr
+  assert "tests/a.xsh::alpha" in impact.selected_ids
+  assert "tests/a.xsh::alpha" not in impact.omitted_ids
+  assert impact.missed_failures == []
+}
+
+test test_environment_affected { |ctx| uncertain_effect(ctx, Environment, false) }
+test test_environment_shadow { |ctx| uncertain_effect(ctx, Environment, true) }
+test test_subprocess_affected { |ctx| uncertain_effect(ctx, Subprocess, false) }
+test test_subprocess_shadow { |ctx| uncertain_effect(ctx, Subprocess, true) }
+test test_glob_and_read_affected { |ctx| uncertain_effect(ctx, Glob, false) }
+test test_glob_and_read_shadow { |ctx| uncertain_effect(ctx, Glob, true) }
+test test_ignored_file_affected { |ctx| uncertain_effect(ctx, Ignored, false) }
+test test_ignored_file_shadow { |ctx| uncertain_effect(ctx, Ignored, true) }
+test test_symlink_affected { |ctx| uncertain_effect(ctx, Symlink, false) }
+test test_symlink_shadow { |ctx| uncertain_effect(ctx, Symlink, true) }

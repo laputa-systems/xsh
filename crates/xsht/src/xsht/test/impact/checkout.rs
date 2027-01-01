@@ -11,6 +11,11 @@ pub(super) struct Checkout {
     pub(super) revision: String,
 }
 
+pub(super) struct Changes {
+    pub(super) paths: BTreeSet<PathBuf>,
+    pub(super) tracked: BTreeSet<PathBuf>,
+}
+
 fn git(root: &Path, args: &[&OsStr]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     for (key, _) in std::env::vars_os() {
@@ -105,16 +110,17 @@ fn records(bytes: &[u8]) -> Result<impl Iterator<Item = &[u8]>, String> {
 }
 
 impl Checkout {
-    pub(super) fn changes(&self, base: &str, since: Option<&str>) -> Result<BTreeSet<PathBuf>, String> {
+    pub(super) fn changes(&self, base: &str, since: Option<&str>) -> Result<Changes, String> {
         if commit(&self.root, "HEAD")? != self.revision { return Err("checkout revision changed".into()); }
         if !hash(base) || commit(&self.root, base)? != base { return Err("invalid baseline".into()); }
         if let Some(since) = since {
             if commit(&self.root, since)? != base { return Err("baseline mismatch".into()); }
         }
         let index = call(&self.root, &["ls-files", "-v", "-z"])?;
+        let mut tracked = BTreeSet::new();
         for entry in records(&index)? {
             if !entry.starts_with(b"H ") { return Err("unsupported index entry".into()); }
-            path(&entry[2..])?;
+            tracked.insert(path(&entry[2..])?);
         }
         let stages = call(&self.root, &["ls-files", "--stage", "-z"])?;
         for entry in records(&stages)? {
@@ -134,7 +140,7 @@ impl Checkout {
             paths.insert(path(&entry[3..])?);
         }
         if commit(&self.root, "HEAD")? != self.revision { return Err("checkout revision changed".into()); }
-        Ok(paths)
+        Ok(Changes { paths, tracked })
     }
 }
 
@@ -172,7 +178,10 @@ mod tests {
         fs::create_dir(repo.0.join("nested")).unwrap();
         let checkout = checkout(&repo.0.join("nested")).unwrap();
         let base = checkout.revision.clone();
-        assert!(checkout.changes(&base, Some("HEAD")).unwrap().is_empty());
+        let clean = checkout.changes(&base, Some("HEAD")).unwrap();
+        assert!(clean.paths.is_empty());
+        assert!(clean.tracked.contains(Path::new("tracked")));
+        assert!(!clean.tracked.contains(Path::new("ignored")));
         fs::rename(repo.0.join("old"), repo.0.join("renamed")).unwrap();
         repo.run(&["add", "-A"]);
         repo.run(&["commit", "-qm", "rename"]);
@@ -182,7 +191,7 @@ mod tests {
         fs::write(repo.0.join("tracked-new"), "unstaged").unwrap();
         fs::write(repo.0.join("new\nfile"), "new").unwrap();
         fs::write(repo.0.join("ignored"), "ignored").unwrap();
-        assert_eq!(checkout.changes(&base, None).unwrap(), ["old", "renamed", "tracked", "tracked-new", "new\nfile"].into_iter().map(PathBuf::from).collect());
+        assert_eq!(checkout.changes(&base, None).unwrap().paths, ["old", "renamed", "tracked", "tracked-new", "new\nfile"].into_iter().map(PathBuf::from).collect());
         assert!(checkout.changes(&base, Some("HEAD")).is_err());
         assert!(checkout.changes(&base, Some("--all")).is_err());
         assert!(checkout.changes("HEAD", None).is_err());
@@ -207,6 +216,6 @@ mod tests {
         let checkout = checkout(&repo.0).unwrap();
         let name = PathBuf::from(std::ffi::OsString::from_vec(vec![b'x', 0xff]));
         fs::write(repo.0.join(&name), "new").unwrap();
-        assert_eq!(checkout.changes(&checkout.revision, None).unwrap(), [name].into_iter().collect());
+        assert_eq!(checkout.changes(&checkout.revision, None).unwrap().paths, [name].into_iter().collect());
     }
 }

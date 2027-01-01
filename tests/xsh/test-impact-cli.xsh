@@ -129,6 +129,36 @@ test test_impact_fixture_reads_and_negative_lookups_are_selected { |ctx|
   }
 }
 
+test test_impact_negative_lookup_rechecks_ignored_files { |ctx|
+  let root = project(ctx)?
+  fp"{root}/tests/a.xsh".write("test alpha [fs, error] { |_| assert !(p\"absent.txt\".exists()?) }\n")
+  let _ = git(root, ["commit", "-am", "negative lookup"])?
+  let recorded = invoke(ctx, root, ["--record-impact", ".work/index"])?
+  assert recorded.status.exited_with(0), recorded.stderr
+  fp"{root}/.git/info/exclude".write("absent.txt\n")
+  fp"{root}/absent.txt".write("now present")
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  let output = invoke(ctx, root, ["--affected", ".work/index", "--shadow", "--impact-json", ".work/impact.json"])?
+  assert output.status.exited_with(1), output.stderr
+  let result = impact(root)?
+  assert result.omitted_ids == [] and result.missed_failures == []
+}
+
+test test_impact_whole_file_scope_is_part_of_the_index { |ctx|
+  let root = project(ctx)?
+  let recorded = invoke(ctx, root, ["--record-impact", ".work/index", "tests/a.xsh", "tests/b.xsh"])?
+  assert recorded.status.exited_with(0), recorded.stderr
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  let flags = ["--affected", ".work/index", "--shadow", "--impact-json", ".work/impact.json"]
+  let scoped = invoke(ctx, root, [@flags, "tests/a.xsh", "tests/b.xsh"])?
+  assert scoped.status.exited_with(0), scoped.stderr
+  assert impact(root)?.omitted_ids == ["tests/a.xsh::alpha"]
+  let other = invoke(ctx, root, flags)?
+  assert other.status.exited_with(0), other.stderr
+  let report = impact(root)?
+  assert report.omitted_ids == [] and report.fallback != null
+}
+
 test test_impact_unsafe_or_empty_selection_runs_full_suite { |ctx|
   let root = project(ctx)?
   let scenarios = ["empty", "fixture", "config", "untracked", "wrong-base", "malformed"]
@@ -154,6 +184,7 @@ test test_impact_rejects_incompatible_options { |ctx|
   let root = project(ctx)?
   let combinations = [
     ["--record-impact", ".work/index", "--affected", ".work/index"],
+    ["--record-impact", ".work/future", "--events-jsonl", ".work/../.work/future"],
     ["--affected-since", "HEAD"], ["--shadow"], ["--explain"], ["--impact-json", ".work/result"],
     ["--affected", ".work/index", "alpha"], ["--affected", ".work/index", "--exact", "alpha"],
     ["--affected", ".work/index", "--exact-id", "tests/a.xsh::alpha"],

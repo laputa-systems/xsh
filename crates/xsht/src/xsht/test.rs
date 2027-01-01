@@ -1215,7 +1215,7 @@ fn registered_test_declaration(program: &ArenaProgram, id: StmtId) -> Option<Fun
 /// that consume its cases. Manifest IDs remain opaque, including their paths.
 enum NativeTestSelection<'a> {
     All,
-    Impact,
+    Impact(&'a [String]),
     Fuzzy(&'a [String]),
     LegacyExact(&'a [String]),
     ExactIds(BTreeSet<&'a str>),
@@ -1232,7 +1232,7 @@ impl<'a> NativeTestSelection<'a> {
             return Ok(Self::ExactIds(ids));
         }
         Ok(if options.record_impact.is_some() || options.affected.is_some() {
-            Self::Impact
+            Self::Impact(&options.filters)
         } else if options.filters.is_empty() {
             Self::All
         } else if options.exact {
@@ -1244,8 +1244,8 @@ impl<'a> NativeTestSelection<'a> {
 
     fn matches_id(&self, id: &str) -> bool {
         match self {
-            Self::All | Self::Impact => true,
-            Self::Fuzzy(filters) => filters.iter().any(|filter| id.contains(filter.as_str())),
+            Self::All | Self::Impact([]) => true,
+            Self::Fuzzy(filters) | Self::Impact(filters) => filters.iter().any(|filter| id.contains(filter.as_str())),
             Self::LegacyExact(filters) => filters.iter().any(|filter| id == filter),
             Self::ExactIds(ids) => ids.contains(id),
         }
@@ -1275,10 +1275,10 @@ impl<'a> NativeTestSelection<'a> {
     /// has no `:` and appears verbatim in its source.
     fn may_select_file(&self, file: &str, mut read_source: impl FnMut() -> Option<String>) -> bool {
         match self {
-            Self::All | Self::Impact => true,
+            Self::All | Self::Impact([]) => true,
             Self::ExactIds(ids) => Self::exact_ids_select_file(ids, file),
             Self::LegacyExact(filters) => filters.iter().any(|filter| id_is_in_file(filter, file)),
-            Self::Fuzzy(filters) => {
+            Self::Fuzzy(filters) | Self::Impact(filters) => {
                 let mut text = None;
                 filters.iter().any(|filter| {
                     if file.contains(filter.as_str()) || file.contains(':') {
@@ -1660,7 +1660,7 @@ fn discover_native_test_entry(
     }
 
     let program = view.program();
-    let imports = matches!(selection, NativeTestSelection::Impact).then(||
+    let imports = matches!(selection, NativeTestSelection::Impact(_)).then(||
         Arc::new(crate::xsht::cli::import_closure(&file_name, statements, program, &workspace.sources).1)
     );
     let mut matching_tests = Vec::new();
