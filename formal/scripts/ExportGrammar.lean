@@ -71,6 +71,7 @@ private def nameStatementText : NameStatementForm → String
   | .expression => "NameStatementForm::Expression"
   | .command => "NameStatementForm::Command"
   | .procCommand => "NameStatementForm::ProcCommand"
+  | .context => "NameStatementForm::Context"
 
 private def indent (depth : Nat) : String := String.ofList (List.replicate (4 * depth) ' ')
 

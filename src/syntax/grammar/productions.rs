@@ -1900,9 +1900,12 @@ fn r90_primary() -> Item {
             Item::Rule("operand"),
         ]),
         Item::Seq(vec![
-            Item::Term(term(Class::Word("ctx"), false)),
-            Item::Line(Box::new(Item::Rule("condition_expression"))),
-            Item::Rule("block"),
+            Item::NameStatement(NameStatementForm::Context),
+            Item::Seq(vec![
+                Item::Term(term(Class::Word("ctx"), false)),
+                Item::Rule("condition_expression"),
+                Item::Rule("block"),
+            ]),
         ]),
         Item::Rule("context_scope"),
         Item::Rule("tempdir_scope"),

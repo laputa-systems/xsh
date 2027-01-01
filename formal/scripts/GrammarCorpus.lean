@@ -52,11 +52,12 @@ private def decodeLine (line : String) : Except String (String × Bool × List T
 private def bit (value : Bool) : Char := if value then '1' else '0'
 
 /-- The `Lookahead.lean` answers at the start of `ts`, in the corpus's
-eight-character form. -/
+nine-character form. -/
 private def lookaheadRecord (ts : List Tok) : List Char :=
   [bit (nameStatementMatches binaryOperators .expression ts),
    bit (nameStatementMatches binaryOperators .command ts),
    bit (nameStatementMatches binaryOperators .procCommand ts),
+   bit (nameStatementMatches binaryOperators .context ts),
    bit (argumentStartsChain ts true),
    bit (argumentStartsChain ts false),
    (match contextScopeSuffix binaryOperators ts with
@@ -66,24 +67,24 @@ private def lookaheadRecord (ts : List Tok) : List Char :=
    bit (runOptionGroupedBoundary (false, true) ts.head?)]
 
 private def lookaheadNames : List String :=
-  ["nameStatement expression", "nameStatement command", "nameStatement procCommand",
+  ["nameStatement expression", "nameStatement command", "nameStatement procCommand", "nameStatement context",
    "argumentStartsChain attached", "argumentStartsChain spaced", "contextScopeSuffix",
    "runOptionGroupedBoundary ordinary", "runOptionGroupedBoundary run-option"]
 
 /-- The first position and lookahead where Lean and the recorded Rust answer
 differ. -/
 private def lookaheadDifference (tokens : List Tok) (recorded : List Char) : Option String := Id.run do
-  if recorded.length != 8 * tokens.length then
+  if recorded.length != 9 * tokens.length then
     return some s!"{recorded.length} lookahead answers for {tokens.length} tokens"
   let mut rest := tokens
   let mut answers := recorded
   for position in [0:tokens.length] do
     let lean := lookaheadRecord rest
-    let rust := answers.take 8
+    let rust := answers.take 9
     for (name, l, r) in lookaheadNames.zip (lean.zip rust) do
       if l != r then return some s!"token {position}, {name}: Rust {r}, Lean {l}"
     rest := rest.drop 1
-    answers := answers.drop 8
+    answers := answers.drop 9
   return none
 
 private def check (path : String) (limit : Option Nat) : IO UInt32 := do

@@ -79,6 +79,7 @@ inductive NameStatementForm where
   | expression
   | command
   | procCommand
+  | context
   deriving DecidableEq, Repr, Inhabited
 
 /-- A production body in extended BNF (`Item`). -/

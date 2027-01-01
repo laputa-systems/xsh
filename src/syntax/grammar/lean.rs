@@ -383,6 +383,7 @@ fn name_statement_text(form: NameStatementForm) -> &'static str {
         NameStatementForm::Expression => ".expression",
         NameStatementForm::Command => ".command",
         NameStatementForm::ProcCommand => ".procCommand",
+        NameStatementForm::Context => ".context",
     }
 }
 
@@ -1044,7 +1045,7 @@ mod tests {
 
         /// Hand-written sources for the lexer decisions that the
         /// repository rarely or never makes.
-        pub const EDGES: [&str; 89] = [
+        pub const EDGES: [&str; 108] = [
             "",
             "\"unterminated",
             "\"a\\",
@@ -1134,6 +1135,25 @@ mod tests {
             "run --cpumax=wait run.text echo x{\n  .name (\n  1\n) true\n",
             "run --accept=wait run.text echo x{\n  .name (\n  1\n) true\n",
             "run --timeout=spawn (wait run.text echo x{\n .name (\n 1\n)) true\n",
+            "- - ! try { } < x * - { | x |\n}? and ctx ( ) < ( ) and ( ) < y and value |> enumerate\n. type |> batch\n. c? { ; | value | } as pure ( ) -> value . a ? / { [ ( ) <= c ] : Thing for { } in c > ( ) } == env ( ( ) > c ) { ; | Thing , | } not in retry backoff 2m .. 5s within 1h { | a | } % with Thing = y\n{\n} / ctx items { enum y { items } } as Stream [ proc ( ) -> a ] [ proc ( ) -> items , proc ( ) -> a ] ? not in\n- ctx a > ( ) { | x\n| } * ! wait ! y as Stream [ pure ( ) -> items ] [ items ? ] ? & true not in [ ] and ( a or ( ) ) <=\n! - { Thing : a < ( ) for value in ( ) >= b } as pure ( ) -> Set [ c ] ? as proc ( ) -> proc ( ) [ ] -> a %\n{ } unless within c . items { ; | a | } . require_stripped ( ) % [ ] <=\nx? as Set [ a ? ] ?\n",
+            "ctx a\n.c {}\n",
+            "ctx a\n.c? {}\n",
+            "ctx a # c\n.c? {}\n",
+            "ctx a .c? {}\n",
+            "ctx (a\n .c?) {}\n",
+            "ctx a\n .c?\n",
+            "let value = ctx a\n.c? {}\n",
+            "let value = ctx a .c? {}\n",
+            "- ctx a |> enumerate\n.c? {}\n",
+            "ctx (a)\n .c {}\n",
+            "ctx (a # comment\n .c) {}\n",
+            "ctx a(\n b) {}\n",
+            "let value = ctx a(\n b)\n {}\n",
+            "ctx a\n {}\n",
+            "ctx a # comment\n {}\n",
+            "let value = ctx a\n {}\n",
+            "ctx a\n + b {}\n",
+            "ctx (a\n + b) {}\n",
         ];
 
         /// Hand-written sources for how the parser reads quoted literals:

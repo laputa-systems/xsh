@@ -800,7 +800,7 @@ pub const PATTERN_MEMBER: [Term; 2] = [token_term(TokenTag::Dot, false), token_t
 pub enum PostfixForm { Member, SafeMember, Index, SafeIndex, Call, Propagation }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NameStatementForm { Expression, Command, ProcCommand }
+pub enum NameStatementForm { Expression, Command, ProcCommand, Context }
 
 impl PostfixForm {
     pub const ALL: [Self; 6] = [Self::Member, Self::SafeMember, Self::Index, Self::SafeIndex, Self::Call, Self::Propagation];
@@ -879,6 +879,11 @@ pub fn name_starts_context<'s>(mut peek: impl FnMut(usize) -> Option<GrammarToke
     }
     let mut depth = 0;
     for offset in 1.. {
+        // The grammar projection can fold a physical continuation newline;
+        // the parser selects ctx only before a raw top-level line break.
+        if depth == 0 && peek(offset - 1).is_some_and(|token| token.next_line_break) {
+            return false;
+        }
         match peek(offset).map(|token| token.tag) {
             Some(TokenTag::LParen | TokenTag::LBracket) => depth += 1,
             Some(TokenTag::RParen | TokenTag::RBracket) if depth > 0 => depth -= 1,
@@ -1083,11 +1088,11 @@ pub fn removed_scope_command_at<'s>(mut peek: impl FnMut(usize) -> Option<Gramma
 }
 
 pub fn name_statement_matches<'s>(form: NameStatementForm, mut peek: impl FnMut(usize) -> Option<GrammarToken<'s>>) -> bool {
-    let expression = name_statement_is_expression(&mut peek);
     match form {
-        NameStatementForm::Expression => expression,
-        NameStatementForm::Command => !expression,
-        NameStatementForm::ProcCommand => !expression && core_command_at(&mut peek).is_none() && removed_scope_command_at(peek).is_none(),
+        NameStatementForm::Expression => name_statement_is_expression(peek),
+        NameStatementForm::Command => !name_statement_is_expression(peek),
+        NameStatementForm::ProcCommand => !name_statement_is_expression(&mut peek) && core_command_at(&mut peek).is_none() && removed_scope_command_at(peek).is_none(),
+        NameStatementForm::Context => name_starts_context(peek),
     }
 }
 

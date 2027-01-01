@@ -2155,10 +2155,12 @@ def «primary» : Rule where
         .rule "operand"
       ],
       .seq [
-        .term ⟨.word "ctx", false⟩,
-        .line (
-          .rule "condition_expression"),
-        .rule "block"
+        .nameStatement .context,
+        .seq [
+          .term ⟨.word "ctx", false⟩,
+          .rule "condition_expression",
+          .rule "block"
+        ]
       ],
       .rule "context_scope",
       .rule "tempdir_scope",

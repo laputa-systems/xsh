@@ -525,6 +525,25 @@ const MEMBER_NEWLINE_REGRESSIONS: &[(&str, &str, bool)] = &[
     ("opt-cpumax-loose-tail", "run --cpumax=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
     ("opt-accept-loose-tail", "run --accept=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
     ("opt-timeout-spawn-wait", "run --timeout=spawn (wait run.text echo x{\n .name (\n 1\n)) true\n", false),
+    ("seed208-depth16", "- - ! try { } < x * - { | x |\n}? and ctx ( ) < ( ) and ( ) < y and value |> enumerate\n. type |> batch\n. c? { ; | value | } as pure ( ) -> value . a ? / { [ ( ) <= c ] : Thing for { } in c > ( ) } == env ( ( ) > c ) { ; | Thing , | } not in retry backoff 2m .. 5s within 1h { | a | } % with Thing = y\n{\n} / ctx items { enum y { items } } as Stream [ proc ( ) -> a ] [ proc ( ) -> items , proc ( ) -> a ] ? not in\n- ctx a > ( ) { | x\n| } * ! wait ! y as Stream [ pure ( ) -> items ] [ items ? ] ? & true not in [ ] and ( a or ( ) ) <=\n! - { Thing : a < ( ) for value in ( ) >= b } as pure ( ) -> Set [ c ] ? as proc ( ) -> proc ( ) [ ] -> a %\n{ } unless within c . items { ; | a | } . require_stripped ( ) % [ ] <=\nx? as Set [ a ? ] ?\n", false),
+    ("ctx-member-newline", "ctx a\n.c {}\n", false),
+    ("ctx-propagated-member-newline", "ctx a\n.c? {}\n", false),
+    ("ctx-comment-member-newline", "ctx a # c\n.c? {}\n", false),
+    ("ctx-member-same-line", "ctx a .c? {}\n", true),
+    ("ctx-nested-continuation", "ctx (a\n .c?) {}\n", true),
+    ("ctx-command-member-no-block", "ctx a\n .c?\n", true),
+    ("ctx-let-member-newline", "let value = ctx a\n.c? {}\n", false),
+    ("ctx-let-member-same-line", "let value = ctx a .c? {}\n", true),
+    ("ctx-pipe-member-newline", "- ctx a |> enumerate\n.c? {}\n", false),
+    ("ctx-after-depth-close", "ctx (a)\n .c {}\n", false),
+    ("ctx-nested-comment", "ctx (a # comment\n .c) {}\n", true),
+    ("ctx-nested-call-newline", "ctx a(\n b) {}\n", true),
+    ("ctx-nested-call-body-newline", "let value = ctx a(\n b)\n {}\n", false),
+    ("ctx-body-separate-statement", "ctx a\n {}\n", true),
+    ("ctx-comment-body-separate-statement", "ctx a # comment\n {}\n", true),
+    ("ctx-let-body-newline", "let value = ctx a\n {}\n", false),
+    ("ctx-top-level-operator-continuation", "ctx a\n + b {}\n", false),
+    ("ctx-nested-operator-continuation", "ctx (a\n + b) {}\n", true),
 ];
 
 #[test]
@@ -546,6 +565,31 @@ fn command_statement_separators_and_expression_member_newlines_agree() {
         }
     }
     assert!(failures.is_empty(), "member newline failures: {failures:?}");
+}
+
+#[test]
+fn context_lookahead_preserves_raw_top_level_line_boundaries() {
+    use xsh::frontend::syntax::grammar::{NameStatementForm, name_statement_matches};
+
+    for (source, expected) in [
+        ("ctx a .c? {}\n", true),
+        ("ctx a\n.c? {}\n", false),
+        ("ctx a # c\n.c? {}\n", false),
+        ("ctx (a\n .c?) {}\n", true),
+        ("ctx (a)\n .c {}\n", false),
+        ("ctx a(\n b) {}\n", true),
+        ("ctx a(\n b)\n {}\n", false),
+        ("ctx a\n {}\n", false),
+        ("ctx a # comment\n {}\n", false),
+        ("ctx a\n + b {}\n", false),
+    ] {
+        let tokens = lex_grammar_tokens(source).expect("ctx regression lexes");
+        assert_eq!(
+            name_statement_matches(NameStatementForm::Context, |offset| tokens.get(offset).copied()),
+            expected,
+            "{source:?}",
+        );
+    }
 }
 
 #[test]
@@ -1822,8 +1866,8 @@ fn lean_corpus_line(
     line
 }
 
-/// The Rust lookaheads at every position of `tokens`, eight characters each:
-/// `name_statement_matches` for the expression, command and proc-command
+/// The Rust lookaheads at every position of `tokens`, nine characters each:
+/// `name_statement_matches` for the expression, command, proc-command and ctx-block
 /// forms, `argument_starts_chain` attached and spaced (`0` or `1`), and
 /// `context_scope_suffix_lookahead` (`n` for none, else `0` or `1`), and
 /// `run_option_grouped_boundary` in ordinary and run-option context.
@@ -1834,10 +1878,10 @@ fn lookahead_record(tokens: &[xsh::frontend::syntax::grammar::GrammarToken<'_>])
         run_option_grouped_boundary,
     };
     let bit = |value: bool| if value { '1' } else { '0' };
-    let mut out = String::with_capacity(tokens.len() * 8);
+    let mut out = String::with_capacity(tokens.len() * 9);
     for position in 0..tokens.len() {
         let peek = |offset: usize| tokens.get(position + offset).copied();
-        for form in [NameStatementForm::Expression, NameStatementForm::Command, NameStatementForm::ProcCommand] {
+        for form in [NameStatementForm::Expression, NameStatementForm::Command, NameStatementForm::ProcCommand, NameStatementForm::Context] {
             out.push(bit(name_statement_matches(form, peek)));
         }
         out.push(bit(argument_starts_chain(peek, true)));
