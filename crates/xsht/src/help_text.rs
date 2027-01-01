@@ -679,13 +679,21 @@ checkout or changing the project directory runs the full suite.
 selection. `--explain` prints the selection reason for each test to stderr.
 `--impact-json PATH` writes a schema-1 object with `schema`, `mode`,
 `selected_ids`, `omitted_ids`, `missed_failures`, `fallback`, `selected_us`,
-`total_us` and `selection_us`. The ID arrays are sorted, durations are integer
-sums, `mode` is `affected` or `shadow`, and `fallback` is null or a reason.
+`total_us`, `selection_us`, `recheck_us` and `phases`. The ID arrays are
+sorted, `mode` is `affected` or `shadow`, and `fallback` is null or a reason.
 A run clears the previous impact report before executing tests. An interrupted
 or incomplete event stream produces no report. A change to the set of
 modified paths or to an omitted test's observed files invalidates the
-comparison. Case durations can overlap. `selection_us` includes the final
-input check and excludes discovery and preparation. Check the command exit
+comparison. Durations are integer microseconds. `selected_us` and `total_us`
+sum case durations, which can overlap. `selection_us` includes the final
+input check (`recheck_us`).
+
+`phases.elapsed_us` measures runner wall time through the final event,
+including setup and cleanup. Within `phases`, `discovery_us` covers setup
+and inventory, `load_us` reads and loads modules, `check_prepare_us` spans
+parallel checking and preparation, and `execution_us` spans case execution.
+`check_worker_us` and `prepare_worker_us` sum worker durations within
+`check_prepare_us`. These sums can exceed wall time. Check the command exit
 status as well as the report. Use ignored or out-of-tree paths for the
 index and reports.
 
