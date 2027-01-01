@@ -75,3 +75,27 @@ test test_ignored_file_affected { |ctx| uncertain_effect(ctx, Ignored, false) }
 test test_ignored_file_shadow { |ctx| uncertain_effect(ctx, Ignored, true) }
 test test_symlink_affected { |ctx| uncertain_effect(ctx, Symlink, false) }
 test test_symlink_shadow { |ctx| uncertain_effect(ctx, Symlink, true) }
+
+proc dynamic_module_import(ctx: TestContext, shadow: Bool) {
+  let root = project(ctx, "test alpha { |_| assert true }\n")?
+  fp"{root}/helper.xsh".write("##! Helper.\n## Shared type.\nexport type Number = Int\n")
+  fp"{root}/plugin.xsh".write("##! Plugin.\nuse helper\n## Value.\nexport let value: helper.Number = 1\n")
+  fp"{root}/tests/a.xsh".write("type Plugin = module { export let value: Int }\ntest alpha [fs, error] { |_| let plugin = module.load(p\"plugin.xsh\")?.require(Plugin)?; assert plugin.value == 1 }\n")
+  fp"{root}/tests/b.xsh".write("test beta [fs, error] { |_| assert p\"helper.xsh\".read_text()?.byte_len() > 0 }\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "dynamic module"])
+  let recorded = invoke(ctx, root, ["--record-impact", ".work/index"], "original")?
+  assert recorded.status.exited_with(0), recorded.stdout + recorded.stderr
+  fp"{root}/helper.xsh".write("##! Helper.\n## Shared type.\nexport type Number = Str\n")
+  let extra = if shadow { ["--shadow"] } else { [] }
+  let result = invoke(ctx, root, ["--affected", ".work/index", "--impact-json", ".work/impact.json", @extra], "original")?
+  let impact = json.read(fp"{root}/.work/impact.json")?.require(Impact)?
+  assert result.status.exited_with(1), result.stdout + result.stderr
+  assert "tests/a.xsh::alpha" in impact.selected_ids
+  assert "tests/b.xsh::beta" in impact.selected_ids
+  assert "tests/a.xsh::alpha" not in impact.omitted_ids
+  assert impact.missed_failures == []
+}
+
+test test_dynamic_module_import_affected { |ctx| dynamic_module_import(ctx, false) }
+test test_dynamic_module_import_shadow { |ctx| dynamic_module_import(ctx, true) }

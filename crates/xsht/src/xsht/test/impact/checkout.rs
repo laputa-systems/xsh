@@ -11,6 +11,7 @@ pub(super) struct Checkout {
     pub(super) revision: String,
 }
 
+#[derive(Eq, PartialEq)]
 pub(super) struct Changes {
     pub(super) paths: BTreeSet<PathBuf>,
     pub(super) tracked: BTreeSet<PathBuf>,

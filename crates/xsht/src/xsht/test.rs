@@ -786,6 +786,12 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     }
 
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
+    if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
+        && let Some(run) = &mut impact
+        && let Err(error) = run.recheck()
+    {
+        lifecycle_error = Some(error);
+    }
     let required_skipped = skipped > 0 && (!options.exact_ids.is_empty()
         || impact.as_ref().is_some_and(impact::Run::selected_only));
     let status_text = if interrupted.is_some() { "CANCELLED" }
@@ -2170,9 +2176,10 @@ fn run_native_test_in_directory(
         Value::Unit
     };
 
-    let nested_coverage_dir = options
-        .collect_coverage()
-        .then(|| temp_root.join("coverage-traces"));
+    let record_inputs = options.record_impact.is_some()
+        && case.inputs.as_ref().is_some_and(impact::Inputs::needs_trace);
+    let trace = record_inputs || options.coverage || options.coverage_json_out.is_some();
+    let nested_coverage_dir = trace.then(|| temp_root.join("coverage-traces"));
     let mut env_overlay = Vec::new();
     env_overlay.push((b"CARGO_BIN_EXE_xsh".to_vec(), path_bytes(&xsh_binary)));
     if let Some(tool_dir) = xsh_binary.parent() {
@@ -2205,9 +2212,9 @@ fn run_native_test_in_directory(
             path_bytes(output_dir),
         ));
     }
-    let (evaluated, paths) = if options.record_impact.is_some() {
+    let (evaluated, paths) = if record_inputs {
         case.prepared.eval_test_for_impact(&case.name, ctx, options.force_frames, env_overlay, cancellation)
-    } else if options.collect_coverage() {
+    } else if trace {
         (case.prepared.eval_test_for_coverage(&case.name, ctx, options.force_frames, env_overlay, cancellation), None)
     } else {
         (case.prepared.eval_test(&case.name, ctx, false, options.force_frames, env_overlay, cancellation), None)
@@ -2224,7 +2231,7 @@ fn run_native_test_in_directory(
         detail.push_str(&TracebackRenderer::new().render(traceback, &evaluated.output.sources));
     }
 
-    let coverage_trace = if options.collect_coverage() {
+    let coverage_trace = if trace {
         let mut trace = CoverageTrace {
             paths,
             text: CoverageTraceRenderer::new().render_events(&evaluated.output.trace_events, &evaluated.output.sources),

@@ -677,7 +677,11 @@ selection. `--explain` prints the selection reason for each test to stderr.
 `selected_ids`, `omitted_ids`, `missed_failures`, `fallback`, `selected_us`,
 `total_us` and `selection_us`. The ID arrays are sorted, durations are integer
 sums, `mode` is `affected` or `shadow`, and `fallback` is null or a reason.
-These options do not change the test lifecycle event stream.
+A run clears the previous impact report before executing tests. An interrupted
+or incomplete event stream produces no report. A change to the set of
+modified paths while tests are omitted invalidates the comparison. Durations
+include the final input check in `selection_us`. Use ignored or out-of-tree
+paths for the index and reports.
 
 Use the same whole-file filters (for example, `_test.xsh`) for recording and
 selection. Shadow executes that entire scope. Tests with unknown inputs,

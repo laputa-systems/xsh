@@ -19,6 +19,10 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
+    pub(super) fn needs_trace(&self) -> bool {
+        self.opaque.is_none()
+    }
+
     pub(super) fn new(imports: Arc<Vec<String>>, effects: Option<&[Effect]>) -> Self {
         let opaque = match effects {
             None => Some("unknown effects"),
@@ -188,7 +192,14 @@ fn missing(root: &Path, name: &str) -> bool {
         && fs::symlink_metadata(root.join(input)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<BTreeMap<String, String>, String> {
+struct Snapshot {
+    repo: Checkout,
+    base: String,
+    changes: checkout::Changes,
+    absent: BTreeSet<String>,
+}
+
+fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<(BTreeMap<String, String>, Snapshot), String> {
     let saved = Index::load(path)?;
     let repo = checkout::current()?;
     let current = inventory(&repo, cases, options)?;
@@ -202,6 +213,7 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<BTre
     if changed.is_empty() { return Err("no observed changes".into()); }
     if changed.iter().any(|path| full_required(path)) { return Err("global inputs changed".into()); }
     let mut unexplained = changed.clone();
+    let mut absent = BTreeSet::new();
     let mut selected = BTreeMap::new();
     for (prior, now) in saved.tests.into_iter().zip(current.tests) {
         if prior.id != now.id || prior.sources != now.sources {
@@ -215,8 +227,9 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<BTre
             }
         }
         for input in &prior.observed {
-            if reason.is_none() && !tracked.contains(Path::new(input)) && !missing(&repo.root, input) {
-                reason = Some("observed path appeared outside the index".into());
+            if reason.is_none() && !tracked.contains(Path::new(input)) {
+                if missing(&repo.root, input) { absent.insert(input.clone()); }
+                else { reason = Some("observed path appeared outside the index".into()); }
             }
             for path in &changed {
                 if path.starts_with(input) || Path::new(input).starts_with(path) {
@@ -229,14 +242,16 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<BTre
     }
     if !unexplained.is_empty() { return Err("unattributed changed paths".into()); }
     if selected.is_empty() { return Err("no affected tests".into()); }
-    Ok(selected)
+    Ok((selected, Snapshot {
+        repo, base: saved.revision, changes: checkout::Changes { paths: changed, tracked }, absent,
+    }))
 }
 
 pub(super) struct Run(Mode);
 
 enum Mode {
     Record { repo: Checkout, index: Index },
-    Compare(Report),
+    Compare(Report, Option<Snapshot>),
 }
 
 pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<Option<Run>, String> {
@@ -251,9 +266,17 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
     }
     if let Some(path) = &options.affected {
         let timer = Instant::now();
-        let (selected, fallback) = match select(path, cases, options) {
-            Ok(selected) => (selected, None),
-            Err(error) => (BTreeMap::new(), Some(error)),
+        if let Some(report) = &options.impact_json {
+            match fs::symlink_metadata(report) {
+                Ok(meta) if meta.is_file() => fs::remove_file(report)
+                    .map_err(|error| format!("cannot clear {}: {error}", report.display()))?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(format!("invalid impact report path: {}", report.display())),
+            }
+        }
+        let (selected, snapshot, fallback) = match select(path, cases, options) {
+            Ok((selected, snapshot)) => (selected, Some(snapshot), None),
+            Err(error) => (BTreeMap::new(), None, Some(error)),
         };
         let mut selected_ids = Vec::new();
         let mut omitted_ids = Vec::new();
@@ -275,7 +298,7 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
         Ok(Some(Run(Mode::Compare(Report {
             schema: 1, mode: mode.into(), selected_ids, omitted_ids, missed_failures: Vec::new(), fallback,
             selected_us: 0, total_us: 0, selection_us: timer.elapsed().as_micros() as u64,
-        }))))
+        }, snapshot))))
     } else {
         let repo = checkout::current()?;
         if !repo.changes(&repo.revision, None)?.paths.is_empty() {
@@ -287,13 +310,29 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
 }
 
 impl Run {
+    pub(super) fn recheck(&mut self) -> Result<(), String> {
+        if let Mode::Compare(report, Some(snapshot)) = &mut self.0
+            && !report.omitted_ids.is_empty()
+        {
+            let timer = Instant::now();
+            let current = snapshot.repo.changes(&snapshot.base, None)?;
+            if current != snapshot.changes
+                || snapshot.absent.iter().any(|name| !missing(&snapshot.repo.root, name))
+            {
+                return Err("workspace changed during impact selection".into());
+            }
+            report.selection_us += timer.elapsed().as_micros() as u64;
+        }
+        Ok(())
+    }
+
     pub(super) fn selected_only(&self) -> bool {
-        matches!(&self.0, Mode::Compare(report) if report.mode == "affected" && report.fallback.is_none())
+        matches!(&self.0, Mode::Compare(report, _) if report.mode == "affected" && report.fallback.is_none())
     }
 
     pub(super) fn observe(&mut self, id: &str, outcome: &TestOutcome) {
         match &mut self.0 {
-            Mode::Compare(report) => {
+            Mode::Compare(report, _) => {
                 let micros = outcome.duration.as_micros() as u64;
                 report.total_us += micros;
                 if report.selected_ids.binary_search_by(|case| case.as_str().cmp(id)).is_ok() {
@@ -310,7 +349,7 @@ impl Run {
                     return;
                 }
                 let Some(paths) = outcome.coverage_trace.as_ref().and_then(|trace| trace.paths.as_ref()) else {
-                    test.always = Some("incomplete host trace".into());
+                    test.always.get_or_insert_with(|| "incomplete host trace".into());
                     return;
                 };
                 if test.always.as_deref() == Some("unobserved filesystem") && !paths.is_empty() {
@@ -336,7 +375,7 @@ impl Run {
 
     pub(super) fn finish(self, options: &TestOptions, coverage: Option<&CoverageCollector>, success: bool) -> Result<(), String> {
         match self.0 {
-            Mode::Compare(mut report) => {
+            Mode::Compare(mut report, _) => {
                 report.missed_failures.sort();
                 for id in &report.missed_failures {
                     write_test_error(&format!("xsht: shadow selection missed failure {id}\n"));
@@ -353,6 +392,7 @@ impl Run {
                     return Err("workspace changed during recording".into());
                 }
                 for test in &mut index.tests {
+                    if test.always.is_some() { continue; }
                     let Some(Some(paths)) = sources.get(&test.id) else {
                         test.always = Some("incomplete line attribution".into());
                         continue;
