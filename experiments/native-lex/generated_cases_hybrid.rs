@@ -41,6 +41,17 @@ const BOUNDARIES_149: &[Boundary] = &[
     Boundary { target: 148, arity: 3, returns: BoundaryReturn::Result, effects: 33 },
 ];
 
+const BOUNDARIES_234: &[Boundary] = &[
+    Boundary { target: 232, arity: 1, returns: BoundaryReturn::Result, effects: 33 },
+    Boundary { target: 231, arity: 2, returns: BoundaryReturn::Result, effects: 33 },
+    Boundary { target: 231, arity: 2, returns: BoundaryReturn::Result, effects: 33 },
+];
+
+const BOUNDARIES_235: &[Boundary] = &[
+    Boundary { target: 233, arity: 2, returns: BoundaryReturn::Result, effects: 33 },
+    Boundary { target: 233, arity: 2, returns: BoundaryReturn::Result, effects: 33 },
+];
+
 pub struct Image {
     shape0: Shape<5>,
     shape1: Shape<2>,
@@ -68,6 +79,7 @@ pub struct Image {
     shape23: Shape<2>,
     shape24: Shape<2>,
     shape25: Shape<1>,
+    shape26: Shape<2>,
     constants: Vec<V>,
     checks: Vec<Requirement>,
 }
@@ -100,6 +112,7 @@ impl Image {
         let shape23 = rt.shape(["a", "hidden"]);
         let shape24 = rt.shape(["events", "fd"]);
         let shape25 = rt.shape(["count"]);
+        let shape26 = rt.shape(["missing", "present"]);
         let mut constants = Vec::with_capacity(196);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
@@ -297,12 +310,14 @@ impl Image {
         constants.push(rt.prepared(217, 10199)?);
         constants.push(rt.prepared(217, 10204)?);
         constants.push(rt.prepared(217, 10209)?);
-        let mut checks = Vec::with_capacity(5);
+        let mut checks = Vec::with_capacity(7);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
         checks.push(rt.requirement(62, 1336)?);
         checks.push(rt.requirement(140, 4733)?);
         checks.push(rt.requirement(140, 4739)?);
+        checks.push(rt.requirement(234, 10445)?);
+        checks.push(rt.requirement(235, 10544)?);
         Ok(Self {
             shape0,
             shape1,
@@ -330,6 +345,7 @@ impl Image {
             shape23,
             shape24,
             shape25,
+            shape26,
             constants,
             checks,
         })
@@ -2526,6 +2542,40 @@ let mut s2: V = rt.capture_value(227, 2)?;
 return Ok(rt.add((s2).borrow().list_int_count(), s0, At(0, 82258, 82282))?);
 }
 
+fn xsh_230_handle_root_identity(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(230);
+return Ok(s0.to_owned());
+}
+
+fn xsh_234_case_hybrid_handle_boundary(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: i64, s2: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(234);
+let len2 = (s2.len() as i64);
+let mut s4 = match { let value = { let mut __path: Vec<u8> = Vec::new(); rt.path_text(&mut __path, "probe.bin"); rt.path_finish(__path, At(0, 84231, 84244))? }; rt.require(value, &image.checks[5], At(0, 84231, 84254)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84231, 84255))) };
+let mut s5 = match { let a0 = s0.to_owned(); rt.enter_call(232); let result = rt.call_interpreted(BOUNDARIES_234[0], vec![a0], At(0, 84270, 84294)); result } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84270, 84295))) };
+let mut s6 = { let a0 = s5.borrow(); rt.enter_call(230); let result = xsh_230_handle_root_identity(rt, image, a0); result }?;
+let _ = match { let s7 = s6.clone(); { let s8 = s4.clone(); { let s9 = V::bytes(s2.as_bytes()); unwrap({ let a0 = s7.clone(); let a1 = s8.clone(); let a2 = s9.clone(); rt.module_call(RuntimeOp::FsRootWrite, vec![Some(a0), Some(a1), Some(a2)], At(0, 84347, 84386), 1u8) }?).map(|_| ()) } } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84347, 84387))) };
+let mut s12 = match { let s10 = s0.to_owned(); { let s11 = s4.clone(); unwrap({ let a0 = s10.clone(); let a1 = s11.clone(); rt.module_call(RuntimeOp::FsRootRead, vec![Some(a0), Some(a1)], At(0, 84403, 84424), 1u8) }?) } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84403, 84425))) };
+let mut s13 = match { let a0 = s0.to_owned(); let a1 = s4.clone(); rt.enter_call(231); let result = rt.call_interpreted(BOUNDARIES_234[1], vec![a0, a1], At(0, 84446, 84476)); result.map(|value| value.borrow().int()) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84446, 84477))) };
+let _ = match { let s14 = s5.clone(); { let s15 = s4.clone(); { let s16 = V::bytes((V::concat(&[s2, "!"])).borrow().text().as_bytes()); unwrap({ let a0 = s14.clone(); let a1 = s15.clone(); let a2 = s16.clone(); rt.module_call(RuntimeOp::FsRootWrite, vec![Some(a0), Some(a1), Some(a2)], At(0, 84488, 84534), 1u8) }?).map(|_| ()) } } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84488, 84535))) };
+let mut s17 = match { let a0 = s6.clone(); let a1 = s4.clone(); rt.enter_call(231); let result = rt.call_interpreted(BOUNDARIES_234[2], vec![a0, a1], At(0, 84555, 84585)); result.map(|value| value.borrow().int()) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84555, 84586))) };
+let _ = match { let s18 = s0.to_owned(); { let s19 = s4.clone(); { let s20 = V::bytes(({ let mut text = String::new(); let part = V::int(s1); rt.show(&mut text, &part, At(0, 84633, 84634))?; text.push_str(":"); V::string(text) }).borrow().text().as_bytes()); unwrap({ let a0 = s18.clone(); let a1 = s19.clone(); let a2 = s20.clone(); rt.module_call(RuntimeOp::FsRootWrite, vec![Some(a0), Some(a1), Some(a2)], At(0, 84597, 84639), 1u8) }?).map(|_| ()) } } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84597, 84640))) };
+let mut s23 = ((match { let s21 = s5.clone(); { let s22 = s4.clone(); unwrap({ let a0 = s21.clone(); let a1 = s22.clone(); rt.module_call(RuntimeOp::FsRootReadText, vec![Some(a0), Some(a1)], At(0, 84659, 84680), 1u8) }?) } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 84659, 84680))) }).borrow().text().len() as i64);
+let _ = { let s24 = s0.to_owned(); { let result = unwrap({ let a0 = s24.clone(); rt.module_call(RuntimeOp::FsCloseRoot, vec![Some(a0)], At(0, 84703, 84715), 1u8) }?).map(|_| ()); rt.settle(result.map(|()| V::unit()))? } };
+return Ok::<V, Exit>({ let mut items = Vec::with_capacity(6); let item = V::int(s12.borrow().bytes_count()); items.push(item); let item = V::int(s13); items.push(item); let item = V::int(s17); items.push(item); let item = V::int(s23); items.push(item); let item = V::int(s1); items.push(item); let item = V::int(len2); items.push(item); V::list(items) });
+}
+
+fn xsh_235_case_hybrid_handle_optional(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: i64, s2: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(235);
+let len2 = (s2.len() as i64);
+let mut s4 = match { let value = { let mut __path: Vec<u8> = Vec::new(); rt.path_text(&mut __path, "optional.bin"); rt.path_finish(__path, At(0, 85003, 85019))? }; rt.require(value, &image.checks[6], At(0, 85003, 85029)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 85003, 85030))) };
+let _ = match { let s5 = s0.to_owned(); { let s6 = s4.clone(); { let s7 = V::bytes(s2.as_bytes()); unwrap({ let a0 = s5.clone(); let a1 = s6.clone(); let a2 = s7.clone(); rt.module_call(RuntimeOp::FsRootWrite, vec![Some(a0), Some(a1), Some(a2)], At(0, 85041, 85080), 1u8) }?).map(|_| ()) } } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 85041, 85081))) };
+let mut s8 = { let f0 = s0.to_owned(); let f1 = V::null(); image.shape26.record([f1, f0]) };
+let mut s9 = match { let a0 = image.shape26.field(s8.borrow(), 1, At(0, 85163, 85174))?.to_owned(); let a1 = s4.clone(); rt.enter_call(233); let result = rt.call_interpreted(BOUNDARIES_235[0], vec![a0, a1], At(0, 85141, 85181)); result.map(|value| value.borrow().int()) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 85141, 85182))) };
+let mut s10 = match { let a0 = V::null(); let a1 = s4.clone(); rt.enter_call(233); let result = rt.call_interpreted(BOUNDARIES_235[1], vec![a0, a1], At(0, 85198, 85231)); result.map(|value| value.borrow().int()) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 85198, 85232))) };
+let _ = { let s11 = s0.to_owned(); { let result = unwrap({ let a0 = s11.clone(); rt.module_call(RuntimeOp::FsCloseRoot, vec![Some(a0)], At(0, 85243, 85255), 1u8) }?).map(|_| ()); rt.settle(result.map(|()| V::unit()))? } };
+return Ok::<V, Exit>(V::list(vec![V::int(s9), V::int(s10), V::int(s1), V::int(len2)]));
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -2731,4 +2781,7 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 225, name: "probe_capture_row_store", depth: 1, fallible: false, run: |rt, image, args| xsh_225_probe_capture_row_store(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
     Native { index: 226, name: "probe_capture_items_add", depth: 1, fallible: false, run: |rt, image, args| xsh_226_probe_capture_items_add(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
     Native { index: 227, name: "probe_capture_items_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_227_probe_capture_items_sum(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 230, name: "handle_root_identity", depth: 1, fallible: false, run: |rt, image, args| xsh_230_handle_root_identity(rt, image, args.at(0)), boundaries: &[] },
+    Native { index: 234, name: "case_hybrid_handle_boundary", depth: 2, fallible: true, run: |rt, image, args| xsh_234_case_hybrid_handle_boundary(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: BOUNDARIES_234 },
+    Native { index: 235, name: "case_hybrid_handle_optional", depth: 1, fallible: true, run: |rt, image, args| xsh_235_case_hybrid_handle_optional(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: BOUNDARIES_235 },
 ];
