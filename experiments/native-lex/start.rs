@@ -82,6 +82,138 @@ pub fn package_with_entry_manifest(script: &str) -> Result<(Package, EntryManife
     Ok((package, witness.ok_or_else(|| format!("{script}: no complete entry resolution witness\n"))?))
 }
 
+/// Non-authorizing evidence from the same preparation as the returned package.
+/// The sidecar is an in-memory JSON observation, not an enrollment record.
+/// It asserts neither runtime eligibility nor kit/build/executable authority.
+/// The ordinary package path and package member bytes are unchanged.
+pub fn package_with_entry_observation(script: &str) -> Result<(Package, Vec<u8>), String> {
+    let (package, witness) = package_with_entry_manifest(script)?;
+    let observation = encode_entry_observation(&package, &witness)?;
+    Ok((package, observation))
+}
+
+#[derive(Debug, deser::Serialize)]
+#[cfg_attr(test, derive(deser::Deserialize))]
+struct EntryObservationSource {
+    name: String,
+    blake3: String,
+}
+
+#[derive(Debug, deser::Serialize)]
+#[cfg_attr(test, derive(deser::Deserialize))]
+struct EntryObservation {
+    format: String,
+    authority: String,
+    kit_identity: String,
+    runtime_eligibility: String,
+    observed_proof_identity: String,
+    operand: String,
+    canonical: String,
+    importer: String,
+    cwd: String,
+    module_search: String,
+    project_config_observation: String,
+    project_config_probes: Vec<String>,
+    manifest_hex: String,
+    manifest_sha256: String,
+    sources_sha256: String,
+    image_sha256: String,
+    proof_sha256: String,
+    source_digests: Vec<EntryObservationSource>,
+}
+
+fn observation_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes { let _ = write!(output, "{byte:02x}"); }
+    output
+}
+
+fn observation_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    observation_hex(&Sha256::digest(bytes))
+}
+
+fn observation_path(path: &std::path::Path) -> Result<String, String> {
+    path.to_str().filter(|text| !text.is_empty() && text.len() <= 4096).map(str::to_owned)
+        .ok_or_else(|| "entry observation has an unsupported path".into())
+}
+
+fn encode_entry_observation(package: &Package, witness: &EntryManifestWitness) -> Result<Vec<u8>, String> {
+    let refused = |reason: &str| format!("entry observation refused: {reason}");
+    if witness.schema != 1 || !crate::prepared_cache::entry_observation_absolute_spelling(&witness.operand)
+        || witness.operand.as_os_str() != witness.canonical.as_os_str()
+        || witness.operand.as_os_str() != witness.importer.as_os_str()
+        || !crate::prepared_cache::entry_observation_absolute_spelling(&witness.cwd)
+        || witness.module_search.is_some() || !witness.module_roots.is_empty()
+    {
+        return Err(refused("entry or preparation context outside initial observation scope"));
+    }
+    let config = &witness.project_config;
+    let parent = witness.operand.parent().ok_or_else(|| refused("entry has no parent"))?;
+    // Reconstruct only the expected ancestor spellings, not file metadata.
+    let paths: Vec<_> = parent.ancestors().map(|path| path.join(crate::project::PROJECT_CONFIG_FILE_NAME)).collect();
+    if !config.probes.iter().map(|probe| probe.path.as_os_str()).eq(paths.iter().map(|path| path.as_os_str()))
+        || config.cwd.is_some() || config.cwd_error.is_some() || config.selected.is_some()
+        || !config.reached_filesystem_root || config.resolution != Some(ProjectConfigResolution::NoSelectedConfig)
+        || config.probes.is_empty() || config.probes.len() > 256
+        || config.probes.iter().any(|probe| !probe.path.is_absolute()
+            || probe.followed != ProjectConfigProbeKind::NotFound
+            || probe.no_follow_after_not_found != Some(ProjectConfigProbeKind::NotFound))
+    {
+        return Err(refused("project-config observation outside initial scope"));
+    }
+    // entry_manifest emits one f/s/l row for each retained non-entry
+    // source, in source order. The stricter export rejects every other row.
+    if witness.source_digests.is_empty() || witness.source_digests.len() > 4096 {
+        return Err(refused("source digest inventory outside observation bounds"));
+    }
+    if witness.manifest.len() > (1 << 20)
+        || !crate::prepared_cache::entry_manifest_observation_supported(&witness.manifest, witness.source_digests.len() - 1)
+    {
+        return Err(refused("incomplete or unqualified import-resolution rows"));
+    }
+    let identity = package.proof_identity.as_deref().ok_or_else(|| refused("unrevisioned package"))?;
+    if package.proof.is_empty() || !identity.strip_prefix("xsh-native-embedded-v1:").is_some_and(|revision|
+        revision.len() == 40 && revision.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    {
+        return Err(refused("no exact observed revision proof identity"));
+    }
+    let mut names = std::collections::BTreeSet::new();
+    if witness.source_digests.iter().any(|(name, _)| name.is_empty() || name.len() > 4096 || !names.insert(name)) {
+        return Err(refused("invalid or repeated source digest name"));
+    }
+    // Restore only the already loaded package bytes, never read the source
+    // paths again. The sidecar and exact original package share the load.
+    let restored = restore(&package.sources).ok_or_else(|| refused("invalid source bundle"))?;
+    if witness.source_digests != source_digests(&restored) {
+        return Err(refused("package and witness source digests differ"));
+    }
+    let record = EntryObservation {
+        format: "xsh-native-entry-observation/1".into(),
+        authority: "none".into(),
+        kit_identity: "not-checked".into(),
+        runtime_eligibility: "not-checked".into(),
+        observed_proof_identity: identity.to_owned(),
+        operand: observation_path(&witness.operand)?,
+        canonical: observation_path(&witness.canonical)?,
+        importer: observation_path(&witness.importer)?,
+        cwd: observation_path(&witness.cwd)?,
+        module_search: "observed-absent".into(),
+        project_config_observation: "no-selected-config; observed dual not-found; not atomic".into(),
+        project_config_probes: config.probes.iter().map(|probe| observation_path(&probe.path)).collect::<Result<_, _>>()?,
+        manifest_hex: observation_hex(&witness.manifest),
+        manifest_sha256: observation_sha256(&witness.manifest),
+        sources_sha256: observation_sha256(&package.sources),
+        image_sha256: observation_sha256(&package.image),
+        proof_sha256: observation_sha256(&package.proof),
+        source_digests: witness.source_digests.iter().map(|(name, digest)| EntryObservationSource {
+            name: name.clone(), blake3: observation_hex(digest),
+        }).collect(),
+    };
+    deser_json::to_string(&record).map(String::into_bytes).map_err(|error| error.to_string())
+}
+
 fn package_for(script: &str, identity: Option<&str>) -> Result<Package, String> {
     package_for_with_manifest(script, identity, None)
 }
@@ -610,5 +742,193 @@ mod static_reuse_characterization_tests {
         assert!(report.refusals.is_empty(), "{report:?}");
         assert_eq!(report.instruction_tags.get("ExprStr"), Some(&1), "{report:?}");
         assert_eq!(report.instruction_tags.get("StmtPrint"), Some(&1), "{report:?}");
+    }
+}
+
+#[cfg(test)]
+mod entry_observation_sidecar_tests {
+    use super::*;
+
+    const REVISION: &str = "xsh-native-embedded-v1:0123456789abcdef0123456789abcdef01234567";
+
+    fn observed_fixture() -> (tempfile::TempDir, Package, EntryManifestWitness) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = directory.path().canonicalize().expect("canonical root");
+        let script = root.join("entry.xsh");
+        let helper = root.join("helper.xsh");
+        std::fs::write(&script, "use helper\nlet value = helper.label(\"ok\")\nprint ${value}\n").expect("entry");
+        std::fs::write(&helper, "##! Observation helper fixture.\n## Return the label unchanged.\nexport pure label(value: Str) -> Str { return value }\n").expect("helper");
+        let mut witness = None;
+        let package = package_for_with_manifest(script.to_str().expect("path"), Some(REVISION), Some(&mut witness)).expect("package");
+        (directory, package, witness.expect("same-load witness"))
+    }
+
+    #[test]
+    fn entry_observation_binds_existing_package_without_another_load() {
+        let (_directory, package, witness) = observed_fixture();
+        let plain = package_for(witness.operand.to_str().expect("path"), Some(REVISION)).expect("ordinary package");
+        assert_eq!(package.image, plain.image);
+        assert_eq!(package.proof, plain.proof);
+        assert_eq!(package.sources, plain.sources);
+        assert_eq!(format!("{:?}", package.functions), format!("{:?}", plain.functions));
+        let bytes = encode_entry_observation(&package, &witness).expect("observation");
+        let record: EntryObservation = deser_json::from_str(std::str::from_utf8(&bytes).expect("JSON")).expect("observation record");
+        assert_eq!(record.format, "xsh-native-entry-observation/1");
+        assert_eq!(record.authority, "none");
+        assert_eq!(record.kit_identity, "not-checked");
+        assert_eq!(record.runtime_eligibility, "not-checked");
+        assert_eq!(record.observed_proof_identity, REVISION);
+        assert_eq!(record.sources_sha256, observation_sha256(&package.sources));
+        assert_eq!(record.image_sha256, observation_sha256(&package.image));
+        assert_eq!(record.proof_sha256, observation_sha256(&package.proof));
+        assert_eq!(record.manifest_sha256, observation_sha256(&witness.manifest));
+        assert_eq!(record.manifest_hex, observation_hex(&witness.manifest));
+        assert_eq!(record.project_config_probes.len(), witness.project_config.probes.len());
+        assert_eq!(record.source_digests.len(), witness.source_digests.len());
+        for (row, (name, digest)) in record.source_digests.iter().zip(&witness.source_digests) {
+            assert_eq!(&row.name, name);
+            assert_eq!(row.blake3, observation_hex(digest));
+        }
+        // Removing original sources cannot turn this into a second scan.
+        // The sidecar is an observation of the old captured source, not a
+        // new cache hit or a statement that the current source still exists.
+        std::fs::remove_file(witness.operand.parent().expect("parent").join("helper.xsh")).expect("remove helper");
+        assert_eq!(encode_entry_observation(&package, &witness).expect("existing observation"), bytes);
+    }
+
+    #[test]
+    fn entry_observation_refuses_unqualified_context_and_resolution_rows() {
+        let (_directory, package, mut witness) = observed_fixture();
+        assert!(encode_entry_observation(&package, &witness).is_ok());
+        let saved = witness.operand.clone();
+        witness.operand = std::path::PathBuf::from("entry.xsh");
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        witness.operand = saved;
+        // Path equality normalizes separators and interior dot components.
+        // The observation promises exact spellings, not normalized equality.
+        let canonical = witness.canonical.clone();
+        let parent = canonical.parent().expect("parent");
+        let name = canonical.file_name().expect("filename").to_str().expect("UTF8");
+        for spelling in [format!("{}//{name}", parent.display()), format!("{}/./{name}", parent.display())] {
+            let alternate = std::path::PathBuf::from(spelling);
+            assert_eq!(alternate, canonical);
+            assert_ne!(alternate.as_os_str(), canonical.as_os_str());
+            witness.operand = alternate.clone();
+            assert!(encode_entry_observation(&package, &witness).is_err());
+            witness.operand = canonical.clone();
+            witness.importer = alternate.clone();
+            assert!(encode_entry_observation(&package, &witness).is_err());
+            witness.importer = canonical.clone();
+            witness.canonical = alternate.clone();
+            assert!(encode_entry_observation(&package, &witness).is_err());
+            witness.canonical = canonical.clone();
+            witness.operand = alternate.clone();
+            witness.canonical = alternate.clone();
+            witness.importer = alternate;
+            assert!(encode_entry_observation(&package, &witness).is_err());
+            witness.operand = canonical.clone();
+            witness.canonical = canonical.clone();
+            witness.importer = canonical.clone();
+        }
+        witness.project_config.selected = Some(witness.cwd.clone());
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        witness.project_config.selected = None;
+        witness.module_search = Some(OsString::from("."));
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        witness.module_search = None;
+        let old = witness.manifest.clone();
+        for kind in [b'-', b'a', b'c', b'z'] {
+            witness.manifest = old.clone();
+            witness.manifest.extend_from_slice(&[kind, b'/', b'x', 0]);
+            assert!(encode_entry_observation(&package, &witness).is_err());
+        }
+        // A raw file row cannot claim two distinct spellings are identical,
+        // or claim a jointly redundant spelling is canonical.
+        let plain = b"/tmp/observation.xsh".as_slice();
+        for alternate in [b"/tmp//observation.xsh".as_slice(), b"/tmp/./observation.xsh".as_slice()] {
+            for (path, canonical) in [(alternate, plain), (plain, alternate), (alternate, alternate)] {
+                let mut manifest = vec![0; 33];
+                manifest.push(b'f');
+                manifest.extend_from_slice(path);
+                manifest.push(0);
+                manifest.extend_from_slice(canonical);
+                manifest.push(0);
+                assert!(!crate::prepared_cache::entry_manifest_observation_supported(&manifest, 1));
+            }
+        }
+        // Check the row-count rule and duplicate rejection for both kinds
+        // of known embedded modules as well as a canonical file winner.
+        for row in [
+            b"f/tmp/observation.xsh\0/tmp/observation.xsh\0".as_slice(),
+            b"s<xsh-stdlib:hash>\0".as_slice(),
+            b"l<xsh-library:fuzzy>\0".as_slice(),
+        ] {
+            let mut manifest = vec![0; 33];
+            manifest.extend_from_slice(row);
+            assert!(crate::prepared_cache::entry_manifest_observation_supported(&manifest, 1));
+            assert!(!crate::prepared_cache::entry_manifest_observation_supported(&manifest, 0));
+            manifest.extend_from_slice(row);
+            assert!(!crate::prepared_cache::entry_manifest_observation_supported(&manifest, 2));
+        }
+        witness.manifest = old;
+        let first_probe = witness.project_config.probes[0].path.clone();
+        let probe_parent = first_probe.parent().expect("probe parent");
+        let probe_name = first_probe.file_name().expect("probe filename").to_str().expect("UTF8");
+        for spelling in [format!("{}//{probe_name}", probe_parent.display()), format!("{}/./{probe_name}", probe_parent.display())] {
+            let alternate_probe = std::path::PathBuf::from(spelling);
+            assert_eq!(alternate_probe, first_probe);
+            assert_ne!(alternate_probe.as_os_str(), first_probe.as_os_str());
+            witness.project_config.probes[0].path = alternate_probe;
+            assert!(encode_entry_observation(&package, &witness).is_err());
+        }
+        witness.project_config.probes[0].path = witness.cwd.join("wrong");
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        witness.project_config.probes[0].path = first_probe;
+        witness.project_config.probes[0].followed = ProjectConfigProbeKind::OtherEntry;
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        witness.project_config.probes[0].followed = ProjectConfigProbeKind::NotFound;
+        witness.project_config.probes[0].no_follow_after_not_found = None;
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        let script = witness.operand.clone();
+        let root = script.parent().expect("parent");
+        let config = root.join(crate::project::PROJECT_CONFIG_FILE_NAME);
+        std::fs::write(&config, "module_path = .\n").expect("config");
+        let mut observed = None;
+        let configured = package_for_with_manifest(script.to_str().expect("path"), Some(REVISION), Some(&mut observed)).expect("configured package");
+        let configured_witness = observed.expect("configured witness");
+        assert!(configured_witness.project_config.selected.is_some());
+        assert!(encode_entry_observation(&configured, &configured_witness).is_err());
+        std::fs::remove_file(config).expect("remove config");
+        let alias = root.join("alias.xsh");
+        std::os::unix::fs::symlink(&script, &alias).expect("alias");
+        let mut observed = None;
+        let aliased = package_for_with_manifest(alias.to_str().expect("path"), Some(REVISION), Some(&mut observed)).expect("aliased package");
+        let aliased_witness = observed.expect("aliased witness");
+        assert_ne!(aliased_witness.operand.as_os_str(), aliased_witness.canonical.as_os_str());
+        assert!(encode_entry_observation(&aliased, &aliased_witness).is_err());
+    }
+
+    #[test]
+    fn entry_observation_refuses_package_or_proof_identity_mismatch() {
+        let (_directory, mut package, witness) = observed_fixture();
+        let original = package.sources.clone();
+        package.sources.push(0);
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        package.sources = original.clone();
+        let marker = b"Return the label unchanged.";
+        let position = package.sources.windows(marker.len()).position(|window| window == marker).expect("captured helper text");
+        package.sources[position] = b'r';
+        assert!(restore(&package.sources).is_some(), "mutated bundle must remain valid UTF-8 framing");
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        package.sources = original;
+        for malformed in ["foreign", "xsh-native-embedded-v1:short", "xsh-native-embedded-v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {
+            package.proof_identity = Some(malformed.into());
+            assert!(encode_entry_observation(&package, &witness).is_err());
+        }
+        package.proof_identity = None;
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        package.proof_identity = Some(REVISION.into());
+        package.proof.clear();
+        assert!(encode_entry_observation(&package, &witness).is_err());
     }
 }
