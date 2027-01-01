@@ -2155,3 +2155,87 @@ test test_captured_top_level_state_round_trips {
   assert probe_capture_items_add(7) == 1
   assert probe_capture_items_sum(1) == 2
 }
+
+# --- module handles ---------------------------------------------------------
+
+# A fresh rooted temporary directory for the handle cases; the driver opens one
+# per engine run.
+proc handle_fixture() [fs, error] -> Result[FsRoot, Error] {
+  fs.tempdir()
+}
+
+# A handle parameter passes through a compiled callee and back to its caller.
+pure handle_root_identity(root: FsRoot) -> FsRoot {
+  root
+}
+
+# Refused by the translator (`bit_and`), so a caller reaches it through a
+# verified boundary with the handle it was given.
+proc hybrid_handle_read(root: FsRoot, name: RelPath) [fs, error] -> Result[Int, Error] {
+  let one = 1
+  let _ = one.bit_and(one)
+  Ok(root.read_bytes(name)?.len())
+}
+
+proc hybrid_handle_pick(root: FsRoot) [fs, error] -> Result[FsRoot, Error] {
+  let one = 1
+  let _ = one.bit_and(one)
+  Ok(root)
+}
+
+proc hybrid_handle_present(found: FsRoot?, name: RelPath) [fs, error] -> Result[Int, Error] {
+  let one = 1
+  let _ = one.bit_and(one)
+  if let root = found {
+    Ok(root.read_bytes(name)?.len() + 100)
+  } else {
+    Ok(-1)
+  }
+}
+
+# A handle value crosses compiled -> interpreted and interpreted -> compiled
+# boundaries, and both sides observe the same reads and writes.
+proc case_hybrid_handle_boundary(root: FsRoot, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let name: RelPath = fp"probe.bin".require()?
+  let alias = hybrid_handle_pick(root)?
+  let same = handle_root_identity(alias)
+  let _ = same.write(name, bytes.from_text(text))?
+  let direct = root.read_bytes(name)?
+  let seen_before = hybrid_handle_read(root, name)?
+  let _ = alias.write(name, bytes.from_text(text + "!"))?
+  let seen_after = hybrid_handle_read(same, name)?
+  let _ = root.write(name, bytes.from_text(f"{n}:"))?
+  let final_len = alias.read_text(name)?.byte_len()
+  let _ = root.close()
+  Ok([direct.len(), seen_before, seen_after, final_len, n, text.byte_len()])
+}
+
+# An optional handle parameter crosses the boundary as null and as a handle.
+proc case_hybrid_handle_optional(root: FsRoot, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let name: RelPath = fp"optional.bin".require()?
+  let _ = root.write(name, bytes.from_text(text))?
+  let row = {present: root, missing: null}
+  let present = hybrid_handle_present(row.present, name)?
+  let absent = hybrid_handle_present(null, name)?
+  let _ = root.close()
+  Ok([present, absent, n, text.byte_len()])
+}
+
+# The differential helper probes are called by `compare` and `compare-cases`;
+# this test keeps them reachable from the module and pins their interpreted
+# results.
+test test_module_handle_round_trips {
+  let root = handle_fixture()?
+  let alias = handle_root_identity(root)
+  let name: RelPath = fp"probe.bin".require()?
+  let _ = alias.write(name, bytes.from_text("hello"))?
+  assert hybrid_handle_read(root, name)? == 5
+  let picked = hybrid_handle_pick(root)?
+  let _ = picked.write(name, bytes.from_text("worlds"))?
+  assert root.read_text(name)? == "worlds"
+  assert hybrid_handle_present(root, name)? == 106
+  assert hybrid_handle_present(null, name)? == -1
+  let _ = root.close()
+  assert case_hybrid_handle_boundary(handle_fixture()?, 2, "ab")? == [2, 2, 3, 2, 2, 2]
+  assert case_hybrid_handle_optional(handle_fixture()?, 2, "ab")? == [102, -1, 2, 2]
+}
