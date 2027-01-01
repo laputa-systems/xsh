@@ -140,12 +140,10 @@ impl Failure {
         Self { kind, detail: detail.into(), code: None }
     }
 
-    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     pub(crate) fn invalid(detail: impl Into<String>) -> Self {
         Self::new(Kind::Invalid, detail)
     }
 
-    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     pub(crate) fn closed(operation: &str) -> Self {
         Self::new(Kind::Closed, format!("{operation}: the handle was destroyed"))
     }
