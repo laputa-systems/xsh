@@ -71,11 +71,47 @@ pub(super) fn validate(options: &TestOptions) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(PartialEq, Eq, deser::Serialize, deser::Deserialize)]
+enum Observation {
+    Source,
+    Absent,
+    File {
+        device: u64, inode: u64, mode: u32, size: u64,
+        modified: i64, modified_ns: i64, changed: i64, changed_ns: i64,
+    },
+}
+
+impl Observation {
+    // Git does not track read permissions or timestamps and may ignore executable bits.
+    fn filesystem(root: &Path, name: &str) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        if name.is_empty() || !Path::new(name).components().all(|p| matches!(p, Component::Normal(_))) {
+            return None;
+        }
+        let path = root.join(name);
+        if path.ancestors().skip(1).take_while(|p| *p != root).any(Path::is_symlink) {
+            return None;
+        }
+        match fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => Some(Self::File {
+                device: m.dev(), inode: m.ino(), mode: m.mode(), size: m.len(),
+                modified: m.mtime(), modified_ns: m.mtime_nsec(), changed: m.ctime(), changed_ns: m.ctime_nsec(),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::Absent),
+            _ => None,
+        }
+    }
+
+    fn unchanged(&self, root: &Path, name: &str) -> bool {
+        matches!(self, Self::Source) || Self::filesystem(root, name).as_ref() == Some(self)
+    }
+}
+
 #[derive(deser::Serialize, deser::Deserialize)]
 struct Entry {
     id: String,
     sources: Vec<String>,
-    observed: Vec<String>,
+    observed: BTreeMap<String, Observation>,
     always: Option<String>,
 }
 
@@ -145,11 +181,11 @@ fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Resu
         tests.push(Entry {
             id: case.id().to_owned(),
             sources: sources.into_iter().collect(),
-            observed: Vec::new(),
+            observed: BTreeMap::new(),
             always: inputs.opaque.or(inputs.filesystem.then_some("unobserved filesystem")).map(String::from),
         });
     }
-    Ok(Index { schema: 1, revision: repo.revision.clone(), project, filters: options.filters.clone(), runner: runner()?,
+    Ok(Index { schema: 2, revision: repo.revision.clone(), project, filters: options.filters.clone(), runner: runner()?,
         force_frames: options.force_frames, tests })
 }
 
@@ -185,7 +221,7 @@ impl Index {
         let (checksum, body) = bytes.split_once('\n').ok_or("malformed impact index")?;
         if checksum != digest(body)? { return Err("impact index checksum mismatch".into()); }
         let index: Self = deser_json::from_str(body).map_err(|_| "invalid impact data")?;
-        if index.schema != 1 { return Err("unsupported impact index".into()); }
+        if index.schema != 2 { return Err("unsupported impact index".into()); }
         Ok(index)
     }
 }
@@ -197,17 +233,11 @@ fn full_required(path: &Path) -> bool {
         || name.ends_with(".lock") || name.ends_with("-lock.json"))
 }
 
-fn missing(root: &Path, name: &str) -> bool {
-    let input = Path::new(name);
-    input.components().all(|part| matches!(part, Component::Normal(_)))
-        && fs::symlink_metadata(root.join(input)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-}
-
 struct Snapshot {
     repo: Checkout,
     base: String,
     changes: checkout::Changes,
-    absent: BTreeSet<String>,
+    omitted_inputs: BTreeMap<String, Observation>,
 }
 
 fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<(BTreeMap<String, String>, Snapshot), String> {
@@ -224,7 +254,7 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<(BTr
     if changed.is_empty() { return Err("no observed changes".into()); }
     if changed.iter().any(|path| full_required(path)) { return Err("global inputs changed".into()); }
     let mut unexplained = changed.clone();
-    let mut absent = BTreeSet::new();
+    let mut omitted_inputs = BTreeMap::new();
     let mut selected = BTreeMap::new();
     for (prior, now) in saved.tests.into_iter().zip(current.tests) {
         if prior.id != now.id || prior.sources != now.sources {
@@ -237,10 +267,9 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<(BTr
                 reason.get_or_insert_with(|| format!("source {source}"));
             }
         }
-        for input in &prior.observed {
-            if reason.is_none() && !tracked.contains(Path::new(input)) {
-                if missing(&repo.root, input) { absent.insert(input.clone()); }
-                else { reason = Some("observed path appeared outside the index".into()); }
+        for (input, observation) in &prior.observed {
+            if reason.is_none() && !observation.unchanged(&repo.root, input) {
+                reason = Some(format!("filesystem input {input} changed"));
             }
             for path in &changed {
                 if path.starts_with(input) || Path::new(input).starts_with(path) {
@@ -249,12 +278,16 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<(BTr
                 }
             }
         }
-        if let Some(reason) = reason { selected.insert(prior.id, reason); }
+        if let Some(reason) = reason {
+            selected.insert(prior.id, reason);
+        } else {
+            omitted_inputs.extend(prior.observed.into_iter().filter(|(_, state)| *state != Observation::Source));
+        }
     }
     if !unexplained.is_empty() { return Err("unattributed changed paths".into()); }
     if selected.is_empty() { return Err("no affected tests".into()); }
     Ok((selected, Snapshot {
-        repo, base: saved.revision, changes: checkout::Changes { paths: changed, tracked }, absent,
+        repo, base: saved.revision, changes: checkout::Changes { paths: changed, tracked }, omitted_inputs,
     }))
 }
 
@@ -338,15 +371,15 @@ impl Run {
                 };
                 for path in paths {
                     if let Some(source) = relative(&repo.root, &lexical_normalize(&cwd.join(path))) {
-                        test.observed.push(source);
+                        test.observed.entry(source).or_insert(Observation::Source);
                     } else { test.always = Some("external source".into()); }
                 }
-                test.observed.sort();
-                test.observed.dedup();
                 if test.sources.iter().any(|name| !snapshot.tracked.contains(Path::new(name)))
-                    || test.observed.iter().any(|name| !snapshot.tracked.contains(Path::new(name)) && !missing(&repo.root, name))
+                    || test.observed.iter().any(|(name, state)|
+                        (*state != Observation::Absent && !snapshot.tracked.contains(Path::new(name)))
+                            || !state.unchanged(&repo.root, name))
                 {
-                    test.always.get_or_insert_with(|| "directory or input outside the Git index".into());
+                    test.always = Some("unstable or untracked input".into());
                 }
             }
         }
@@ -356,7 +389,7 @@ impl Run {
             let timer = Instant::now();
             let current = snapshot.repo.changes(&snapshot.base, None)?;
             if current != snapshot.changes
-                || snapshot.absent.iter().any(|name| !missing(&snapshot.repo.root, name))
+                || snapshot.omitted_inputs.iter().any(|(name, state)| !state.unchanged(&snapshot.repo.root, name))
             {
                 return Err("workspace changed during impact selection".into());
             }
@@ -400,13 +433,11 @@ impl Run {
                         test.always = Some("external input".into());
                         break;
                     };
-                    if relative.is_empty() || path.ancestors().take_while(|p| *p != repo.root)
-                        .any(|p| p.is_symlink())
-                    {
+                    let Some(state) = Observation::filesystem(&repo.root, &relative) else {
                         test.always = Some("ambiguous filesystem dependency".into());
                         break;
-                    }
-                    test.observed.push(relative);
+                    };
+                    test.observed.insert(relative, state);
                 }
             }
         }

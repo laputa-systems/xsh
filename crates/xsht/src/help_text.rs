@@ -669,7 +669,10 @@ after a successful full run from a clean Git checkout. `--affected PATH` reads
 that index and selects tests affected by Git content changes, including
 untracked files. `--affected-since REV` requires REV to match the index's
 recording base; a mismatch runs the full suite. Invalid, stale, unsafe, or
-empty selections also run the full suite.
+empty selections also run the full suite. For files observed by a test, the
+index records absence or local file identity, mode, size and timestamps.
+Changing these inputs can select tests even when Git reports no change to
+the file. Moving to another checkout may select more tests.
 
 `--shadow` runs the full suite and compares its results with affected
 selection. `--explain` prints the selection reason for each test to stderr.
@@ -679,9 +682,11 @@ selection. `--explain` prints the selection reason for each test to stderr.
 sums, `mode` is `affected` or `shadow`, and `fallback` is null or a reason.
 A run clears the previous impact report before executing tests. An interrupted
 or incomplete event stream produces no report. A change to the set of
-modified paths while tests are omitted invalidates the comparison. Durations
-include the final input check in `selection_us`. Use ignored or out-of-tree
-paths for the index and reports.
+modified paths or to an omitted test's observed files invalidates the
+comparison. Case durations can overlap. `selection_us` includes the final
+input check and excludes discovery and preparation. Check the command exit
+status as well as the report. Use ignored or out-of-tree paths for the
+index and reports.
 
 Use the same whole-file filters (for example, `_test.xsh`) for recording and
 selection. Shadow executes that entire scope. Tests with unknown inputs,

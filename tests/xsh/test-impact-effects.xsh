@@ -26,7 +26,7 @@ proc project(ctx: TestContext, source: Str) -> Result[Path] {
   fp"{root}/data".mkdir()
   fp"{root}/.gitignore".write(".work/\nignored.txt\n")
   fp"{root}/ignored.txt".write("original\n")
-  fp"{root}/data/tracked.txt".write("tracked\n")
+  fp"{root}/data/tracked.txt".write("tracked\n", mode: 0o644)
   fp"{root}/link.txt".symlink(to: p"ignored.txt")
   fp"{root}/tests/a.xsh".write(source)
   fp"{root}/tests/b.xsh".write("test beta { |_| assert true }\n")
@@ -99,3 +99,37 @@ proc dynamic_module_import(ctx: TestContext, shadow: Bool) {
 
 test test_dynamic_module_import_affected { |ctx| dynamic_module_import(ctx, false) }
 test test_dynamic_module_import_shadow { |ctx| dynamic_module_import(ctx, true) }
+
+proc permission_fixture(ctx: TestContext) -> Result[Path] {
+  let root = project(ctx, "test alpha [fs, error] { |_| assert fs.stat(p\"data/tracked.txt\")?.mode.bit_and(0o777) == 0o644 }\n")?
+  git(root, ["config", "core.fileMode", "false"])
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  Ok(root)
+}
+
+proc changed_permissions(ctx: TestContext, mode: Int, shadow: Bool) {
+  let root = permission_fixture(ctx)?
+  let args = ["--affected", ".work/index", "--impact-json", ".work/report"]
+  let control = invoke(ctx, root, args, "original")?
+  assert control.status.exited_with(0), control.stdout + control.stderr
+  assert json.read(fp"{root}/.work/report")?.require(Impact)?.omitted_ids == ["tests/a.xsh::alpha"]
+  fp"{root}/data/tracked.txt".chmod(mode)
+  let extra = if shadow { ["--shadow"] } else { [] }
+  let result = invoke(ctx, root, [@args, @extra], "original")?
+  assert result.status.exited_with(1), result.stdout + result.stderr
+  let report = json.read(fp"{root}/.work/report")?.require(Impact)?
+  assert report.selected_ids == ["tests/a.xsh::alpha", "tests/b.xsh::beta"]
+  assert report.missed_failures == []
+}
+
+test test_affected_hidden_executable_bit { |ctx| changed_permissions(ctx, 0o744, false) }
+test test_shadow_hidden_read_bits { |ctx| changed_permissions(ctx, 0o600, true) }
+
+test test_metadata_change_while_omitted { |ctx|
+  let root = permission_fixture(ctx)?
+  fp"{root}/tests/b.xsh".write("test beta { |_| p\"data/tracked.txt\".chmod(0o600) }\n")
+  let result = invoke(ctx, root, ["--affected", ".work/index", "--impact-json", ".work/report"], "original")?
+  assert result.status.exited_with(2), result.stdout + result.stderr
+  assert "workspace changed" in result.stderr, result.stderr
+  assert !fp"{root}/.work/report".exists()?
+}
