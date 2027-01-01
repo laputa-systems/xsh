@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-783"
+  },
+  "title": "Native-lex: admit Result errors propagated from a plain-returning function",
+  "priority": "P2",
+  "state": "open",
+  "problem": "After XSH-771 (captured top-level variables) and XSH-772 (typed module handles) the last native-lex refusal class left in XNET's adapter loop is `an error that leaves a function without a Result` (experiments/native-lex/translate.rs ~2964, `propagated`: `if !matches!(self.function.returns, Returns::Result(_)) { return refuse(\"an error that leaves a function without a Result\"); }`). A plain-returning function that calls a Result-returning callee and handles the error with `?` / statement-position propagation (e.g. `relay_flush_tx()` returning Result[Unit] called in a Bool-returning proc) is refused, so after PR #1934 the five remaining interpreted loop procedures of xnet 094bae9 (`relay_process_rx`, `relay_io_nonblocking`, `drain_wg_nonblocking`, `drain_underlay_nonblocking`, `wait_dispatch`) stay interpreted only for this reason; the first four surface it only once module handles compile. XNET's per-datagram hot path is 23/23 loop procedures compiled except these.",
+  "recommendation": "Admit a propagated error in a function that does not return Result in hybrid compilation: the interpreter turns an uncaught error leaving such a function into the runtime error / exit path the compiled boundary already models (look at how the plain-returning function's error reaches the caller or the top-level in the interpreted engine, and how native-lex emits `rt.propagated(exit, span)` and `rt.left(exit, function, span)` for Result-returning functions; reuse that representation for a function whose checked signature returns a value, e.g. an exit/panic path with the same error value and span). Fail closed if the error cannot be represented without changing observable behaviour (error value, span, cleanup/defer ordering). Keep diagnostics identical to the interpreter when the error escapes to a caller that handles it.",
+  "done_when": [
+    "`native-lex package --hybrid` on XNET's adapter (xnet main 094bae9, src/adapter/loop.xsh) compiles the remaining five loop procedures that propagate Result errors from plain-returning functions (or states precisely which cannot compile and why).",
+    "`compare-cases`, `--hybrid` and `compare` report 0 differ; a differential case covers a plain-returning function whose propagated error escapes from compiled code and is observed identically by the interpreter (error value, span-reported location, cleanup).",
+    "The refusal message is gone from the program's diagnostics or lists only genuinely unrepresentable cases in the PR body."
+  ],
+  "scope": [
+    "experiments/native-lex",
+    "src/runtime/eval/lowered_run",
+    "tests"
+  ]
+}
