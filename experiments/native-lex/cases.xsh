@@ -1720,6 +1720,146 @@ proc case_hybrid_module_process(n: Int, text: Str) [process, error] -> Result[Li
   Ok([if pid > 0 { 1 } else { 0 }, n, text.byte_len()])
 }
 
+# Recursive functions compile with direct compiled calls; deep recursion falls back to the
+# interpreted implementation once compiled frames have used their stack budget.
+pure recursive_countdown(k: Int) -> Int {
+  if k < 1 { 0 } else { recursive_countdown(k - 1) + 1 }
+}
+
+# A default that is not a constant is passed as an omitted argument and evaluated by the
+# callee in its own frame.
+type Options = {count: Int}
+
+pure default_options() -> Options {
+  Options(3)
+}
+
+pure defaulted_options(n: Int, options: Options = default_options()) -> Int {
+  n + options.count
+}
+
+pure case_computed_default(n: Int, text: Str) -> Int {
+  defaulted_options(n) + defaulted_options(n, Options(text.byte_len()))
+}
+
+pure defaulted_lines_row() -> NamedRow {
+  NamedRow("kept", 2)
+}
+
+pure hybrid_lines_with_default(text: Str, row: NamedRow = defaulted_lines_row()) -> Int {
+  text.lines().len() + row.at
+}
+
+pure case_hybrid_computed_default(n: Int, text: Str) -> Int {
+  hybrid_lines_with_default(text) + n
+}
+
+pure case_recursive_countdown(n: Int, text: Str) -> Int {
+  let k = if n > 17 { 17 } else if n < 1 { 0 } else { n }
+  recursive_countdown(k) + text.byte_len()
+}
+
+pure recursive_even(k: Int) -> Bool {
+  if k < 1 { true } else { recursive_odd(k - 1) }
+}
+
+pure recursive_odd(k: Int) -> Bool {
+  if k < 1 { false } else { recursive_even(k - 1) }
+}
+
+pure case_recursive_mutual(n: Int, text: Str) -> Int {
+  let k = if n > 17 { 17 } else if n < 1 { 0 } else { n }
+  if recursive_even(k) { k + text.byte_len() } else { k - text.byte_len() }
+}
+
+pure case_recursive_deep(n: Int, text: Str) -> Int {
+  let depth = if n < 0 { 3 } else if n == 0 { 0 } else { 12000 }
+  recursive_countdown(depth) + text.byte_len()
+}
+
+# Pattern conditions over enum variants and record destructuring in a let compile directly.
+pure case_pattern_if(n: Int, text: Str) -> Int {
+  let frame: Frame = if n < 0 { .Idle } else if n < 2 { .Payload(n) } else { .Note(n, text) }
+  var total = 0
+  if let .Payload(value) = frame { total += value } else { total += 5 }
+  if let .Note(amount, label) = frame { total += amount + label.byte_len() } else { total += 20 }
+  if let .Idle = frame { total += 40 }
+  total
+}
+
+pure push_item(items: List[Int], value: Int) -> List[Int] {
+  items.push(value)
+}
+
+pure push_word(words: List[Str], value: Str) -> List[Str] {
+  words.push(value)
+}
+
+pure extend_items(items: List[Int], more: List[Int]) -> List[Int] {
+  items.extend(more)
+}
+
+pure case_list_push(n: Int, text: Str) -> Int {
+  var items = push_item([], n)
+  items = push_item(items, text.byte_len())
+  var words = push_word([], text)
+  let grown = extend_items(items, [7, 8])
+  grown.len() + words.len() + (grown.get(0) ?? 0)
+}
+
+pure case_list_pattern(n: Int, text: Str) -> Int {
+  let items = [n, text.byte_len()]
+  var total = 0
+  if let [first, second] = items { total += first + second } else { total += 100 }
+  let size: Size = if n < 0 { .Empty } else if n < 2 { .Short } else { .Long }
+  let small: List[Size] = [.Empty, .Short]
+  if size in small { total += 3 } else { total += 4 }
+  total + items.len()
+}
+
+pure increment_map(source: Map[Int]) -> Map[Int] {
+  {key: value + 1 for {key, value} in source}
+}
+
+pure case_map_comp(n: Int, text: Str) -> Int {
+  var source: Map[Int] = {}
+  source["a"] = 1
+  source["b"] = n
+  let derived = increment_map(source)
+  var total = 0
+  for {key: name, value} in derived {
+    total += value + name.byte_len() + text.byte_len()
+  }
+  total + (derived.get("a") ?? -1)
+}
+
+type Destructured = {start: Int, name: Str, nested: NamedRow}
+
+pure case_record_let(n: Int, text: Str) -> Int {
+  let row = Destructured(n, text, NamedRow(text, n + 1))
+  let {start: begin, nested: {at, ..}, ..} = row
+  let {name, ..} = row
+  begin + at + name.byte_len()
+}
+
+# A Float literal refuses compilation of the helper, so it stays interpreted and its record
+# with a Float field crosses the boundary into compiled code and back out through a result.
+type Weighted = {name: Str, weight: Float}
+
+pure float_weighted(text: Str) -> Weighted {
+  Weighted(text, 1.5)
+}
+
+pure weighted_name(row: Weighted) -> Str {
+  row.name
+}
+
+pure case_hybrid_float_record(_: Int, text: Str) -> Weighted {
+  let row = float_weighted(text)
+  let name = weighted_name(row)
+  Weighted(name, row.weight)
+}
+
 test test_module_calls {
   let unpacked = case_module_unpack(0, "ab") ?? [-1]
   assert unpacked == [24930, 25185, 24930, 2, 0, 2]
@@ -1761,6 +1901,29 @@ test test_generic_constructs {
   assert case_defer_block_failure(-1, "ab") == Err(Case.Failed(message: "ab", code: -1))
   assert case_defer_block_failure(1, "ab")? == 2
   assert case_defer_return(1, "ab")? == 2
+}
+
+test test_recursive_and_float_cases {
+  assert case_recursive_countdown(3, "ab") == 5
+  assert case_recursive_countdown(-2, "") == 0
+  assert case_recursive_countdown(20, "abcd") == 21
+  assert case_recursive_mutual(3, "ab") == 5
+  assert case_recursive_mutual(2, "ab") == 0
+  assert case_recursive_deep(1, "ab") == 12002
+  assert weighted_name(float_weighted("ab")) == "ab"
+  let row = case_hybrid_float_record(1, "ab")
+  assert row.name == "ab" and row.weight == 1.5
+  assert case_pattern_if(1, "ab") == 1 + 20
+  assert case_pattern_if(3, "ab") == 5 + 3 + 2
+  assert case_pattern_if(-1, "") == 5 + 20 + 40
+  assert case_record_let(2, "ab") == 2 + 3 + 2
+  assert case_list_push(2, "ab") == 4 + 1 + 2
+  assert case_list_pattern(1, "ab") == 1 + 2 + 3 + 2
+  assert case_list_pattern(3, "ab") == 3 + 2 + 4 + 2
+  assert case_list_pattern(-1, "") == -1 + 0 + 3 + 2
+  assert case_map_comp(2, "ab") == 2 + 2 + 1 + 3 + 2 + 1 + 2
+  assert case_computed_default(2, "ab") == 2 + 3 + 2 + 2
+  assert case_hybrid_computed_default(2, "a\nb") == 2 + 2 + 2
 }
 
 test test_hybrid_cases_keep_their_results {

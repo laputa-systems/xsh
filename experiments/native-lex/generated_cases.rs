@@ -3,6 +3,38 @@ use xsh::native_lex::{
     ord, parse_int, present, raise, raise_value, same, text_in, unwrap,
 };
 
+const FALLBACKS_122: &[Boundary] = &[
+    Boundary { target: 122, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
+const FALLBACKS_123: &[Boundary] = &[
+    Boundary { target: 122, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
+const FALLBACKS_198: &[Boundary] = &[
+    Boundary { target: 198, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
+const FALLBACKS_205: &[Boundary] = &[
+    Boundary { target: 198, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
+const FALLBACKS_206: &[Boundary] = &[
+    Boundary { target: 207, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
+const FALLBACKS_207: &[Boundary] = &[
+    Boundary { target: 206, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
+const FALLBACKS_208: &[Boundary] = &[
+    Boundary { target: 206, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
+const FALLBACKS_209: &[Boundary] = &[
+    Boundary { target: 198, arity: 1, returns: BoundaryReturn::Plain, effects: 0 },
+];
+
 pub struct Image {
     shape0: Shape<5>,
     shape1: Shape<2>,
@@ -24,11 +56,13 @@ pub struct Image {
     shape17: Shape<2>,
     shape18: Shape<4>,
     shape19: Shape<406>,
-    shape20: Shape<3>,
-    shape21: Shape<2>,
+    shape20: Shape<1>,
+    shape21: Shape<3>,
     shape22: Shape<2>,
-    shape23: Shape<2>,
-    shape24: Shape<1>,
+    shape23: Shape<3>,
+    shape24: Shape<2>,
+    shape25: Shape<2>,
+    shape26: Shape<2>,
     constants: Vec<V>,
     checks: Vec<Requirement>,
 }
@@ -55,12 +89,14 @@ impl Image {
         let shape17 = rt.shape(["items", "label"]);
         let shape18 = rt.shape(["count", "empty", "flags", "text"]);
         let shape19 = rt.shape(["AF_INET", "AF_INET6", "AF_NETLINK", "AF_PACKET", "AF_UNIX", "AF_UNSPEC", "ARPHRD_ETHER", "ARPHRD_LOOPBACK", "ARPREQ_SIZE", "ATF_COM", "ATF_PERM", "ATF_PUBL", "CTRL_ATTR_FAMILY_ID", "CTRL_ATTR_FAMILY_NAME", "CTRL_ATTR_HDRSIZE", "CTRL_ATTR_MAXATTR", "CTRL_ATTR_MCAST_GROUPS", "CTRL_ATTR_VERSION", "CTRL_CMD_GETFAMILY", "DRM_IOCTL_DROP_MASTER", "DRM_IOCTL_SET_MASTER", "ETHTOOL_GCOALESCE", "ETHTOOL_GDRVINFO", "ETHTOOL_GLINK", "ETHTOOL_GLINKSETTINGS", "ETHTOOL_GMSGLVL", "ETHTOOL_GPAUSEPARAM", "ETHTOOL_GPERMADDR", "ETHTOOL_GRINGPARAM", "ETHTOOL_GSET", "ETHTOOL_GSSET_INFO", "ETHTOOL_GSTATS", "ETHTOOL_GSTRINGS", "ETHTOOL_GWOL", "ETHTOOL_SSET", "ETH_P_ALL", "ETH_P_ARP", "ETH_P_IP", "EVIOCREVOKE", "GENL_ID_CTRL", "ICMPV6_FILTER", "ICMP_FILTER", "IFA_ADDRESS", "IFA_BROADCAST", "IFA_CACHEINFO", "IFA_FLAGS", "IFA_LABEL", "IFA_LOCAL", "IFF_ALLMULTI", "IFF_BROADCAST", "IFF_DEBUG", "IFF_DORMANT", "IFF_LOOPBACK", "IFF_LOWER_UP", "IFF_MASTER", "IFF_MULTICAST", "IFF_NOARP", "IFF_NOTRAILERS", "IFF_POINTOPOINT", "IFF_PROMISC", "IFF_RUNNING", "IFF_SLAVE", "IFF_UP", "IFNAMSIZ", "IFREQ_SIZE", "INET_DIAG_CONG", "INET_DIAG_INFO", "INET_DIAG_PROTOCOL", "INET_DIAG_SHUTDOWN", "INET_DIAG_SKMEMINFO", "INET_DIAG_TCLASS", "INET_DIAG_TOS", "IPPROTO_ICMP", "IPPROTO_ICMPV6", "IPPROTO_IP", "IPPROTO_IPV6", "IPPROTO_RAW", "IPPROTO_TCP", "IPPROTO_UDP", "IPV6_CHECKSUM", "IPV6_DONTFRAG", "IPV6_HOPLIMIT", "IPV6_JOIN_GROUP", "IPV6_LEAVE_GROUP", "IPV6_MTU", "IPV6_MTU_DISCOVER", "IPV6_MULTICAST_HOPS", "IPV6_MULTICAST_IF", "IPV6_MULTICAST_LOOP", "IPV6_PKTINFO", "IPV6_PMTUDISC_DO", "IPV6_PMTUDISC_DONT", "IPV6_PMTUDISC_PROBE", "IPV6_RECVERR", "IPV6_RECVHOPLIMIT", "IPV6_RECVPKTINFO", "IPV6_RECVTCLASS", "IPV6_TCLASS", "IPV6_UNICAST_HOPS", "IPV6_V6ONLY", "IP_ADD_MEMBERSHIP", "IP_BIND_ADDRESS_NO_PORT", "IP_DROP_MEMBERSHIP", "IP_FREEBIND", "IP_HDRINCL", "IP_MTU", "IP_MTU_DISCOVER", "IP_MULTICAST_IF", "IP_MULTICAST_LOOP", "IP_MULTICAST_TTL", "IP_OPTIONS", "IP_PKTINFO", "IP_PMTUDISC_DO", "IP_PMTUDISC_DONT", "IP_PMTUDISC_PROBE", "IP_PMTUDISC_WANT", "IP_RECVERR", "IP_RECVORIGDSTADDR", "IP_RECVTOS", "IP_RECVTTL", "IP_TOS", "IP_TRANSPARENT", "IP_TTL", "KDGETMODE", "KDGKBMODE", "KDSETMODE", "KDSKBMODE", "KVM_CHECK_EXTENSION", "KVM_CREATE_IRQCHIP", "KVM_CREATE_PIT2", "KVM_CREATE_VCPU", "KVM_CREATE_VM", "KVM_GET_API_VERSION", "KVM_GET_CLOCK", "KVM_GET_CPUID2", "KVM_GET_DEBUGREGS", "KVM_GET_FPU", "KVM_GET_IRQCHIP", "KVM_GET_LAPIC", "KVM_GET_MP_STATE", "KVM_GET_MSRS", "KVM_GET_MSR_INDEX_LIST", "KVM_GET_PIT2", "KVM_GET_REGS", "KVM_GET_SREGS", "KVM_GET_SUPPORTED_CPUID", "KVM_GET_TSC_KHZ", "KVM_GET_VCPU_EVENTS", "KVM_GET_VCPU_MMAP_SIZE", "KVM_GET_XCRS", "KVM_GET_XSAVE", "KVM_IOEVENTFD", "KVM_IRQFD", "KVM_IRQ_LINE", "KVM_KVMCLOCK_CTRL", "KVM_NMI", "KVM_SET_CLOCK", "KVM_SET_CPUID2", "KVM_SET_DEBUGREGS", "KVM_SET_FPU", "KVM_SET_GSI_ROUTING", "KVM_SET_IDENTITY_MAP_ADDR", "KVM_SET_IRQCHIP", "KVM_SET_LAPIC", "KVM_SET_MP_STATE", "KVM_SET_MSRS", "KVM_SET_PIT2", "KVM_SET_REGS", "KVM_SET_SREGS", "KVM_SET_TSC_KHZ", "KVM_SET_TSS_ADDR", "KVM_SET_VCPU_EVENTS", "KVM_SET_XCRS", "KVM_SET_XSAVE", "KVM_SIGNAL_MSI", "MSG_CTRUNC", "MSG_DONTROUTE", "MSG_DONTWAIT", "MSG_EOR", "MSG_ERRQUEUE", "MSG_NOSIGNAL", "MSG_OOB", "MSG_PEEK", "MSG_TRUNC", "MSG_WAITALL", "NETLINK_AUDIT", "NETLINK_CONNECTOR", "NETLINK_FIB_LOOKUP", "NETLINK_FIREWALL", "NETLINK_GENERIC", "NETLINK_KOBJECT_UEVENT", "NETLINK_NETFILTER", "NETLINK_ROUTE", "NETLINK_SELINUX", "NETLINK_SOCK_DIAG", "NETLINK_USERSOCK", "NETLINK_XFRM", "NLMSG_DONE", "NLMSG_ERROR", "NLMSG_NOOP", "NLMSG_OVERRUN", "NLM_F_ACK", "NLM_F_APPEND", "NLM_F_ATOMIC", "NLM_F_CREATE", "NLM_F_DUMP", "NLM_F_DUMP_FILTERED", "NLM_F_DUMP_INTR", "NLM_F_ECHO", "NLM_F_EXCL", "NLM_F_MATCH", "NLM_F_MULTI", "NLM_F_REPLACE", "NLM_F_REQUEST", "NLM_F_ROOT", "PACKET_BROADCAST", "PACKET_HOST", "PACKET_MULTICAST", "PACKET_OTHERHOST", "PACKET_OUTGOING", "RTA_DST", "RTA_GATEWAY", "RTA_OIF", "RTA_PREFSRC", "RTA_PRIORITY", "RTA_TABLE", "RTMGRP_IPV4_IFADDR", "RTMGRP_IPV4_ROUTE", "RTMGRP_IPV6_IFADDR", "RTMGRP_IPV6_ROUTE", "RTMGRP_LINK", "RTM_DELADDR", "RTM_DELLINK", "RTM_DELNEIGH", "RTM_DELROUTE", "RTM_DELRULE", "RTM_GETADDR", "RTM_GETLINK", "RTM_GETNEIGH", "RTM_GETROUTE", "RTM_GETRULE", "RTM_NEWADDR", "RTM_NEWLINK", "RTM_NEWNEIGH", "RTM_NEWROUTE", "RTM_NEWRULE", "RTN_BROADCAST", "RTN_LOCAL", "RTN_UNICAST", "RTPROT_BOOT", "RTPROT_DHCP", "RTPROT_KERNEL", "RTPROT_STATIC", "RTPROT_UNSPEC", "RT_SCOPE_HOST", "RT_SCOPE_LINK", "RT_SCOPE_NOWHERE", "RT_SCOPE_SITE", "RT_SCOPE_UNIVERSE", "RT_TABLE_MAIN", "SCM_CREDENTIALS", "SCM_RIGHTS", "SHUT_RD", "SHUT_RDWR", "SHUT_WR", "SIOCDARP", "SIOCETHTOOL", "SIOCGARP", "SIOCGIFADDR", "SIOCGIFBRDADDR", "SIOCGIFDSTADDR", "SIOCGIFFLAGS", "SIOCGIFHWADDR", "SIOCGIFINDEX", "SIOCGIFMAP", "SIOCGIFMETRIC", "SIOCGIFMTU", "SIOCGIFNAME", "SIOCGIFNETMASK", "SIOCGIFTXQLEN", "SIOCGIWNAME", "SIOCGMIIPHY", "SIOCGMIIREG", "SIOCINQ", "SIOCOUTQ", "SIOCSARP", "SIOCSIFADDR", "SIOCSIFBRDADDR", "SIOCSIFDSTADDR", "SIOCSIFFLAGS", "SIOCSIFHWADDR", "SIOCSIFMETRIC", "SIOCSIFMTU", "SIOCSIFNAME", "SIOCSIFNETMASK", "SIOCSIFTXQLEN", "SNDRV_CTL_IOCTL_CARD_INFO", "SNDRV_CTL_IOCTL_ELEM_ADD", "SNDRV_CTL_IOCTL_ELEM_INFO", "SNDRV_CTL_IOCTL_ELEM_READ", "SNDRV_CTL_IOCTL_ELEM_REMOVE", "SNDRV_CTL_IOCTL_ELEM_WRITE", "SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE", "SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS", "SNDRV_CTL_IOCTL_TLV_READ", "SNDRV_CTL_IOCTL_TLV_WRITE", "SNDRV_PCM_IOCTL_DELAY", "SNDRV_PCM_IOCTL_DRAIN", "SNDRV_PCM_IOCTL_DROP", "SNDRV_PCM_IOCTL_HW_PARAMS", "SNDRV_PCM_IOCTL_HW_REFINE", "SNDRV_PCM_IOCTL_PREPARE", "SNDRV_PCM_IOCTL_START", "SNDRV_PCM_IOCTL_STATUS", "SNDRV_PCM_IOCTL_SW_PARAMS", "SOCK_CLOEXEC", "SOCK_DESTROY", "SOCK_DGRAM", "SOCK_DIAG_BY_FAMILY", "SOCK_NONBLOCK", "SOCK_RAW", "SOCK_SEQPACKET", "SOCK_STREAM", "SOL_ICMPV6", "SOL_IP", "SOL_IPV6", "SOL_NETLINK", "SOL_PACKET", "SOL_RAW", "SOL_SOCKET", "SOL_TCP", "SOL_UDP", "SO_ACCEPTCONN", "SO_ATTACH_FILTER", "SO_BINDTODEVICE", "SO_BINDTOIFINDEX", "SO_BROADCAST", "SO_BUSY_POLL", "SO_DEBUG", "SO_DETACH_FILTER", "SO_DOMAIN", "SO_DONTROUTE", "SO_EE_ORIGIN_ICMP", "SO_EE_ORIGIN_ICMP6", "SO_EE_ORIGIN_LOCAL", "SO_EE_ORIGIN_NONE", "SO_ERROR", "SO_KEEPALIVE", "SO_LINGER", "SO_MARK", "SO_MEMINFO", "SO_OOBINLINE", "SO_PASSCRED", "SO_PEERCRED", "SO_PRIORITY", "SO_PROTOCOL", "SO_RCVBUF", "SO_RCVBUFFORCE", "SO_RCVLOWAT", "SO_RCVTIMEO", "SO_REUSEADDR", "SO_REUSEPORT", "SO_RXQ_OVFL", "SO_SNDBUF", "SO_SNDBUFFORCE", "SO_SNDLOWAT", "SO_SNDTIMEO", "SO_TIMESTAMP", "SO_TIMESTAMPNS", "SO_TYPE", "TCP_CLOSE", "TCP_CLOSE_WAIT", "TCP_CLOSING", "TCP_CONGESTION", "TCP_CORK", "TCP_DEFER_ACCEPT", "TCP_ESTABLISHED", "TCP_FASTOPEN", "TCP_FIN_WAIT1", "TCP_FIN_WAIT2", "TCP_INFO", "TCP_KEEPCNT", "TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_LAST_ACK", "TCP_LINGER2", "TCP_LISTEN", "TCP_MAXSEG", "TCP_NODELAY", "TCP_NOTSENT_LOWAT", "TCP_QUICKACK", "TCP_SYNCNT", "TCP_SYN_RECV", "TCP_SYN_SENT", "TCP_TIME_WAIT", "TCP_USER_TIMEOUT", "TCP_WINDOW_CLAMP", "TUNSETIFF", "TUNSETOFFLOAD", "TUNSETVNETHDRSZ", "VT_ACTIVATE", "VT_GETMODE", "VT_GETSTATE", "VT_RELDISP", "VT_SETMODE", "VT_WAITACTIVE"]);
-        let shape20 = rt.shape(["a", "extra", "z"]);
-        let shape21 = rt.shape(["a", "left"]);
-        let shape22 = rt.shape(["a", "right"]);
-        let shape23 = rt.shape(["a", "hidden"]);
-        let shape24 = rt.shape(["count"]);
-        let mut constants = Vec::with_capacity(185);
+        let shape20 = rt.shape(["count"]);
+        let shape21 = rt.shape(["name", "nested", "start"]);
+        let shape22 = rt.shape(["name", "weight"]);
+        let shape23 = rt.shape(["a", "extra", "z"]);
+        let shape24 = rt.shape(["a", "left"]);
+        let shape25 = rt.shape(["a", "right"]);
+        let shape26 = rt.shape(["a", "hidden"]);
+        let mut constants = Vec::with_capacity(192);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -244,6 +280,13 @@ impl Image {
         constants.push(V::bytes(&[72, 105, 32, 84, 104, 101, 114, 101, 33]));
         constants.push(V::list(vec![V::str("text"), V::str("count")]));
         constants.push(V::list(vec![V::int(97_i64), V::int(0_i64), V::int(98_i64)]));
+        constants.push(V::str("kept"));
+        constants.push(rt.prepared(210, 7325)?);
+        constants.push(V::list(vec![V::int(7_i64), V::int(8_i64)]));
+        constants.push(rt.prepared(215, 7438)?);
+        constants.push(rt.prepared(215, 7444)?);
+        constants.push(rt.prepared(215, 7447)?);
+        constants.push(V::list(vec![rt.prepared(215, 7453)?, rt.prepared(215, 7454)?]));
         constants.push(V::str("new"));
         constants.push(V::list(vec![V::int(1_i64), V::int(2_i64)]));
         let mut checks = Vec::with_capacity(5);
@@ -278,6 +321,8 @@ impl Image {
             shape22,
             shape23,
             shape24,
+            shape25,
+            shape26,
             constants,
             checks,
         })
@@ -1434,6 +1479,21 @@ let mut s20 = V::empty_map();
 return Ok::<V, Exit>(s4);
 }
 
+fn xsh_122_hybrid_countdown(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(122);
+if (s0 < (1_i64)) { return Ok((0_i64));
+ } else if (s0 > (17_i64)) { return Ok((17_i64));
+ } else { return Ok({ let left = if rt.native_room() { { let a0 = rt.sub(s0, (1_i64), At(0, 37049, 37054))?; rt.enter_call(122); let result = xsh_122_hybrid_countdown(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 122, At(0, 37032, 37055))) } } else { { let a0 = V::int(rt.sub(s0, (1_i64), At(0, 37049, 37054))?); rt.enter_call(122); let result = rt.call_interpreted_deferred(122, FALLBACKS_122[0], vec![a0], At(0, 37032, 37055)); result.map(|value| value.borrow().int()) } }?; let right = (1_i64); rt.add(left, right, At(0, 37032, 37059))? });
+ }
+unreachable!("a body without a value")
+}
+
+fn xsh_123_case_hybrid_recursive(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(123);
+let len1 = (s1.len() as i64);
+return Ok({ let left = if rt.native_room() { { let a0 = (if (s0 > (20_i64)) { { (20_i64) } } else { { s0 } }); rt.enter_call(122); let result = xsh_122_hybrid_countdown(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 122, At(0, 37122, 37167))) } } else { { let a0 = V::int((if (s0 > (20_i64)) { { (20_i64) } } else { { s0 } })); rt.enter_call(122); let result = rt.call_interpreted_deferred(123, FALLBACKS_123[0], vec![a0], At(0, 37122, 37167)); result.map(|value| value.borrow().int()) } }?; let right = len1; rt.add(left, right, At(0, 37122, 37185))? });
+}
+
 fn xsh_135_hybrid_defer_fails(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<(), Exit> {
 let _profile_frame = rt.profile_frame(135);
 if (s0 < (0_i64)) { return Err::<(), Exit>({ let s2 = image.constants[117].clone(); { let s3 = s0; raise("Case", "Case", "Failed", vec![("message", s2), ("code", V::int(s3))]) } });
@@ -2248,154 +2308,316 @@ let mut s9 = match unwrap({ let a0 = image.constants[68].clone(); rt.module_call
 return Ok::<V, Exit>(s4);
 }
 
-fn xsh_206_spread_narrow(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+fn xsh_198_recursive_countdown(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(198);
+if (s0 < (1_i64)) { return Ok((0_i64));
+ } else { return Ok({ let left = if rt.native_room() { { let a0 = rt.sub(s0, (1_i64), At(0, 62163, 62168))?; rt.enter_call(198); let result = xsh_198_recursive_countdown(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 198, At(0, 62143, 62169))) } } else { { let a0 = V::int(rt.sub(s0, (1_i64), At(0, 62163, 62168))?); rt.enter_call(198); let result = rt.call_interpreted_deferred(198, FALLBACKS_198[0], vec![a0], At(0, 62143, 62169)); result.map(|value| value.borrow().int()) } }?; let right = (1_i64); rt.add(left, right, At(0, 62143, 62173))? });
+ }
+unreachable!("a body without a value")
+}
+
+fn xsh_199_default_options(rt: &mut Runtime<'_>, image: &Image) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(199);
+return Ok({ let f0 = V::int((3_i64)); image.shape20.record([f0]) });
+}
+
+fn xsh_200_defaulted_options(rt: &mut Runtime<'_>, image: &Image, s0: i64, p1: V) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(200);
+let mut __default1: Option<V> = None;
+let s1 = if p1.borrow().is_omitted() { __default1 = Some({ rt.enter_call(199); let result = xsh_199_default_options(rt, image); result.map_err(|exit| rt.escaped(exit, 199, At(0, 62426, 62443))) }?); __default1.as_ref().expect("a default").borrow() } else { p1.borrow() };
+
+return Ok(rt.add(s0, image.shape20.field(s1, 0, At(0, 62460, 62473))?.int(), At(0, 62456, 62473))?);
+}
+
+fn xsh_201_case_computed_default(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(201);
+let len1 = (s1.len() as i64);
+return Ok({ let left = { let a0 = s0; let a1 = V::omitted(); rt.enter_call(200); let result = xsh_200_defaulted_options(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 200, At(0, 62534, 62554))) }?; let right = { let a0 = s0; let a1 = { let f0 = V::int(len1); image.shape20.record([f0]) }; rt.enter_call(200); let result = xsh_200_defaulted_options(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 200, At(0, 62557, 62603))) }?; rt.add(left, right, At(0, 62534, 62603))? });
+}
+
+fn xsh_202_defaulted_lines_row(rt: &mut Runtime<'_>, image: &Image) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(202);
+return Ok({ let f0 = image.constants[183].clone(); let f1 = V::int((2_i64)); image.shape10.record([f1, f0]) });
+}
+
+fn xsh_205_case_recursive_countdown(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(205);
+let len1 = (s1.len() as i64);
+let mut s3 = (if (s0 > (17_i64)) { { (17_i64) } } else if (s0 < (1_i64)) { { (0_i64) } } else { { s0 } });
+return Ok({ let left = if rt.native_room() { { let a0 = s3; rt.enter_call(198); let result = xsh_198_recursive_countdown(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 198, At(0, 63017, 63039))) } } else { { let a0 = V::int(s3); rt.enter_call(198); let result = rt.call_interpreted_deferred(205, FALLBACKS_205[0], vec![a0], At(0, 63017, 63039)); result.map(|value| value.borrow().int()) } }?; let right = len1; rt.add(left, right, At(0, 63017, 63057))? });
+}
+
+fn xsh_206_recursive_even(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<bool, Exit> {
 let _profile_frame = rt.profile_frame(206);
+if (s0 < (1_i64)) { return Ok(true);
+ } else { return Ok(if rt.native_room() { { let a0 = rt.sub(s0, (1_i64), At(0, 63140, 63145))?; rt.enter_call(207); let result = xsh_207_recursive_odd(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 207, At(0, 63126, 63146))) } } else { { let a0 = V::int(rt.sub(s0, (1_i64), At(0, 63140, 63145))?); rt.enter_call(207); let result = rt.call_interpreted_deferred(206, FALLBACKS_206[0], vec![a0], At(0, 63126, 63146)); result.map(|value| value.borrow().bool()) } }?);
+ }
+unreachable!("a body without a value")
+}
+
+fn xsh_207_recursive_odd(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<bool, Exit> {
+let _profile_frame = rt.profile_frame(207);
+if (s0 < (1_i64)) { return Ok(false);
+ } else { return Ok(if rt.native_room() { { let a0 = rt.sub(s0, (1_i64), At(0, 63232, 63237))?; rt.enter_call(206); let result = xsh_206_recursive_even(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 206, At(0, 63217, 63238))) } } else { { let a0 = V::int(rt.sub(s0, (1_i64), At(0, 63232, 63237))?); rt.enter_call(206); let result = rt.call_interpreted_deferred(207, FALLBACKS_207[0], vec![a0], At(0, 63217, 63238)); result.map(|value| value.borrow().bool()) } }?);
+ }
+unreachable!("a body without a value")
+}
+
+fn xsh_208_case_recursive_mutual(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(208);
+let len1 = (s1.len() as i64);
+let mut s3 = (if (s0 > (17_i64)) { { (17_i64) } } else if (s0 < (1_i64)) { { (0_i64) } } else { { s0 } });
+if if rt.native_room() { { let a0 = s3; rt.enter_call(206); let result = xsh_206_recursive_even(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 206, At(0, 63362, 63379))) } } else { { let a0 = V::int(s3); rt.enter_call(206); let result = rt.call_interpreted_deferred(208, FALLBACKS_208[0], vec![a0], At(0, 63362, 63379)); result.map(|value| value.borrow().bool()) } }? { return Ok(rt.add(s3, len1, At(0, 63382, 63401))?);
+ } else { return Ok(rt.sub(s3, len1, At(0, 63411, 63430))?);
+ }
+unreachable!("a body without a value")
+}
+
+fn xsh_209_case_recursive_deep(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(209);
+let len1 = (s1.len() as i64);
+let mut s3 = (if (s0 < (0_i64)) { { (3_i64) } } else if (s0 == (0_i64)) { { (0_i64) } } else { { (12000_i64) } });
+return Ok({ let left = if rt.native_room() { { let a0 = s3; rt.enter_call(198); let result = xsh_198_recursive_countdown(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 198, At(0, 63556, 63582))) } } else { { let a0 = V::int(s3); rt.enter_call(198); let result = rt.call_interpreted_deferred(209, FALLBACKS_209[0], vec![a0], At(0, 63556, 63582)); result.map(|value| value.borrow().int()) } }?; let right = len1; rt.add(left, right, At(0, 63556, 63600))? });
+}
+
+fn xsh_210_case_pattern_if(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(210);
+let mut s3 = (if (s0 < (0_i64)) { { image.constants[184].clone() } } else if (s0 < (2_i64)) { { { let f0 = V::int(s0); rt.tag("Frame", "Payload", vec![f0]) } } } else { { { let f0 = V::int(s0); let f1 = V::str(s1); rt.tag("Frame", "Note", vec![f0, f1]) } } });
+let mut s4 = (0_i64);
+{ let subject = s3.clone(); if subject.borrow().is("Payload") && subject.borrow().tag_arity() == 1 { let field5 = subject.borrow().tag_field(0, At(0, 0, 0))?; let mut s5 = field5.int(); s4 = { let value = s5; rt.add(s4, value, At(0, 63890, 63904))? };
+ } else { s4 = { let value = (5_i64); rt.add(s4, value, At(0, 63914, 63924))? };
+ } }
+{ let subject = s3.clone(); if subject.borrow().is("Note") && subject.borrow().tag_arity() == 2 { let field6 = subject.borrow().tag_field(0, At(0, 0, 0))?; let mut s6 = field6.int(); let field7 = subject.borrow().tag_field(1, At(0, 0, 0))?; let mut s7 = field7.to_owned(); s4 = { let value = rt.add(s6, (s7.text().len() as i64), At(0, 63976, 64001))?; rt.add(s4, value, At(0, 63967, 64001))? };
+ } else { s4 = { let value = (20_i64); rt.add(s4, value, At(0, 64011, 64022))? };
+ } }
+{ let subject = s3.clone(); if subject.borrow().is("Idle") { s4 = { let value = (40_i64); rt.add(s4, value, At(0, 64050, 64061))? };
+ } else {  } }
+return Ok(s4);
+}
+
+fn xsh_211_push_item(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: i64) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(211);
+let l0 = s0.int_list();
+return Ok({ let mut list = s0.to_owned(); let item = V::int(s1); rt.list_push(&mut list, item); list });
+}
+
+fn xsh_212_push_word(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(212);
+return Ok({ let mut list = s0.to_owned(); let item = V::str(s1); rt.list_push(&mut list, item); list });
+}
+
+fn xsh_213_extend_items(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(213);
+let l0 = s0.int_list();
+let l1 = s1.int_list();
+return Ok({ let mut list = s0.to_owned(); let other = s1.to_owned(); rt.list_extend(&mut list, &other); list });
+}
+
+fn xsh_214_case_list_push(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(214);
+let len1 = (s1.len() as i64);
+let mut s3 = { let a0 = image.constants[49].borrow(); let a1 = s0; rt.enter_call(211); let result = xsh_211_push_item(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 211, At(0, 64395, 64411))) }?;
+s3 = { let a0 = s3.borrow(); let a1 = len1; rt.enter_call(211); let result = xsh_211_push_item(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 211, At(0, 64422, 64455))) }?;
+let mut s4 = { let a0 = image.constants[49].borrow(); let a1 = s1; rt.enter_call(212); let result = xsh_212_push_word(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 212, At(0, 64470, 64489))) }?;
+let mut s5 = { let a0 = s3.borrow(); let a1 = image.constants[185].borrow(); rt.enter_call(213); let result = xsh_213_extend_items(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 213, At(0, 64504, 64531))) }?;
+return Ok(rt.add(rt.add(s5.borrow().list_int_count(), s4.borrow().list_count(), At(0, 64534, 64559))?, match s5.borrow().get((0_i64)) { Some(value) => value.int(), None => (0_i64) }, At(0, 64534, 64581))?);
+}
+
+fn xsh_215_case_list_pattern(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(215);
+let len1 = (s1.len() as i64);
+let mut s3 = V::list(vec![V::int(s0), V::int(len1)]);
+let mut s4 = (0_i64);
+{ let subject = s3.clone(); if subject.borrow().list_count() == 2 { let field5 = subject.borrow().get(0_i64).expect("index in list"); let mut s5 = field5.int(); let field6 = subject.borrow().get(1_i64).expect("index in list"); let mut s6 = field6.int(); s4 = { let value = rt.add(s5, s6, At(0, 64731, 64745))?; rt.add(s4, value, At(0, 64722, 64745))? };
+ } else { s4 = { let value = (100_i64); rt.add(s4, value, At(0, 64755, 64767))? };
+ } }
+let mut s7 = (if (s0 < (0_i64)) { { image.constants[186].clone() } } else if (s0 < (2_i64)) { { image.constants[187].clone() } } else { { image.constants[188].clone() } });
+let mut s8 = image.constants[189].clone();
+if rt.member(s7.borrow(), s8.borrow(), At(0, 64897, 64910))? { s4 = { let value = (3_i64); rt.add(s4, value, At(0, 64913, 64923))? };
+ } else { s4 = { let value = (4_i64); rt.add(s4, value, At(0, 64933, 64943))? };
+ }
+return Ok(rt.add(s4, s3.borrow().list_int_count(), At(0, 64948, 64967))?);
+}
+
+fn xsh_216_increment_map(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(216);
+return Ok({ let mut map = V::empty_map(); { let entries = rt.map_entries(s0); for (key, value) in entries { rt.poll(At(0, 65040, 65066))?; let mut s2 = key; let mut s3 = value.borrow().int(); let key = s2.to_owned(); let item = V::int(rt.add(s3, (1_i64), At(0, 65030, 65039))?); rt.map_insert(&mut map, &key, item, At(0, 65024, 65067))?; } } map });
+}
+
+fn xsh_217_case_map_comp(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(217);
+let len1 = (s1.len() as i64);
+let mut s3 = V::empty_map();
+{ let key = "a"; let value = V::int((1_i64)); rt.text_map_store(&mut s3, key, value); }
+{ let key = "b"; let value = V::int(s0); rt.text_map_store(&mut s3, key, value); }
+let mut s4 = { let a0 = s3.borrow(); rt.enter_call(216); let result = xsh_216_increment_map(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 216, At(0, 65198, 65219))) }?;
+let mut s5 = (0_i64);
+{ let entries = rt.map_entries(s4.borrow()); for (key, value) in entries { rt.poll(At(0, 65238, 65332))?; let mut s6 = key; let mut s7 = value.borrow().int(); s5 = { let value = rt.add(rt.add(s7, (s6.text().len() as i64), At(0, 65287, 65310))?, len1, At(0, 65287, 65328))?; rt.add(s5, value, At(0, 65278, 65329))? };
+ } }
+return Ok(rt.add(s5, match s4.borrow().text_entry("a") { Some(value) => value.int(), None => rt.sub((0_i64), (1_i64), At(0, 65364, 65366))? }, At(0, 65335, 65367))?);
+}
+
+fn xsh_218_case_record_let(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(218);
+let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); let f2 = { let f0 = V::str(s1); let f1 = V::int(rt.add(s0, (1_i64), At(0, 65532, 65537))?); image.shape10.record([f1, f0]) }; image.shape21.record([f1, f2, f0]) };
+let __record0 = s3.clone(); let __source0 = __record0.borrow(); let mut s4 = { let value = image.shape21.field(__source0, 2, At(0, 65542, 65589))?; value.int() }; let mut s5 = { let value = image.shape10.field(image.shape21.field(__source0, 1, At(0, 65542, 65589))?, 0, At(0, 65542, 65589))?; value.int() }; 
+let __record1 = s3.clone(); let __source1 = __record1.borrow(); let mut s6 = { let value = image.shape21.field(__source1, 0, At(0, 65591, 65612))?; value.to_owned() }; 
+return Ok(rt.add(rt.add(s4, s5, At(0, 65614, 65624))?, (s6.text().len() as i64), At(0, 65614, 65642))?);
+}
+
+fn xsh_220_weighted_name(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(220);
+return Ok(image.shape22.field(s0, 0, At(0, 65989, 65997))?.to_owned());
+}
+
+fn xsh_231_spread_narrow(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(231);
 return Ok(s0.to_owned());
 }
 
-fn xsh_207_spread_widen(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(207);
+fn xsh_232_spread_widen(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(232);
 return Ok({ let base = s0.to_owned(); let mut record = rt.record_spread(base)?; let field = V::int((3_i64)); record.field("b", field); record.finish()? });
 }
 
-fn xsh_208_spread_change(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(208);
-return Ok({ let base = s0.to_owned(); let mut record = rt.record_spread(base)?; let field = V::str(s1); record.field("a", field); let field = image.constants[183].clone(); record.field("z", field); let field = V::int((4_i64)); record.field("b", field); record.finish()? });
+fn xsh_233_spread_change(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(233);
+return Ok({ let base = s0.to_owned(); let mut record = rt.record_spread(base)?; let field = V::str(s1); record.field("a", field); let field = image.constants[190].clone(); record.field("z", field); let field = V::int((4_i64)); record.field("b", field); record.finish()? });
 }
 
-fn xsh_209_case_spread_width_parameter(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(209);
-let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); let f2 = image.constants[184].clone(); image.shape20.record([f0, f2, f1]) };
-return Ok({ let a0 = s3.borrow(); rt.enter_call(207); let result = xsh_207_spread_widen(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 207, At(0, 77286, 77304))) }?);
+fn xsh_234_case_spread_width_parameter(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(234);
+let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); let f2 = image.constants[191].clone(); image.shape23.record([f0, f2, f1]) };
+return Ok({ let a0 = s3.borrow(); rt.enter_call(232); let result = xsh_232_spread_widen(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 232, At(0, 82584, 82602))) }?);
 }
 
-fn xsh_210_case_spread_hidden_override(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(210);
-let mut s3 = { let f0 = V::int(s0); let f1 = V::int((9_i64)); let f2 = image.constants[184].clone(); image.shape20.record([f0, f2, f1]) };
-return Ok({ let a0 = s3.borrow(); let a1 = s1; rt.enter_call(208); let result = xsh_208_spread_change(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 208, At(0, 77422, 77447))) }?);
+fn xsh_235_case_spread_hidden_override(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(235);
+let mut s3 = { let f0 = V::int(s0); let f1 = V::int((9_i64)); let f2 = image.constants[191].clone(); image.shape23.record([f0, f2, f1]) };
+return Ok({ let a0 = s3.borrow(); let a1 = s1; rt.enter_call(233); let result = xsh_233_spread_change(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 233, At(0, 82720, 82745))) }?);
 }
 
-fn xsh_211_case_spread_width_join(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(211);
-let mut s5 = (if (s0 > (0_i64)) { { let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); image.shape21.record([f0, f1]) };
-{ let a0 = s3.borrow(); rt.enter_call(206); let result = xsh_206_spread_narrow(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 206, At(0, 77578, 77597))) }? } } else { { let mut s4 = { let f0 = V::int(s0); let f1 = image.constants[184].clone(); image.shape22.record([f0, f1]) };
-{ let a0 = s4.borrow(); rt.enter_call(206); let result = xsh_206_spread_narrow(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 206, At(0, 77650, 77669))) }? } });
+fn xsh_236_case_spread_width_join(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(236);
+let mut s5 = (if (s0 > (0_i64)) { { let mut s3 = { let f0 = V::int(s0); let f1 = V::str(s1); image.shape24.record([f0, f1]) };
+{ let a0 = s3.borrow(); rt.enter_call(231); let result = xsh_231_spread_narrow(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 231, At(0, 82876, 82895))) }? } } else { { let mut s4 = { let f0 = V::int(s0); let f1 = image.constants[191].clone(); image.shape25.record([f0, f1]) };
+{ let a0 = s4.borrow(); rt.enter_call(231); let result = xsh_231_spread_narrow(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 231, At(0, 82948, 82967))) }? } });
 return Ok({ let base = s5; let mut record = rt.record_spread(base)?; let field = V::int((3_i64)); record.field("b", field); record.finish()? });
 }
 
-fn xsh_212_spread_fault_base(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(212);
-let mut s2 = { let f0 = V::int(rt.div((10_i64), s0, At(0, 77760, 77766))?); let f1 = V::int((11_i64)); image.shape23.record([f0, f1]) };
+fn xsh_237_spread_fault_base(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(237);
+let mut s2 = { let f0 = V::int(rt.div((10_i64), s0, At(0, 83058, 83064))?); let f1 = V::int((11_i64)); image.shape26.record([f0, f1]) };
 return Ok(s2);
 }
 
-fn xsh_213_case_spread_fault_order(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(213);
-return Ok({ let base = { let a0 = s0; rt.enter_call(212); let result = xsh_212_spread_fault_base(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 212, At(0, 77859, 77879))) }?; let mut record = rt.record_spread(base)?; let field = V::int(rt.div((20_i64), rt.sub(s0, (1_i64), At(0, 77890, 77895))?, At(0, 77884, 77896))?); record.field("a", field); let field = V::int(rt.div((30_i64), rt.sub(s0, (2_i64), At(0, 77907, 77912))?, At(0, 77901, 77913))?); record.field("a", field); let field = V::int((7_i64)); record.field("a", field); record.finish()? });
+fn xsh_238_case_spread_fault_order(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(238);
+return Ok({ let base = { let a0 = s0; rt.enter_call(237); let result = xsh_237_spread_fault_base(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 237, At(0, 83157, 83177))) }?; let mut record = rt.record_spread(base)?; let field = V::int(rt.div((20_i64), rt.sub(s0, (1_i64), At(0, 83188, 83193))?, At(0, 83182, 83194))?); record.field("a", field); let field = V::int(rt.div((30_i64), rt.sub(s0, (2_i64), At(0, 83205, 83210))?, At(0, 83199, 83211))?); record.field("a", field); let field = V::int((7_i64)); record.field("a", field); record.finish()? });
 }
 
-fn xsh_220_probe_capture_read(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(220);
+fn xsh_245_probe_capture_read(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(245);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: i64 = rt.capture_int(220, 2)?;
-return Ok(rt.add(s2, s0, At(0, 81555, 81573))?);
+let mut s2: i64 = rt.capture_int(245, 2)?;
+return Ok(rt.add(s2, s0, At(0, 86853, 86871))?);
 }
 
-fn xsh_221_probe_capture_write(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(221);
+fn xsh_246_probe_capture_write(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(246);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: i64 = rt.capture_int(221, 2)?;
+let mut s2: i64 = rt.capture_int(246, 2)?;
 { s2 = s0;
-__capture_stamp = rt.publish_capture_int(221, 2, s2)?; }
+__capture_stamp = rt.publish_capture_int(246, 2, s2)?; }
 return Ok(s2);
 }
 
-fn xsh_222_probe_capture_step(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(222);
+fn xsh_247_probe_capture_step(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(247);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: i64 = rt.capture_int(222, 2)?;
-{ s2 = rt.add(s2, s0, At(0, 81715, 81733))?;
-__capture_stamp = rt.publish_capture_int(222, 2, s2)?; }
+let mut s2: i64 = rt.capture_int(247, 2)?;
+{ s2 = rt.add(s2, s0, At(0, 87013, 87031))?;
+__capture_stamp = rt.publish_capture_int(247, 2, s2)?; }
 return Ok(s2);
 }
 
-fn xsh_223_probe_capture_roundtrip(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(223);
+fn xsh_248_probe_capture_roundtrip(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(248);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: i64 = rt.capture_int(223, 2)?;
+let mut s2: i64 = rt.capture_int(248, 2)?;
 let mut s3 = s2;
-let _ = { let a0 = s0; rt.enter_call(222); let result = xsh_222_probe_capture_step(rt, image, a0); if __capture_stamp != rt.capture_stamp() { s2 = rt.capture_int(223, 2)?; __capture_stamp = rt.capture_stamp(); } result.map_err(|exit| rt.escaped(exit, 222, At(0, 81839, 81860))) }?;
-return Ok(rt.sub(s2, s3, At(0, 81863, 81886))?);
+let _ = { let a0 = s0; rt.enter_call(247); let result = xsh_247_probe_capture_step(rt, image, a0); if __capture_stamp != rt.capture_stamp() { s2 = rt.capture_int(248, 2)?; __capture_stamp = rt.capture_stamp(); } result.map_err(|exit| rt.escaped(exit, 247, At(0, 87137, 87158))) }?;
+return Ok(rt.sub(s2, s3, At(0, 87161, 87184))?);
 }
 
-fn xsh_224_probe_capture_row_read(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(224);
+fn xsh_249_probe_capture_row_read(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(249);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: V = rt.capture_value(224, 2)?;
-return Ok(rt.add({ let base = s2; let element = image.shape24.field(base.borrow(), 0, At(0, 82001, 82019))?.int(); element }, s0, At(0, 82001, 82023))?);
+let mut s2: V = rt.capture_value(249, 2)?;
+return Ok(rt.add({ let base = s2; let element = image.shape20.field(base.borrow(), 0, At(0, 87299, 87317))?.int(); element }, s0, At(0, 87299, 87321))?);
 }
 
-fn xsh_225_probe_capture_row_store(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(225);
+fn xsh_250_probe_capture_row_store(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(250);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: V = rt.capture_value(225, 2)?;
-{ { let value = V::int(s0); image.shape24.store(&mut s2, 0, value, At(0, 82073, 82096))?; }
-__capture_stamp = rt.publish_capture_value(225, 2, s2.clone())?; }
-return Ok({ let base = s2; let element = image.shape24.field(base.borrow(), 0, At(0, 82097, 82115))?.int(); element });
+let mut s2: V = rt.capture_value(250, 2)?;
+{ { let value = V::int(s0); image.shape20.store(&mut s2, 0, value, At(0, 87371, 87394))?; }
+__capture_stamp = rt.publish_capture_value(250, 2, s2.clone())?; }
+return Ok({ let base = s2; let element = image.shape20.field(base.borrow(), 0, At(0, 87395, 87413))?.int(); element });
 }
 
-fn xsh_226_probe_capture_items_add(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(226);
+fn xsh_251_probe_capture_items_add(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(251);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: V = rt.capture_value(226, 2)?;
+let mut s2: V = rt.capture_value(251, 2)?;
 { { let item = V::int(s0); rt.list_push(&mut s2, item); }
-__capture_stamp = rt.publish_capture_value(226, 2, s2.clone())?; }
+__capture_stamp = rt.publish_capture_value(251, 2, s2.clone())?; }
 return Ok((s2).borrow().list_int_count());
 }
 
-fn xsh_227_probe_capture_items_sum(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(227);
+fn xsh_252_probe_capture_items_sum(rt: &mut Runtime<'_>, image: &Image, s0: i64) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(252);
 let mut __capture_stamp: u64 = rt.capture_stamp();
-let mut s2: V = rt.capture_value(227, 2)?;
-return Ok(rt.add((s2).borrow().list_int_count(), s0, At(0, 82258, 82282))?);
+let mut s2: V = rt.capture_value(252, 2)?;
+return Ok(rt.add((s2).borrow().list_int_count(), s0, At(0, 87556, 87580))?);
 }
 
-fn xsh_230_handle_root_identity(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(230);
+fn xsh_255_handle_root_identity(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(255);
 return Ok(s0.to_owned());
 }
 
-fn xsh_237_plain_escape_leaf(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(237);
+fn xsh_262_plain_escape_leaf(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(262);
 let len1 = (s1.len() as i64);
-if (s0 < (0_i64)) { return Err::<i64, Exit>({ let s3 = { let mut text = String::new(); text.push_str("plain "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 86506, 86521))?; V::string(text) }; { let s4 = s0; raise("Case", "Case", "Failed", vec![("message", s3), ("code", V::int(s4))]) } });
+if (s0 < (0_i64)) { return Err::<i64, Exit>({ let s3 = { let mut text = String::new(); text.push_str("plain "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 91804, 91819))?; V::string(text) }; { let s4 = s0; raise("Case", "Case", "Failed", vec![("message", s3), ("code", V::int(s4))]) } });
  }
-return Ok::<i64, Exit>(rt.add(s0, len1, At(0, 86551, 86570))?);
+return Ok::<i64, Exit>(rt.add(s0, len1, At(0, 91849, 91868))?);
 }
 
-fn xsh_238_plain_escape_mid(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(238);
+fn xsh_263_plain_escape_mid(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(263);
 let len1 = (s1.len() as i64);
 {
 let mut s3: i64 = 0;
 let mut __d0 = false;
 let __outcome: Result<Flow<(), i64>, Exit> = (|| -> Result<Flow<(), i64>, Exit> {
 __d0 = true;
-s3 = match { let a0 = s0; let a1 = s1; rt.enter_call(237); let result = xsh_237_plain_escape_leaf(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 237, At(0, 86702, 86728))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 86702, 86729))) };
-return Ok(Flow::Return(Ok(rt.add(s3, len1, At(0, 86732, 86755))?)));
+s3 = match { let a0 = s0; let a1 = s1; rt.enter_call(262); let result = xsh_262_plain_escape_leaf(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 262, At(0, 92000, 92026))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 92000, 92027))) };
+return Ok(Flow::Return(Ok(rt.add(s3, len1, At(0, 92030, 92053))?)));
 Ok(Flow::Normal(()))
 })();
 let mut __failed: bool = match &__outcome { Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false };
 let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));
 let mut __cleanup: Option<Exit> = None;
 if __d0 {
-    match (|| -> Result<(), Exit> { let _ = { { let mut line = String::new(); let value = { let mut text = String::new(); text.push_str("mid cleanup "); let part = V::int(s0); rt.show(&mut text, &part, At(0, 86664, 86665))?; text.push_str(" "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 86668, 86683))?; V::string(text) }; rt.show(&mut line, &value, At(0, 86643, 86685))?; rt.print_stdout(&line); }
+    match (|| -> Result<(), Exit> { let _ = { { let mut line = String::new(); let value = { let mut text = String::new(); text.push_str("mid cleanup "); let part = V::int(s0); rt.show(&mut text, &part, At(0, 91962, 91963))?; text.push_str(" "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 91966, 91981))?; V::string(text) }; rt.show(&mut line, &value, At(0, 91941, 91983))?; rt.print_stdout(&line); }
  };  Ok(()) })() {
         Ok(()) => {}
         Err(exit) => {
-            let error = rt.defer_failure(exit, At(0, 86635, 86688));
+            let error = rt.defer_failure(exit, At(0, 91933, 91986));
             __failed = true;
-            if __cleanup.is_none() && __primary_failed { rt.report_cleanup_error(&error, At(0, 86635, 86688)); } else if __cleanup.is_none() { __cleanup = Some(rt.cleanup_exit(error)); } else { rt.report_cleanup_error(&error, At(0, 86635, 86688)); }
+            if __cleanup.is_none() && __primary_failed { rt.report_cleanup_error(&error, At(0, 91933, 91986)); } else if __cleanup.is_none() { __cleanup = Some(rt.cleanup_exit(error)); } else { rt.report_cleanup_error(&error, At(0, 91933, 91986)); }
         }
     }
 }
@@ -2404,27 +2626,27 @@ if let Some(exit) = __cleanup { return Err(exit); } match __outcome { Ok(Flow::N
 unreachable!("a body without a value")
 }
 
-fn xsh_239_case_plain_escape(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(239);
+fn xsh_264_case_plain_escape(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(264);
 let len1 = (s1.len() as i64);
 {
 let mut __d0 = false;
 let __outcome: Result<Flow<(), i64>, Exit> = (|| -> Result<Flow<(), i64>, Exit> {
 __d0 = true;
-return Ok(Flow::Return(Ok({ let left = { let a0 = s0; let a1 = s1; rt.enter_call(238); let result = xsh_238_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 238, At(0, 86876, 86901))) }?; let right = (1_i64); rt.add(left, right, At(0, 86876, 86905))? })));
+return Ok(Flow::Return(Ok({ let left = { let a0 = s0; let a1 = s1; rt.enter_call(263); let result = xsh_263_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 263, At(0, 92174, 92199))) }?; let right = (1_i64); rt.add(left, right, At(0, 92174, 92203))? })));
 Ok(Flow::Normal(()))
 })();
 let mut __failed: bool = match &__outcome { Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false };
 let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));
 let mut __cleanup: Option<Exit> = None;
 if __d0 {
-    match (|| -> Result<(), Exit> { let _ = { { let mut line = String::new(); let value = { let mut text = String::new(); text.push_str("case cleanup "); let part = V::int(s0); rt.show(&mut text, &part, At(0, 86850, 86851))?; text.push_str(" "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 86854, 86869))?; V::string(text) }; rt.show(&mut line, &value, At(0, 86828, 86871))?; rt.print_stdout(&line); }
+    match (|| -> Result<(), Exit> { let _ = { { let mut line = String::new(); let value = { let mut text = String::new(); text.push_str("case cleanup "); let part = V::int(s0); rt.show(&mut text, &part, At(0, 92148, 92149))?; text.push_str(" "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 92152, 92167))?; V::string(text) }; rt.show(&mut line, &value, At(0, 92126, 92169))?; rt.print_stdout(&line); }
  };  Ok(()) })() {
         Ok(()) => {}
         Err(exit) => {
-            let error = rt.defer_failure(exit, At(0, 86820, 86874));
+            let error = rt.defer_failure(exit, At(0, 92118, 92172));
             __failed = true;
-            if __cleanup.is_none() && __primary_failed { rt.report_cleanup_error(&error, At(0, 86820, 86874)); } else if __cleanup.is_none() { __cleanup = Some(rt.cleanup_exit(error)); } else { rt.report_cleanup_error(&error, At(0, 86820, 86874)); }
+            if __cleanup.is_none() && __primary_failed { rt.report_cleanup_error(&error, At(0, 92118, 92172)); } else if __cleanup.is_none() { __cleanup = Some(rt.cleanup_exit(error)); } else { rt.report_cleanup_error(&error, At(0, 92118, 92172)); }
         }
     }
 }
@@ -2433,37 +2655,37 @@ if let Some(exit) = __cleanup { return Err(exit); } match __outcome { Ok(Flow::N
 unreachable!("a body without a value")
 }
 
-fn xsh_240_plain_escape_holder(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(240);
-return Ok::<i64, Exit>({ let left = { let a0 = s0; let a1 = s1; rt.enter_call(238); let result = xsh_238_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 238, At(0, 86983, 87008))) }?; let right = (2_i64); rt.add(left, right, At(0, 86983, 87012))? });
+fn xsh_265_plain_escape_holder(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(265);
+return Ok::<i64, Exit>({ let left = { let a0 = s0; let a1 = s1; rt.enter_call(263); let result = xsh_263_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 263, At(0, 92281, 92306))) }?; let right = (2_i64); rt.add(left, right, At(0, 92281, 92310))? });
 }
 
-fn xsh_241_case_plain_escape_result(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(241);
-return Ok::<i64, Exit>(match { let a0 = s0; let a1 = s1; rt.enter_call(240); let result = xsh_240_plain_escape_holder(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 240, At(0, 87178, 87206))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 87178, 87207))) });
+fn xsh_266_case_plain_escape_result(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(266);
+return Ok::<i64, Exit>(match { let a0 = s0; let a1 = s1; rt.enter_call(265); let result = xsh_265_plain_escape_holder(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 265, At(0, 92476, 92504))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 92476, 92505))) });
 }
 
-fn xsh_242_case_plain_escape_cleanup(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(242);
+fn xsh_267_case_plain_escape_cleanup(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(267);
 let len1 = (s1.len() as i64);
 {
 let mut __d0 = false;
 let __outcome: Result<Flow<(), i64>, Exit> = (|| -> Result<Flow<(), i64>, Exit> {
 __d0 = true;
-return Ok(Flow::Return(Ok::<i64, Exit>({ let left = { let a0 = s0; let a1 = s1; rt.enter_call(238); let result = xsh_238_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 238, At(0, 87350, 87375))) }?; let right = (6_i64); rt.add(left, right, At(0, 87350, 87379))? })));
+return Ok(Flow::Return(Ok::<i64, Exit>({ let left = { let a0 = s0; let a1 = s1; rt.enter_call(263); let result = xsh_263_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 263, At(0, 92648, 92673))) }?; let right = (6_i64); rt.add(left, right, At(0, 92648, 92677))? })));
 Ok(Flow::Normal(()))
 })();
 let mut __failed: bool = match &__outcome { Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false };
 let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));
 let mut __cleanup: Option<Exit> = None;
 if __d0 {
-    match (|| -> Result<(), Exit> { let _ = { { let mut line = String::new(); let value = { let mut text = String::new(); text.push_str("result cleanup "); let part = V::int(s0); rt.show(&mut text, &part, At(0, 87321, 87322))?; text.push_str(" "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 87325, 87340))?; V::string(text) }; rt.show(&mut line, &value, At(0, 87297, 87342))?; rt.print_stdout(&line); }
+    match (|| -> Result<(), Exit> { let _ = { { let mut line = String::new(); let value = { let mut text = String::new(); text.push_str("result cleanup "); let part = V::int(s0); rt.show(&mut text, &part, At(0, 92619, 92620))?; text.push_str(" "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 92623, 92638))?; V::string(text) }; rt.show(&mut line, &value, At(0, 92595, 92640))?; rt.print_stdout(&line); }
  };  Ok(()) })() {
         Ok(()) => {}
         Err(exit) => {
-            let error = rt.defer_failure(exit, At(0, 87289, 87345));
+            let error = rt.defer_failure(exit, At(0, 92587, 92643));
             __failed = true;
-            if __cleanup.is_none() && __primary_failed { rt.report_cleanup_error(&error, At(0, 87289, 87345)); } else if __cleanup.is_none() { __cleanup = Some(rt.cleanup_exit_result(error)); } else { rt.report_cleanup_error(&error, At(0, 87289, 87345)); }
+            if __cleanup.is_none() && __primary_failed { rt.report_cleanup_error(&error, At(0, 92587, 92643)); } else if __cleanup.is_none() { __cleanup = Some(rt.cleanup_exit_result(error)); } else { rt.report_cleanup_error(&error, At(0, 92587, 92643)); }
         }
     }
 }
@@ -2472,268 +2694,290 @@ if let Some(exit) = __cleanup { return Err(exit); } match __outcome { Ok(Flow::N
 unreachable!("a body without a value")
 }
 
-fn xsh_243_case_plain_escape_try(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(243);
+fn xsh_268_case_plain_escape_try(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(268);
 let mut s3 = { let result = { match {
 let __outcome: Result<Flow<V, i64>, Exit> = (|| -> Result<Flow<V, i64>, Exit> {
-let value = { V::int({ let a0 = s0; let a1 = s1; rt.enter_call(238); let result = xsh_238_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 238, At(0, 87476, 87501))) }?) }; Ok(Flow::Normal(value))
+let value = { V::int({ let a0 = s0; let a1 = s1; rt.enter_call(263); let result = xsh_263_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 263, At(0, 92774, 92799))) }?) }; Ok(Flow::Normal(value))
 })();
 let mut __failed: bool = match &__outcome { Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false };
 let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));
 let mut __cleanup: Option<Exit> = None;
 match __cleanup { Some(exit) => Err(exit), None => __outcome }
 } { Ok(Flow::Normal(value)) => Ok::<V, Exit>(value), Ok(Flow::Return(result)) => { return result }, Ok(Flow::Break) => { unreachable!("break outside a loop") }, Ok(Flow::Continue) => { unreachable!("continue outside a loop") }, Err(exit) => Err(rt.captured(exit)) } }; rt.settle(result)? };
-return { let subject = s3; if let Some(value) = subject.borrow().result_ok(false) { let mut s4 = value.borrow().int(); { Ok::<i64, Exit>(rt.add(s4, (3_i64), At(0, 87541, 87550))?) } } else if let Some(value) = subject.borrow().result_err(false) { let mut s5 = value; { Err::<i64, Exit>({ let error = s5; raise_value(error) }) } } else { unreachable!("a match that names every variant") } };
+return { let subject = s3; if let Some(value) = subject.borrow().result_ok(false) { let mut s4 = value.borrow().int(); { Ok::<i64, Exit>(rt.add(s4, (3_i64), At(0, 92839, 92848))?) } } else if let Some(value) = subject.borrow().result_err(false) { let mut s5 = value; { Err::<i64, Exit>({ let error = s5; raise_value(error) }) } } else { unreachable!("a match that names every variant") } };
 }
 
-fn xsh_244_case_plain_escape_caught(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let _profile_frame = rt.profile_frame(244);
+fn xsh_269_case_plain_escape_caught(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(269);
 let mut s3 = { let result = { match {
 let __outcome: Result<Flow<V, V>, Exit> = (|| -> Result<Flow<V, V>, Exit> {
-let value = { V::int({ let a0 = s0; let a1 = s1; rt.enter_call(238); let result = xsh_238_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 238, At(0, 87685, 87710))) }?) }; Ok(Flow::Normal(value))
+let value = { V::int({ let a0 = s0; let a1 = s1; rt.enter_call(263); let result = xsh_263_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 263, At(0, 92983, 93008))) }?) }; Ok(Flow::Normal(value))
 })();
 let mut __failed: bool = match &__outcome { Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false };
 let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));
 let mut __cleanup: Option<Exit> = None;
 match __cleanup { Some(exit) => Err(exit), None => __outcome }
 } { Ok(Flow::Normal(value)) => Ok::<V, Exit>(value), Ok(Flow::Return(result)) => { return result }, Ok(Flow::Break) => { unreachable!("break outside a loop") }, Ok(Flow::Continue) => { unreachable!("continue outside a loop") }, Err(exit) => Err(rt.captured(exit)) } }; rt.settle(result)? };
-return Ok({ let subject = s3; if let Some(value) = subject.borrow().result_ok(false) { let mut s4 = value.borrow().int(); { V::list(vec![V::int((0_i64)), V::int(s4)]) } } else if let Some(value) = subject.borrow().result_err(false) { let mut s5 = value; { V::list(vec![V::int((1_i64)), V::int((({ let base = s5; let element = rt.error_value_field(base.borrow(), "message", At(0, 87782, 87797))?.to_owned(); element }).borrow().text().len() as i64)), V::int(s0)]) } } else { unreachable!("a match that names every variant") } });
+return Ok({ let subject = s3; if let Some(value) = subject.borrow().result_ok(false) { let mut s4 = value.borrow().int(); { V::list(vec![V::int((0_i64)), V::int(s4)]) } } else if let Some(value) = subject.borrow().result_err(false) { let mut s5 = value; { V::list(vec![V::int((1_i64)), V::int((({ let base = s5; let element = rt.error_value_field(base.borrow(), "message", At(0, 93080, 93095))?.to_owned(); element }).borrow().text().len() as i64)), V::int(s0)]) } } else { unreachable!("a match that names every variant") } });
 }
 
-fn xsh_245_case_plain_escape_try_question(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(245);
+fn xsh_270_case_plain_escape_try_question(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(270);
 return Ok::<i64, Exit>({ let left = match { match {
 let __outcome: Result<Flow<i64, i64>, Exit> = (|| -> Result<Flow<i64, i64>, Exit> {
-let value = { { let a0 = s0; let a1 = s1; rt.enter_call(238); let result = xsh_238_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 238, At(0, 87911, 87936))) }? }; Ok(Flow::Normal(value))
+let value = { { let a0 = s0; let a1 = s1; rt.enter_call(263); let result = xsh_263_plain_escape_mid(rt, image, a0, a1); result.map_err(|exit| rt.escaped(exit, 263, At(0, 93209, 93234))) }? }; Ok(Flow::Normal(value))
 })();
 let mut __failed: bool = match &__outcome { Err(exit) => rt.exit_leaves_with_error(exit), Ok(Flow::Return(Err(exit))) => rt.exit_leaves_with_error(exit), _ => false };
 let __primary_failed = matches!(&__outcome, Err(_) | Ok(Flow::Return(Err(_))));
 let mut __cleanup: Option<Exit> = None;
 match __cleanup { Some(exit) => Err(exit), None => __outcome }
-} { Ok(Flow::Normal(value)) => Ok::<i64, Exit>(value), Ok(Flow::Return(result)) => { return result }, Ok(Flow::Break) => { unreachable!("break outside a loop") }, Ok(Flow::Continue) => { unreachable!("continue outside a loop") }, Err(exit) => Err(rt.captured(exit)) } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 87905, 87939))) }; let right = (4_i64); rt.add(left, right, At(0, 87905, 87943))? });
+} { Ok(Flow::Normal(value)) => Ok::<i64, Exit>(value), Ok(Flow::Return(result)) => { return result }, Ok(Flow::Break) => { unreachable!("break outside a loop") }, Ok(Flow::Continue) => { unreachable!("continue outside a loop") }, Err(exit) => Err(rt.captured(exit)) } } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 93203, 93237))) }; let right = (4_i64); rt.add(left, right, At(0, 93203, 93241))? });
 }
 
-fn xsh_246_case_plain_escape_fallback(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(246);
-return Ok(match { let a0 = s0; let a1 = s1; rt.enter_call(240); let result = xsh_240_plain_escape_holder(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 240, At(0, 88112, 88140))) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; (11_i64) } });
+fn xsh_271_case_plain_escape_fallback(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(271);
+return Ok(match { let a0 = s0; let a1 = s1; rt.enter_call(265); let result = xsh_265_plain_escape_holder(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 265, At(0, 93410, 93438))) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; (11_i64) } });
 }
 
-fn xsh_247_plain_escape_step(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<(), Exit> {
-let _profile_frame = rt.profile_frame(247);
+fn xsh_272_plain_escape_step(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<(), Exit> {
+let _profile_frame = rt.profile_frame(272);
 let len1 = (s1.len() as i64);
-if (s0 < (0_i64)) { return Err::<(), Exit>(failure(({ let mut text = String::new(); text.push_str("step "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 88217, 88232))?; V::string(text) }).borrow().text()));
+if (s0 < (0_i64)) { return Err::<(), Exit>(failure(({ let mut text = String::new(); text.push_str("step "); let part = V::int(len1); rt.show(&mut text, &part, At(0, 93515, 93530))?; V::string(text) }).borrow().text()));
  }
 return Ok(());
 }
 
-fn xsh_248_case_plain_escape_statement(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
-let _profile_frame = rt.profile_frame(248);
+fn xsh_273_case_plain_escape_statement(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let _profile_frame = rt.profile_frame(273);
 let len1 = (s1.len() as i64);
-match { let a0 = s0; let a1 = s1; rt.enter_call(247); let result = xsh_247_plain_escape_step(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 247, At(0, 88397, 88423))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 88397, 88424))) };
-return Ok(rt.add(s0, len1, At(0, 88426, 88445))?);
+match { let a0 = s0; let a1 = s1; rt.enter_call(272); let result = xsh_272_plain_escape_step(rt, image, a0, a1); result.map_err(|exit| rt.left(exit, 272, At(0, 93695, 93721))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 93695, 93722))) };
+return Ok(rt.add(s0, len1, At(0, 93724, 93743))?);
 }
 
 pub const NATIVE: &[Native<Image>] = &[
-    Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
-    Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 2, name: "case_kept_result", depth: 2, fallible: true, run: |rt, image, args| xsh_2_case_kept_result(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 3, name: "case_result_items", depth: 2, fallible: true, run: |rt, image, args| xsh_3_case_result_items(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 4, name: "case_result_choice", depth: 2, fallible: true, run: |rt, image, args| xsh_4_case_result_choice(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 5, name: "case_result_record", depth: 2, fallible: false, run: |rt, image, args| xsh_5_case_result_record(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 6, name: "case_unsigned_let", depth: 1, fallible: false, run: |rt, image, args| xsh_6_case_unsigned_let(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 7, name: "case_unsigned_assign", depth: 1, fallible: false, run: |rt, image, args| xsh_7_case_unsigned_assign(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 8, name: "case_parts", depth: 1, fallible: false, run: |rt, image, args| xsh_8_case_parts(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 9, name: "case_call_order", depth: 2, fallible: true, run: |rt, image, args| xsh_9_case_call_order(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 10, name: "case_written_list", depth: 1, fallible: false, run: |rt, image, args| xsh_10_case_written_list(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 11, name: "case_kept_items", depth: 1, fallible: false, run: |rt, image, args| xsh_11_case_kept_items(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 12, name: "case_guard", depth: 1, fallible: false, run: |rt, image, args| xsh_12_case_guard(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 13, name: "case_find", depth: 1, fallible: false, run: |rt, image, args| xsh_13_case_find(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 14, name: "case_edges", depth: 1, fallible: false, run: |rt, image, args| xsh_14_case_edges(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 15, name: "propagated", depth: 2, fallible: true, run: |rt, image, args| xsh_15_propagated(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 16, name: "returned", depth: 3, fallible: true, run: |rt, image, args| xsh_16_returned(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 17, name: "held", depth: 3, fallible: true, run: |rt, image, args| xsh_17_held(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 18, name: "stated", depth: 4, fallible: true, run: |rt, image, args| xsh_18_stated(rt, image, args.at(0).int()).map(|()| V::unit()), boundaries: &[] },
-    Native { index: 19, name: "case_path_returned", depth: 4, fallible: true, run: |rt, image, args| xsh_19_case_path_returned(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 20, name: "case_path_kept", depth: 4, fallible: true, run: |rt, image, args| xsh_20_case_path_kept(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 21, name: "case_path_stated", depth: 5, fallible: true, run: |rt, image, args| xsh_21_case_path_stated(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 22, name: "case_path_handled", depth: 4, fallible: true, run: |rt, image, args| xsh_22_case_path_handled(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 23, name: "case_path_unpropagated", depth: 4, fallible: true, run: |rt, image, args| xsh_23_case_path_unpropagated(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 24, name: "case_spin", depth: 1, fallible: false, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_24_case_spin(rt, image, call_site, args.at(0).int(), args.at(1).text()).map(V::int) }, boundaries: &[] },
-    Native { index: 25, name: "size_of", depth: 1, fallible: false, run: |rt, image, args| xsh_25_size_of(rt, image, args.at(0).text(), args.or(1, &image.constants[4]).int(), args.or(2, &image.constants[5])), boundaries: &[] },
-    Native { index: 26, name: "moved", depth: 1, fallible: false, run: |rt, image, args| xsh_26_moved(rt, image, args.at(0).to_owned(), args.at(1).int(), args.or(2, &image.constants[6]).text()), boundaries: &[] },
-    Native { index: 27, name: "size_name", depth: 1, fallible: false, run: |rt, image, args| xsh_27_size_name(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 28, name: "case_variants", depth: 2, fallible: false, run: |rt, image, args| xsh_28_case_variants(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 29, name: "case_record_stores", depth: 2, fallible: false, run: |rt, image, args| xsh_29_case_record_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 30, name: "wound", depth: 1, fallible: false, run: |rt, image, args| xsh_30_wound(rt, image, args.at(0).to_owned(), args.at(1).int()), boundaries: &[] },
-    Native { index: 31, name: "case_record_handed", depth: 2, fallible: false, run: |rt, image, args| xsh_31_case_record_handed(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 32, name: "case_bytes", depth: 1, fallible: false, run: |rt, image, args| xsh_32_case_bytes(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 33, name: "case_byte_overflow", depth: 1, fallible: false, run: |rt, image, args| xsh_33_case_byte_overflow(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 34, name: "case_division", depth: 1, fallible: false, run: |rt, image, args| xsh_34_case_division(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 35, name: "case_regex", depth: 1, fallible: false, run: |rt, image, args| xsh_35_case_regex(rt, image, args.at(0).int(), args.at(1).text()).map(V::bool), boundaries: &[] },
-    Native { index: 36, name: "case_numbers", depth: 1, fallible: false, run: |rt, image, args| xsh_36_case_numbers(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 37, name: "lookup", depth: 1, fallible: false, run: |rt, image, args| xsh_37_lookup(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 38, name: "case_optional_binding", depth: 2, fallible: false, run: |rt, image, args| xsh_38_case_optional_binding(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 39, name: "case_from_end", depth: 1, fallible: false, run: |rt, image, args| xsh_39_case_from_end(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 40, name: "case_decode", depth: 1, fallible: false, run: |rt, image, args| xsh_40_case_decode(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 41, name: "case_decode_error", depth: 1, fallible: true, run: |rt, image, args| xsh_41_case_decode_error(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 42, name: "case_ranges", depth: 1, fallible: false, run: |rt, image, args| xsh_42_case_ranges(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 43, name: "case_range_ends", depth: 1, fallible: false, run: |rt, image, args| xsh_43_case_range_ends(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 44, name: "case_map_index", depth: 1, fallible: false, run: |rt, image, args| xsh_44_case_map_index(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 45, name: "case_join", depth: 1, fallible: false, run: |rt, image, args| xsh_45_case_join(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 46, name: "case_constant_records", depth: 1, fallible: false, run: |rt, image, args| xsh_46_case_constant_records(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 49, name: "case_record_field_order", depth: 1, fallible: false, run: |rt, image, args| xsh_49_case_record_field_order(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 50, name: "record_list_item", depth: 1, fallible: true, run: |rt, image, args| xsh_50_record_list_item(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 51, name: "case_record_direct_list", depth: 2, fallible: true, run: |rt, image, args| xsh_51_case_record_direct_list(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 52, name: "record_mixed_item", depth: 1, fallible: true, run: |rt, image, args| xsh_52_record_mixed_item(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 53, name: "case_record_mixed_consumer", depth: 2, fallible: true, run: |rt, image, args| xsh_53_case_record_mixed_consumer(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 54, name: "record_narrow", depth: 1, fallible: false, run: |rt, image, args| xsh_54_record_narrow(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 55, name: "case_record_width", depth: 2, fallible: false, run: |rt, image, args| xsh_55_case_record_width(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 56, name: "long_list_item", depth: 1, fallible: true, run: |rt, image, args| xsh_56_long_list_item(rt, image, args.at(0).int(), args.at(1).int(), args.at(2).text()), boundaries: &[] },
-    Native { index: 57, name: "case_long_list", depth: 2, fallible: true, run: |rt, image, args| xsh_57_case_long_list(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 58, name: "case_long_nested", depth: 1, fallible: false, run: |rt, image, args| xsh_58_case_long_nested(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 59, name: "case_long_record_snapshots", depth: 2, fallible: false, run: |rt, image, args| xsh_59_case_long_record_snapshots(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 60, name: "case_list_shapes", depth: 1, fallible: false, run: |rt, image, args| xsh_60_case_list_shapes(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 61, name: "long_word", depth: 1, fallible: false, run: |rt, image, args| xsh_61_long_word(rt, image, args.or(0, &image.constants[31]).int(), args.or(1, &image.constants[32]).text()), boundaries: &[] },
-    Native { index: 62, name: "case_long_checks_defaults", depth: 2, fallible: true, run: |rt, image, args| xsh_62_case_long_checks_defaults(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 63, name: "case_word_ops", depth: 1, fallible: false, run: |rt, image, args| xsh_63_case_word_ops(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 64, name: "case_word_shift_count", depth: 1, fallible: false, run: |rt, image, args| xsh_64_case_word_shift_count(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 65, name: "case_bytes_reads", depth: 1, fallible: false, run: |rt, image, args| xsh_65_case_bytes_reads(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 66, name: "case_bytes_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_66_case_bytes_sum(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 67, name: "case_bytes_slice", depth: 1, fallible: false, run: |rt, image, args| xsh_67_case_bytes_slice(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 68, name: "case_bytes_pack", depth: 1, fallible: true, run: |rt, image, args| xsh_68_case_bytes_pack(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 69, name: "case_bytes_pack_errors", depth: 1, fallible: false, run: |rt, image, args| xsh_69_case_bytes_pack_errors(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 70, name: "error_make", depth: 1, fallible: false, run: |rt, image, args| xsh_70_error_make(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 71, name: "case_error_raised", depth: 2, fallible: true, run: |rt, image, args| xsh_71_case_error_raised(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 72, name: "case_error_branch", depth: 1, fallible: true, run: |rt, image, args| xsh_72_case_error_branch(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 73, name: "case_error_fallback", depth: 3, fallible: false, run: |rt, image, args| xsh_73_case_error_fallback(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 74, name: "case_discard_comp", depth: 1, fallible: false, run: |rt, image, args| xsh_74_case_discard_comp(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 75, name: "case_bytes_module", depth: 1, fallible: true, run: |rt, image, args| xsh_75_case_bytes_module(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 76, name: "case_bytes_module_errors", depth: 1, fallible: false, run: |rt, image, args| xsh_76_case_bytes_module_errors(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 77, name: "frame_size_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_77_frame_size_sum(rt, image, args.at(0)).map(V::int), boundaries: &[] },
-    Native { index: 78, name: "frame_rank", depth: 1, fallible: false, run: |rt, image, args| xsh_78_frame_rank(rt, image, args.at(0)).map(V::int), boundaries: &[] },
-    Native { index: 79, name: "case_variant_patterns", depth: 2, fallible: false, run: |rt, image, args| xsh_79_case_variant_patterns(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 80, name: "case_variant_fields", depth: 1, fallible: false, run: |rt, image, args| xsh_80_case_variant_fields(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 81, name: "variant_helper", depth: 1, fallible: false, run: |rt, image, args| xsh_81_variant_helper(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 82, name: "case_variant_call", depth: 2, fallible: false, run: |rt, image, args| xsh_82_case_variant_call(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 83, name: "case_record_spread", depth: 1, fallible: false, run: |rt, image, args| xsh_83_case_record_spread(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 84, name: "case_const_spread", depth: 1, fallible: false, run: |rt, image, args| xsh_84_case_const_spread(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 85, name: "pick_index", depth: 1, fallible: false, run: |rt, image, args| xsh_85_pick_index(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 86, name: "pick_key", depth: 1, fallible: false, run: |rt, image, args| xsh_86_pick_key(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 87, name: "pick_bytes", depth: 1, fallible: false, run: |rt, image, args| xsh_87_pick_bytes(rt, image, args.at(0).int()), boundaries: &[] },
-    Native { index: 88, name: "case_method_call_args", depth: 2, fallible: true, run: |rt, image, args| xsh_88_case_method_call_args(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 89, name: "case_list_slice", depth: 1, fallible: false, run: |rt, image, args| xsh_89_case_list_slice(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 90, name: "case_bytes_loop_slice", depth: 1, fallible: false, run: |rt, image, args| xsh_90_case_bytes_loop_slice(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 91, name: "case_str_map", depth: 1, fallible: false, run: |rt, image, args| xsh_91_case_str_map(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 92, name: "case_compound_stores", depth: 1, fallible: false, run: |rt, image, args| xsh_92_case_compound_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 93, name: "case_str_methods", depth: 1, fallible: true, run: |rt, image, args| xsh_93_case_str_methods(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 94, name: "pick_rel", depth: 1, fallible: false, run: |rt, image, args| xsh_94_pick_rel(rt, image, args.at(0), args.at(1).int()), boundaries: &[] },
-    Native { index: 95, name: "case_utf8_nullmatch", depth: 2, fallible: true, run: |rt, image, args| xsh_95_case_utf8_nullmatch(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 96, name: "case_pipelines", depth: 1, fallible: false, run: |rt, image, args| xsh_96_case_pipelines(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 97, name: "problem_of", depth: 1, fallible: true, run: |rt, image, args| xsh_97_problem_of(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 98, name: "problem_size", depth: 1, fallible: false, run: |rt, image, args| xsh_98_problem_size(rt, image, args.at(0)).map(V::int), boundaries: &[] },
-    Native { index: 99, name: "problem_result_size", depth: 1, fallible: false, run: |rt, image, args| xsh_99_problem_result_size(rt, image, args.at(0)).map(V::int), boundaries: &[] },
-    Native { index: 100, name: "problem_text", depth: 1, fallible: false, run: |rt, image, args| xsh_100_problem_text(rt, image, args.at(0), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 101, name: "case_error_patterns", depth: 2, fallible: false, run: |rt, image, args| xsh_101_case_error_patterns(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 102, name: "case_path_stores", depth: 1, fallible: false, run: |rt, image, args| xsh_102_case_path_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 103, name: "tag_name", depth: 1, fallible: false, run: |rt, image, args| xsh_103_tag_name(rt, image, args.at(0).text()), boundaries: &[] },
-    Native { index: 104, name: "code_of", depth: 1, fallible: false, run: |rt, image, args| xsh_104_code_of(rt, image, args.at(0).text(), args.at(1).int()).map(V::int), boundaries: &[] },
-    Native { index: 105, name: "case_str_match", depth: 2, fallible: false, run: |rt, image, args| xsh_105_case_str_match(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 106, name: "find_limit", depth: 1, fallible: false, run: |rt, image, args| xsh_106_find_limit(rt, image, args.at(0).int(), args.at(1).int()).map(V::int), boundaries: &[] },
-    Native { index: 107, name: "count_bytes", depth: 1, fallible: false, run: |rt, image, args| xsh_107_count_bytes(rt, image, args.at(0).text()).map(V::int), boundaries: &[] },
-    Native { index: 108, name: "early", depth: 1, fallible: true, run: |rt, image, args| xsh_108_early(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 109, name: "case_loops", depth: 2, fallible: false, run: |rt, image, args| xsh_109_case_loops(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 110, name: "case_list_concat", depth: 1, fallible: false, run: |rt, image, args| xsh_110_case_list_concat(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 111, name: "case_const_tags", depth: 2, fallible: false, run: |rt, image, args| xsh_111_case_const_tags(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 112, name: "byte_shift", depth: 1, fallible: false, run: |rt, image, args| xsh_112_byte_shift(rt, image, args.at(0).int(), args.at(1).int()).map(V::int), boundaries: &[] },
-    Native { index: 113, name: "byte_width", depth: 1, fallible: false, run: |rt, image, args| xsh_113_byte_width(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 114, name: "case_bytes_computed", depth: 2, fallible: true, run: |rt, image, args| xsh_114_case_bytes_computed(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 115, name: "case_result_patterns", depth: 1, fallible: true, run: |rt, image, args| xsh_115_case_result_patterns(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 116, name: "case_result_propagate", depth: 1, fallible: true, run: |rt, image, args| xsh_116_case_result_propagate(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 117, name: "case_result_statements", depth: 1, fallible: false, run: |rt, image, args| xsh_117_case_result_statements(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 118, name: "case_for_enumerate", depth: 1, fallible: false, run: |rt, image, args| xsh_118_case_for_enumerate(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 119, name: "case_for_enumerate_break", depth: 1, fallible: false, run: |rt, image, args| xsh_119_case_for_enumerate_break(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 120, name: "case_for_map", depth: 1, fallible: false, run: |rt, image, args| xsh_120_case_for_map(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 121, name: "case_method_results", depth: 1, fallible: true, run: |rt, image, args| xsh_121_case_method_results(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 135, name: "hybrid_defer_fails", depth: 1, fallible: true, run: |rt, image, args| xsh_135_hybrid_defer_fails(rt, image, args.at(0).int()).map(|()| V::unit()), boundaries: &[] },
-    Native { index: 139, name: "case_sqlite_execute", depth: 1, fallible: true, run: |rt, image, args| xsh_139_case_sqlite_execute(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[] },
-    Native { index: 140, name: "case_sqlite_query", depth: 1, fallible: true, run: |rt, image, args| xsh_140_case_sqlite_query(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[] },
-    Native { index: 141, name: "case_sqlite_transaction", depth: 1, fallible: true, run: |rt, image, args| xsh_141_case_sqlite_transaction(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[] },
-    Native { index: 142, name: "sqlite_closed_code", depth: 1, fallible: false, run: |rt, image, args| xsh_142_sqlite_closed_code(rt, image, args.at(0)).map(V::int), boundaries: &[] },
-    Native { index: 143, name: "case_sqlite_close", depth: 2, fallible: true, run: |rt, image, args| xsh_143_case_sqlite_close(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[] },
-    Native { index: 144, name: "case_sqlite_defer", depth: 1, fallible: true, run: |rt, image, args| xsh_144_case_sqlite_defer(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[] },
-    Native { index: 145, name: "sqlite_alias", depth: 1, fallible: false, run: |rt, image, args| xsh_145_sqlite_alias(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 146, name: "case_sqlite_identity", depth: 2, fallible: true, run: |rt, image, args| xsh_146_case_sqlite_identity(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[] },
-    Native { index: 150, name: "case_let_discard", depth: 2, fallible: true, run: |rt, image, args| xsh_150_case_let_discard(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 151, name: "default_total", depth: 2, fallible: false, run: |rt, image, args| xsh_151_default_total(rt, image, args.or(0, &image.constants[136]), args.or(1, &image.constants[49]), args.or(2, &image.constants[137]), args.or(3, &image.constants[138]), args.or(4, &image.constants[139]), args.or(5, &image.constants[140]).int()).map(V::int), boundaries: &[] },
-    Native { index: 152, name: "case_defaults", depth: 3, fallible: false, run: |rt, image, args| xsh_152_case_defaults(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 153, name: "case_str_map_index", depth: 1, fallible: false, run: |rt, image, args| xsh_153_case_str_map_index(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 154, name: "case_partial_targets", depth: 1, fallible: false, run: |rt, image, args| xsh_154_case_partial_targets(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 155, name: "call_name", depth: 1, fallible: false, run: |rt, image, args| xsh_155_call_name(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 156, name: "call_num", depth: 1, fallible: false, run: |rt, image, args| xsh_156_call_num(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 157, name: "case_membership_calls", depth: 2, fallible: false, run: |rt, image, args| xsh_157_case_membership_calls(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 158, name: "case_nested_stores", depth: 1, fallible: false, run: |rt, image, args| xsh_158_case_nested_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 159, name: "unit_check", depth: 1, fallible: true, run: |rt, image, args| xsh_159_unit_check(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[] },
-    Native { index: 160, name: "case_unit_returns", depth: 2, fallible: true, run: |rt, image, args| xsh_160_case_unit_returns(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[] },
-    Native { index: 161, name: "size_result", depth: 1, fallible: true, run: |rt, image, args| xsh_161_size_result(rt, image, args.at(0).text()), boundaries: &[] },
-    Native { index: 162, name: "case_str_match_result", depth: 2, fallible: true, run: |rt, image, args| xsh_162_case_str_match_result(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 163, name: "case_bytes_predicates", depth: 1, fallible: false, run: |rt, image, args| xsh_163_case_bytes_predicates(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 164, name: "case_field_list_store", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_164_case_field_list_store(rt, image, call_site, args.at(0).int(), args.at(1).text()).map(V::int) }, boundaries: &[] },
-    Native { index: 165, name: "case_bytes_patch_handover", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_165_case_bytes_patch_handover(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
-    Native { index: 166, name: "case_list_build", depth: 1, fallible: false, run: |rt, image, args| xsh_166_case_list_build(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 167, name: "case_list_build_shared", depth: 1, fallible: false, run: |rt, image, args| xsh_167_case_list_build_shared(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 168, name: "case_list_build_alias", depth: 1, fallible: false, run: |rt, image, args| xsh_168_case_list_build_alias(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 169, name: "path_join_case", depth: 1, fallible: false, run: |rt, image, args| xsh_169_path_join_case(rt, image, args.at(0), args.at(1).text()), boundaries: &[] },
-    Native { index: 170, name: "case_path_format", depth: 2, fallible: false, run: |rt, image, args| xsh_170_case_path_format(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 171, name: "error_param_label", depth: 1, fallible: false, run: |rt, image, args| xsh_171_error_param_label(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 172, name: "error_param_message", depth: 1, fallible: false, run: |rt, image, args| xsh_172_error_param_message(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 173, name: "case_error_param", depth: 2, fallible: false, run: |rt, image, args| xsh_173_case_error_param(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 174, name: "case_print", depth: 1, fallible: false, run: |rt, image, args| xsh_174_case_print(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 175, name: "case_abort", depth: 1, fallible: false, run: |rt, image, args| xsh_175_case_abort(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 176, name: "case_defer", depth: 1, fallible: true, run: |rt, image, args| xsh_176_case_defer(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 177, name: "case_defer_loop", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_177_case_defer_loop(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
-    Native { index: 178, name: "defer_fallible", depth: 1, fallible: true, run: |rt, image, args| xsh_178_defer_fallible(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 179, name: "case_defer_flow", depth: 2, fallible: true, run: |rt, image, args| xsh_179_case_defer_flow(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 180, name: "case_try", depth: 2, fallible: true, run: |rt, image, args| xsh_180_case_try(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 181, name: "defer_action_fails", depth: 1, fallible: true, run: |rt, image, args| xsh_181_defer_action_fails(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[] },
-    Native { index: 182, name: "case_defer_failure", depth: 2, fallible: true, run: |rt, image, args| xsh_182_case_defer_failure(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 183, name: "case_defer_block_failure", depth: 2, fallible: true, run: |rt, image, args| xsh_183_case_defer_block_failure(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 184, name: "case_defer_return", depth: 1, fallible: true, run: |rt, image, args| xsh_184_case_defer_return(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 185, name: "defer_box_copy", depth: 1, fallible: true, run: |rt, image, args| xsh_185_defer_box_copy(rt, image, args.at(0), args.at(1).int()).map(V::int), boundaries: &[] },
-    Native { index: 186, name: "case_defer_taken", depth: 2, fallible: true, run: |rt, image, args| xsh_186_case_defer_taken(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 187, name: "case_module_unpack", depth: 1, fallible: true, run: |rt, image, args| xsh_187_case_module_unpack(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 188, name: "case_module_crypto", depth: 1, fallible: false, run: |rt, image, args| xsh_188_case_module_crypto(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 189, name: "case_module_hmac", depth: 1, fallible: true, run: |rt, image, args| xsh_189_case_module_hmac(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 190, name: "case_module_json", depth: 1, fallible: true, run: |rt, image, args| xsh_190_case_module_json(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 191, name: "case_module_hash", depth: 1, fallible: false, run: |rt, image, args| xsh_191_case_module_hash(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 192, name: "case_module_net_constants", depth: 1, fallible: false, run: |rt, image, args| xsh_192_case_module_net_constants(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 193, name: "case_module_path", depth: 1, fallible: true, run: |rt, image, args| xsh_193_case_module_path(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 206, name: "spread_narrow", depth: 1, fallible: false, run: |rt, image, args| xsh_206_spread_narrow(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 207, name: "spread_widen", depth: 1, fallible: false, run: |rt, image, args| xsh_207_spread_widen(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 208, name: "spread_change", depth: 1, fallible: false, run: |rt, image, args| xsh_208_spread_change(rt, image, args.at(0), args.at(1).text()), boundaries: &[] },
-    Native { index: 209, name: "case_spread_width_parameter", depth: 2, fallible: false, run: |rt, image, args| xsh_209_case_spread_width_parameter(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 210, name: "case_spread_hidden_override", depth: 2, fallible: false, run: |rt, image, args| xsh_210_case_spread_hidden_override(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 211, name: "case_spread_width_join", depth: 2, fallible: false, run: |rt, image, args| xsh_211_case_spread_width_join(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 212, name: "spread_fault_base", depth: 1, fallible: false, run: |rt, image, args| xsh_212_spread_fault_base(rt, image, args.at(0).int()), boundaries: &[] },
-    Native { index: 213, name: "case_spread_fault_order", depth: 2, fallible: false, run: |rt, image, args| xsh_213_case_spread_fault_order(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 220, name: "probe_capture_read", depth: 1, fallible: false, run: |rt, image, args| xsh_220_probe_capture_read(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 221, name: "probe_capture_write", depth: 1, fallible: false, run: |rt, image, args| xsh_221_probe_capture_write(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 222, name: "probe_capture_step", depth: 1, fallible: false, run: |rt, image, args| xsh_222_probe_capture_step(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 223, name: "probe_capture_roundtrip", depth: 2, fallible: false, run: |rt, image, args| xsh_223_probe_capture_roundtrip(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 224, name: "probe_capture_row_read", depth: 1, fallible: false, run: |rt, image, args| xsh_224_probe_capture_row_read(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 225, name: "probe_capture_row_store", depth: 1, fallible: false, run: |rt, image, args| xsh_225_probe_capture_row_store(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 226, name: "probe_capture_items_add", depth: 1, fallible: false, run: |rt, image, args| xsh_226_probe_capture_items_add(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 227, name: "probe_capture_items_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_227_probe_capture_items_sum(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
-    Native { index: 230, name: "handle_root_identity", depth: 1, fallible: false, run: |rt, image, args| xsh_230_handle_root_identity(rt, image, args.at(0)), boundaries: &[] },
-    Native { index: 237, name: "plain_escape_leaf", depth: 1, fallible: true, run: |rt, image, args| xsh_237_plain_escape_leaf(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 238, name: "plain_escape_mid", depth: 2, fallible: false, run: |rt, image, args| xsh_238_plain_escape_mid(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 239, name: "case_plain_escape", depth: 3, fallible: false, run: |rt, image, args| xsh_239_case_plain_escape(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 240, name: "plain_escape_holder", depth: 3, fallible: true, run: |rt, image, args| xsh_240_plain_escape_holder(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 241, name: "case_plain_escape_result", depth: 4, fallible: true, run: |rt, image, args| xsh_241_case_plain_escape_result(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 242, name: "case_plain_escape_cleanup", depth: 3, fallible: true, run: |rt, image, args| xsh_242_case_plain_escape_cleanup(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 243, name: "case_plain_escape_try", depth: 3, fallible: true, run: |rt, image, args| xsh_243_case_plain_escape_try(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 244, name: "case_plain_escape_caught", depth: 3, fallible: false, run: |rt, image, args| xsh_244_case_plain_escape_caught(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
-    Native { index: 245, name: "case_plain_escape_try_question", depth: 3, fallible: true, run: |rt, image, args| xsh_245_case_plain_escape_try_question(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 246, name: "case_plain_escape_fallback", depth: 4, fallible: false, run: |rt, image, args| xsh_246_case_plain_escape_fallback(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
-    Native { index: 247, name: "plain_escape_step", depth: 1, fallible: true, run: |rt, image, args| xsh_247_plain_escape_step(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[] },
-    Native { index: 248, name: "case_plain_escape_statement", depth: 2, fallible: false, run: |rt, image, args| xsh_248_case_plain_escape_statement(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[] },
+    Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[], fallbacks: &[] },
+    Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 2, name: "case_kept_result", depth: 2, fallible: true, run: |rt, image, args| xsh_2_case_kept_result(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 3, name: "case_result_items", depth: 2, fallible: true, run: |rt, image, args| xsh_3_case_result_items(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 4, name: "case_result_choice", depth: 2, fallible: true, run: |rt, image, args| xsh_4_case_result_choice(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 5, name: "case_result_record", depth: 2, fallible: false, run: |rt, image, args| xsh_5_case_result_record(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 6, name: "case_unsigned_let", depth: 1, fallible: false, run: |rt, image, args| xsh_6_case_unsigned_let(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 7, name: "case_unsigned_assign", depth: 1, fallible: false, run: |rt, image, args| xsh_7_case_unsigned_assign(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 8, name: "case_parts", depth: 1, fallible: false, run: |rt, image, args| xsh_8_case_parts(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 9, name: "case_call_order", depth: 2, fallible: true, run: |rt, image, args| xsh_9_case_call_order(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 10, name: "case_written_list", depth: 1, fallible: false, run: |rt, image, args| xsh_10_case_written_list(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 11, name: "case_kept_items", depth: 1, fallible: false, run: |rt, image, args| xsh_11_case_kept_items(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 12, name: "case_guard", depth: 1, fallible: false, run: |rt, image, args| xsh_12_case_guard(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 13, name: "case_find", depth: 1, fallible: false, run: |rt, image, args| xsh_13_case_find(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 14, name: "case_edges", depth: 1, fallible: false, run: |rt, image, args| xsh_14_case_edges(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 15, name: "propagated", depth: 2, fallible: true, run: |rt, image, args| xsh_15_propagated(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 16, name: "returned", depth: 3, fallible: true, run: |rt, image, args| xsh_16_returned(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 17, name: "held", depth: 3, fallible: true, run: |rt, image, args| xsh_17_held(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 18, name: "stated", depth: 4, fallible: true, run: |rt, image, args| xsh_18_stated(rt, image, args.at(0).int()).map(|()| V::unit()), boundaries: &[], fallbacks: &[] },
+    Native { index: 19, name: "case_path_returned", depth: 4, fallible: true, run: |rt, image, args| xsh_19_case_path_returned(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 20, name: "case_path_kept", depth: 4, fallible: true, run: |rt, image, args| xsh_20_case_path_kept(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 21, name: "case_path_stated", depth: 5, fallible: true, run: |rt, image, args| xsh_21_case_path_stated(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 22, name: "case_path_handled", depth: 4, fallible: true, run: |rt, image, args| xsh_22_case_path_handled(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 23, name: "case_path_unpropagated", depth: 4, fallible: true, run: |rt, image, args| xsh_23_case_path_unpropagated(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 24, name: "case_spin", depth: 1, fallible: false, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_24_case_spin(rt, image, call_site, args.at(0).int(), args.at(1).text()).map(V::int) }, boundaries: &[], fallbacks: &[] },
+    Native { index: 25, name: "size_of", depth: 1, fallible: false, run: |rt, image, args| xsh_25_size_of(rt, image, args.at(0).text(), args.or(1, &image.constants[4]).int(), args.or(2, &image.constants[5])), boundaries: &[], fallbacks: &[] },
+    Native { index: 26, name: "moved", depth: 1, fallible: false, run: |rt, image, args| xsh_26_moved(rt, image, args.at(0).to_owned(), args.at(1).int(), args.or(2, &image.constants[6]).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 27, name: "size_name", depth: 1, fallible: false, run: |rt, image, args| xsh_27_size_name(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 28, name: "case_variants", depth: 2, fallible: false, run: |rt, image, args| xsh_28_case_variants(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 29, name: "case_record_stores", depth: 2, fallible: false, run: |rt, image, args| xsh_29_case_record_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 30, name: "wound", depth: 1, fallible: false, run: |rt, image, args| xsh_30_wound(rt, image, args.at(0).to_owned(), args.at(1).int()), boundaries: &[], fallbacks: &[] },
+    Native { index: 31, name: "case_record_handed", depth: 2, fallible: false, run: |rt, image, args| xsh_31_case_record_handed(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 32, name: "case_bytes", depth: 1, fallible: false, run: |rt, image, args| xsh_32_case_bytes(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 33, name: "case_byte_overflow", depth: 1, fallible: false, run: |rt, image, args| xsh_33_case_byte_overflow(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 34, name: "case_division", depth: 1, fallible: false, run: |rt, image, args| xsh_34_case_division(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 35, name: "case_regex", depth: 1, fallible: false, run: |rt, image, args| xsh_35_case_regex(rt, image, args.at(0).int(), args.at(1).text()).map(V::bool), boundaries: &[], fallbacks: &[] },
+    Native { index: 36, name: "case_numbers", depth: 1, fallible: false, run: |rt, image, args| xsh_36_case_numbers(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 37, name: "lookup", depth: 1, fallible: false, run: |rt, image, args| xsh_37_lookup(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 38, name: "case_optional_binding", depth: 2, fallible: false, run: |rt, image, args| xsh_38_case_optional_binding(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 39, name: "case_from_end", depth: 1, fallible: false, run: |rt, image, args| xsh_39_case_from_end(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 40, name: "case_decode", depth: 1, fallible: false, run: |rt, image, args| xsh_40_case_decode(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 41, name: "case_decode_error", depth: 1, fallible: true, run: |rt, image, args| xsh_41_case_decode_error(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 42, name: "case_ranges", depth: 1, fallible: false, run: |rt, image, args| xsh_42_case_ranges(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 43, name: "case_range_ends", depth: 1, fallible: false, run: |rt, image, args| xsh_43_case_range_ends(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 44, name: "case_map_index", depth: 1, fallible: false, run: |rt, image, args| xsh_44_case_map_index(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 45, name: "case_join", depth: 1, fallible: false, run: |rt, image, args| xsh_45_case_join(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 46, name: "case_constant_records", depth: 1, fallible: false, run: |rt, image, args| xsh_46_case_constant_records(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 49, name: "case_record_field_order", depth: 1, fallible: false, run: |rt, image, args| xsh_49_case_record_field_order(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 50, name: "record_list_item", depth: 1, fallible: true, run: |rt, image, args| xsh_50_record_list_item(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 51, name: "case_record_direct_list", depth: 2, fallible: true, run: |rt, image, args| xsh_51_case_record_direct_list(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 52, name: "record_mixed_item", depth: 1, fallible: true, run: |rt, image, args| xsh_52_record_mixed_item(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 53, name: "case_record_mixed_consumer", depth: 2, fallible: true, run: |rt, image, args| xsh_53_case_record_mixed_consumer(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 54, name: "record_narrow", depth: 1, fallible: false, run: |rt, image, args| xsh_54_record_narrow(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 55, name: "case_record_width", depth: 2, fallible: false, run: |rt, image, args| xsh_55_case_record_width(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 56, name: "long_list_item", depth: 1, fallible: true, run: |rt, image, args| xsh_56_long_list_item(rt, image, args.at(0).int(), args.at(1).int(), args.at(2).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 57, name: "case_long_list", depth: 2, fallible: true, run: |rt, image, args| xsh_57_case_long_list(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 58, name: "case_long_nested", depth: 1, fallible: false, run: |rt, image, args| xsh_58_case_long_nested(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 59, name: "case_long_record_snapshots", depth: 2, fallible: false, run: |rt, image, args| xsh_59_case_long_record_snapshots(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 60, name: "case_list_shapes", depth: 1, fallible: false, run: |rt, image, args| xsh_60_case_list_shapes(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 61, name: "long_word", depth: 1, fallible: false, run: |rt, image, args| xsh_61_long_word(rt, image, args.or(0, &image.constants[31]).int(), args.or(1, &image.constants[32]).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 62, name: "case_long_checks_defaults", depth: 2, fallible: true, run: |rt, image, args| xsh_62_case_long_checks_defaults(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 63, name: "case_word_ops", depth: 1, fallible: false, run: |rt, image, args| xsh_63_case_word_ops(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 64, name: "case_word_shift_count", depth: 1, fallible: false, run: |rt, image, args| xsh_64_case_word_shift_count(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 65, name: "case_bytes_reads", depth: 1, fallible: false, run: |rt, image, args| xsh_65_case_bytes_reads(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 66, name: "case_bytes_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_66_case_bytes_sum(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 67, name: "case_bytes_slice", depth: 1, fallible: false, run: |rt, image, args| xsh_67_case_bytes_slice(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 68, name: "case_bytes_pack", depth: 1, fallible: true, run: |rt, image, args| xsh_68_case_bytes_pack(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 69, name: "case_bytes_pack_errors", depth: 1, fallible: false, run: |rt, image, args| xsh_69_case_bytes_pack_errors(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 70, name: "error_make", depth: 1, fallible: false, run: |rt, image, args| xsh_70_error_make(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 71, name: "case_error_raised", depth: 2, fallible: true, run: |rt, image, args| xsh_71_case_error_raised(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 72, name: "case_error_branch", depth: 1, fallible: true, run: |rt, image, args| xsh_72_case_error_branch(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 73, name: "case_error_fallback", depth: 3, fallible: false, run: |rt, image, args| xsh_73_case_error_fallback(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 74, name: "case_discard_comp", depth: 1, fallible: false, run: |rt, image, args| xsh_74_case_discard_comp(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 75, name: "case_bytes_module", depth: 1, fallible: true, run: |rt, image, args| xsh_75_case_bytes_module(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 76, name: "case_bytes_module_errors", depth: 1, fallible: false, run: |rt, image, args| xsh_76_case_bytes_module_errors(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 77, name: "frame_size_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_77_frame_size_sum(rt, image, args.at(0)).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 78, name: "frame_rank", depth: 1, fallible: false, run: |rt, image, args| xsh_78_frame_rank(rt, image, args.at(0)).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 79, name: "case_variant_patterns", depth: 2, fallible: false, run: |rt, image, args| xsh_79_case_variant_patterns(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 80, name: "case_variant_fields", depth: 1, fallible: false, run: |rt, image, args| xsh_80_case_variant_fields(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 81, name: "variant_helper", depth: 1, fallible: false, run: |rt, image, args| xsh_81_variant_helper(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 82, name: "case_variant_call", depth: 2, fallible: false, run: |rt, image, args| xsh_82_case_variant_call(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 83, name: "case_record_spread", depth: 1, fallible: false, run: |rt, image, args| xsh_83_case_record_spread(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 84, name: "case_const_spread", depth: 1, fallible: false, run: |rt, image, args| xsh_84_case_const_spread(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 85, name: "pick_index", depth: 1, fallible: false, run: |rt, image, args| xsh_85_pick_index(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 86, name: "pick_key", depth: 1, fallible: false, run: |rt, image, args| xsh_86_pick_key(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 87, name: "pick_bytes", depth: 1, fallible: false, run: |rt, image, args| xsh_87_pick_bytes(rt, image, args.at(0).int()), boundaries: &[], fallbacks: &[] },
+    Native { index: 88, name: "case_method_call_args", depth: 2, fallible: true, run: |rt, image, args| xsh_88_case_method_call_args(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 89, name: "case_list_slice", depth: 1, fallible: false, run: |rt, image, args| xsh_89_case_list_slice(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 90, name: "case_bytes_loop_slice", depth: 1, fallible: false, run: |rt, image, args| xsh_90_case_bytes_loop_slice(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 91, name: "case_str_map", depth: 1, fallible: false, run: |rt, image, args| xsh_91_case_str_map(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 92, name: "case_compound_stores", depth: 1, fallible: false, run: |rt, image, args| xsh_92_case_compound_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 93, name: "case_str_methods", depth: 1, fallible: true, run: |rt, image, args| xsh_93_case_str_methods(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 94, name: "pick_rel", depth: 1, fallible: false, run: |rt, image, args| xsh_94_pick_rel(rt, image, args.at(0), args.at(1).int()), boundaries: &[], fallbacks: &[] },
+    Native { index: 95, name: "case_utf8_nullmatch", depth: 2, fallible: true, run: |rt, image, args| xsh_95_case_utf8_nullmatch(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 96, name: "case_pipelines", depth: 1, fallible: false, run: |rt, image, args| xsh_96_case_pipelines(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 97, name: "problem_of", depth: 1, fallible: true, run: |rt, image, args| xsh_97_problem_of(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 98, name: "problem_size", depth: 1, fallible: false, run: |rt, image, args| xsh_98_problem_size(rt, image, args.at(0)).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 99, name: "problem_result_size", depth: 1, fallible: false, run: |rt, image, args| xsh_99_problem_result_size(rt, image, args.at(0)).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 100, name: "problem_text", depth: 1, fallible: false, run: |rt, image, args| xsh_100_problem_text(rt, image, args.at(0), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 101, name: "case_error_patterns", depth: 2, fallible: false, run: |rt, image, args| xsh_101_case_error_patterns(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 102, name: "case_path_stores", depth: 1, fallible: false, run: |rt, image, args| xsh_102_case_path_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 103, name: "tag_name", depth: 1, fallible: false, run: |rt, image, args| xsh_103_tag_name(rt, image, args.at(0).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 104, name: "code_of", depth: 1, fallible: false, run: |rt, image, args| xsh_104_code_of(rt, image, args.at(0).text(), args.at(1).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 105, name: "case_str_match", depth: 2, fallible: false, run: |rt, image, args| xsh_105_case_str_match(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 106, name: "find_limit", depth: 1, fallible: false, run: |rt, image, args| xsh_106_find_limit(rt, image, args.at(0).int(), args.at(1).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 107, name: "count_bytes", depth: 1, fallible: false, run: |rt, image, args| xsh_107_count_bytes(rt, image, args.at(0).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 108, name: "early", depth: 1, fallible: true, run: |rt, image, args| xsh_108_early(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 109, name: "case_loops", depth: 2, fallible: false, run: |rt, image, args| xsh_109_case_loops(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 110, name: "case_list_concat", depth: 1, fallible: false, run: |rt, image, args| xsh_110_case_list_concat(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 111, name: "case_const_tags", depth: 2, fallible: false, run: |rt, image, args| xsh_111_case_const_tags(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 112, name: "byte_shift", depth: 1, fallible: false, run: |rt, image, args| xsh_112_byte_shift(rt, image, args.at(0).int(), args.at(1).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 113, name: "byte_width", depth: 1, fallible: false, run: |rt, image, args| xsh_113_byte_width(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 114, name: "case_bytes_computed", depth: 2, fallible: true, run: |rt, image, args| xsh_114_case_bytes_computed(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 115, name: "case_result_patterns", depth: 1, fallible: true, run: |rt, image, args| xsh_115_case_result_patterns(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 116, name: "case_result_propagate", depth: 1, fallible: true, run: |rt, image, args| xsh_116_case_result_propagate(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 117, name: "case_result_statements", depth: 1, fallible: false, run: |rt, image, args| xsh_117_case_result_statements(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 118, name: "case_for_enumerate", depth: 1, fallible: false, run: |rt, image, args| xsh_118_case_for_enumerate(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 119, name: "case_for_enumerate_break", depth: 1, fallible: false, run: |rt, image, args| xsh_119_case_for_enumerate_break(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 120, name: "case_for_map", depth: 1, fallible: false, run: |rt, image, args| xsh_120_case_for_map(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 121, name: "case_method_results", depth: 1, fallible: true, run: |rt, image, args| xsh_121_case_method_results(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 122, name: "hybrid_countdown", depth: 2, fallible: false, run: |rt, image, args| xsh_122_hybrid_countdown(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: FALLBACKS_122 },
+    Native { index: 123, name: "case_hybrid_recursive", depth: 2, fallible: false, run: |rt, image, args| xsh_123_case_hybrid_recursive(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: FALLBACKS_123 },
+    Native { index: 135, name: "hybrid_defer_fails", depth: 1, fallible: true, run: |rt, image, args| xsh_135_hybrid_defer_fails(rt, image, args.at(0).int()).map(|()| V::unit()), boundaries: &[], fallbacks: &[] },
+    Native { index: 139, name: "case_sqlite_execute", depth: 1, fallible: true, run: |rt, image, args| xsh_139_case_sqlite_execute(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 140, name: "case_sqlite_query", depth: 1, fallible: true, run: |rt, image, args| xsh_140_case_sqlite_query(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 141, name: "case_sqlite_transaction", depth: 1, fallible: true, run: |rt, image, args| xsh_141_case_sqlite_transaction(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 142, name: "sqlite_closed_code", depth: 1, fallible: false, run: |rt, image, args| xsh_142_sqlite_closed_code(rt, image, args.at(0)).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 143, name: "case_sqlite_close", depth: 2, fallible: true, run: |rt, image, args| xsh_143_case_sqlite_close(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 144, name: "case_sqlite_defer", depth: 1, fallible: true, run: |rt, image, args| xsh_144_case_sqlite_defer(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 145, name: "sqlite_alias", depth: 1, fallible: false, run: |rt, image, args| xsh_145_sqlite_alias(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 146, name: "case_sqlite_identity", depth: 2, fallible: true, run: |rt, image, args| xsh_146_case_sqlite_identity(rt, image, args.at(0), args.at(1).int(), args.at(2).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 150, name: "case_let_discard", depth: 2, fallible: true, run: |rt, image, args| xsh_150_case_let_discard(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 151, name: "default_total", depth: 2, fallible: false, run: |rt, image, args| xsh_151_default_total(rt, image, args.or(0, &image.constants[136]), args.or(1, &image.constants[49]), args.or(2, &image.constants[137]), args.or(3, &image.constants[138]), args.or(4, &image.constants[139]), args.or(5, &image.constants[140]).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 152, name: "case_defaults", depth: 3, fallible: false, run: |rt, image, args| xsh_152_case_defaults(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 153, name: "case_str_map_index", depth: 1, fallible: false, run: |rt, image, args| xsh_153_case_str_map_index(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 154, name: "case_partial_targets", depth: 1, fallible: false, run: |rt, image, args| xsh_154_case_partial_targets(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 155, name: "call_name", depth: 1, fallible: false, run: |rt, image, args| xsh_155_call_name(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 156, name: "call_num", depth: 1, fallible: false, run: |rt, image, args| xsh_156_call_num(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 157, name: "case_membership_calls", depth: 2, fallible: false, run: |rt, image, args| xsh_157_case_membership_calls(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 158, name: "case_nested_stores", depth: 1, fallible: false, run: |rt, image, args| xsh_158_case_nested_stores(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 159, name: "unit_check", depth: 1, fallible: true, run: |rt, image, args| xsh_159_unit_check(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[], fallbacks: &[] },
+    Native { index: 160, name: "case_unit_returns", depth: 2, fallible: true, run: |rt, image, args| xsh_160_case_unit_returns(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[], fallbacks: &[] },
+    Native { index: 161, name: "size_result", depth: 1, fallible: true, run: |rt, image, args| xsh_161_size_result(rt, image, args.at(0).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 162, name: "case_str_match_result", depth: 2, fallible: true, run: |rt, image, args| xsh_162_case_str_match_result(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 163, name: "case_bytes_predicates", depth: 1, fallible: false, run: |rt, image, args| xsh_163_case_bytes_predicates(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 164, name: "case_field_list_store", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_164_case_field_list_store(rt, image, call_site, args.at(0).int(), args.at(1).text()).map(V::int) }, boundaries: &[], fallbacks: &[] },
+    Native { index: 165, name: "case_bytes_patch_handover", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_165_case_bytes_patch_handover(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[], fallbacks: &[] },
+    Native { index: 166, name: "case_list_build", depth: 1, fallible: false, run: |rt, image, args| xsh_166_case_list_build(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 167, name: "case_list_build_shared", depth: 1, fallible: false, run: |rt, image, args| xsh_167_case_list_build_shared(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 168, name: "case_list_build_alias", depth: 1, fallible: false, run: |rt, image, args| xsh_168_case_list_build_alias(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 169, name: "path_join_case", depth: 1, fallible: false, run: |rt, image, args| xsh_169_path_join_case(rt, image, args.at(0), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 170, name: "case_path_format", depth: 2, fallible: false, run: |rt, image, args| xsh_170_case_path_format(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 171, name: "error_param_label", depth: 1, fallible: false, run: |rt, image, args| xsh_171_error_param_label(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 172, name: "error_param_message", depth: 1, fallible: false, run: |rt, image, args| xsh_172_error_param_message(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 173, name: "case_error_param", depth: 2, fallible: false, run: |rt, image, args| xsh_173_case_error_param(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 174, name: "case_print", depth: 1, fallible: false, run: |rt, image, args| xsh_174_case_print(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 175, name: "case_abort", depth: 1, fallible: false, run: |rt, image, args| xsh_175_case_abort(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 176, name: "case_defer", depth: 1, fallible: true, run: |rt, image, args| xsh_176_case_defer(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 177, name: "case_defer_loop", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_177_case_defer_loop(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[], fallbacks: &[] },
+    Native { index: 178, name: "defer_fallible", depth: 1, fallible: true, run: |rt, image, args| xsh_178_defer_fallible(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 179, name: "case_defer_flow", depth: 2, fallible: true, run: |rt, image, args| xsh_179_case_defer_flow(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 180, name: "case_try", depth: 2, fallible: true, run: |rt, image, args| xsh_180_case_try(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 181, name: "defer_action_fails", depth: 1, fallible: true, run: |rt, image, args| xsh_181_defer_action_fails(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[], fallbacks: &[] },
+    Native { index: 182, name: "case_defer_failure", depth: 2, fallible: true, run: |rt, image, args| xsh_182_case_defer_failure(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 183, name: "case_defer_block_failure", depth: 2, fallible: true, run: |rt, image, args| xsh_183_case_defer_block_failure(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 184, name: "case_defer_return", depth: 1, fallible: true, run: |rt, image, args| xsh_184_case_defer_return(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 185, name: "defer_box_copy", depth: 1, fallible: true, run: |rt, image, args| xsh_185_defer_box_copy(rt, image, args.at(0), args.at(1).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 186, name: "case_defer_taken", depth: 2, fallible: true, run: |rt, image, args| xsh_186_case_defer_taken(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 187, name: "case_module_unpack", depth: 1, fallible: true, run: |rt, image, args| xsh_187_case_module_unpack(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 188, name: "case_module_crypto", depth: 1, fallible: false, run: |rt, image, args| xsh_188_case_module_crypto(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 189, name: "case_module_hmac", depth: 1, fallible: true, run: |rt, image, args| xsh_189_case_module_hmac(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 190, name: "case_module_json", depth: 1, fallible: true, run: |rt, image, args| xsh_190_case_module_json(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 191, name: "case_module_hash", depth: 1, fallible: false, run: |rt, image, args| xsh_191_case_module_hash(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 192, name: "case_module_net_constants", depth: 1, fallible: false, run: |rt, image, args| xsh_192_case_module_net_constants(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 193, name: "case_module_path", depth: 1, fallible: true, run: |rt, image, args| xsh_193_case_module_path(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 198, name: "recursive_countdown", depth: 2, fallible: false, run: |rt, image, args| xsh_198_recursive_countdown(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: FALLBACKS_198 },
+    Native { index: 199, name: "default_options", depth: 1, fallible: false, run: |rt, image, args| xsh_199_default_options(rt, image), boundaries: &[], fallbacks: &[] },
+    Native { index: 200, name: "defaulted_options", depth: 2, fallible: false, run: |rt, image, args| xsh_200_defaulted_options(rt, image, args.at(0).int(), args.at(1).to_owned()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 201, name: "case_computed_default", depth: 3, fallible: false, run: |rt, image, args| xsh_201_case_computed_default(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 202, name: "defaulted_lines_row", depth: 1, fallible: false, run: |rt, image, args| xsh_202_defaulted_lines_row(rt, image), boundaries: &[], fallbacks: &[] },
+    Native { index: 205, name: "case_recursive_countdown", depth: 2, fallible: false, run: |rt, image, args| xsh_205_case_recursive_countdown(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: FALLBACKS_205 },
+    Native { index: 206, name: "recursive_even", depth: 2, fallible: false, run: |rt, image, args| xsh_206_recursive_even(rt, image, args.at(0).int()).map(V::bool), boundaries: &[], fallbacks: FALLBACKS_206 },
+    Native { index: 207, name: "recursive_odd", depth: 2, fallible: false, run: |rt, image, args| xsh_207_recursive_odd(rt, image, args.at(0).int()).map(V::bool), boundaries: &[], fallbacks: FALLBACKS_207 },
+    Native { index: 208, name: "case_recursive_mutual", depth: 2, fallible: false, run: |rt, image, args| xsh_208_case_recursive_mutual(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: FALLBACKS_208 },
+    Native { index: 209, name: "case_recursive_deep", depth: 2, fallible: false, run: |rt, image, args| xsh_209_case_recursive_deep(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: FALLBACKS_209 },
+    Native { index: 210, name: "case_pattern_if", depth: 1, fallible: false, run: |rt, image, args| xsh_210_case_pattern_if(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 211, name: "push_item", depth: 1, fallible: false, run: |rt, image, args| xsh_211_push_item(rt, image, args.at(0), args.at(1).int()), boundaries: &[], fallbacks: &[] },
+    Native { index: 212, name: "push_word", depth: 1, fallible: false, run: |rt, image, args| xsh_212_push_word(rt, image, args.at(0), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 213, name: "extend_items", depth: 1, fallible: false, run: |rt, image, args| xsh_213_extend_items(rt, image, args.at(0), args.at(1)), boundaries: &[], fallbacks: &[] },
+    Native { index: 214, name: "case_list_push", depth: 2, fallible: false, run: |rt, image, args| xsh_214_case_list_push(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 215, name: "case_list_pattern", depth: 1, fallible: false, run: |rt, image, args| xsh_215_case_list_pattern(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 216, name: "increment_map", depth: 1, fallible: false, run: |rt, image, args| xsh_216_increment_map(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 217, name: "case_map_comp", depth: 2, fallible: false, run: |rt, image, args| xsh_217_case_map_comp(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 218, name: "case_record_let", depth: 1, fallible: false, run: |rt, image, args| xsh_218_case_record_let(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 220, name: "weighted_name", depth: 1, fallible: false, run: |rt, image, args| xsh_220_weighted_name(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 231, name: "spread_narrow", depth: 1, fallible: false, run: |rt, image, args| xsh_231_spread_narrow(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 232, name: "spread_widen", depth: 1, fallible: false, run: |rt, image, args| xsh_232_spread_widen(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 233, name: "spread_change", depth: 1, fallible: false, run: |rt, image, args| xsh_233_spread_change(rt, image, args.at(0), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 234, name: "case_spread_width_parameter", depth: 2, fallible: false, run: |rt, image, args| xsh_234_case_spread_width_parameter(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 235, name: "case_spread_hidden_override", depth: 2, fallible: false, run: |rt, image, args| xsh_235_case_spread_hidden_override(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 236, name: "case_spread_width_join", depth: 2, fallible: false, run: |rt, image, args| xsh_236_case_spread_width_join(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 237, name: "spread_fault_base", depth: 1, fallible: false, run: |rt, image, args| xsh_237_spread_fault_base(rt, image, args.at(0).int()), boundaries: &[], fallbacks: &[] },
+    Native { index: 238, name: "case_spread_fault_order", depth: 2, fallible: false, run: |rt, image, args| xsh_238_case_spread_fault_order(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 245, name: "probe_capture_read", depth: 1, fallible: false, run: |rt, image, args| xsh_245_probe_capture_read(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 246, name: "probe_capture_write", depth: 1, fallible: false, run: |rt, image, args| xsh_246_probe_capture_write(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 247, name: "probe_capture_step", depth: 1, fallible: false, run: |rt, image, args| xsh_247_probe_capture_step(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 248, name: "probe_capture_roundtrip", depth: 2, fallible: false, run: |rt, image, args| xsh_248_probe_capture_roundtrip(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 249, name: "probe_capture_row_read", depth: 1, fallible: false, run: |rt, image, args| xsh_249_probe_capture_row_read(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 250, name: "probe_capture_row_store", depth: 1, fallible: false, run: |rt, image, args| xsh_250_probe_capture_row_store(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 251, name: "probe_capture_items_add", depth: 1, fallible: false, run: |rt, image, args| xsh_251_probe_capture_items_add(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 252, name: "probe_capture_items_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_252_probe_capture_items_sum(rt, image, args.at(0).int()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 255, name: "handle_root_identity", depth: 1, fallible: false, run: |rt, image, args| xsh_255_handle_root_identity(rt, image, args.at(0)), boundaries: &[], fallbacks: &[] },
+    Native { index: 262, name: "plain_escape_leaf", depth: 1, fallible: true, run: |rt, image, args| xsh_262_plain_escape_leaf(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 263, name: "plain_escape_mid", depth: 2, fallible: false, run: |rt, image, args| xsh_263_plain_escape_mid(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 264, name: "case_plain_escape", depth: 3, fallible: false, run: |rt, image, args| xsh_264_case_plain_escape(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 265, name: "plain_escape_holder", depth: 3, fallible: true, run: |rt, image, args| xsh_265_plain_escape_holder(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 266, name: "case_plain_escape_result", depth: 4, fallible: true, run: |rt, image, args| xsh_266_case_plain_escape_result(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 267, name: "case_plain_escape_cleanup", depth: 3, fallible: true, run: |rt, image, args| xsh_267_case_plain_escape_cleanup(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 268, name: "case_plain_escape_try", depth: 3, fallible: true, run: |rt, image, args| xsh_268_case_plain_escape_try(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 269, name: "case_plain_escape_caught", depth: 3, fallible: false, run: |rt, image, args| xsh_269_case_plain_escape_caught(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[], fallbacks: &[] },
+    Native { index: 270, name: "case_plain_escape_try_question", depth: 3, fallible: true, run: |rt, image, args| xsh_270_case_plain_escape_try_question(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 271, name: "case_plain_escape_fallback", depth: 4, fallible: false, run: |rt, image, args| xsh_271_case_plain_escape_fallback(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
+    Native { index: 272, name: "plain_escape_step", depth: 1, fallible: true, run: |rt, image, args| xsh_272_plain_escape_step(rt, image, args.at(0).int(), args.at(1).text()).map(|()| V::unit()), boundaries: &[], fallbacks: &[] },
+    Native { index: 273, name: "case_plain_escape_statement", depth: 2, fallible: false, run: |rt, image, args| xsh_273_case_plain_escape_statement(rt, image, args.at(0).int(), args.at(1).text()).map(V::int), boundaries: &[], fallbacks: &[] },
 ];

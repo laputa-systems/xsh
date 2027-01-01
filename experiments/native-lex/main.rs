@@ -60,14 +60,13 @@ const SQLITE_REFUSED: [(&str, &str); 2] = [
 ];
 
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 15] = [
+const REFUSED: [(&str, &str); 14] = [
     ("var counter: UInt = 0\nproc f() -> UInt { counter }", "captured variable counter of UInt"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
     ("pure f(n: Int) -> UInt { n }", "a UInt result"),
     ("type P = {x: UInt}\npure f(n: Int) -> Int { let p: P = {x: n}; p.x }", "UInt inside another value"),
     ("pure f(n: Int) -> Int { let all: List[UInt] = [n]; all[0] }", "UInt inside another value"),
-    ("pure f(n: Int) -> Int { if n < 1 { 0 } else { f(n - 1) } }", "ExprSelfCall"),
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
     ("proc f() [fs, error] -> Result[Int] { let root = fs.open_root(p\"/\")?; Ok(1) }", "ExprModuleCall[fs.open_root]"),
     ("proc f() [time, error] -> Result[Int] { let value = time.now()?; Ok(value) }", "ExprModuleCall[time.now]"),
@@ -313,14 +312,21 @@ fn package(script: &str, directory: &str, hybrid: bool, checker_phases: Option<C
         .map(|(caller, boundaries)| (*caller, boundaries.as_slice()))
         .collect();
     xsh::native_lex::verify_boundaries(&package.functions, &groups)?;
+    let fallback_groups: Vec<(usize, &[xsh::native_lex::Boundary])> = translation.fallbacks.iter()
+        .map(|(caller, fallbacks)| (*caller, fallbacks.as_slice()))
+        .collect();
+    xsh::native_lex::verify_boundaries(&package.functions, &fallback_groups)?;
     for (index, construct) in &translation.refusals {
         println!("interpreted: {}: {construct}", package.functions[*index].name);
     }
     if translation.covered == 0 { return Err(format!("{script}: no function can be compiled")); }
     println!("compiled: {} of {} functions", translation.covered, package.functions.len());
     if hybrid {
-        let sites: usize = translation.boundaries.iter().map(|(_, boundaries)| boundaries.len()).sum();
-        println!("boundaries: {sites} sites in {} functions", translation.boundaries.len());
+        let sites: usize = translation.boundaries.iter().map(|(_, boundaries)| boundaries.len()).sum::<usize>()
+            + translation.fallbacks.iter().map(|(_, fallbacks)| fallbacks.len()).sum::<usize>();
+        let callers: std::collections::BTreeSet<usize> = translation.boundaries.iter().map(|(caller, _)| *caller)
+            .chain(translation.fallbacks.iter().map(|(caller, _)| *caller)).collect();
+        println!("boundaries: {sites} sites in {} functions", callers.len());
     }
     let mut code = translation.code;
     let _ = writeln!(code, "\npub const EMBEDDED_IMAGE_DIGEST: [u8; 32] = {:?};", blake3::hash(&package.image).as_bytes());

@@ -238,8 +238,8 @@ return Ok({ let f0 = s44; let f1 = s47; let f2 = s56; let f3 = V::int(s3.borrow(
 }
 
 pub const NATIVE: &[Native<Image>] = &[
-    Native { index: 0, name: "ident_start", depth: 1, fallible: false, run: |rt, image, args| xsh_0_ident_start(rt, image, args.at(0).text()).map(V::bool), boundaries: &[] },
-    Native { index: 2, name: "ident_part", depth: 1, fallible: false, run: |rt, image, args| xsh_2_ident_part(rt, image, args.at(0).text()).map(V::bool), boundaries: &[] },
-    Native { index: 3, name: "invalid", depth: 1, fallible: true, run: |rt, image, args| xsh_3_invalid(rt, image, args.at(0).text(), args.at(1).int(), args.at(2).text()).map(|()| V::unit()), boundaries: &[] },
-    Native { index: 6, name: "lex_scalars", depth: 2, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_6_lex_scalars(rt, image, call_site, args.at(0).text(), args.at(1).text()) }, boundaries: &[] },
+    Native { index: 0, name: "ident_start", depth: 1, fallible: false, run: |rt, image, args| xsh_0_ident_start(rt, image, args.at(0).text()).map(V::bool), boundaries: &[], fallbacks: &[] },
+    Native { index: 2, name: "ident_part", depth: 1, fallible: false, run: |rt, image, args| xsh_2_ident_part(rt, image, args.at(0).text()).map(V::bool), boundaries: &[], fallbacks: &[] },
+    Native { index: 3, name: "invalid", depth: 1, fallible: true, run: |rt, image, args| xsh_3_invalid(rt, image, args.at(0).text(), args.at(1).int(), args.at(2).text()).map(|()| V::unit()), boundaries: &[], fallbacks: &[] },
+    Native { index: 6, name: "lex_scalars", depth: 2, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_6_lex_scalars(rt, image, call_site, args.at(0).text(), args.at(1).text()) }, boundaries: &[], fallbacks: &[] },
 ];
