@@ -167,6 +167,7 @@ fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Resu
     let project = relative(&repo.root, &cwd).ok_or("unsupported project path")?;
     let checkout = sha256_reader(repo.root.as_os_str().as_encoded_bytes()).map_err(|error| error.to_string())?;
     let mut tests = Vec::with_capacity(cases.len());
+    let mut resolved = BTreeMap::<&str, String>::new();
     for case in cases {
         let inputs = match case {
             TestCase::Native(native) => &native.inputs,
@@ -175,12 +176,18 @@ fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Resu
         }.as_ref().ok_or("missing discovery evidence")?;
         let mut sources = BTreeSet::new();
         for source in std::iter::once(case.file()).chain(inputs.imports.iter().map(String::as_str)) {
+            if let Some(name) = resolved.get(source) {
+                sources.insert(name.clone());
+                continue;
+            }
             let path = cwd.join(source);
             let normalized = lexical_normalize(&path);
             if source.contains('\u{fffd}') || path.canonicalize().ok().as_deref() != Some(&normalized) {
                 return Err(format!("unresolved or aliased source for {}", case.id()));
             }
-            sources.insert(relative(&repo.root, &normalized).ok_or("non-project source")?);
+            let name = relative(&repo.root, &normalized).ok_or("non-project source")?;
+            resolved.insert(source, name.clone());
+            sources.insert(name);
         }
         tests.push(Entry {
             id: case.id().to_owned(),
