@@ -29,10 +29,78 @@ pub(crate) enum Resolve {
 
 use std::ffi::CString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+
+/// A held file descriptor acquired through a confined [`Root`] open.
+/// There is no ambient path constructor or raw descriptor extraction.
+pub struct RootedFile {
+    file: File,
+}
+
+/// Metadata observed on the held descriptor, without resolving its pathname.
+/// Keep both seconds and nanoseconds for mutation checks by callers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootedFileStamp {
+    pub is_file: bool,
+    pub is_dir: bool,
+    pub uid: u32,
+    pub device: u64,
+    pub inode: u64,
+    pub link_count: u64,
+    pub mode: u32,
+    pub size: u64,
+    pub modified: (i64, i64),
+    pub changed: (i64, i64),
+}
+
+impl RootedFile {
+    /// Read metadata from this held descriptor, not a fresh path lookup.
+    pub fn stamp(&self) -> io::Result<RootedFileStamp> {
+        let meta = self.file.metadata()?;
+        Ok(RootedFileStamp {
+            is_file: meta.is_file(),
+            is_dir: meta.is_dir(),
+            uid: meta.uid(),
+            device: meta.dev(),
+            inode: meta.ino(),
+            link_count: meta.nlink(),
+            mode: meta.mode(),
+            size: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+
+    /// Set the mode on the held descriptor, without reopening its pathname.
+    pub fn set_mode(&self, mode: u32) -> io::Result<()> {
+        self.file.set_permissions(std::fs::Permissions::from_mode(mode))
+    }
+
+    /// Flush data and metadata on the held descriptor.
+    pub fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+}
+
+impl Read for RootedFile {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buffer)
+    }
+}
+
+impl Write for RootedFile {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.file.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
 
 /// An open directory descriptor that anchors kernel-enforced rooted opens.
 pub struct Root {
@@ -98,6 +166,20 @@ impl Root {
             Resolve::Beneath
         };
         platform::open_file(self.fd.as_fd(), &path, flags, mode, resolve)
+    }
+
+    /// Opens a confined descriptor without exposing an ambient file type.
+    pub fn open_handle(
+        &self,
+        path: impl AsRef<Path>,
+        options: &OpenOptions,
+    ) -> io::Result<RootedFile> {
+        self.open_with(path, options).map(|file| RootedFile { file })
+    }
+
+    /// Opens a readable confined directory descriptor.
+    pub fn open_readable_dir_handle(&self, path: impl AsRef<Path>) -> io::Result<RootedFile> {
+        self.open_readable_dir(path).map(|file| RootedFile { file })
     }
 
     /// Creates or truncates a file beneath this root for writing.
