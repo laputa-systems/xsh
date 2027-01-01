@@ -113,7 +113,7 @@ fn optional(value: Ty) -> Ty {
 fn unsigned(ty: &Ty) -> bool {
     match ty {
         Ty::UInt => true,
-        Ty::List(value) | Ty::Optional(value) | Ty::Result(value) => unsigned(value),
+        Ty::List(value) | Ty::Optional(value) | Ty::Result(value) | Ty::Set(value) => unsigned(value),
         Ty::Map(key, value) => unsigned(key) || unsigned(value),
         Ty::Record(fields) => fields.iter().any(|(_, field)| unsigned(field)),
         Ty::Union(members) => members.iter().any(unsigned),
@@ -136,6 +136,7 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
         (Ty::Map(key, value), Ty::Map(other_key, other_value)) => {
             Ty::Map(Box::new(join(key, other_key)?), Box::new(join(value, other_value)?))
         }
+        (Ty::Set(left), Ty::Set(right)) => Ty::Set(Box::new(join(left, right)?)),
         (Ty::Record(left), Ty::Record(right)) if left.len() == right.len() => {
             Ty::Record(left.iter().zip(right).map(|((name, left), (other, right))| {
                 if name != other { return refuse("records with different fields"); }
@@ -187,6 +188,7 @@ fn fits(from: &Ty, want: &Ty) -> bool {
         (from, Ty::Optional(want)) => fits(from, want),
         (Ty::List(from), Ty::List(want)) | (Ty::Result(from), Ty::Result(want)) => fits(from, want),
         (Ty::Map(key, value), Ty::Map(want_key, want_value)) => fits(key, want_key) && fits(value, want_value),
+        (Ty::Set(from), Ty::Set(want)) => fits(from, want),
         (Ty::Record(from), Ty::Record(want)) => {
             want.iter().all(|(name, want)| from.iter().any(|(own, from)| own == name && fits(from, want)))
         }
@@ -467,8 +469,7 @@ fn items(body: &[Stmt]) -> Vec<usize> {
         Node::Stmt(Stmt::For { slot, .. }) => items.push(*slot),
         Node::Expr(Expr::Comprehension { clauses, .. } | Expr::MapComprehension { clauses, .. }) => items.extend(clauses.iter().flat_map(|clause| match clause {
             Clause::For { slot, .. } => vec![*slot],
-            Clause::ForMap { key, value, .. } => key.iter().chain(value.iter()).copied().collect(),
-            Clause::ForDiscard { .. } | Clause::If(_) => Vec::new(),
+            Clause::ForMap { .. } | Clause::ForDiscard { .. } | Clause::If(_) => Vec::new(),
         })),
         _ => {}
     });
@@ -891,8 +892,16 @@ impl Translator<'_> {
             }
             Expr::EmptyMap => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
             Expr::Slot(slot) => self.slots[*slot].clone(),
-            Expr::Binary { op, left, .. } => match op {
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => self.ty(left)?,
+            Expr::Binary { op, left, right, .. } => match op {
+                BinaryOp::Add | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => self.ty(left)?,
+                BinaryOp::Sub => match (self.ty(left)?, self.ty(right)?) {
+                    (Ty::Set(left), Ty::Set(right)) => Ty::Set(Box::new(join(&left, &right)?)),
+                    (left, _) => left,
+                },
+                BinaryOp::Union | BinaryOp::Intersect => match (self.ty(left)?, self.ty(right)?) {
+                    (Ty::Set(left), Ty::Set(right)) => Ty::Set(Box::new(join(&left, &right)?)),
+                    (left, right) => return refuse(format!("operator {op:?} on {left:?} and {right:?}")),
+                },
                 BinaryOp::And | BinaryOp::Or | BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le
                 | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::In | BinaryOp::NotIn => Ty::Bool,
                 other => return refuse(format!("operator {other:?}")),
@@ -989,6 +998,14 @@ impl Translator<'_> {
                 (Ty::Bytes, "decode_lossy", 0) => Ty::Str,
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (Ty::List(item), "push" | "extend", 1) => Ty::List(item),
+                (Ty::List(item), "to_set", 0) => Ty::Set(item),
+                (Ty::Set(_), "len", 0) => Ty::Int,
+                (Ty::Set(_), "is_empty", 0) => Ty::Bool,
+                (Ty::Set(item), "to_list", 0) => list((*item).clone()),
+                (Ty::Set(item), "add" | "remove", 1) => {
+                    let argument = self.ty(&args[0])?;
+                    Ty::Set(Box::new(if *item == Ty::Unknown { argument } else { (*item).clone() }))
+                }
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
                 }
             }
@@ -1233,6 +1250,11 @@ impl Translator<'_> {
                 }
                 Ok(changed)
             }
+            Pattern::Alternation(patterns) => {
+                let mut changed = false;
+                for pattern in patterns { changed |= self.learn_pattern(pattern, ty)?; }
+                Ok(changed)
+            }
             Pattern::Bind(_) | Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => Ok(false),
             Pattern::Refused(construct) => refuse(construct),
         }
@@ -1418,10 +1440,28 @@ impl Translator<'_> {
         literal(self.tables, expr).map(|code| format!("image.constants[{}]", entry(&mut self.tables.constants, code)))
     }
 
-    /// An operand of an operation that already borrows the runtime.
-    fn operand(&mut self, expr: &Expr) -> Emit {
-        if calls(expr) { return refuse("a call inside an operand"); }
-        self.read(expr)
+    /// An operand of a runtime call. When evaluating it needs the runtime for itself (a
+    /// call, a comprehension, a pipeline), it is bound to a local first, because the call's
+    /// own borrow of the runtime cannot overlap it. Returns the binding and the operand.
+    fn operand_read(&mut self, name: &str, expr: &Expr) -> Emit<(String, String)> {
+        if !calls(expr) { return Ok((String::new(), self.read(expr)?)); }
+        let ty = self.ty(expr)?;
+        Ok(match ty {
+            Ty::Int | Ty::Bool => (format!("let {name} = {}; ", self.read(expr)?), name.into()),
+            Ty::Str => (self.bind_text(name, expr)?, name.into()),
+            _ => (self.bind_r(name, expr)?, name.into()),
+        })
+    }
+
+    /// A runtime-call operand that the call borrows as an `R`.
+    fn operand_whole(&mut self, name: &str, expr: &Expr) -> Emit<(String, String)> {
+        if !calls(expr) { return Ok((String::new(), self.whole(expr)?)); }
+        Ok((self.bind_member(name, expr)?, name.into()))
+    }
+
+    /// Wraps a runtime call with the bindings its operands need.
+    fn operand_block(bindings: String, call: String) -> String {
+        if bindings.is_empty() { call } else { format!("{{ {bindings}{call} }}") }
     }
 
     /// Whether borrowing the expression borrows something that outlives the statement.
@@ -1482,19 +1522,31 @@ impl Translator<'_> {
             Expr::Index { base, index, at: span } => {
                 if part == ".int()" && matches!(self.ty(base)?, Ty::List(_)) {
                     if let Expr::Slot(slot) = &**base && self.int_lists.contains(slot) {
-                        return Ok(format!("rt.int_list_at(l{slot}, {}, {})?", self.operand(index)?, at(*span)));
+                        let (bind, index) = self.operand_read("a0", index)?;
+                        return Ok(Self::operand_block(bind, format!("rt.int_list_at(l{slot}, {index}, {})?", at(*span))));
                     }
-                    return Ok(format!("rt.list_int_at({}, {}, {})?", self.operand(base)?, self.operand(index)?, at(*span)));
+                    let (bind_base, base) = self.operand_read("a0", base)?;
+                    let (bind_index, index) = self.operand_read("a1", index)?;
+                    return Ok(Self::operand_block(
+                        format!("{bind_base}{bind_index}"),
+                        format!("rt.list_int_at({base}, {index}, {})?", at(*span)),
+                    ));
                 }
                 let at_index = match self.ty(base)? {
                     Ty::Map(key, _) if *key == Ty::Str => "text_at",
                     Ty::Map(..) => "int_at",
                     _ => "list_at",
                 };
-                format!("rt.{at_index}({}, {}, {})?{part}", self.operand(base)?, self.operand(index)?, at(*span))
+                let (bind_base, base) = self.operand_read("a0", base)?;
+                let (bind_index, index) = self.operand_read("a1", index)?;
+                Self::operand_block(
+                    format!("{bind_base}{bind_index}"),
+                    format!("rt.{at_index}({base}, {index}, {})?{part}", at(*span)),
+                )
             }
             Expr::FromEnd { base, distance, at: span } => {
-                format!("rt.from_end({}, {distance}, {})?{part}", self.operand(base)?, at(*span))
+                let (bind, base) = self.operand_read("a0", base)?;
+                Self::operand_block(bind, format!("rt.from_end({base}, {distance}, {})?{part}", at(*span)))
             }
             Expr::Field { base, name, at: span, .. } if matches!(self.ty(base)?, Ty::Error(_)) => {
                 return refuse("a borrowed error field")
@@ -1502,7 +1554,11 @@ impl Translator<'_> {
             Expr::Field { base, name, at: span, .. } => {
                 let base_ty = self.ty(base)?;
                 let (shape, field) = self.field(&base_ty, name)?;
-                format!("image.shape{shape}.field({}, {field}, {})?{part}", self.operand(base)?, at(*span))
+                let (bind, base) = self.operand_read("a0", base)?;
+                Self::operand_block(
+                    bind,
+                    format!("image.shape{shape}.field({base}, {field}, {})?{part}", at(*span)),
+                )
             }
             Expr::ModuleCall { .. } => return refuse("a borrowed module call"),
             Expr::Checked { value, .. } => self.borrow_place(value, part)?,
@@ -1644,7 +1700,7 @@ impl Translator<'_> {
             match (self.ty(receiver)?, name.as_str(), &args[..]) {
                 (Ty::List(_), "get", [index]) => {
                     if !calls(receiver) && !calls(index) {
-                        return Ok((format!("{}.get({})", self.operand(receiver)?, self.operand(index)?), Found::Borrowed));
+                        return Ok((format!("{}.get({})", self.read(receiver)?, self.read(index)?), Found::Borrowed));
                     }
                     let index = self.value(index, &Ty::Int)?;
                     if self.place(receiver)? {
@@ -1660,7 +1716,7 @@ impl Translator<'_> {
                         other => return refuse(format!("a map key of {other:?}")),
                     };
                     if !calls(receiver) && !calls(key) {
-                        return Ok((format!("{}.{lookup}({})", self.operand(receiver)?, self.operand(key)?), Found::Borrowed));
+                        return Ok((format!("{}.{lookup}({})", self.read(receiver)?, self.read(key)?), Found::Borrowed));
                     }
                     let bound = if self.ty(key)? == Ty::Str {
                         self.bind_text("a1", key)?
@@ -1794,6 +1850,15 @@ impl Translator<'_> {
                         let needle = self.bind_member("a0", left)?;
                         let map = self.bind_r("a1", right)?;
                         format!("{{ {needle}{map}rt.member(a0, a1, {})? }}", at(span))
+                    } else {
+                        format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
+                    }
+                }
+                (_, Ty::Set(item)) if fits(&left_ty, item) => {
+                    if calls(left) || calls(right) {
+                        let needle = self.bind_member("a0", left)?;
+                        let set = self.bind_r("a1", right)?;
+                        format!("{{ {needle}{set}rt.member(a0, a1, {})? }}", at(span))
                     } else {
                         format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
                     }
@@ -2253,11 +2318,30 @@ impl Translator<'_> {
                         None => { let _ = write!(code, "if {test}.is_some() {{ {arm} }} else "); }
                     }
                 }
+                Pattern::Alternation(patterns) => {
+                    let condition = self.alternative_conditions("subject.borrow()", ty, patterns)?;
+                    let _ = write!(code, "if {condition} {{ {arm} }} else ");
+                }
                 _ => return refuse("a match with a pattern among others"),
             }
         }
         if !matches!(ty, Ty::Tag(_) | Ty::Result(_)) { return refuse(format!("a match on {ty:?} without a last arm")); }
         Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
+    }
+
+    /// The condition under which an or-pattern arm matches `place`; its alternatives
+    /// bind nothing.
+    fn alternative_conditions(&mut self, place: &str, ty: &Ty, patterns: &[Pattern]) -> Emit<String> {
+        let mut parts = Vec::new();
+        for pattern in patterns {
+            if matches!(pattern, Pattern::Any) { return Ok("true".into()); }
+            let mut conds = Vec::new();
+            let mut binds = String::new();
+            self.field_match(place, ty, pattern, &mut conds, &mut binds)?;
+            if !binds.is_empty() { return refuse("a binding in an alternation pattern"); }
+            parts.push(if conds.is_empty() { "true".into() } else { format!("({})", conds.join(" && ")) });
+        }
+        Ok(parts.join(" || "))
     }
 
     /// The value bound from the owned `field{slot}` of an error payload to the slot's type.
@@ -2479,11 +2563,11 @@ impl Translator<'_> {
                 ("byte_len", []) => format!("{}.count()", self.read(receiver)?),
                 ("matches", [text]) => {
                     let text = self.value(text, &Ty::Str)?;
-                    let receiver = self.read(receiver)?;
+                    let (bind, receiver) = self.operand_read("a0", receiver)?;
                     let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
                     let call = format!("rt.matches({receiver}, text.text(), {})", at(*span));
                     let call = self.sync_after(call);
-                    format!("{{ let text = {text}; {call}? }}")
+                    format!("{{ let text = {text}; {bind}{call}? }}")
                 }
                 ("starts_with" | "ends_with", [needle]) if self.ty(receiver)? == Ty::Bytes => {
                     let receiver = self.bind_r("a0", receiver)?;
@@ -2536,15 +2620,34 @@ impl Translator<'_> {
         let base = self.value(base, &ty)?;
         let element = match expr {
             Expr::Field { name, at: span, .. } if matches!(ty, Ty::Error(_)) => {
-                format!("rt.error_value_field(base.borrow(), {name:?}, {})", at(*span))
+                format!("rt.error_value_field(base.borrow(), {name:?}, {})?{part}", at(*span))
             }
             Expr::Field { name, at: span, .. } => {
                 let (shape, field) = self.field(&ty, name)?;
-                format!("image.shape{shape}.field(base.borrow(), {field}, {})", at(*span))
+                format!("image.shape{shape}.field(base.borrow(), {field}, {})?{part}", at(*span))
             }
+            Expr::Index { index, at: span, .. } => match &ty {
+                Ty::List(_) => {
+                    let index = self.value(index, &Ty::Int)?;
+                    format!("{{ let index = {index}; rt.list_at(base.borrow(), index, {})?{part} }}", at(*span))
+                }
+                Ty::Map(key, _) if **key == Ty::Str => {
+                    let key = self.value(index, &Ty::Str)?;
+                    format!("{{ let key = {key}; rt.text_at(base.borrow(), key.text(), {})?{part} }}", at(*span))
+                }
+                Ty::Map(key, _) if **key == Ty::Int => {
+                    let key = self.value(index, &Ty::Int)?;
+                    format!("{{ let key = {key}; rt.int_at(base.borrow(), key, {})?{part} }}", at(*span))
+                }
+                other => return refuse(format!("an index into {other:?}")),
+            },
+            Expr::FromEnd { distance, at: span, .. } => match &ty {
+                Ty::List(_) => format!("rt.from_end(base.borrow(), {distance}, {})?{part}", at(*span)),
+                other => return refuse(format!("an index into {other:?}")),
+            },
             _ => return refuse("an index into a value that nothing holds"),
         };
-        Ok(format!("{{ let base = {base}; let element = {element}?{part}; element }}"))
+        Ok(format!("{{ let base = {base}; let element = {element}; element }}"))
     }
 
     /// The texts of a sum, from left to right.
@@ -2621,15 +2724,26 @@ impl Translator<'_> {
                 format!("{code}rt.tag({family:?}, {variant:?}, vec![{}]) }}", names.join(", "))
             }
             Expr::Slice { base, start, end, at: span } => {
-                let start = match start {
-                    Some(start) => format!("Some({})", self.value(start, &Ty::Int)?),
-                    None => "Option::<i64>::None".into(),
+                let (bind_base, base) = self.operand_whole("a0", base)?;
+                let bound = |own: &mut Self, name: &str, value: &Expr| -> Emit<(String, String)> {
+                    if calls(value) {
+                        Ok((format!("let {name} = {}; ", own.value(value, &Ty::Int)?), format!("Some({name})")))
+                    } else {
+                        Ok((String::new(), format!("Some({})", own.value(value, &Ty::Int)?)))
+                    }
                 };
-                let end = match end {
-                    Some(end) => format!("Some({})", self.value(end, &Ty::Int)?),
-                    None => "Option::<i64>::None".into(),
+                let (bind_start, start) = match start {
+                    Some(start) => bound(self, "a1", start)?,
+                    None => (String::new(), "Option::<i64>::None".into()),
                 };
-                format!("rt.slice_value({}, {start}, {end}, {})?", self.whole(base)?, at(*span))
+                let (bind_end, end) = match end {
+                    Some(end) => bound(self, "a2", end)?,
+                    None => (String::new(), "Option::<i64>::None".into()),
+                };
+                Self::operand_block(
+                    format!("{bind_base}{bind_start}{bind_end}"),
+                    format!("rt.slice_value({base}, {start}, {end}, {})?", at(*span)),
+                )
             }
             Expr::EmptyMap => "V::empty_map()".into(),
             Expr::Error { family, identity, variant, fields } => {
@@ -2663,6 +2777,14 @@ impl Translator<'_> {
                     texts.push(self.read(text)?);
                 }
                 format!("V::concat(&[{}])", texts.join(", "))
+            }
+            Expr::Binary { op: op @ (BinaryOp::Union | BinaryOp::Intersect | BinaryOp::Sub), left, right, at: span } if matches!(ty, Ty::Set(_)) => {
+                let (left_code, right_code) = (self.value(left, &Ty::Any)?, self.value(right, &Ty::Any)?);
+                if calls(left) || calls(right) {
+                    format!("{{ let left = {left_code}; let right = {right_code}; rt.set_binary(xsh::native_lex::read::BinaryOp::{op:?}, left, right, {})? }}", at(*span))
+                } else {
+                    format!("rt.set_binary(xsh::native_lex::read::BinaryOp::{op:?}, {left_code}, {right_code}, {})?", at(*span))
+                }
             }
             Expr::Method { name, .. } if matches!(name.as_str(), "find" | "byte_at" | "ord") => format!("V::optional({})", self.option(expr)?.0),
             Expr::ReadBytes { .. } => format!("V::optional({})", self.option(expr)?.0),
@@ -2772,16 +2894,40 @@ impl Translator<'_> {
                 self.path_method_call(expr, false)?
             }
             Expr::Method { receiver, name, args, at: span } => match (name.as_str(), &args[..]) {
-                ("split", [separator]) => format!("rt.split({}, {})", self.operand(receiver)?, self.operand(separator)?),
+                ("split", [separator]) => {
+                    let (bind_receiver, receiver) = self.operand_read("a0", receiver)?;
+                    let (bind_separator, separator) = self.operand_read("a1", separator)?;
+                    Self::operand_block(format!("{bind_receiver}{bind_separator}"), format!("rt.split({receiver}, {separator})"))
+                }
                 ("byte_slice", [offset, length]) => {
-                    let (receiver, offset) = (self.operand(receiver)?, self.operand(offset)?);
-                    format!("rt.byte_slice({receiver}, {offset}, {}, {})?", self.operand(length)?, at(*span))
+                    let (bind_receiver, receiver) = self.operand_read("a0", receiver)?;
+                    let (bind_offset, offset) = self.operand_read("a1", offset)?;
+                    let (bind_length, length) = self.operand_read("a2", length)?;
+                    Self::operand_block(
+                        format!("{bind_receiver}{bind_offset}{bind_length}"),
+                        format!("rt.byte_slice({receiver}, {offset}, {length}, {})?", at(*span)),
+                    )
                 }
                 ("byte_slice", [offset]) => {
-                    format!("rt.byte_slice_to_end({}, {}, {})?", self.operand(receiver)?, self.operand(offset)?, at(*span))
+                    let (bind_receiver, receiver) = self.operand_read("a0", receiver)?;
+                    let (bind_offset, offset) = self.operand_read("a1", offset)?;
+                    Self::operand_block(
+                        format!("{bind_receiver}{bind_offset}"),
+                        format!("rt.byte_slice_to_end({receiver}, {offset}, {})?", at(*span)),
+                    )
                 }
-                ("join", [separator]) => format!("rt.join({}, {}, {})?", self.operand(receiver)?, self.whole(separator)?, at(*span)),
-                ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
+                ("join", [separator]) => {
+                    let (bind_receiver, receiver) = self.operand_read("a0", receiver)?;
+                    let (bind_separator, separator) = self.operand_whole("a1", separator)?;
+                    Self::operand_block(
+                        format!("{bind_receiver}{bind_separator}"),
+                        format!("rt.join({receiver}, {separator}, {})?", at(*span)),
+                    )
+                }
+                ("lower", []) => {
+                    let (bind, receiver) = self.operand_read("a0", receiver)?;
+                    Self::operand_block(bind, format!("rt.lower({receiver}, {})?", at(*span)))
+                }
                 ("upper", []) => {
                     let receiver = self.bind_text("a0", receiver)?;
                     format!("{{ {receiver}rt.text_upper(a0) }}")
@@ -2818,7 +2964,10 @@ impl Translator<'_> {
                     let other = self.bind_r("a1", other)?;
                     format!("{{ {receiver}{other}rt.bytes_compare(a0, a1) }}")
                 }
-                ("parse_int_decimal", []) => format!("rt.parse_int_decimal_result({}, {})", self.read(receiver)?, at(*span)),
+                ("parse_int_decimal", []) => {
+                    let (bind, receiver) = self.operand_read("a0", receiver)?;
+                    Self::operand_block(bind, format!("rt.parse_int_decimal_result({receiver}, {})", at(*span)))
+                }
                 ("repeat", [count]) => {
                     let count = self.value(count, &Ty::Int)?;
                     if self.ty(receiver)? == Ty::Str {
@@ -2830,12 +2979,26 @@ impl Translator<'_> {
                     }
                 }
                 ("slice", [offset]) if self.ty(receiver)? == Ty::Bytes => {
-                    format!("rt.bytes_slice({}, {}, Option::<i64>::None, {})?", self.read(receiver)?, self.operand(offset)?, at(*span))
+                    let (bind_receiver, receiver) = self.operand_read("a0", receiver)?;
+                    let (bind_offset, offset) = self.operand_read("a1", offset)?;
+                    Self::operand_block(
+                        format!("{bind_receiver}{bind_offset}"),
+                        format!("rt.bytes_slice({receiver}, {offset}, Option::<i64>::None, {})?", at(*span)),
+                    )
                 }
                 ("slice", [offset, length]) if self.ty(receiver)? == Ty::Bytes => {
-                    format!("rt.bytes_slice({}, {}, Some({}), {})?", self.read(receiver)?, self.operand(offset)?, self.operand(length)?, at(*span))
+                    let (bind_receiver, receiver) = self.operand_read("a0", receiver)?;
+                    let (bind_offset, offset) = self.operand_read("a1", offset)?;
+                    let (bind_length, length) = self.operand_read("a2", length)?;
+                    Self::operand_block(
+                        format!("{bind_receiver}{bind_offset}{bind_length}"),
+                        format!("rt.bytes_slice({receiver}, {offset}, Some({length}), {})?", at(*span)),
+                    )
                 }
-                ("parse_int", []) => format!("rt.parse_int_result({}, {})", self.read(receiver)?, at(*span)),
+                ("parse_int", []) => {
+                    let (bind, receiver) = self.operand_read("a0", receiver)?;
+                    Self::operand_block(bind, format!("rt.parse_int_result({receiver}, {})", at(*span)))
+                }
                 ("get", [_]) if matches!(self.ty(receiver)?, Ty::List(_) | Ty::Map(..)) => {
                     format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?)
                 }
@@ -2868,6 +3031,28 @@ impl Translator<'_> {
                     let list = self.value(receiver, &receiver_ty)?;
                     let other = self.value(other, &Ty::Any)?;
                     format!("{{ let mut list = {list}; let other = {other}; rt.list_extend(&mut list, &other); list }}")
+                }
+                ("add", [item]) if matches!(self.ty(receiver)?, Ty::Set(_)) => {
+                    let set_ty = self.ty(receiver)?;
+                    let set = self.value(receiver, &set_ty)?;
+                    let item = self.value(item, &Ty::Any)?;
+                    format!("{{ let set = {set}; let item = {item}; rt.set_add(set, item, {})? }}", at(*span))
+                }
+                ("remove", [item]) if matches!(self.ty(receiver)?, Ty::Set(_)) => {
+                    let set_ty = self.ty(receiver)?;
+                    let set = self.value(receiver, &set_ty)?;
+                    let item = self.value(item, &Ty::Any)?;
+                    format!("{{ let set = {set}; let item = {item}; rt.set_remove(set, item, {})? }}", at(*span))
+                }
+                ("to_list", []) if matches!(self.ty(receiver)?, Ty::Set(_)) => {
+                    let set_ty = self.ty(receiver)?;
+                    let set = self.value(receiver, &set_ty)?;
+                    format!("{{ let set = {set}; rt.set_to_list(set, {})? }}", at(*span))
+                }
+                ("to_set", []) if matches!(self.ty(receiver)?, Ty::List(_)) => {
+                    let list_ty = self.ty(receiver)?;
+                    let list = self.value(receiver, &list_ty)?;
+                    format!("{{ let list = {list}; rt.list_to_set(list, {})? }}", at(*span))
                 }
                 _ => return refuse(format!("method {name}")),
             },
@@ -3378,8 +3563,10 @@ impl Translator<'_> {
                 let call = self.call(*function, args, *span)?;
                 Ok(format!("{{ let error = {call}?; raise_value(error) }}"))
             }
-            _ if matches!(self.ty(expr)?, Ty::Error(_)) => Ok(format!("{{ let error = {}; raise_value(error) }}", self.value(expr, &Ty::Any)?)),
-            _ => refuse("an error that is not a constructor"),
+            _ => {
+                if self.ty(expr)? == Ty::Unit { return refuse("an error that is a Unit"); }
+                Ok(format!("{{ let error = {}; raise_value(error) }}", self.value(expr, &Ty::Any)?))
+            }
         }
     }
 

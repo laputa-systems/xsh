@@ -35,6 +35,7 @@ pub enum Ty {
     Bytes,
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
+    Set(Box<Ty>),
     Record(Vec<(String, Ty)>),
     Optional(Box<Ty>),
     Result(Box<Ty>),
@@ -67,7 +68,7 @@ fn opaque_value(name: &str) -> bool { matches!(name, "Path" | "Float") || adopte
 fn missing_leaf<'a>(ty: &'a Ty, missing: &dyn Fn(&str) -> bool) -> Option<&'a str> {
     match ty {
         Ty::Other(name) if missing(name) => Some(name.as_str()),
-        Ty::List(item) | Ty::Optional(item) | Ty::Result(item) => missing_leaf(item, missing),
+        Ty::List(item) | Ty::Optional(item) | Ty::Result(item) | Ty::Set(item) => missing_leaf(item, missing),
         Ty::Map(key, value) => missing_leaf(key, missing).or_else(|| missing_leaf(value, missing)),
         Ty::Record(fields) => fields.iter().find_map(|(_, field)| missing_leaf(field, missing)),
         Ty::Union(members) => members.iter().find_map(|member| missing_leaf(member, missing)),
@@ -250,6 +251,8 @@ pub enum Pattern {
     TagFields { variant: String, fields: Vec<Pattern>, types: Vec<Option<Ty>> },
     /// `[a, b]`: every element pattern, for a list of that exact length.
     List { items: Vec<Pattern> },
+    /// `a | b`: any of the alternative patterns.
+    Alternation(Vec<Pattern>),
     /// `Ok(value)` or `Ok`: the slot of the bound value, and whether the value must be unit.
     ResultOk(Option<usize>, bool),
     /// `Err(value)` or `Err`: the slot of the bound error, and whether the error must be unit.
@@ -476,6 +479,7 @@ fn ty(ty: &Type) -> Ty {
         Type::Bytes => Ty::Bytes,
         Type::List(item) => Ty::List(Box::new(self::ty(item))),
         Type::Map(key, value) => Ty::Map(Box::new(self::ty(key)), Box::new(self::ty(value))),
+        Type::Set(item) => Ty::Set(Box::new(self::ty(item))),
         Type::Optional(value) => Ty::Optional(Box::new(self::ty(value))),
         Type::Union(members) => Ty::Union(members.iter().map(self::ty).collect()),
         Type::Result(ok, _) => Ty::Result(Box::new(self::ty(ok))),
@@ -497,6 +501,8 @@ fn module_ty(value: &Type) -> Ty {
         Type::UInt => Ty::Int,
         Type::List(item) => Ty::List(Box::new(module_ty(item))),
         Type::Map(key, item) => Ty::Map(Box::new(module_ty(key)), Box::new(module_ty(item))),
+        Type::Set(item) => Ty::Set(Box::new(module_ty(item))),
+        Type::BuiltinParameter(_) => Ty::Unknown,
         Type::Optional(item) => Ty::Optional(Box::new(module_ty(item))),
         Type::Result(ok, _) => Ty::Result(Box::new(module_ty(ok))),
         Type::Record(fields) => Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), module_ty(field))).collect()),
@@ -568,19 +574,27 @@ fn unsupported_module_param(ty: &Type) -> Option<String> {
 
 fn module_call_candidates(op: RuntimeOp) -> Vec<ModuleCallSig> {
     let label = module_call_label(op);
+    // `set.empty` and `set.from` are polymorphic over the element type, which the runtime
+    // checks against the set's first element; the translator carries it as unknown and learns
+    // the slot's element type from context.
+    let set_op = matches!(op, RuntimeOp::SetEmpty | RuntimeOp::SetFrom);
     crate::modules::signature::native_static_operation_signatures(op)
         .filter(|sig| sig.binding == crate::modules::signature::ImplBinding::Native)
         .map(|sig| {
             // A defaulted parameter that the call omits never crosses from compiled code.
-            let unknown = sig.params.iter().filter(|param| !param.defaulted)
-                .find_map(|param| unsupported_module_param(&param.ty))
-                .or_else(|| unsupported_module_type(&sig.return_ty).map(|kind| format!("a result of {kind}")));
+            let unknown = if set_op {
+                None
+            } else {
+                sig.params.iter().filter(|param| !param.defaulted)
+                    .find_map(|param| unsupported_module_param(&param.ty))
+                    .or_else(|| unsupported_module_type(&sig.return_ty).map(|kind| format!("a result of {kind}")))
+            };
             ModuleCallSig {
                 label: label.clone(),
                 params: sig.params.iter().map(|param| ModuleCallParam {
                     ty: module_ty(&param.ty),
                     defaulted: param.defaulted,
-                    unsupported: unsupported_module_param(&param.ty),
+                    unsupported: if set_op { None } else { unsupported_module_param(&param.ty) },
                 }).collect(),
                 returns: module_ty(&sig.return_ty),
                 pure: sig.pure,
@@ -1223,6 +1237,11 @@ impl Reader<'_, '_> {
                 for element in elements { items.push(self.pattern(element?.raw())?); }
                 Pattern::List { items }
             }
+            PatternView::Alternation { patterns } => {
+                let mut items = Vec::new();
+                for pattern in patterns { items.push(self.pattern(pattern?.raw())?); }
+                Pattern::Alternation(items)
+            }
             _ => Pattern::Refused(format!("pattern {tag:?}")),
         })
     }
@@ -1557,6 +1576,7 @@ fn capture_ty(checked: Option<&Type>, kind: LoweredType, name: &str) -> Result<T
         LoweredType::Any => Ty::Any,
         LoweredType::List => Ty::List(Box::new(Ty::Any)),
         LoweredType::Map => Ty::Map(Box::new(Ty::Any), Box::new(Ty::Any)),
+        LoweredType::Set => Ty::Set(Box::new(Ty::Unknown)),
         LoweredType::Result => Ty::Result(Box::new(Ty::Any)),
         other => return Err(format!("the captured variable {name} of unsupported runtime type {other:?}")),
     })
