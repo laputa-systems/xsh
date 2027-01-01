@@ -257,14 +257,25 @@ fn translate_function(path: &str, function: &str) -> Result<String, String> {
     if refusals.is_empty() { Ok(code) } else { Err(refusals.join("\n")) }
 }
 
+enum CheckerObservation { Broad, Module }
+
 /// Writes what the executable of a program is built from: its image, its sources and its compiled functions.
-fn package(script: &str, directory: &str, hybrid: bool, checker_phases: bool) -> Result<(), String> {
-    let (package, checker_receipt) = if checker_phases {
+fn package(script: &str, directory: &str, hybrid: bool, checker_phases: Option<CheckerObservation>) -> Result<(), String> {
+    let (package, checker_receipt) = if let Some(observation) = checker_phases {
         if std::fs::read_dir(directory).map_err(|error| format!("{directory}: {error}"))?.next().is_some() {
             return Err(format!("{directory}: checker phase observation requires an empty package directory"));
         }
-        let (package, receipt) = xsh::native_program::package_with_checker_phases(script)?;
-        (package, Some(receipt))
+        let (package, receipt, name) = match observation {
+            CheckerObservation::Broad => {
+                let (package, receipt) = xsh::native_program::package_with_checker_phases(script)?;
+                (package, receipt, "checker-phases.json")
+            }
+            CheckerObservation::Module => {
+                let (package, receipt) = xsh::native_program::package_with_checker_module_phases(script)?;
+                (package, receipt, "checker-module-phases.json")
+            }
+        };
+        (package, Some((receipt, name)))
     } else {
         (xsh::native_program::package(script)?, None)
     };
@@ -295,9 +306,9 @@ fn package(script: &str, directory: &str, hybrid: bool, checker_phases: bool) ->
         let path = std::path::Path::new(directory).join(name);
         std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    if let Some(receipt) = checker_receipt {
+    if let Some((receipt, name)) = checker_receipt {
         use std::io::Write;
-        let path = std::path::Path::new(directory).join("checker-phases.json");
+        let path = std::path::Path::new(directory).join(name);
         let receipt = receipt.receipt(code.as_bytes())?;
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -866,13 +877,17 @@ fn run(arguments: &[String]) -> Result<(), String> {
             print!("{}", translate_function(module, function)?);
             Ok(())
         }
-        [command, rest @ ..] if command == "package" || command == "package-checker-phases" => {
+        [command, rest @ ..] if matches!(command.as_str(), "package" | "package-checker-phases" | "package-checker-module-phases") => {
             let (hybrid, rest) = match rest {
                 [flag, tail @ ..] if flag == "--hybrid" => (true, tail),
                 _ => (false, rest),
             };
             match rest {
-                [script, directory] => package(script, directory, hybrid, command == "package-checker-phases"),
+                [script, directory] => package(script, directory, hybrid, match command.as_str() {
+                    "package-checker-phases" => Some(CheckerObservation::Broad),
+                    "package-checker-module-phases" => Some(CheckerObservation::Module),
+                    _ => None,
+                }),
                 _ => Err(format!("usage: native-lex {command} [--hybrid] SCRIPT DIRECTORY")),
             }
         }
@@ -941,7 +956,8 @@ fn run(arguments: &[String]) -> Result<(), String> {
         }
         _ => Err("usage: native-lex run ENGINE COUNT FILE.. | compare FILE.. | compare-cases [--hybrid] MODULE \
             | translate MODULE FUNCTION | translate-cases [--hybrid] MODULE | package [--hybrid] SCRIPT DIRECTORY \
-            | package-checker-phases [--hybrid] SCRIPT DIRECTORY | coverage SCRIPT --profile FILE [--top N] [--json]".into()),
+            | package-checker-phases [--hybrid] SCRIPT DIRECTORY | package-checker-module-phases [--hybrid] SCRIPT DIRECTORY \
+            | coverage SCRIPT --profile FILE [--top N] [--json]".into()),
     }
 }
 

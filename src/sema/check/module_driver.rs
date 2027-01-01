@@ -255,6 +255,7 @@ impl Checker {
                 detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::ModuleRecords)),
                 || records.get_or_prepare(view, args_domain),
             );
+            let mut module_detail = detail.as_deref_mut().and_then(|detail| detail.module_detail.take());
             let (
                 module_signatures,
                 summaries,
@@ -271,8 +272,12 @@ impl Checker {
                     sources,
                     source,
                     args_domain,
+                    module_detail.as_mut(),
                 ),
             );
+            if let Some(detail) = detail.as_deref_mut() {
+                detail.module_detail = module_detail;
+            }
 
             let byte_script_arguments = args_domain == ArgsDomain::Bytes;
             let checked_entry = observe_phase_time(
@@ -436,6 +441,7 @@ impl Checker {
         sources: Option<&SourceMap>,
         entry_source: &str,
         args_domain: ArgsDomain,
+        mut detail: Option<&mut crate::runtime_stats::ModulePhaseDetail>,
     ) -> (
         Arc<FxHashMap<String, UserModuleSig>>,
         std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
@@ -451,12 +457,18 @@ impl Checker {
         let mut suppressed_resource_transfers = ResourceTransferFacts::default();
         for module in view.modules.iter().copied() {
             crate::runtime::process::preparation_checkpoint();
+            if let Some(detail) = detail.as_deref_mut() {
+                detail.visits += 1;
+            }
             let record = records
                 .module(&module.key)
                 .expect("reachable module has a prepared record")
                 .clone();
             debug_assert_eq!(record.args_domain(), args_domain);
             let checked = record.check_once(records.trace(), || {
+                if let Some(detail) = detail.as_deref_mut() {
+                    detail.checked += 1;
+                }
                 Self::check_module_record(
                     view,
                     module,
@@ -473,6 +485,7 @@ impl Checker {
                     &signatures,
                     &summaries,
                     &origin_summaries,
+                    detail.as_deref_mut(),
                 )
             });
             if !record.is_embedded() {
@@ -516,25 +529,44 @@ impl Checker {
         dependencies: &Arc<FxHashMap<String, UserModuleSig>>,
         dependency_summaries: &std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
         dependency_origins: &Arc<super::stream_origins::StreamOriginSummaries>,
+        mut detail: Option<&mut crate::runtime_stats::ModulePhaseDetail>,
     ) -> CheckedModuleFacts {
+        use crate::runner::observe_phase_time;
+        use crate::runtime_stats::{ModulePhase, ModuleProbePhase};
         let program = view.program;
-        let mut module_view = CheckBundleView::for_module_owner(
-            program,
-            module,
-            sources,
-            record.source_id(),
+        let (module_view, source, byte_script_arguments, visible_bindings) = observe_phase_time(
+            detail.as_deref_mut().map(|detail| detail.slot(ModulePhase::RecordSetup)),
+            || {
+                let mut module_view = CheckBundleView::for_module_owner(
+                    program,
+                    module,
+                    sources,
+                    record.source_id(),
+                );
+                module_view.fact_slots = Arc::clone(&view.fact_slots);
+                let source = sources.map_or(entry_source, |sources| {
+                    sources
+                        .get(record.source_id())
+                        .expect("module source belongs to the session source map")
+                        .text()
+                });
+                let byte_script_arguments = record.args_domain() == ArgsDomain::Bytes;
+                let visible_bindings = record.prepared_facts().visible_bindings();
+                (module_view, source, byte_script_arguments, visible_bindings)
+            },
         );
-        module_view.fact_slots = Arc::clone(&view.fact_slots);
-        let source = sources.map_or(entry_source, |sources| {
-            sources
-                .get(record.source_id())
-                .expect("module source belongs to the session source map")
-                .text()
-        });
-        let byte_script_arguments = record.args_domain() == ArgsDomain::Bytes;
-        let visible_bindings = record.prepared_facts().visible_bindings();
-        let effect_probe = Self::solve_file_effect_probes(
+        // Keep the child probe slots separate from the inclusive solve slot.
+        let mut probe_detail = detail.as_deref_mut().map(|detail| std::mem::take(&mut detail.probes));
+        let effect_probe = observe_phase_time(
+            detail.as_deref_mut().map(|detail| detail.slot(ModulePhase::SolveInclusive)),
+            || Self::solve_file_effect_probes(
             |provisional, origin_probe| {
+                if let Some(detail) = probe_detail.as_mut() {
+                    detail.passes += 1;
+                }
+                let mut probe = observe_phase_time(
+                    probe_detail.as_mut().map(|detail| detail.slot(ModuleProbePhase::Setup)),
+                    || {
                 let mut probe = Self::session_effect_checker(
                     options,
                     byte_script_arguments,
@@ -553,23 +585,35 @@ impl Checker {
                     &bundle_record.prepared_facts().record_constructors,
                 );
                 probe.diagnostics.clear();
-                let signature = probe.check_user_module_arena(
-                    &module_view,
-                    record,
-                    type_program.clone(),
-                    source,
-                    module,
+                probe
+                    },
+                );
+                let signature = observe_phase_time(
+                    probe_detail.as_mut().map(|detail| detail.slot(ModuleProbePhase::Body)),
+                    || probe.check_user_module_arena(
+                        &module_view,
+                        record,
+                        type_program.clone(),
+                        source,
+                        module,
+                    ),
                 );
                 (probe, signature)
             },
             dependency_summaries,
             dependency_origins,
-        );
+        ));
+        if let Some(detail) = detail.as_deref_mut() {
+            detail.probes = probe_detail.expect("module detail owns probe slots");
+        }
         let (mut checker, mut signature) = match effect_probe {
             Ok(effects) => effects,
             Err(failure) => return Self::rejected_file_inference(failure),
         };
 
+        let checked = observe_phase_time(
+            detail.as_deref_mut().map(|detail| detail.slot(ModulePhase::Finalize)),
+            || {
         checker.resolve_checked_types();
         checker.report_untyped_lists(program, record.statements());
         let instances = checker
@@ -621,6 +665,12 @@ impl Checker {
             suppressed_body_transfers,
             body_fact_rows: std::sync::OnceLock::new(),
         }
+            },
+        );
+        if let Some(detail) = detail {
+            detail.finalized += 1;
+        }
+        checked
     }
 
     fn rejected_file_inference(failure: FileInferenceFailure) -> CheckedModuleFacts {

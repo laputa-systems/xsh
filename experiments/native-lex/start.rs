@@ -221,6 +221,11 @@ pub fn package_with_checker_phases(script: &str) -> Result<(Package, CheckerPhas
     package_for_with_checker_phases(script, embedded_proof_identity().as_deref())
 }
 
+/// Diagnostic-only module-check partition inside the original checker phase.
+pub fn package_with_checker_module_phases(script: &str) -> Result<(Package, CheckerPhaseObservation), String> {
+    package_for_with_checker_detail(script, embedded_proof_identity().as_deref(), true)
+}
+
 /// Elapsed preparation observation only; never authorizes artifact reuse.
 pub struct CheckerPhaseObservation {
     phases: crate::runtime_stats::RuntimePhaseTimes,
@@ -245,8 +250,16 @@ impl CheckerPhaseObservation {
 }
 
 fn package_for_with_checker_phases(script: &str, identity: Option<&str>) -> Result<(Package, CheckerPhaseObservation), String> {
+    package_for_with_checker_detail(script, identity, false)
+}
+
+fn package_for_with_checker_detail(script: &str, identity: Option<&str>, module_phases: bool) -> Result<(Package, CheckerPhaseObservation), String> {
+    let mut detail = crate::runtime_stats::CheckerPhaseDetail::default();
+    if module_phases {
+        detail.module_detail = Some(crate::runtime_stats::ModulePhaseDetail::default());
+    }
     let mut phases = crate::runtime_stats::RuntimePhaseTimes {
-        checker_detail: Some(crate::runtime_stats::CheckerPhaseDetail::default()),
+        checker_detail: Some(detail),
         ..Default::default()
     };
     let package = package_for_observed(script, identity, None, Some(&mut phases))?;
@@ -471,6 +484,17 @@ mod tests {
             &observation_sha256(&plain.sources), &observation_sha256(&plain.image),
             &observation_sha256(&plain.proof), &observation_sha256(compiled_fixture),
         ], Some(REVISION));
+        let (module_observed, module_receipt) = package_for_with_checker_detail(script.to_str().expect("path"), Some(REVISION), true)
+            .expect("module-observed package");
+        assert_eq!(module_observed.image, plain.image);
+        assert_eq!(module_observed.proof, plain.proof);
+        assert_eq!(module_observed.sources, plain.sources);
+        assert_eq!(format!("{:?}", module_observed.functions), format!("{:?}", plain.functions));
+        let bytes = module_receipt.receipt(compiled_fixture).expect("complete module checker receipt");
+        crate::runtime_stats::assert_checker_module_phase_report(&bytes, [
+            &observation_sha256(&plain.sources), &observation_sha256(&plain.image),
+            &observation_sha256(&plain.proof), &observation_sha256(compiled_fixture),
+        ], Some(REVISION));
         assert_eq!(witness.schema, 1);
         assert_eq!(witness.operand, script);
         assert_eq!(witness.canonical, script);
@@ -490,6 +514,8 @@ mod tests {
         let plain_error = package_for(script.to_str().expect("path"), Some(REVISION)).err().expect("ordinary check rejection");
         let observed_error = package_for_with_checker_phases(script.to_str().expect("path"), Some(REVISION)).err().expect("observed check rejection");
         assert_eq!(observed_error, plain_error);
+        let module_error = package_for_with_checker_detail(script.to_str().expect("path"), Some(REVISION), true).err().expect("module-observed check rejection");
+        assert_eq!(module_error, plain_error);
         assert!(!plain_error.is_empty());
     }
 
