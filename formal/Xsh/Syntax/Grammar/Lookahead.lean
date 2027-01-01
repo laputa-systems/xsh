@@ -33,7 +33,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust lookahead text that implements this module. -/
 def transcribedRustDigest : String :=
-  "6f72cd4b643bda11d2cf107357fb15aa9f4db82bd1bf6bd8569a28a34d201054"
+  "67ee5ba1d866a94eca48dc5fd9a3f165d88bfae71f36604efda472ab760fd91e"
 
 variable (operators : List BinaryOperator)
 
@@ -105,7 +105,8 @@ def nameIsDottedCommand (ts : List Tok) : Bool :=
 private def contextScan (ts : List Tok) : Nat → Nat → Nat → Bool
   | 0, _, _ => false
   | fuel + 1, offset, depth =>
-    match tagAt ts offset with
+    if depth == 0 && (ts[offset - 1]?.map (·.nextLineBreak)).getD false then false
+    else match tagAt ts offset with
     | some .lParen | some .lBracket => contextScan ts fuel (offset + 1) (depth + 1)
     | some .rParen | some .rBracket =>
       if depth > 0 then contextScan ts fuel (offset + 1) (depth - 1)
@@ -230,11 +231,11 @@ def nameStatementIsExpression (ts : List Tok) : Bool :=
 
 /-- `name_statement_matches`. -/
 def nameStatementMatches (form : NameStatementForm) (ts : List Tok) : Bool :=
-  let expression := nameStatementIsExpression operators ts
   match form with
-  | .expression => expression
-  | .command => !expression
-  | .procCommand => !expression && !coreCommandAt ts && !removedScopeCommandAt ts
+  | .expression => nameStatementIsExpression operators ts
+  | .command => !nameStatementIsExpression operators ts
+  | .procCommand => !nameStatementIsExpression operators ts && !coreCommandAt ts && !removedScopeCommandAt ts
+  | .context => nameStartsContext ts
 
 private def chainScan (ts : List Tok) (attached : Bool) : Nat → Nat → Bool
   | 0, _ => false

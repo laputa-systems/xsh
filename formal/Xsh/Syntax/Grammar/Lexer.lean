@@ -47,7 +47,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust lexer text that implements this module. -/
 def lexerRustDigest : String :=
-  "19c39168b7b26ae6c35430b905c67d3632b0ca1b8706ca4f9752d42bec5ded6e"
+  "3ea339cab26aab1683d391b216e4cad48cbc59060c7699bb9b9b0cf5191a8871"
 
 /-- How many interpolation scans may be open at once (`MAX_NESTING_DEPTH`). -/
 def maxNestingDepth : Nat := 128
@@ -694,18 +694,20 @@ private def grammarLoop (s : Source) (tokens : Array RawToken) (length : Nat) (i
       if index ≥ length then out
       else
         let nextGlued := (tokens[index + 1]?.map (·.start)) == some token.stop
+        let nextLineBreak := (tokens[index + 1]?.map isLineBreak).getD false
         if token.tag == .comment then grammarLoop s tokens length (index + 1) continued out fuel
         else if token.tag == .newline then
           let next := skipLineBreaks tokens length index (length + 1)
           let joins := next < length &&
             match tokens[next]? with
             | some first => continuesLine operators first
-                (if next + 1 < length then tokens[next + 1]? else none)
+                (if next + 1 < length then tokens[next + 1]? else none) &&
+                !(first.tag == .dot && (out.back?.map (·.tag == .lBrace)).getD false)
             | none => false
           if joins then grammarLoop s tokens length next true out fuel
           else
             let out := if (out.back?.map (·.tag != .newline)).getD false then
-                out.push { tag := .newline, keyword := none, text := "\n", glued := false, nextGlued }
+                out.push { tag := .newline, keyword := none, text := "\n", glued := false, nextGlued, nextLineBreak }
               else out
             grammarLoop s tokens length next continued out fuel
         else
@@ -716,12 +718,13 @@ private def grammarLoop (s : Source) (tokens : Array RawToken) (length : Nat) (i
           let text := (String.fromUTF8? (s.extract token.start token.stop)).getD ""
           grammarLoop s tokens length (index + 1) false
             (out.push { tag := token.tag, keyword := token.keyword, text,
-                        glued := adjacent || continued, nextGlued }) fuel
+                        glued := adjacent || continued, nextGlued, nextLineBreak }) fuel
 
 /-- The token stream that the grammar reads (`grammar_tokens`): comments
 dropped; a run of line breaks and comments dropped when the next line begins
-with a token that continues the line, which is then glued, and otherwise one
-`NEWLINE`, with none at the start; and no `eof`. A token is glued when it is
+with a token that continues the line, which is then glued (except a member
+continuation after an opening brace), and otherwise one `NEWLINE`, with none
+at the start; and no `eof`. A token is glued when it is
 written directly after the previous token on its line. -/
 def grammarTokens (s : Source) (tokens : Array RawToken) : List Tok :=
   let length := if (tokens.back?.map (·.tag == .eof)).getD false then tokens.size - 1
