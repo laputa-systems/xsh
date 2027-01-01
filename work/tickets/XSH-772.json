@@ -7,7 +7,7 @@
   },
   "title": "Native-lex: admit typed module handles as parameters and results",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "XNET's compiled-adapter profile (xnet main 094bae9) shows 0% of the per-datagram adapter hot path compiled; beside captured top-level variables, typed handle values crossing function boundaries are not native-compiled: `UdpSocket.recv_from`/`send_to`, `net.wait_any`, `TcpConnection.*`, `net.connect`, `TcpListener.close`, `fs.open_root`/`FsRoot`. A function that takes or returns such a handle stays interpreted, so the loop's transport procedures never compile.",
   "recommendation": "Admit typed module handles (the fd/identity-carrying records: UdpSocket, TcpConnection, TcpListener, FsRoot, and the net.wait_any result) as parameters and results of compiled functions in hybrid mode, reusing the existing native-lex boundary validation for handle ownership and fd validity; fail closed for handle types without a defined ABI. Keep the compile-time type check at the boundary so a handle cannot be forged.",
   "done_when": [
@@ -19,5 +19,10 @@
     "experiments/native-lex",
     "src/runtime/eval/lowered_run",
     "tests"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "564576de73b28606e49786d1f3e415ccf2de1c82",
+    "verified": "Closed by XSH-783 fix commit 564576de73b28606e49786d1f3e415ccf2de1c82 (PR #1938, branch feat/xsh-783-plain-return-error). XNET 094bae9 src/adapter/loop.xsh package --hybrid now compiles all 28 loop.xsh functions (was 23): the five remaining handle-using hot-path procedures relay_process_rx, relay_io_nonblocking, drain_wg_nonblocking, drain_underlay_nonblocking and wait_dispatch compile; total 73 of 77 functions (was 66), boundaries 2 sites in 2 functions (was 3). No module-handle refusals remain; remaining 4 refusals are other pre-existing classes (identity base64_decode/base64/Map stage, looplib Mul assignment). compare-cases 0 differ (3836), --hybrid 0 differ (4284), compare 0 differ (3898); cargo test native_lex 17 passed; packaged compiled.rs cargo check passes."
+  }
 }

@@ -257,9 +257,10 @@ impl LeanShapes {
             PayloadShape::Repeat(item) => format!(".many ({})", self.render(item)),
             PayloadShape::Block(flags, item) => format!(".block {} ({})", if *flags == BLOCK_STATEMENTS { "true" } else { "false" }, self.render(item)),
             PayloadShape::TextPattern => ".textPattern".into(),
-            PayloadShape::Named(name, definition) => match definition() {
+            PayloadShape::Named(named) => match named.shape() {
                 PayloadShape::Choice(variants) => {
-                    if !self.recursive.contains_key(name) && !self.expanding.contains(name) {
+                    let name = named.name();
+                    if !self.recursive.contains_key(name) && !self.expanding.contains(&name) {
                         self.expanding.push(name);
                         let (tags, shapes) = self.variants(variants);
                         self.expanding.pop();
@@ -268,7 +269,8 @@ impl LeanShapes {
                     format!(".recur \"{name}\"")
                 }
                 fields => {
-                    assert!(!self.expanding.contains(name), "record shape {name} contains itself without a tag");
+                    let name = named.name();
+                    assert!(!self.expanding.contains(&name), "record shape {name} contains itself without a tag");
                     self.expanding.push(name);
                     let rendered = self.render(fields);
                     self.expanding.pop();

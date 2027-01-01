@@ -86,8 +86,8 @@ continue;
  }
 let mut s15 = s8;
 let mut s16 = s9;
-if (((s11.text() == "r") && (s12.text() == "#")) && { let a0 = match s3.borrow().get(rt.add(s8, (2_i64), At(0, 10407, 10417))?) { Some(value) => value.text(), None => "" }; rt.enter_call(0); let result = xsh_0_ident_start(rt, image, a0); result }?) { s8 = { let value = (3_i64); rt.add(s8, value, At(0, 10436, 10448))? };
-while { let a0 = match s3.borrow().get(s8) { Some(value) => value.text(), None => "" }; rt.enter_call(2); let result = xsh_2_ident_part(rt, image, a0); result }? { rt.poll_while(call_site, At(0, 10456, 10513))?; s8 = { let value = (1_i64); rt.add(s8, value, At(0, 10500, 10511))? };
+if (((s11.text() == "r") && (s12.text() == "#")) && { let a0 = match s3.borrow().get(rt.add(s8, (2_i64), At(0, 10407, 10417))?) { Some(value) => value.text(), None => "" }; rt.enter_call(0); let result = xsh_0_ident_start(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 0, At(0, 10385, 10425))) }?) { s8 = { let value = (3_i64); rt.add(s8, value, At(0, 10436, 10448))? };
+while { let a0 = match s3.borrow().get(s8) { Some(value) => value.text(), None => "" }; rt.enter_call(2); let result = xsh_2_ident_part(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 2, At(0, 10462, 10497))) }? { rt.poll_while(call_site, At(0, 10456, 10513))?; s8 = { let value = (1_i64); rt.add(s8, value, At(0, 10500, 10511))? };
  }
 { let item = { let f0 = rt.byte_slice(s1, rt.list_int_at(s7.borrow(), s15, At(0, 10553, 10567))?, rt.sub(rt.list_int_at(s7.borrow(), s8, At(0, 10577, 10592))?, rt.list_int_at(s7.borrow(), s15, At(0, 10595, 10609))?, At(0, 10577, 10609))?, At(0, 10535, 10610))?; let f1 = V::int(s15); let f2 = V::int(s8); let f3 = V::int(s16); let f4 = V::int(s9); let f5 = V::bool(false); image.shape0.record([f2, f4, f3, f5, f1, f0]) }; rt.list_push(&mut s10, item); }
 continue;
@@ -109,8 +109,8 @@ if (((s11.text() == "c") && (s20 > s8)) && (s22.text() == "'")) { match { let a0
 if (s21 && (rt.sub(rt.sub(s20, s15, At(0, 11310, 11323))?, (if (s11.text() == "r") { { (1_i64) } } else { { (2_i64) } }), At(0, 11310, 11362))? > (255_i64))) { match { let a0 = s0; let a1 = s9; let a2 = "too many raw literal delimiters"; rt.enter_call(3); let result = xsh_3_invalid(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 3, At(0, 11371, 11432))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 11371, 11432))) };
  }
 let mut s23 = ((s22.text() == "\"") || ((s20 > s8) && (s22.text() == "'")));
-if ((s22.text() == "'") && (s20 == s8)) { if { let a0 = s12.text(); rt.enter_call(0); let result = xsh_0_ident_start(rt, image, a0); result }? { let mut s24 = rt.add(s8, (2_i64), At(0, 11702, 11712))?;
-while { let a0 = match s3.borrow().get(s24) { Some(value) => value.text(), None => "" }; rt.enter_call(2); let result = xsh_2_ident_part(rt, image, a0); result }? { rt.poll_while(call_site, At(0, 11723, 11774))?; s24 = { let value = (1_i64); rt.add(s24, value, At(0, 11764, 11772))? };
+if ((s22.text() == "'") && (s20 == s8)) { if { let a0 = s12.text(); rt.enter_call(0); let result = xsh_0_ident_start(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 0, At(0, 11662, 11679))) }? { let mut s24 = rt.add(s8, (2_i64), At(0, 11702, 11712))?;
+while { let a0 = match s3.borrow().get(s24) { Some(value) => value.text(), None => "" }; rt.enter_call(2); let result = xsh_2_ident_part(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 2, At(0, 11729, 11761))) }? { rt.poll_while(call_site, At(0, 11723, 11774))?; s24 = { let value = (1_i64); rt.add(s24, value, At(0, 11764, 11772))? };
  }
 if (match s3.borrow().get(s24) { Some(value) => value.text(), None => "" } != "'") { s8 = s24;
 { let item = { let f0 = rt.byte_slice(s1, rt.list_int_at(s7.borrow(), s15, At(0, 11888, 11902))?, rt.sub(rt.list_int_at(s7.borrow(), s8, At(0, 11912, 11927))?, rt.list_int_at(s7.borrow(), s15, At(0, 11930, 11944))?, At(0, 11912, 11944))?, At(0, 11870, 11945))?; let f1 = V::int(s15); let f2 = V::int(s8); let f3 = V::int(s16); let f4 = V::int(s9); let f5 = V::bool(false); image.shape0.record([f2, f4, f3, f5, f1, f0]) }; rt.list_push(&mut s10, item); }
@@ -194,7 +194,7 @@ if !(s28) { match { let a0 = s0; let a1 = s16; let a2 = "unterminated Rust liter
 if ((s22.text() == "'") && (s29 != (1_i64))) { match { let a0 = s0; let a1 = s16; let a2 = "invalid character literal"; rt.enter_call(3); let result = xsh_3_invalid(rt, image, a0, a1, a2); result.map_err(|exit| rt.left(exit, 3, At(0, 15414, 15475))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 15414, 15475))) };
  }
  } else { s8 = { let value = (1_i64); rt.add(s8, value, At(0, 15501, 15513))? };
-if { let a0 = s11.text(); rt.enter_call(0); let result = xsh_0_ident_start(rt, image, a0); result }? { while { let a0 = match s3.borrow().get(s8) { Some(value) => value.text(), None => "" }; rt.enter_call(2); let result = xsh_2_ident_part(rt, image, a0); result }? { rt.poll_while(call_site, At(0, 15557, 15614))?; s8 = { let value = (1_i64); rt.add(s8, value, At(0, 15601, 15612))? };
+if { let a0 = s11.text(); rt.enter_call(0); let result = xsh_0_ident_start(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 0, At(0, 15524, 15544))) }? { while { let a0 = match s3.borrow().get(s8) { Some(value) => value.text(), None => "" }; rt.enter_call(2); let result = xsh_2_ident_part(rt, image, a0); result.map_err(|exit| rt.escaped(exit, 2, At(0, 15563, 15598))) }? { rt.poll_while(call_site, At(0, 15557, 15614))?; s8 = { let value = (1_i64); rt.add(s8, value, At(0, 15601, 15612))? };
  }
  }
  }
