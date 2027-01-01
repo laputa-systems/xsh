@@ -51,6 +51,53 @@ pub fn interpreted_boundary_stats() -> (u64, u64) {
     (INTERPRETED_BOUNDARY_CALLS.load(Ordering::Relaxed), INTERPRETED_BOUNDARY_NS.load(Ordering::Relaxed))
 }
 
+/// Compiled recursion may descend this far below the outermost compiled frame of the thread.
+/// Direct recursive calls past it fall back to interpreted execution, which runs on the
+/// evaluator's own frames, so compiled recursion never exhausts the machine stack.
+const NATIVE_STACK_BUDGET: usize = 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct NativeStack {
+    /// How many compiled frames are open on this thread.
+    open: usize,
+    /// The stack address of the outermost open compiled frame, captured when `open` was 0.
+    base: usize,
+}
+
+thread_local! {
+    static NATIVE_STACK: Cell<NativeStack> = const { Cell::new(NativeStack { open: 0, base: 0 }) };
+}
+
+/// The address of a local of the calling frame, close to the current stack depth.
+#[inline(always)]
+fn stack_probe() -> usize {
+    let probe = 0u8;
+    std::ptr::addr_of!(probe) as usize
+}
+
+/// Whether entering another compiled function would descend past the compiled stack budget.
+pub fn native_stack_exhausted() -> bool {
+    NATIVE_STACK.with(|stack| {
+        let state = stack.get();
+        if state.open == 0 { return false; }
+        state.base.checked_sub(stack_probe()).unwrap_or(0) >= NATIVE_STACK_BUDGET
+    })
+}
+
+/// Keeps a compiled frame counted as open on this thread while it runs.
+pub struct NativeFrame { _private: () }
+
+impl Drop for NativeFrame {
+    fn drop(&mut self) {
+        NATIVE_STACK.with(|stack| {
+            let mut state = stack.get();
+            state.open -= 1;
+            if state.open == 0 { state.base = 0; }
+            stack.set(state);
+        });
+    }
+}
+
 /// The shape of the value a boundary call expects from its interpreted callee.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoundaryReturn {
@@ -385,7 +432,7 @@ impl Table {
 
 impl Entry {
     /// Whether the call may open as many calls as the function and those below it do, and `limit` may be open.
-    pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit }
+    pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit && !native_stack_exhausted() }
 
     #[cold]
     fn witness(&self) {
@@ -762,6 +809,30 @@ impl<'e> Runtime<'e> {
             evaluator, program, caught: Cell::new(false), effectful: Cell::new(false), call_span: None, witness,
             checkpoint: 0, defer_path: None,
         }
+    }
+
+    /// Counts the compiled frame that is starting, remembering where the outermost compiled
+    /// frame of the thread sits, so recursive direct calls can stay within the stack budget.
+    #[inline]
+    pub fn enter_native(&self) -> NativeFrame {
+        NATIVE_STACK.with(|stack| {
+            let mut state = stack.get();
+            if state.open == 0 { state.base = stack_probe(); }
+            state.open += 1;
+            stack.set(state);
+        });
+        NativeFrame { _private: () }
+    }
+
+    /// Whether a recursive direct call still fits in the compiled stack budget. When it does
+    /// not, the call falls back to the interpreted implementation.
+    #[inline]
+    pub fn native_room(&self) -> bool {
+        NATIVE_STACK.with(|stack| {
+            let state = stack.get();
+            if state.open == 0 { return true; }
+            state.base.checked_sub(stack_probe()).unwrap_or(0) < NATIVE_STACK_BUDGET
+        })
     }
 
     /// Records that a compiled function entered the function at an index.
@@ -1220,6 +1291,24 @@ impl<'e> Runtime<'e> {
     /// `map.keys()`
     pub fn map_keys(&self, map: R<'_>) -> V {
         V::list(map.entries().keys().map(|key| V(lowered_ops::lowered_map_key_value(key))).collect())
+    }
+
+    /// `map[key] = value` on a map the compiled code owns.
+    pub fn map_insert(&self, map: &mut V, key: &V, value: V, at: At) -> Result<(), Exit> {
+        let LoweredValue::Map(entries) = &mut map.0 else {
+            return Err(Exit::fault(RuntimeError::new("type-error", format!("a map of {}", map.0.type_name())).with_span(at.span())));
+        };
+        match &key.0 {
+            LoweredValue::Str(text) => lowered_run::store_map_entry(entries, MapKeyRef::Str(text), value.0),
+            LoweredValue::Int(number) => lowered_run::store_map_entry(entries, MapKeyRef::Int(*number), value.0),
+            LoweredValue::Bool(flag) => lowered_run::store_map_entry(entries, MapKeyRef::Bool(*flag), value.0),
+            LoweredValue::Bytes(bytes) => lowered_run::store_map_entry(entries, MapKeyRef::Bytes(bytes.as_ref()), value.0),
+            LoweredValue::Path(path) => lowered_run::store_map_entry(entries, MapKeyRef::Path(&path.bytes), value.0),
+            other => {
+                return Err(Exit::fault(RuntimeError::new("type-error", format!("a map key of {}", other.type_name())).with_span(at.span())));
+            }
+        }
+        Ok(())
     }
 
     /// `data.compare(other)`: the interpreter's comparison record.
@@ -1948,6 +2037,10 @@ impl V {
     pub fn empty_map() -> Self { Self(LoweredValue::Map(Arc::new(BTreeMap::new()))) }
     #[inline]
     pub fn null() -> Self { Self(LoweredValue::Null) }
+
+    /// An argument left to a computed parameter default, which the callee evaluates.
+    #[inline]
+    pub fn omitted() -> Self { Self(LoweredValue::OmittedArgument) }
     #[inline]
     pub fn unit() -> Self { Self(LoweredValue::Unit) }
     #[inline]
@@ -1992,6 +2085,10 @@ impl<'a> R<'a> {
         let ReadValue::Borrowed(value) = self.0 else { unreachable!("expected a non-scalar") };
         value
     }
+
+    /// Whether the value is the omitted argument of a parameter with a computed default.
+    #[inline]
+    pub fn is_omitted(self) -> bool { matches!(self.borrowed(), LoweredValue::OmittedArgument) }
 
     #[inline]
     fn value(self) -> std::borrow::Cow<'a, LoweredValue> {
@@ -3170,6 +3267,33 @@ pure caller(row: Row) -> Int { callee(row) }
         });
         assert_eq!(error.kind, "type-error");
         assert!(error.message.contains("lowered call expected Row, found Record"), "{}", error.message);
+    }
+
+    #[test]
+    fn native_recursion_falls_back_to_the_interpreter_within_its_stack_budget() {
+        use std::sync::atomic::AtomicU64;
+        static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+        let source = "pure deep(n: Int) -> Int { if n < 1 { 0 } else { deep(n - 1) + 1 } }\n";
+        fn bounded(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+            let _frame = rt.enter_native();
+            let n = args.at(0).int();
+            if n < 1 { return Ok(V::int(0)); }
+            let next = rt.sub(n, 1, At(0, 0, 0))?;
+            let value = if rt.native_room() {
+                let slots = [V::int(next).0];
+                bounded(rt, &(), Args(&slots))?
+            } else {
+                FALLBACKS.fetch_add(1, Ordering::Relaxed);
+                let boundary = Boundary { target: runtime_index(rt, "deep"), arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
+                rt.call_interpreted(boundary, vec![V::int(next)], At(0, 0, 0))?
+            };
+            Ok(V::int(value.borrow().int() + 1))
+        }
+        let mut program = Program::load("deep.xsh", source).expect("program");
+        install_simple(&mut program, "deep", "deep", 1, BoundaryReturn::Plain, 2, false, bounded).expect("install");
+        let value = program.interpret("deep", vec![V::int(12000)]).expect("deep").borrow().int();
+        assert_eq!(value, 12000);
+        assert!(FALLBACKS.load(Ordering::Relaxed) > 0, "compiled recursion used its stack budget without falling back");
     }
 
     #[test]

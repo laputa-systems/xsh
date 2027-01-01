@@ -60,8 +60,9 @@ fn adopted_handle(name: &str) -> bool {
     matches!(name, "FsRoot" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket")
 }
 
-/// Whether a leaf `Other` type is an opaque value with a lowered ABI across compiled code.
-fn opaque_value(name: &str) -> bool { name == "Path" || adopted_handle(name) }
+/// Whether a leaf `Other` type is a value with a lowered ABI across compiled code.
+/// `Float` is a plain lowered value; handles are checked separately by `missing_handle_abi`.
+fn opaque_value(name: &str) -> bool { matches!(name, "Path" | "Float") || adopted_handle(name) }
 
 fn missing_leaf<'a>(ty: &'a Ty, missing: &dyn Fn(&str) -> bool) -> Option<&'a str> {
     match ty {
@@ -156,6 +157,8 @@ pub enum Expr {
     BytesWith { data: Box<Expr>, offset: Box<Expr>, patch: Box<Expr>, at: At },
     Format(Vec<Part>),
     Comprehension { value: Box<Expr>, clauses: Vec<Clause> },
+    /// `{key: value for ...}` with the clauses of its comprehension.
+    MapComprehension { key: Box<Expr>, value: Box<Expr>, clauses: Vec<Clause>, at: At },
     /// `range(start, end)`, which only a loop reads.
     Range { start: Box<Expr>, end: Box<Expr>, at: At },
     Error { family: String, identity: String, variant: String, fields: Vec<(String, Expr)> },
@@ -224,6 +227,8 @@ pub enum Clause {
     For { slot: usize, iter: Expr, at: At },
     /// `for _ in iter` in a comprehension, which binds nothing.
     ForDiscard { iter: Expr, at: At },
+    /// `for {key, value} in map` in a map comprehension.
+    ForMap { key: Option<usize>, value: Option<usize>, iter: Expr, at: At },
     If(Expr),
 }
 
@@ -243,6 +248,8 @@ pub enum Pattern {
     ResultTest { ok: bool, inner: Box<Pattern> },
     /// `Enum.Variant(a, b)`: the field patterns in order, each with the declared field type.
     TagFields { variant: String, fields: Vec<Pattern>, types: Vec<Option<Ty>> },
+    /// `[a, b]`: every element pattern, for a list of that exact length.
+    List { items: Vec<Pattern> },
     /// `Ok(value)` or `Ok`: the slot of the bound value, and whether the value must be unit.
     ResultOk(Option<usize>, bool),
     /// `Err(value)` or `Err`: the slot of the bound error, and whether the error must be unit.
@@ -315,6 +322,8 @@ pub enum Stmt {
     IfLet { slot: usize, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
     /// `if let Ok(slot) = value { body } else { otherwise }`, and the same for `Err`.
     IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
+    /// `let {a, b: {c, ..}, ..} = source`: the field path of each bound slot, in source order.
+    LetRecord { source: Expr, bindings: Vec<(Vec<String>, usize)>, at: At },
     /// The default of a parameter, for a call that omits it.
     Default { slot: usize, value: Expr },
     Assign { slot: usize, op: AssignOp, value: Expr, check: Option<Check>, at: At },
@@ -661,6 +670,32 @@ fn result_binding(arms: &[(Pattern, Expr)]) -> Option<(bool, Option<usize>, bool
     }
 }
 
+/// The pattern that the condition of an `if let` tests, when its arms are `pattern -> true`
+/// followed by a wildcard returning false.
+fn pattern_binding(arms: &[(Pattern, Expr)]) -> Option<&Pattern> {
+    match arms {
+        [(pattern, Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some(pattern),
+        _ => None,
+    }
+}
+
+/// The field path and slot of every binding in a record destructuring target.
+fn record_bindings(target: &LoweredCompTarget, path: &mut Vec<String>, bindings: &mut Vec<(Vec<String>, usize)>) -> bool {
+    match target {
+        LoweredCompTarget::Discard => true,
+        LoweredCompTarget::Slot(slot) => {
+            bindings.push((path.clone(), *slot));
+            true
+        }
+        LoweredCompTarget::Record { fields } => fields.iter().all(|(name, field, _)| {
+            path.push(name.to_string());
+            let ok = record_bindings(field, path, bindings);
+            path.pop();
+            ok
+        }),
+    }
+}
+
 struct Reader<'e, 'p> {
     /// The index of the function that is read.
     function: usize,
@@ -818,6 +853,11 @@ impl Reader<'_, '_> {
                 };
                 self.calls.push(callee.index());
                 Expr::Call { function: callee.index(), args: self.arguments(args)?, at: at(span) }
+            }
+            ExprView::SelfCall { args, span } => {
+                let function = self.function;
+                self.calls.push(function);
+                Expr::Call { function, args: self.arguments(args)?, at: at(span) }
             }
             ExprView::ModuleCall { op, call_plan: None, args, span, .. } if let Some(kind) = sqlite_op(op) => {
                 let mut read = Vec::new();
@@ -1004,6 +1044,43 @@ impl Reader<'_, '_> {
                 }
                 Expr::Comprehension { value: Box::new(self.expr(value.raw())?), clauses }
             }
+            ExprView::MapComp { key, value, qualifiers, span } => {
+                let mut clauses = Vec::new();
+                for qualifier in qualifiers {
+                    clauses.push(match qualifier? {
+                        CompQualifierView::For { target, iter, span } => {
+                            let iter = self.expr(iter.raw())?;
+                            match target.materialize()? {
+                                LoweredCompTarget::Slot(slot) => Clause::For { slot, iter, at: at(span) },
+                                LoweredCompTarget::Discard => Clause::ForDiscard { iter, at: at(span) },
+                                LoweredCompTarget::Record { fields } => {
+                                    let (mut key_slot, mut value_slot) = (None, None);
+                                    for (name, field, _) in fields.iter() {
+                                        let slot = match field.as_ref() {
+                                            LoweredCompTarget::Slot(slot) => Some(*slot),
+                                            LoweredCompTarget::Discard => None,
+                                            LoweredCompTarget::Record { .. } => return Ok(Expr::Refused("a nested record target in a comprehension".into())),
+                                        };
+                                        match name.as_str().as_str() {
+                                            "key" => key_slot = slot,
+                                            "value" => value_slot = slot,
+                                            other => return Ok(Expr::Refused(format!("a comprehension field {other} outside key and value"))),
+                                        }
+                                    }
+                                    Clause::ForMap { key: key_slot, value: value_slot, iter, at: at(span) }
+                                }
+                            }
+                        }
+                        CompQualifierView::If { condition, .. } => Clause::If(self.expr(condition.raw())?),
+                    });
+                }
+                Expr::MapComprehension {
+                    key: Box::new(self.expr(key.raw())?),
+                    value: Box::new(self.expr(value.raw())?),
+                    clauses,
+                    at: at(span),
+                }
+            }
             ExprView::ListPipeline { input, stages, span } => {
                 let mut views = Vec::new();
                 for stage in stages {
@@ -1054,6 +1131,8 @@ impl Reader<'_, '_> {
                             Expr::IfLet { slot, value, then: Box::new(then), otherwise: Box::new(otherwise) }
                         } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
                             Expr::IfLetResult { ok, slot, unit_only, value, then: Box::new(then), otherwise: Box::new(otherwise) }
+                        } else if let Some(pattern) = pattern_binding(&arms) {
+                            Expr::Match { value, arms: vec![(pattern.clone(), then), (Pattern::Any, otherwise)] }
                         } else {
                             Expr::Refused("a condition with a pattern".into())
                         }
@@ -1138,6 +1217,12 @@ impl Reader<'_, '_> {
             }
             PatternView::ResultOk { slot, unit_only } => Pattern::ResultOk(slot, unit_only),
             PatternView::ResultErr { slot, unit_only } => Pattern::ResultErr(slot, unit_only),
+            PatternView::List { elements, rest } => {
+                if rest.is_some() { return Ok(Pattern::Refused("a list pattern with a rest".into())); }
+                let mut items = Vec::new();
+                for element in elements { items.push(self.pattern(element?.raw())?); }
+                Pattern::List { items }
+            }
             _ => Pattern::Refused(format!("pattern {tag:?}")),
         })
     }
@@ -1245,6 +1330,8 @@ impl Reader<'_, '_> {
                             Stmt::IfLet { slot, value: *value, body, otherwise }
                         } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
                             Stmt::IfLetResult { ok, slot, unit_only, value: *value, body, otherwise }
+                        } else if let Some(pattern) = pattern_binding(&arms) {
+                            Stmt::Match { value: *value, arms: vec![(pattern.clone(), body), (Pattern::Any, otherwise)], at: here }
                         } else {
                             Stmt::Refused("a condition with a pattern".into())
                         }
@@ -1275,9 +1362,16 @@ impl Reader<'_, '_> {
             }
             StmtView::LetRecord { source, target, .. } => {
                 let source = self.expr(source.raw())?;
-                match target.materialize()? {
-                    LoweredCompTarget::Discard => Stmt::Discard { value: source },
-                    _ => Stmt::Refused("a record target in a let".into()),
+                let target = target.materialize()?;
+                let mut path = Vec::new();
+                let mut bindings = Vec::new();
+                if !record_bindings(&target, &mut path, &mut bindings) {
+                    return Ok(Stmt::Refused("a record target in a let".into()));
+                }
+                if bindings.is_empty() {
+                    Stmt::Discard { value: source }
+                } else {
+                    Stmt::LetRecord { source, bindings, at: here }
                 }
             }
             StmtView::Value { value } => Stmt::Value(self.expr(value.raw())?),
