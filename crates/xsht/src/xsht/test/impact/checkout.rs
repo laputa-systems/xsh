@@ -202,7 +202,8 @@ mod tests {
         assert!(checkout.changes(&checkout.revision, None).is_err());
     }
 
-    #[cfg(unix)]
+    // macOS filesystems refuse non-UTF-8 names (EILSEQ), so only other Unixes exercise this.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn preserves_non_utf8_paths() {
         use std::os::unix::ffi::OsStringExt;
