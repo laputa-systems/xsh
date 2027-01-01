@@ -688,7 +688,7 @@ use install
 use targets as target_policy
 
 let ctx: context.Context = {darwin_context_source(root)}
-match install.darwin(ctx) {{
+match install.install_darwin(ctx) {{
   Ok(_) => exit 1
   Err(error) => print ${{error.message}}
 }}
@@ -739,7 +739,7 @@ let ctx: context.Context = {{
   profile: "dist",
   darwin_deployment_target: "26.0",
 }}
-match install.darwin(ctx) {{
+match install.install_darwin(ctx) {{
   Ok(_) => exit 1
   Err(error) => print ${{error.message}}
 }}

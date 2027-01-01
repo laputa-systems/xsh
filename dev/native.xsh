@@ -75,12 +75,23 @@ export proc build_prebuilt(ctx: context.Context, program: Path, out: Path, kit: 
   let work = handle.host_path()?
   let result = native_kit.compile(installed, pin, program, work, output)?
   publish_executable(result.built, program, result.output)
-  guard hash.sha256(result.output)?.hex() == result.output_sha256 else { fail "native published bytes differ from built output" }
+  let before = fs.stat(result.output, follow_symlinks: false)?
+  guard before.kind == "file" and before.size > 0 and before.size == result.output_size else {
+    fail "native published bytes differ from built output"
+  }
+  let digest = hash.sha256(result.output)?.hex()
+  let after = fs.stat(result.output, follow_symlinks: false)?
+  guard after.kind == "file" and
+    digest == result.output_sha256 and before.dev == after.dev and before.ino == after.ino and before.mode == after.mode and
+    before.size == after.size and before.mtime_ns == after.mtime_ns and before.ctime_ns == after.ctime_ns else {
+    fail "native published bytes differ from built output"
+  }
   print $result.package_report
   let receipt = {route: "prebuilt-kit", runtime_revision: pin.runtime_revision, target: pin.target,
       profile: pin.profile, manifest_sha256: pin.manifest_sha256, toolchain_envelope: pin.toolchain_envelope,
       translator_sha256: pin.translator_sha256, rustc_units: 1, output: result.output.display(),
-      program_sha256: result.program_sha256, output_sha256: result.output_sha256, package_format: result.package_format,
+      program_sha256: result.program_sha256, output_sha256: result.output_sha256, output_size: result.output_size,
+      package_format: result.package_format,
       package_members: result.package_members}
   print f"native-kit-receipt\t{json.encode(receipt)?}"
   print $result.output

@@ -695,10 +695,13 @@ fn r28_test_declaration() -> Item {
         Item::Star(Box::new(Item::Rule("separator"))),
         Item::Opt(Box::new(Item::Seq(vec![
             Item::Term(term(Class::Tag(TokenTag::Pipe), false)),
-            Item::Seq(vec![
-                Item::Term(term(Class::Tag(TokenTag::Ident), false)),
-                Item::Opt(Box::new(Item::Term(term(Class::Tag(TokenTag::Comma), false)))),
-            ]),
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+            Item::Term(term(Class::Tag(TokenTag::Ident), false)),
+            Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+            Item::Opt(Box::new(Item::Seq(vec![
+                Item::Term(term(Class::Tag(TokenTag::Comma), false)),
+                Item::Star(Box::new(Item::Term(term(Class::Tag(TokenTag::Newline), false)))),
+            ]))),
             Item::Term(term(Class::Tag(TokenTag::Pipe), false)),
         ]))),
         Item::Rule("statements"),

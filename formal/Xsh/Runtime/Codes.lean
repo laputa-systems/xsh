@@ -348,6 +348,15 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "Canceled", facets := [.canceled] },
       { name := "Limit", facets := [.captureLimit] },
       { name := "Engine", facets := [.hostIo] },
-      { name := "Newer", facets := [] }] }]
+      { name := "Newer", facets := [] }] },
+  { name := "HvError"
+    fields := ["message", "operation", "code"]
+    variants := [
+      { name := "Denied", facets := [.permissionDenied] },
+      { name := "Unsupported", facets := [] },
+      { name := "Invalid", facets := [.invalidData] },
+      { name := "Busy", facets := [] },
+      { name := "Closed", facets := [] },
+      { name := "Host", facets := [.hostIo] }] }]
 
 end Xsh.Runtime

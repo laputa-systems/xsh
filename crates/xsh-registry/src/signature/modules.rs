@@ -1,4 +1,5 @@
 use crate::records::{linux_sample_type, linux_module_plan_type, linux_blockdev_info_type, linux_privileges_type, linux_namespace_type};
+use crate::records::{hv_gic_config_type, hv_perms_type};
 use crate::records::linux_system_v_semaphore_element_type;
 
 use super::methods::{bytes_copy_type, cli_token_type};
@@ -57,6 +58,10 @@ pub(in crate::signature) fn build_api_spec() -> ApiSpec {
             ModuleEntry {
                 name: "cpu",
                 sig: cpu_module(),
+            },
+            ModuleEntry {
+                name: "darwin",
+                sig: darwin_module(),
             },
             ModuleEntry {
                 name: "diff",
@@ -3233,6 +3238,67 @@ fn confinement_authorities_type() -> Type {
         Type::List(Box::new(Type::Union(vec![Type::Path, Type::FsRoot]))),
         Type::List(Box::new(Type::Path)),
         Type::List(Box::new(Type::FsRoot)),
+    ])
+}
+
+
+fn hv_result(ok: Type) -> Type {
+    Type::Result(Box::new(ok), Box::new(Type::ErrorFamily("HvError")))
+}
+
+fn darwin_module() -> ModuleSig {
+    let reg = || Type::Enum(crate::enums::HV_REG);
+    let sys_reg = || Type::Enum(crate::enums::HV_SYS_REG);
+    let simd_reg = || Type::Enum(crate::enums::HV_SIMD_REG);
+    let interrupt = || Type::Enum(crate::enums::HV_INTERRUPT);
+    module_sig(vec![
+        ("hv_vm_create", sig(vec![], hv_result(Type::Int), false, RuntimeOp::DarwinHvVmCreate)),
+        ("hv_vm_destroy", sig(vec![param("vm", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvVmDestroy)),
+        ("hv_max_vcpu_count", sig(vec![], hv_result(Type::Int), false, RuntimeOp::DarwinHvMaxVcpuCount)),
+        ("hv_page_size", sig(vec![], hv_result(Type::Int), false, RuntimeOp::DarwinHvPageSize)),
+        (
+            "hv_vm_map",
+            sig(
+                vec![
+                    param("vm", Type::Int),
+                    param("memory", fs_shared_map_type()),
+                    param("offset", Type::Int),
+                    param("length", Type::Int),
+                    param("ipa", Type::Int),
+                    param("perms", hv_perms_type()),
+                ],
+                hv_result(Type::Unit),
+                false,
+                RuntimeOp::DarwinHvVmMap,
+            ),
+        ),
+        ("hv_vm_unmap", sig(vec![param("vm", Type::Int), param("ipa", Type::Int), param("length", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvVmUnmap)),
+        ("hv_vcpu_create", sig(vec![param("vm", Type::Int)], hv_result(Type::Int), false, RuntimeOp::DarwinHvVcpuCreate)),
+        ("hv_vcpu_destroy", sig(vec![param("vcpu", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvVcpuDestroy)),
+        ("hv_resume", sig(vec![param("vcpu", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvResume)),
+        ("hv_exited", sig(vec![param("vcpu", Type::Int)], hv_result(Type::Int), false, RuntimeOp::DarwinHvExited)),
+        ("hv_take_exit", sig(vec![param("vcpu", Type::Int)], hv_result(Type::Enum(crate::enums::HV_EXIT)), false, RuntimeOp::DarwinHvTakeExit)),
+        ("hv_stop", sig(vec![param("vm", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvStop)),
+        ("hv_get_reg", sig(vec![param("vcpu", Type::Int), param("reg", reg())], hv_result(Type::Int), false, RuntimeOp::DarwinHvGetReg)),
+        ("hv_set_reg", sig(vec![param("vcpu", Type::Int), param("reg", reg()), param("value", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetReg)),
+        ("hv_get_sys_reg", sig(vec![param("vcpu", Type::Int), param("reg", sys_reg())], hv_result(Type::Int), false, RuntimeOp::DarwinHvGetSysReg)),
+        ("hv_set_sys_reg", sig(vec![param("vcpu", Type::Int), param("reg", sys_reg()), param("value", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetSysReg)),
+        ("hv_get_simd_reg", sig(vec![param("vcpu", Type::Int), param("reg", simd_reg())], hv_result(Type::Bytes), false, RuntimeOp::DarwinHvGetSimdReg)),
+        ("hv_set_simd_reg", sig(vec![param("vcpu", Type::Int), param("reg", simd_reg()), param("value", Type::Bytes)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetSimdReg)),
+        ("hv_registers", sig(vec![], hv_result(Type::List(Box::new(reg()))), false, RuntimeOp::DarwinHvRegisters)),
+        ("hv_sys_registers", sig(vec![], hv_result(Type::List(Box::new(sys_reg()))), false, RuntimeOp::DarwinHvSysRegisters)),
+        ("hv_simd_registers", sig(vec![], hv_result(Type::List(Box::new(simd_reg()))), false, RuntimeOp::DarwinHvSimdRegisters)),
+        ("hv_set_pending_interrupt", sig(vec![param("vcpu", Type::Int), param("kind", interrupt()), param("pending", Type::Bool)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetPendingInterrupt)),
+        ("hv_get_vtimer_mask", sig(vec![param("vcpu", Type::Int)], hv_result(Type::Bool), false, RuntimeOp::DarwinHvGetVtimerMask)),
+        ("hv_set_vtimer_mask", sig(vec![param("vcpu", Type::Int), param("masked", Type::Bool)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetVtimerMask)),
+        ("hv_get_vtimer_offset", sig(vec![param("vcpu", Type::Int)], hv_result(Type::Int), false, RuntimeOp::DarwinHvGetVtimerOffset)),
+        ("hv_set_vtimer_offset", sig(vec![param("vcpu", Type::Int), param("offset", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetVtimerOffset)),
+        ("hv_get_exec_time", sig(vec![param("vcpu", Type::Int)], hv_result(Type::Int), false, RuntimeOp::DarwinHvGetExecTime)),
+        ("hv_gic_config", sig(vec![], hv_result(hv_gic_config_type()), false, RuntimeOp::DarwinHvGicConfig)),
+        ("hv_gic_create", sig(vec![param("vm", Type::Int), param("distributor_base", Type::Int), param("redistributor_base", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvGicCreate)),
+        ("hv_gic_destroy", sig(vec![param("vm", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvGicDestroy)),
+        ("hv_set_spi", sig(vec![param("vm", Type::Int), param("intid", Type::Int), param("level", Type::Bool)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetSpi)),
+        ("hv_set_irq", sig(vec![param("vm", Type::Int), param("intid", Type::Int), param("level", Type::Bool)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetIrq)),
     ])
 }
 

@@ -66,6 +66,7 @@ pub struct Image {
     shape21: Shape<2>,
     shape22: Shape<2>,
     shape23: Shape<2>,
+    shape24: Shape<2>,
     constants: Vec<V>,
     checks: Vec<Requirement>,
 }
@@ -96,7 +97,8 @@ impl Image {
         let shape21 = rt.shape(["a", "left"]);
         let shape22 = rt.shape(["a", "right"]);
         let shape23 = rt.shape(["a", "hidden"]);
-        let mut constants = Vec::with_capacity(191);
+        let shape24 = rt.shape(["events", "fd"]);
+        let mut constants = Vec::with_capacity(196);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -288,6 +290,11 @@ impl Image {
         constants.push(V::str("dir"));
         constants.push(V::str("new"));
         constants.push(V::list(vec![V::int(1_i64), V::int(2_i64)]));
+        constants.push(rt.prepared(217, 10160)?);
+        constants.push(V::list(vec![V::str("readable")]));
+        constants.push(rt.prepared(217, 10199)?);
+        constants.push(rt.prepared(217, 10204)?);
+        constants.push(rt.prepared(217, 10209)?);
         let mut checks = Vec::with_capacity(5);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
@@ -319,6 +326,7 @@ impl Image {
             shape21,
             shape22,
             shape23,
+            shape24,
             constants,
             checks,
         })
@@ -2430,6 +2438,25 @@ let _profile_frame = rt.profile_frame(213);
 return Ok({ let base = { let a0 = s0; rt.enter_call(212); let result = xsh_212_spread_fault_base(rt, image, a0); result }?; let mut record = rt.record_spread(base)?; let field = V::int(rt.div((20_i64), rt.sub(s0, (1_i64), At(0, 77890, 77895))?, At(0, 77884, 77896))?); record.field("a", field); let field = V::int(rt.div((30_i64), rt.sub(s0, (2_i64), At(0, 77907, 77912))?, At(0, 77901, 77913))?); record.field("a", field); let field = V::int((7_i64)); record.field("a", field); record.finish()? });
 }
 
+fn xsh_217_case_hybrid_hv_vcpu(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: i64, s2: i64, s3: &str) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(217);
+let len3 = (s3.len() as i64);
+match unwrap({ let a0 = V::int(s1); let a1 = image.constants[191].clone(); let a2 = V::int(s2); rt.module_call(RuntimeOp::DarwinHvSetReg, vec![Some(a0), Some(a1), Some(a2)], At(0, 80084, 80115), 4u8) }?).map(|_| ()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80084, 80116))) };
+let mut s5 = match unwrap({ let a0 = V::int(s1); rt.module_call(RuntimeOp::DarwinHvExited, vec![Some(a0)], At(0, 80131, 80153), 4u8) }?).map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80131, 80154))) };
+match unwrap({ let a0 = V::int(s1); rt.module_call(RuntimeOp::DarwinHvResume, vec![Some(a0)], At(0, 80157, 80179), 4u8) }?).map(|_| ()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80157, 80180))) };
+let mut s6 = (10000_i64);
+let mut s9 = match unwrap({ let a0 = V::list(vec![{ let f0 = V::int(s5); let f1 = image.constants[192].clone(); image.shape24.record([f1, f0]) }]); let a1 = { let a0 = V::int(s6); rt.module_call(RuntimeOp::TimeMillis, vec![Some(a0)], At(0, 80280, 80303), 0u8) }?; rt.module_call(RuntimeOp::UnixPollFds, vec![Some(a0), Some(a1)], At(0, 80219, 80304), 6u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80219, 80305))) };
+let mut s10 = match unwrap({ let a0 = V::int(s1); rt.module_call(RuntimeOp::DarwinHvTakeExit, vec![Some(a0)], At(0, 80319, 80344), 4u8) }?) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80319, 80345))) };
+let mut s11 = (if s10.borrow().is("Canceled") { { (1_i64) } } else { { (0_i64) } });
+let mut s12 = match unwrap({ let a0 = V::int(s1); let a1 = image.constants[193].clone(); rt.module_call(RuntimeOp::DarwinHvGetReg, vec![Some(a0), Some(a1)], At(0, 80412, 80440), 4u8) }?).map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80412, 80441))) };
+let mut s13 = match unwrap({ let a0 = V::int(s1); let a1 = image.constants[194].clone(); rt.module_call(RuntimeOp::DarwinHvGetReg, vec![Some(a0), Some(a1)], At(0, 80453, 80481), 4u8) }?).map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80453, 80482))) };
+let mut s14 = match unwrap({ let a0 = V::int(s1); let a1 = image.constants[195].clone(); rt.module_call(RuntimeOp::DarwinHvGetReg, vec![Some(a0), Some(a1)], At(0, 80494, 80522), 4u8) }?).map(|value| value.borrow().int()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80494, 80523))) };
+match unwrap({ let a0 = V::int(s1); rt.module_call(RuntimeOp::DarwinHvVcpuDestroy, vec![Some(a0)], At(0, 80526, 80554), 4u8) }?).map(|_| ()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80526, 80555))) };
+match unwrap({ let a0 = V::int(s0); rt.module_call(RuntimeOp::DarwinHvVmDestroy, vec![Some(a0)], At(0, 80557, 80581), 4u8) }?).map(|_| ()) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 80557, 80582))) };
+let _ = { let result = unwrap({ let a0 = V::int(s5); rt.module_call(RuntimeOp::UnixCloseFd, vec![Some(a0)], At(0, 80592, 80613), 4u8) }?).map(|_| ()); rt.settle(result.map(|()| V::unit()))? };
+return Ok::<V, Exit>({ let mut items = Vec::with_capacity(6); let item = V::int(s9.borrow().list_count()); items.push(item); let item = V::int(s11); items.push(item); let item = V::int(s12); items.push(item); let item = V::int(s13); items.push(item); let item = V::int(rt.sub(s14, (1075838976_i64), At(0, 80651, 80666))?); items.push(item); let item = V::int(rt.add(s2, len3, At(0, 80668, 80687))?); items.push(item); V::list(items) });
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -2626,4 +2653,5 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 211, name: "case_spread_width_join", depth: 2, fallible: false, run: |rt, image, args| xsh_211_case_spread_width_join(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
     Native { index: 212, name: "spread_fault_base", depth: 1, fallible: false, run: |rt, image, args| xsh_212_spread_fault_base(rt, image, args.at(0).int()), boundaries: &[] },
     Native { index: 213, name: "case_spread_fault_order", depth: 2, fallible: false, run: |rt, image, args| xsh_213_case_spread_fault_order(rt, image, args.at(0).int(), args.at(1).text()), boundaries: &[] },
+    Native { index: 217, name: "case_hybrid_hv_vcpu", depth: 1, fallible: true, run: |rt, image, args| xsh_217_case_hybrid_hv_vcpu(rt, image, args.at(0).int(), args.at(1).int(), args.at(2).int(), args.at(3).text()), boundaries: &[] },
 ];
