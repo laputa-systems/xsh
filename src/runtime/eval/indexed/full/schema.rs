@@ -554,6 +554,24 @@ macro_rules! instruction_schema {
             FrameControl,
         }
 
+        pub(in crate::runtime::eval) const EAGER_ATOM_BY_ORDINAL: [bool; 256] = {
+            let mut table = [false; 256];
+            $($(table[FullTag::$tag as usize] = instruction_schema!(@eager_atom $($classification)?);)*)*
+            table
+        };
+
+        pub(in crate::runtime::eval) const IN_PLACE_CLASS_BY_ORDINAL: [InPlaceClass; 256] = {
+            let mut table = [InPlaceClass::Scheduled; 256];
+            $($(table[FullTag::$tag as usize] = InPlaceClass::$class;)*)*
+            table
+        };
+
+        pub(in crate::runtime::eval) const FRAME_STRATEGY_BY_ORDINAL: [FrameStrategy; 256] = {
+            let mut table = [FrameStrategy::FrameApply; 256];
+            $($(table[FullTag::$tag as usize] = FrameStrategy::$strategy;)*)*
+            table
+        };
+
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub(in crate::runtime::eval) enum RouteWitnessCapability {
             RecursiveApply,
@@ -576,16 +594,14 @@ macro_rules! instruction_schema {
                 }
             }
 
+            #[inline]
             pub(in crate::runtime::eval) fn in_place_class(self) -> InPlaceClass {
-                match self {
-                    $($(Self::$tag => InPlaceClass::$class,)*)*
-                }
+                IN_PLACE_CLASS_BY_ORDINAL[self as usize]
             }
 
+            #[inline]
             pub(in crate::runtime::eval) fn frame_strategy(self) -> FrameStrategy {
-                match self {
-                    $($(Self::$tag => FrameStrategy::$strategy,)*)*
-                }
+                FRAME_STRATEGY_BY_ORDINAL[self as usize]
             }
 
             pub(in crate::runtime::eval) fn route_witness_capability(
@@ -627,10 +643,9 @@ macro_rules! instruction_schema {
                 candidate.map(|(tag, _)| tag)
             }
 
+            #[inline]
             pub(in crate::runtime::eval) fn is_eager_atom(self) -> bool {
-                match self {
-                    $($(Self::$tag => instruction_schema!(@eager_atom $($classification)?),)*)*
-                }
+                EAGER_ATOM_BY_ORDINAL[self as usize]
             }
 
             #[inline]
@@ -656,7 +671,7 @@ macro_rules! instruction_schema {
         ];
 
         impl FullTag {
-            pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
+            fn compute_payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
                 match self {
                     $($(Self::$tag => super::wire_shape::cached_payload!(Vec<super::wire_shape::PayloadShape>; vec![
                         $($(<$tuple_ty as super::wire_shape::PayloadWords>::shape(),)*)?
@@ -864,6 +879,25 @@ macro_rules! instruction_schema {
             }
         )*
     };
+}
+
+/// Every instruction tag's payload shape, indexed by its byte ordinal once.
+fn payload_shape_table() -> &'static [&'static [super::wire_shape::PayloadShape]; 256] {
+    static TABLE: std::sync::OnceLock<[&'static [super::wire_shape::PayloadShape]; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table: [&'static [super::wire_shape::PayloadShape]; 256] = [&[]; 256];
+        for tag in INSTRUCTION_TAGS {
+            table[*tag as usize] = tag.compute_payload_shape();
+        }
+        table
+    })
+}
+
+impl FullTag {
+    #[inline]
+    pub(in crate::runtime::eval) fn payload_shape(self) -> &'static [super::wire_shape::PayloadShape] {
+        payload_shape_table()[self as usize]
+    }
 }
 
 instruction_schema! {

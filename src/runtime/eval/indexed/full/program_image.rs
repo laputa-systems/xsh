@@ -738,6 +738,7 @@ impl PlainWord for u32 {}
 impl PlainWord for u64 {}
 #[cfg(target_endian = "little")]
 impl PlainWord for i64 {}
+const _: () = assert!(size_of::<bool>() == 1);
 #[cfg(target_endian = "little")]
 const _: () = assert!(size_of::<IrData>() == 8);
 #[cfg(target_endian = "little")]
@@ -885,13 +886,16 @@ impl ImageCodec for bool {
 
     fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
         let bytes = input.take_bytes(len)?;
-        let mut values = Vec::with_capacity(len);
-        for &byte in bytes {
-            match byte {
-                0 => values.push(false),
-                1 => values.push(true),
-                _ => return malformed("a flag is not 0 or 1"),
-            }
+        if bytes.iter().any(|&byte| byte > 1) {
+            return malformed("a flag is not 0 or 1");
+        }
+        let mut values: Vec<Self> = Vec::with_capacity(len);
+        // SAFETY: structure(none): every byte of `bytes` was checked to be 0 or
+        // 1, the only valid `bool` bit patterns, and `bool` is one byte wide, so
+        // the copy initializes all `len` elements of `values`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), values.as_mut_ptr().cast::<u8>(), len);
+            values.set_len(len);
         }
         Ok(values)
     }

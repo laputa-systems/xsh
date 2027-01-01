@@ -7,7 +7,7 @@
 
 use super::decode::CallArgView;
 use super::schema::{ExprView, PatternView, StmtView};
-use super::wire_shape::{PayloadShape, WordRole};
+use super::wire_shape::{PayloadShape, SimplePayload, WordRole, choice_variant, simple_payload_table};
 use super::{ExecutableOwner, FullDriverTag, FullExecution, FullStore, FullTag, IR_NONE, IrData};
 use crate::modules::RuntimeOp;
 use crate::syntax::node::AssignOp;
@@ -198,7 +198,7 @@ impl FullExecution<'_> {
             let tag = *store.tags.get(id)?;
             if tag.may_repeat() { continue; }
             if let Some(slot) = self.parameter_read(id as u32) { reads.push((id as u32, slot)); }
-            walk.row(tag.payload_shape(), store.data[id])?;
+            walk.instruction_row(tag, store.data[id])?;
         }
         Some(reads)
     }
@@ -233,7 +233,7 @@ impl FullTag {
 fn slot_words(store: &FullStore, range: std::ops::Range<usize>, slot: u32) -> Option<usize> {
     let mut walk = SlotWalk { store, slot, found: 0, pending: SmallVec::new() };
     for instruction in range {
-        walk.row(store.tags[instruction].payload_shape(), store.data[instruction])?;
+        walk.instruction_row(store.tags[instruction], store.data[instruction])?;
         while let Some((role, id)) = walk.pending.pop() {
             match role {
                 WordRole::Pattern => walk.row(store.patterns.get(id)?.payload_shape(), store.pattern_data[id])?,
@@ -257,7 +257,7 @@ fn only_reader_before_write(store: &FullStore, root: u32, slot: u32) -> Option<b
             _ => {
                 let tag = *store.tags.get(id)?;
                 if matches!(tag, FullTag::StmtBreak | FullTag::StmtBreakValue | FullTag::StmtContinue) { return Some(false); }
-                walk.row(tag.payload_shape(), store.data[id])?;
+                walk.instruction_row(tag, store.data[id])?;
             }
         }
     }
@@ -294,7 +294,7 @@ fn slot_words_in_expression(store: &FullStore, root: u32, slot: u32) -> Option<u
             _ => {
                 let tag = *store.tags.get(id)?;
                 if matches!(tag, FullTag::StmtBreak | FullTag::StmtBreakValue | FullTag::StmtContinue) { return None; }
-                walk.row(tag.payload_shape(), store.data[id])?;
+                walk.instruction_row(tag, store.data[id])?;
             }
         }
     }
@@ -485,6 +485,34 @@ struct SlotWalk<'a> {
 }
 
 impl SlotWalk<'_> {
+    fn instruction_row(&mut self, tag: FullTag, data: IrData) -> Option<()> {
+        match simple_payload_table()[tag as usize] {
+            Some(shape) => self.row_simple(shape, data),
+            None => self.row(tag.payload_shape(), data),
+        }
+    }
+
+    fn row_simple(&mut self, shape: &SimplePayload, data: IrData) -> Option<()> {
+        if shape.child_program { return None; }
+        let range = data.range().bounds(self.store.extra.len())?;
+        if range.len() != shape.len as usize { return None; }
+        let words = &self.store.extra[range.start..range.end];
+        for &(offset, count) in &shape.closed_choices {
+            if words[offset as usize] >= count { return None; }
+        }
+        for &offset in &shape.slots {
+            self.found += usize::from(words[offset as usize] == self.slot);
+        }
+        for &(offset, role) in &shape.checks {
+            if matches!(role, WordRole::Expr | WordRole::Stmt | WordRole::Int | WordRole::Bool
+                | WordRole::Pattern | WordRole::Stage)
+            {
+                self.pending.push((role, words[offset as usize] as usize));
+            }
+        }
+        Some(())
+    }
+
     fn row(&mut self, fields: &[PayloadShape], data: IrData) -> Option<()> {
         let range = data.range().bounds(self.store.extra.len())?;
         let mut cursor = range.start;
@@ -515,7 +543,7 @@ impl SlotWalk<'_> {
             PayloadShape::Fields(fields) => for field in fields { self.shape(field, cursor, end)?; },
             PayloadShape::Choice(variants) => {
                 let tag = self.take(cursor, end)?;
-                self.shape(&variants.iter().find(|(candidate, _)| *candidate == tag)?.1, cursor, end)?;
+                self.shape(choice_variant(variants, tag)?, cursor, end)?;
             }
             PayloadShape::Repeat(element) => for _ in 0..self.take(cursor, end)? { self.shape(element, cursor, end)?; },
             PayloadShape::Block(_, element) => {
@@ -524,7 +552,7 @@ impl SlotWalk<'_> {
                 let mut cursor = range.start;
                 self.shape(element, &mut cursor, range.end)?;
             }
-            PayloadShape::Named(_, definition) => self.shape(definition(), cursor, end)?,
+            PayloadShape::Named(named) => self.shape(named.shape(), cursor, end)?,
             // A text pattern binds holes of its own; its words follow a list
             // this walk does not size.
             PayloadShape::TextPattern => return None,
