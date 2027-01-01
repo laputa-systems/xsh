@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-781"
+  },
+  "title": "Interactive xshi re-enters the prompt after a termination signal",
+  "priority": "P3",
+  "state": "open",
+  "problem": "A SIGTERM or SIGHUP delivered to interactive xshi can print a prompt after cleanup. `crates/xshi/src/interactive/term.rs` installs `restore_terminal_on_signal` for SIGTERM/SIGHUP/etc.; the handler restores the termios and writes `\\x1b[?2004l`, then `_exit(128 + signal)`. While the handler runs on the receiving thread, the main thread can re-enter `RawMode::enable()` (interactive/repl.rs, interactive/pk.rs) which puts the terminal back in raw mode and writes the bracketed-paste-on sequence `\\x1b[?2004h` (the prompt) before `_exit` completes, so the terminal sees a prompt after the cleanup escapes. macos27's F4-51 lane hit this on the frozen df05e890-era pin (xshi_parity catchup sigterm/sighup flake: container 24.04 catchup 8/10 isolated, full binary 376/1 in 2/4 runs; native xsh 35/35; editor flake 10/10 isolated and 20/20 loaded; probe lib_parity_catchup_sigterm). The race is still present in current master's term.rs.",
+  "recommendation": "Set a `TERMINATING: AtomicBool` in `restore_terminal_on_signal` before restoring the terminal, and check it in `RawMode::enable()` (and any code that reopens raw mode or writes the prompt) so once termination is in progress the raw-mode reopen and the `\\x1b[?2004h` prompt are skipped and the caller returns instead of blocking/printing. macos27's lane validated this shape on native: 5/5 pass with a 400 ms injected window. Reproduce with their `lib_parity_catchup_sigterm` probe or an equivalent harness that delivers SIGTERM/SIGHUP while xshi is at or returning to the prompt.",
+  "done_when": [
+    "When SIGTERM or SIGHUP lands in the window between terminal cleanup and exit, interactive xshi prints no `\\x1b[?2004h` prompt (or any prompt output) after the `\\x1b[?2004l` cleanup, and exits with 128 + signal.",
+    "The catchup sigterm/sighup probe (macos27 F4-51 `lib_parity_catchup_sigterm` or an equivalent) passes repeatedly, including with an injected delay between cleanup and `_exit`.",
+    "Normal Ctrl-C handling and ordinary interactive use are unchanged."
+  ],
+  "scope": [
+    "crates/xshi/src/interactive"
+  ]
+}
