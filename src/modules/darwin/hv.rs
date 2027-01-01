@@ -1180,12 +1180,19 @@ mod tests {
 
     #[test]
     fn vm_create_denies_without_the_entitlement_or_builds_one_vm() {
+        // An unsigned test binary fails closed: `Denied` when Hypervisor.framework exists on the
+        // host but the binary lacks the `com.apple.security.hypervisor` entitlement, or
+        // `Unsupported` on a host without Hypervisor.framework, such as the virtualized m1-max
+        // CI runner (guests only boot where Hypervisor.framework is available).
         match darwin::vm_create() {
-            Err(failure) => {
-                assert_eq!(failure.kind, Kind::Denied, "{}", failure.detail);
-                assert_eq!(failure.code, Some(0xfae9_4007));
-                assert!(failure.detail.contains("com.apple.security.hypervisor"));
-            }
+            Err(failure) => match failure.kind {
+                Kind::Denied => {
+                    assert_eq!(failure.code, Some(0xfae9_4007));
+                    assert!(failure.detail.contains("com.apple.security.hypervisor"));
+                }
+                Kind::Unsupported => assert_eq!(failure.code, Some(0xfae9_400f)),
+                other => panic!("unexpected failure kind {other:?}: {}", failure.detail),
+            },
             Ok(vm) => {
                 assert_eq!(darwin::vm_create().unwrap_err().kind, Kind::Busy);
                 assert_eq!(darwin::stop(vm).unwrap(), ());
