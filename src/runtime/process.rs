@@ -1020,6 +1020,18 @@ pub(crate) fn signal_wake_reader() -> io::Result<BorrowedFd<'static>> {
     }
 }
 
+/// The signal wake reader when its pipe is already open. The pipe is created on
+/// demand by the waits that need it; a process wait polls it only when it
+/// exists so a script that never opened it keeps its descriptor count (the
+/// cancellation handlers fall back to the periodic checkpoint when no wake
+/// pipe is open).
+pub(crate) fn open_signal_wake_reader() -> Option<BorrowedFd<'static>> {
+    match SIGNAL_WAKE.get() {
+        Some(Ok(wake)) => Some(wake.reader.as_fd()),
+        _ => None,
+    }
+}
+
 pub(crate) fn drain_signal_wake() {
     if let Some(Ok(wake)) = SIGNAL_WAKE.get() {
         let mut sink = [0u8; 64];
@@ -2611,7 +2623,7 @@ impl ManagedChild {
                 (self.child.stdin.as_ref().map(AsFd::as_fd), revent::PollFlags::OUT),
         };
         let Some(fd) = fd else { return Ok(()) };
-        let wake = signal_wake_reader().ok();
+        let wake = open_signal_wake_reader();
         let (exit_ready, woken) = {
             let mut pollfds = Vec::with_capacity(3);
             pollfds.push(revent::PollFd::from_borrowed_fd(fd, events));
@@ -4120,7 +4132,7 @@ pub(crate) fn open_child_exit_fd(_pid: u32) -> Option<OwnedFd> {
 }
 
 pub(crate) fn await_child_exit<'fd>(exit_fds: impl Iterator<Item = &'fd OwnedFd>, limit: Duration) {
-    let wake = signal_wake_reader().ok();
+    let wake = open_signal_wake_reader();
     let mut pollfds: Vec<revent::PollFd<'fd>> = exit_fds
         .map(|fd| revent::PollFd::from_borrowed_fd(fd.as_fd(), revent::PollFlags::IN))
         .collect();
