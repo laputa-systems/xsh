@@ -12710,3 +12710,93 @@ mod lowered_value_layout_tests {
         assert!(std::mem::size_of::<DenseList>() <= std::mem::size_of::<LoweredValue>());
     }
 }
+
+#[cfg(test)]
+mod shared_tag_value_tests {
+    use super::{LoweredTagFields, LoweredTagValue, LoweredValue, Name};
+    use std::sync::Arc;
+
+    fn tag(name: &str, fields: Vec<LoweredValue>) -> LoweredValue {
+        LoweredValue::Tag(Arc::new(LoweredTagValue {
+            type_name: Name::intern("Ast"),
+            name: Arc::from(name),
+            fields: LoweredTagFields::from_vec(fields),
+            wire: None,
+        }))
+    }
+
+    #[test]
+    fn recursive_tag_binding_shares_its_subtree_without_cloning_it() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut node = tag("Atom", vec![LoweredValue::Str(Arc::from("a"))]);
+            for _ in 0..400 {
+                node = tag("Binary", vec![node, LoweredValue::Int(1)]);
+            }
+            let (root_pointer, child_pointer) = match &node {
+                LoweredValue::Tag(root) => {
+                    let LoweredValue::Tag(child) = &root.fields[0] else {
+                        unreachable!("left-deep chain child is a tag")
+                    };
+                    (Arc::as_ptr(root), Arc::as_ptr(child))
+                }
+                _ => unreachable!("built node is a tag"),
+            };
+            let bound = node.clone();
+            let (original_root, bound_root) = match (&node, &bound) {
+                (LoweredValue::Tag(original), LoweredValue::Tag(bound)) => (original, bound),
+                _ => unreachable!("bound value is a tag"),
+            };
+            assert!(Arc::ptr_eq(original_root, bound_root));
+            assert_eq!(Arc::as_ptr(bound_root), root_pointer);
+            assert_eq!(Arc::strong_count(bound_root), 2);
+            let LoweredValue::Tag(bound_child) = &bound_root.fields[0] else {
+                unreachable!("bound child is a tag")
+            };
+            assert_eq!(Arc::as_ptr(bound_child), child_pointer);
+            // Cloning the root must not walk the tree: the child keeps one owner.
+            assert_eq!(Arc::strong_count(bound_child), 1);
+            assert_eq!(node, bound);
+        });
+    }
+
+    #[test]
+    fn mutating_a_bound_tag_subtree_leaves_the_original_unchanged() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let original = tag(
+                "Binary",
+                vec![tag("Atom", vec![LoweredValue::Int(1)]), LoweredValue::Int(9)],
+            );
+            let mut bound = original.clone();
+            let (LoweredValue::Tag(original_root), LoweredValue::Tag(bound_root)) =
+                (&original, &bound)
+            else {
+                unreachable!("built values are tags")
+            };
+            assert!(Arc::ptr_eq(original_root, bound_root));
+            bound.visit_children_mut(
+                &mut |child| {
+                    if let LoweredValue::Tag(tag) = child {
+                        Arc::make_mut(tag).fields[0] = LoweredValue::Int(2);
+                    }
+                },
+                &mut |_| {},
+            );
+            let (LoweredValue::Tag(original_root), LoweredValue::Tag(bound_root)) =
+                (&original, &bound)
+            else {
+                unreachable!("built values are tags")
+            };
+            assert!(!Arc::ptr_eq(original_root, bound_root));
+            assert_eq!(
+                original_root.fields[0],
+                tag("Atom", vec![LoweredValue::Int(1)])
+            );
+            assert_eq!(
+                bound_root.fields[0],
+                tag("Atom", vec![LoweredValue::Int(2)])
+            );
+            assert_eq!(original_root.fields[1], LoweredValue::Int(9));
+            assert_eq!(bound_root.fields[1], LoweredValue::Int(9));
+        });
+    }
+}
