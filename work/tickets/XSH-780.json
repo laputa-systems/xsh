@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-780"
+  },
+  "title": "Recursive enum values copy bound subtrees (AST traversal pays O(subtree) per binding)",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xsqlite's compile-side profiling found recursive enum value semantics copy the bound subtree: binding `ast.Binary(op, left, right)` copies the bound subtree, so a pure traversal of a 401-node left-deep `OR` AST tree (count_nodes) costs 11.7 ms against ~0.1 ms expected; a rebuild costs 10 ms; scaling is n^1.7–2. A 50-atom left-deep OR filter compiles in 17.6 ms vs 3.4 ms for the same 50 atoms as a balanced parenthesized tree; a 200-atom OR parses in 122–175 ms and compiles in 92–181 ms; with subqueries (rec 1148) compile_expr is 261 ms of a ~280–560 ms step; rec 1534 compile_expr 160 ms. `match` itself copies, and xsqlite found no idiom to avoid it. Impact: xsqlite's compile pass is dominated by this, and any script traversing an AST or tree built from recursive enums pays the same.",
+  "recommendation": "Avoid copying bound recursive-enum payloads on every binding and match: represent them as a shared/refcounted handle or flat arena index (so binding or matching hands over a reference), or provide a non-copying binding/match idiom documented for AST traversals. Preserve value semantics for mutation (copy-on-write where a subtree is modified) so programs stay observably the same. Measure with the same 401-node left-deep OR count_nodes micro-bench and the 50/200-atom OR filter compile times.",
+  "done_when": [
+    "The 401-node left-deep OR count_nodes micro-bench falls from 11.7 ms to well under 1 ms, and the 50-atom OR filter compile drops from 17.6 ms toward the 3.4 ms balanced-tree time (dated measurement).",
+    "Value semantics are unchanged: mutating a bound subtree does not alter the original; existing tests pass and compare stays 0 differ."
+  ],
+  "scope": [
+    "src/runtime/eval",
+    "src/runtime/eval/indexed",
+    "docs/measurements"
+  ]
+}
