@@ -482,13 +482,11 @@ impl Vcpu {
     fn spawn(vm_handle: i64, handle: i64) -> Result<Arc<Vcpu>, Failure> {
         let (bell, ringer) = UnixDatagram::pair().map_err(|error| Failure::io("creating the exit descriptor", &error))?;
         // A full queue makes a send fail with EAGAIN; never raise SIGPIPE.
-        let one: libc::c_int = 1;
-        // SAFETY: the descriptor is open, and the option takes a c_int by value.
-        let set = unsafe {
-            libc::setsockopt(ringer.as_raw_fd(), libc::SOL_SOCKET, libc::SO_NOSIGPIPE, (&raw const one).cast(), std::mem::size_of_val(&one) as libc::socklen_t)
-        };
-        if set != 0 {
-            return Err(Failure::io("marking the exit socket NOSIGPIPE", &io::Error::last_os_error()));
+        if let Err(error) = rustix::net::sockopt::set_socket_nosigpipe(&ringer, true) {
+            return Err(Failure::io(
+                "marking the exit socket NOSIGPIPE",
+                &io::Error::from_raw_os_error(error.raw_os_error()),
+            ));
         }
         let shared = Arc::new(VcpuShared {
             op: Mutex::new(()),
