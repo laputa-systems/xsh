@@ -662,6 +662,31 @@ modules do not block an exact set.
 "#,
     },
     HelpSection {
+        title: "Impact selection (--record-impact, --affected)",
+        text: r#"
+`--record-impact PATH` atomically writes a versioned per-test impact index
+after a successful full run from a clean Git checkout. `--affected PATH` reads
+that index and selects tests affected by Git content changes, including
+untracked files. `--affected-since REV` requires REV to match the index's
+recording base; a mismatch runs the full suite. Invalid, stale, unsafe, or
+empty selections also run the full suite.
+
+`--shadow` runs the full suite and compares its results with affected
+selection. `--explain` prints the selection reason for each test to stderr.
+`--impact-json PATH` writes a schema-1 object with `schema`, `mode`,
+`selected_ids`, `omitted_ids`, `missed_failures`, `fallback`, `selected_us`,
+`total_us` and `selection_us`. The ID arrays are sorted, durations are integer
+sums, `mode` is `affected` or `shadow`, and `fallback` is null or a reason.
+These options do not change the test lifecycle event stream.
+
+`--record-impact` cannot combine with `--affected`. Both impact modes reject
+positional filters, `--exact`, `--exact-id`, `--exact-ids-file`, `--list`,
+`--list-json` and `--fail-fast`. `--record-impact` also rejects
+`--isolate-files`. `--affected-since`, `--shadow`, `--explain` and
+`--impact-json` require `--affected`. Invalid option combinations exit 2.
+"#,
+    },
+    HelpSection {
         title: "Discovery progress (--progress)",
         text: r#"
 `--progress` reports discovery, loading and checking on standard error,

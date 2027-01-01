@@ -105,7 +105,7 @@ struct NativeProvenance {
 #[derive(Debug, Eq, PartialEq, deser::Deserialize, deser::Serialize)]
 struct PackageMember { name: String, bytes: u64, sha256: String }
 
-fn sha256_reader(mut reader: impl Read) -> std::io::Result<String> {
+pub(crate) fn sha256_reader(mut reader: impl Read) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 32 * 1024];

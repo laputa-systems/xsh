@@ -493,7 +493,7 @@ fn diagnostic_rows(diagnostics: &[Diagnostic], sources: &SourceMap) -> Vec<Surfa
         .collect()
 }
 
-fn import_closure(
+pub(crate) fn import_closure(
     entry_file: &str,
     entry_statements: ArenaRange,
     program: &ArenaProgram,
@@ -585,7 +585,7 @@ fn normalize_import_path(name: &str, cwd: Option<&Path>) -> String {
     absolute.to_string_lossy().into_owned()
 }
 
-fn lexical_normalize(path: &Path) -> PathBuf {
+pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut normalized = PathBuf::new();
     for component in path.components() {

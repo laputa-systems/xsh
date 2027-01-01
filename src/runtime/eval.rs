@@ -4682,6 +4682,8 @@ struct CoverageCounts {
 
 struct CoverageShared {
     counted_trace: bool,
+    #[cfg(feature = "native-tests")]
+    impact: Option<Arc<Mutex<Option<std::collections::BTreeSet<PathBuf>>>>>,
     data: Mutex<CoverageData>,
 }
 
@@ -4882,11 +4884,12 @@ struct LoweredSharedState {
 }
 
 #[cfg(feature = "native-tests")]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum TestObservation {
     None,
     Trace,
     Coverage,
+    Impact(Arc<Mutex<Option<std::collections::BTreeSet<PathBuf>>>>),
 }
 
 #[cfg(feature = "native-tests")]
@@ -4916,6 +4919,21 @@ impl PreparedTestProgram {
         cancellation: TestCancellation,
     ) -> TestEvalOutput {
         self.eval_test_observed(test_name, ctx, TestObservation::Coverage, force_frames, env_overlay, cancellation)
+    }
+
+    #[doc(hidden)]
+    pub fn eval_test_for_impact(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> (TestEvalOutput, Option<std::collections::BTreeSet<PathBuf>>) {
+        let paths = Arc::new(Mutex::new(None));
+        let output = self.eval_test_observed(test_name, ctx, TestObservation::Impact(Arc::clone(&paths)), force_frames, env_overlay, cancellation);
+        let paths = paths.lock().ok().and_then(|mut paths| paths.take());
+        (output, paths)
     }
 
     fn eval_test_observed(
@@ -4975,7 +4993,7 @@ impl PreparedTestProgram {
         let symbols = self.symbols.clone();
         run_eval(move || {
             symbols.with_current(|| {
-                let trace_enabled = !matches!(observation, TestObservation::None);
+                let trace_enabled = !matches!(&observation, TestObservation::None);
                 if !trace_enabled && let Some(failure) = &self.setup_failure {
                     return failure.clone();
                 }
@@ -4998,8 +5016,16 @@ impl PreparedTestProgram {
                     evaluator = evaluator.with_env_var(name, value);
                 }
                 evaluator = evaluator.without_harness_control_env();
-                if matches!(observation, TestObservation::Coverage) {
+                if matches!(&observation, TestObservation::Coverage | TestObservation::Impact(_)) {
                     evaluator = evaluator.with_coverage_tracing();
+                    if let TestObservation::Impact(paths) = observation {
+                        if let Ok(mut collected) = paths.lock() {
+                            *collected = Some(std::collections::BTreeSet::new());
+                        }
+                        if let Some(coverage) = &mut evaluator.coverage {
+                            Arc::get_mut(&mut coverage.shared).expect("new coverage collector").impact = Some(paths);
+                        }
+                    }
                 } else {
                     if coverage_enabled {
                         evaluator = evaluator.with_coverage();
@@ -5565,6 +5591,8 @@ impl Evaluator {
     fn with_coverage_mode(mut self, counted_trace: bool) -> Self {
         self.coverage = Some(CoverageCounts::new(Arc::new(CoverageShared {
             counted_trace,
+            #[cfg(feature = "native-tests")]
+            impact: None,
             data: Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new(), trace_sites: BTreeMap::new() }),
         })));
         self
@@ -10358,6 +10386,7 @@ impl Evaluator {
     /// at the evaluator's working directory.
     pub(super) fn kernel_path(&self, path: &PathValue) -> PathBuf {
         let path = pathbuf_from_path_value(path);
+        self.observe_impact_path(&path);
         if path.is_absolute() || PROCESS_CWD.get() == Some(&self.cwd) {
             path
         } else {
@@ -10369,11 +10398,30 @@ impl Evaluator {
     /// paths at the evaluator's current working directory.
     pub(super) fn host_path(&self, path: &PathValue) -> PathBuf {
         let path = pathbuf_from_path_value(path);
+        self.observe_impact_path(&path);
         if path.is_absolute() {
             path
         } else {
             self.cwd.join(path)
         }
+    }
+
+    fn observe_impact_path(&self, path: &std::path::Path) {
+        #[cfg(feature = "native-tests")]
+        if let Some(paths) = self.coverage.as_ref().and_then(|coverage| coverage.shared.impact.as_ref()) {
+            let Ok(mut paths) = paths.lock() else { return };
+            let Some(collected) = paths.as_mut() else { return };
+            let absolute = if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) };
+            if !absolute.is_absolute() {
+                *paths = None;
+            } else if !collected.contains(&absolute) && collected.len() >= 4096 {
+                *paths = None;
+            } else {
+                collected.insert(absolute);
+            }
+        }
+        #[cfg(not(feature = "native-tests"))]
+        let _ = path;
     }
 }
 

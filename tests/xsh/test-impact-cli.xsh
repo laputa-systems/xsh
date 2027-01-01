@@ -1,0 +1,168 @@
+type Captured = {status: Status, stdout: Str, stderr: Str}
+type Impact = {schema: Int, mode: Str, selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str], fallback: Str?, selected_us: Int, total_us: Int, selection_us: Int}
+type Event = {event: Str}
+type RunStarted = {selected: List[Str]}
+type CaseFinished = {case_id: Str, outcome: Str}
+type Outcome = {id: Str, outcome: Str}
+
+proc invoke(ctx: TestContext, root: Path, args: List[Str]) -> Result[Captured] {
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let out = fp"{root}/.work/stdout"
+  let err = fp"{root}/.work/stderr"
+  let command = process.command_argv(tool, [tool, "test", @args], cwd: root, stdout: out, stderr: err)
+  let status = process.run(command)?
+  Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
+}
+
+proc git(root: Path, args: List[Str]) -> Result[Str] {
+  let out = fp"{root}/.work/git-out"
+  let err = fp"{root}/.work/git-err"
+  let command = process.command_argv("git", ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", @args], cwd: root, env: {GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null"}, stdout: out, stderr: err)
+  let status = process.run(command)?
+  assert status.exited_with(0), err.read_text()?
+  out.read_text()
+}
+
+proc project(ctx: TestContext) -> Result[Path] {
+  let root = test.temp_dir(ctx)?.resolve()?
+  fp"{root}/.work".mkdir()
+  fp"{root}/tests".mkdir()
+  fp"{root}/.gitignore".write(".work/\n")
+  fp"{root}/tests/leaf.xsh".write("##! Leaf.\n## Value.\nexport pure value() -> Int { 1 }\n")
+  fp"{root}/tests/middle.xsh".write("##! Middle.\nuse leaf\n## Value.\nexport pure value() -> Int { leaf.value() }\n")
+  fp"{root}/tests/a.xsh".write("use middle\ntest alpha { |_| assert middle.value() == 1 }\n")
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert true }\n")
+  fp"{root}/fixture.txt".write("original\n")
+  let _ = git(root, ["init", "-q"])?
+  let _ = git(root, ["commit", "--allow-empty", "-qm", "previous"])?
+  let _ = git(root, ["add", "."])?
+  let _ = git(root, ["commit", "-qm", "baseline"])?
+  let recorded = invoke(ctx, root, ["--record-impact", ".work/index"])?
+  assert recorded.status.exited_with(0), recorded.stdout + recorded.stderr
+  Ok(root)
+}
+
+proc impact(root: Path) -> Result[Impact] {
+  let result = json.read(fp"{root}/.work/impact.json")?.require(Impact)?
+  assert result.schema == 1 and result.selected_us >= 0 and result.total_us >= 0 and result.selection_us >= 0
+  Ok(result)
+}
+
+proc events(root: Path, expected: List[Outcome]) -> Result[Unit] {
+  let rows = fp"{root}/.work/events.jsonl".read_text()?.split("\n")
+  let first = json.decode(rows[0])?
+  assert first.require(Event)?.event == "run_started"
+  let started = first.require(RunStarted)?
+  assert started.selected.len() == expected.len()
+  var finished: List[Outcome] = []
+  for line in rows[1..-1] {
+    let row = json.decode(line)?
+    if row.require(Event)?.event == "case_finished" {
+      let case = row.require(CaseFinished)?
+      finished += [{id: case.case_id, outcome: case.outcome}]
+    }
+  }
+  assert finished.len() == expected.len()
+  for case in expected {
+    assert case.id in started.selected and case in finished
+  }
+  fp"{root}/.work/events.jsonl".remove()
+}
+
+test test_impact_transitive_selection_and_shadow_execute_real_cases { |ctx|
+  let root = project(ctx)?
+  fp"{root}/tests/leaf.xsh".write("##! Leaf.\n## Value.\nexport pure value() -> Int { 2 }\n")
+  let args = ["--affected", ".work/index", "--impact-json", ".work/impact.json", "--events-jsonl", ".work/events.jsonl", "--explain"]
+  let selected = invoke(ctx, root, args)?
+  assert selected.status.exited_with(1), selected.stdout + selected.stderr
+  let result = impact(root)?
+  assert result.mode == "affected" and result.fallback == null
+  assert result.selected_ids == ["tests/a.xsh::alpha"]
+  assert result.omitted_ids == ["tests/b.xsh::beta"]
+  assert "tests/a.xsh::alpha" in selected.stderr and "tests/b.xsh::beta" in selected.stderr
+  events(root, [{id: "tests/a.xsh::alpha", outcome: "failed"}])?
+
+  let shadow = invoke(ctx, root, [@args, "--shadow"])?
+  assert shadow.status.exited_with(1), shadow.stdout + shadow.stderr
+  let compared = impact(root)?
+  assert compared.mode == "shadow" and compared.fallback == null
+  assert compared.selected_ids == ["tests/a.xsh::alpha"] and compared.omitted_ids == ["tests/b.xsh::beta"]
+  assert compared.missed_failures == []
+  events(root, [{id: "tests/a.xsh::alpha", outcome: "failed"}, {id: "tests/b.xsh::beta", outcome: "passed"}])?
+}
+
+test test_impact_existing_test_change_is_selected { |ctx|
+  let root = project(ctx)?
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert false }\n")
+  let output = invoke(ctx, root, ["--affected", ".work/index", "--impact-json", ".work/impact.json", "--events-jsonl", ".work/events.jsonl"])?
+  assert output.status.exited_with(1), output.stdout + output.stderr
+  let result = impact(root)?
+  assert result.fallback == null
+  assert result.selected_ids == ["tests/b.xsh::beta"] and result.omitted_ids == ["tests/a.xsh::alpha"]
+  events(root, [{id: "tests/b.xsh::beta", outcome: "failed"}])?
+}
+
+test test_impact_fixture_reads_and_negative_lookups_are_selected { |ctx|
+  for negative in [false, true] {
+    let root = project(ctx)?
+    let source = if negative {
+      "test alpha [fs, error] { |_| assert !(p\"absent.txt\".exists()?) }\n"
+    } else {
+      "test alpha [fs, error] { |_| assert p\"fixture.txt\".read_text()? == \"original\\n\" }\n"
+    }
+    fp"{root}/tests/a.xsh".write(source)
+    let _ = git(root, ["add", "tests/a.xsh"])?
+    let _ = git(root, ["commit", "-qm", "fixture test"])?
+    let recorded = invoke(ctx, root, ["--record-impact", ".work/index"])?
+    assert recorded.status.exited_with(0), recorded.stdout + recorded.stderr
+    if negative {
+      fp"{root}/absent.txt".write("new\n")
+    } else {
+      fp"{root}/fixture.txt".write("changed\n")
+    }
+    let output = invoke(ctx, root, ["--affected", ".work/index", "--impact-json", ".work/impact.json", "--events-jsonl", ".work/events.jsonl"])?
+    assert output.status.exited_with(1), output.stdout + output.stderr
+    let result = impact(root)?
+    assert result.fallback == null
+    assert result.selected_ids == ["tests/a.xsh::alpha"] and result.omitted_ids == ["tests/b.xsh::beta"]
+    events(root, [{id: "tests/a.xsh::alpha", outcome: "failed"}])?
+  }
+}
+
+test test_impact_unsafe_or_empty_selection_runs_full_suite { |ctx|
+  let root = project(ctx)?
+  let scenarios = ["empty", "fixture", "config", "untracked", "wrong-base", "malformed"]
+  for scenario in scenarios {
+    if scenario == "fixture" { fp"{root}/fixture.txt".write("changed\n") }
+    if scenario == "config" { fp"{root}/.gitignore".write(".work/\nunknown\n") }
+    if scenario == "untracked" { fp"{root}/unknown.txt".write("new\n") }
+    if scenario == "malformed" { fp"{root}/.work/index".write("not an index\n") }
+    let base = if scenario == "wrong-base" { ["--affected-since", "HEAD~1"] } else { [] }
+    let output = invoke(ctx, root, ["--affected", ".work/index", "--impact-json", ".work/impact.json", "--events-jsonl", ".work/events.jsonl", @base])?
+    assert output.status.exited_with(0), output.stdout + output.stderr
+    let result = impact(root)?
+    assert result.fallback != null, scenario
+    assert result.selected_ids == ["tests/a.xsh::alpha", "tests/b.xsh::beta"] and result.omitted_ids == [], scenario
+    events(root, [{id: "tests/a.xsh::alpha", outcome: "passed"}, {id: "tests/b.xsh::beta", outcome: "passed"}])?
+    if scenario == "fixture" { fp"{root}/fixture.txt".write("original\n") }
+    if scenario == "config" { fp"{root}/.gitignore".write(".work/\n") }
+    if scenario == "untracked" { fp"{root}/unknown.txt".remove() }
+  }
+}
+
+test test_impact_rejects_incompatible_options { |ctx|
+  let root = project(ctx)?
+  let combinations = [
+    ["--record-impact", ".work/index", "--affected", ".work/index"],
+    ["--affected-since", "HEAD"], ["--shadow"], ["--explain"], ["--impact-json", ".work/result"],
+    ["--affected", ".work/index", "alpha"], ["--affected", ".work/index", "--exact", "alpha"],
+    ["--affected", ".work/index", "--exact-id", "tests/a.xsh::alpha"],
+    ["--affected", ".work/index", "--list"], ["--affected", ".work/index", "--list-json"],
+    ["--affected", ".work/index", "--fail-fast"],
+    ["--record-impact", ".work/index", "alpha"], ["--record-impact", ".work/index", "--isolate-files"],
+  ]
+  for options in combinations {
+    let output = invoke(ctx, root, options)?
+    assert output.status.exited_with(2), output.stdout + output.stderr
+  }
+}
