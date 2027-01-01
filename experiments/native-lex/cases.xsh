@@ -2075,7 +2075,8 @@ proc case_hybrid_hv_vcpu(vm: Int, vcpu: Int, n: Int, text: Str) [process, net, e
   darwin.hv_set_reg(vcpu, .X1, n)
   let exited = darwin.hv_exited(vcpu)?
   darwin.hv_resume(vcpu)
-  let ready = unix.poll_fds([{fd: exited, events: ["readable"]}], timeout: time.millis(10000))?
+  let timeout_ms = 10000
+  let ready = unix.poll_fds([{fd: exited, events: ["readable"]}], timeout: time.millis(timeout_ms))?
   let exit = darwin.hv_take_exit(vcpu)?
   let canceled = if exit == .Canceled { 1 } else { 0 }
   let x0 = darwin.hv_get_reg(vcpu, .X0)?
