@@ -5382,6 +5382,18 @@ impl<'a> FullFunctionView<'a> {
         self.program.headers.get(self.program.store.functions.len(), self.index, || self.decode_header().map(Arc::new))
     }
 
+    /// The checked type of every capture of the function, in the header's capture order.
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn capture_checked_types(&self) -> SmallVec<[Option<Arc<Type>>; 4]> {
+        let function = self.program.store.functions[self.index];
+        let Some(range) = function.captures.bounds(self.program.store.captures.len()) else {
+            return SmallVec::new();
+        };
+        self.program.store.captures[range].iter()
+            .map(|capture| self.program.store.checked_type(capture.type_id).ok())
+            .collect()
+    }
+
     pub(in crate::runtime::eval) fn traceback_name(&self) -> Result<crate::trace::TracebackName, IrVerifyError> {
         let program = self.program;
         program.traceback_names.get(program.store.functions.len(), self.index, || {

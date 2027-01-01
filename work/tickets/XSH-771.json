@@ -7,7 +7,7 @@
   },
   "title": "Native-lex: compile captured top-level variables (XNET adapter hot path is 0% compiled)",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "XNET's compiled-adapter profile (xnet PR #55, main 094bae9; adapter sha256 528876f0…, 63,421,800 B; 48/77 functions compiled, 2 boundary sites) shows 0% of the per-datagram adapter hot path compiled: all 23 loop transport procedures stay interpreted because they capture top-level variables inside closures in the loop — `counters`, `session`, `live_path`, `relay_config`, `stopping`, `idle_rounds`, `started_ns`, `underlay_sock`, `dirty`, `path_file_arg`, `euid`. native-lex refuses those captures, so the loop's work never runs natively.",
   "recommendation": "Admit captured top-level variables (module-scope bindings) in hybrid compilation — either as hidden parameters or through the module's shared binding cells, reading the current value at each compiled entry so interpreted mutations are seen. Keep existing refusals for local mutable captures and fail closed where value semantics cannot be preserved; state the remaining refusal classes in the PR body. Measure with XNET's manifest (`native-lex package --hybrid` on the relay adapter) and cross-check with XTS's emit rows.",
   "done_when": [
@@ -19,5 +19,10 @@
     "experiments/native-lex",
     "src/runtime/eval/lowered_run",
     "tests"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "1a19111d6922be720fb62393f08e18330957e22d",
+    "verified": "native-lex compare reports 0 differ with the captured-top-level differential probes (interpreted mutation observed by compiled code, compiled writes observed by interpreted code, record field store and list push); compare-cases reports 3612 inputs, 0 differ and compare-cases --hybrid 4004 inputs, 0 differ. On xnet 094bae9's adapter, native-lex package --hybrid compiles 59 of 77 functions (was 48), including 11 of the 23 listed transport loop procedures that captured top-level variables; per-datagram procedures count_drop, count_oversized, relay_queue_send, mark_dirty and dump_state are compiled. Generated cases were regenerated, and cargo test --locked --features native-lex --lib native_lex passes 15 tests."
+  }
 }

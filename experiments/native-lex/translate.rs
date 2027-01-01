@@ -4,7 +4,7 @@
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, DeferKind, Effect, Expr, Function, ModuleCallSig, PackEndian, Part, Pattern, Returns, SqliteOp, Stage, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Capture, Check, Clause, DeferKind, Effect, Expr, Function, ModuleCallSig, PackEndian, Part, Pattern, Returns, SqliteOp, Stage, Step, Stmt, Ty};
 use xsh::native_lex::{effect_bits, At, Boundary, BoundaryReturn};
 
 type Emit<T = String> = Result<T, String>;
@@ -687,9 +687,67 @@ struct Translator<'f> {
     loops: usize,
     /// The block slots whose declarations are hoisted out of a defer closure.
     hoisted: Vec<usize>,
+    /// The captured slots the body reads or writes.
+    used_captures: Vec<usize>,
 }
 
 impl Translator<'_> {
+    /// The capture that holds the slot, when the slot is captured.
+    fn capture(&self, slot: usize) -> Option<&Capture> {
+        self.function.captured.iter().find(|capture| capture.slot == slot)
+    }
+
+    /// The captures the body reads or writes, in header order.
+    fn used_captures(&self) -> Vec<&Capture> {
+        self.function.captured.iter().filter(|capture| self.used_captures.contains(&capture.slot)).collect()
+    }
+
+    /// The runtime call that loads the captured binding's current value.
+    fn capture_load(&self, capture: &Capture) -> String {
+        match capture.ty {
+            Ty::Int => format!("rt.capture_int({}, {})", self.function.index, capture.slot),
+            Ty::Bool => format!("rt.capture_bool({}, {})", self.function.index, capture.slot),
+            _ => format!("rt.capture_value({}, {})", self.function.index, capture.slot),
+        }
+    }
+
+    /// The statement that stores the local capture back into its shared binding.
+    fn publish_capture(&self, capture: &Capture) -> String {
+        match capture.ty {
+            Ty::Int => format!("__capture_stamp = rt.publish_capture_int({}, {}, s{})?;", self.function.index, capture.slot, capture.slot),
+            Ty::Bool => format!("__capture_stamp = rt.publish_capture_bool({}, {}, s{})?;", self.function.index, capture.slot, capture.slot),
+            _ => format!("__capture_stamp = rt.publish_capture_value({}, {}, s{}.clone())?;", self.function.index, capture.slot, capture.slot),
+        }
+    }
+
+    /// The code that reloads every mutable capture whose shared binding changed since the last load.
+    fn sync_captures(&self) -> String {
+        let mutable: Vec<&Capture> = self.used_captures().into_iter().filter(|capture| capture.mutable).collect();
+        if mutable.is_empty() { return String::new(); }
+        let mut code = String::from("if __capture_stamp != rt.capture_stamp() {");
+        for capture in mutable {
+            let _ = write!(code, " s{} = {}?;", capture.slot, self.capture_load(capture));
+        }
+        code.push_str(" __capture_stamp = rt.capture_stamp(); }");
+        code
+    }
+
+    /// A runtime call's `Result` expression with the mutable captures reloaded before it returns.
+    fn sync_after(&self, call: String) -> String {
+        let sync = self.sync_captures();
+        if sync.is_empty() { call } else { format!("({{ let __outcome = {call}; {sync} __outcome }})") }
+    }
+
+    /// `rt.poll`, with the mutable captures reloaded afterwards.
+    fn poll_sync(&self, span: At) -> String {
+        format!("{}?", self.sync_after(format!("rt.poll({})", at(span))))
+    }
+
+    /// `rt.poll_while`, with the mutable captures reloaded afterwards.
+    fn poll_while_sync(&self, span: At) -> String {
+        format!("{}?", self.sync_after(format!("rt.poll_while(call_site, {})", at(span))))
+    }
+
     /// The registry overload a module call selects for its arguments and the effects it requires.
     fn module_call_sig(&mut self, expr: &Expr) -> Emit<ModuleCallSig> {
         let Expr::ModuleCall { sigs, args, .. } = expr else { return refuse("a module call signature of another expression") };
@@ -764,6 +822,7 @@ impl Translator<'_> {
         }
         let bits = effect_bits(&sig.effects);
         let call = format!("rt.module_call(RuntimeOp::{op:?}, vec![{}], {}, {bits}u8)", values.join(", "), at(*span));
+        let call = self.sync_after(call);
         Ok(format!("{code}{call} }}"))
     }
 
@@ -1292,7 +1351,10 @@ impl Translator<'_> {
     /// Whether borrowing the expression borrows something that outlives the statement.
     fn place(&mut self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
-            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
+            // A mutable capture is reloaded after an interpreted call or a poll, which could
+            // not assign to its local while a borrow of that local is held.
+            Expr::Slot(slot) => self.capture(*slot).is_none_or(|capture| !capture.mutable),
+            Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
             Expr::Variant { .. } => false,
             Expr::List(_) => literal(self.tables, expr).is_some(),
             Expr::Field { base, .. } if matches!(self.ty(base)?, Ty::Error(_)) => false,
@@ -2208,29 +2270,32 @@ impl Translator<'_> {
     fn pipeline(&mut self, input: &Expr, stages: &[Stage], span: At) -> Emit {
         let Ty::List(item) = self.ty(input)? else { return refuse("a pipeline over anything but a list") };
         let item = *item;
-        let span = at(span);
+        let span_at = at(span);
         let mut code = format!("{{ let mut pipeline = {}; ", self.value(input, &Ty::Any)?);
         for stage in stages {
             match stage {
                 Stage::Where { slot, predicate } => {
                     let bound = Self::found(Found::Borrowed, &item, &self.slots[*slot])?;
                     let keep = self.read(predicate)?;
+                    let poll = self.poll_sync(span);
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut out = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; if {keep} {{ out.push(value.to_owned()); }} position += 1; }} V::list(out) }}; ",
+                        "pipeline = {{ let input = pipeline; let mut out = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ {poll}; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; if {keep} {{ out.push(value.to_owned()); }} position += 1; }} V::list(out) }}; ",
                     );
                 }
                 Stage::SortBy { slot, key, descending } => {
                     let bound = Self::found(Found::Borrowed, &item, &self.slots[*slot])?;
                     let key_value = self.value(key, &Ty::Any)?;
                     let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
+                    let poll = self.poll_sync(span);
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; let key = {key_value}; pairs.push((key, value.to_owned())); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ {poll}; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; let key = {key_value}; pairs.push((key, value.to_owned())); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span_at})? }}; ",
                     );
                 }
                 Stage::Sort { descending } => {
                     let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
+                    let poll = self.poll_sync(span);
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\").to_owned(); pairs.push((value.to_owned(), value)); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ {poll}; let value = input.borrow().get(position).expect(\"index in list\").to_owned(); pairs.push((value.to_owned(), value)); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span_at})? }}; ",
                     );
                 }
             }
@@ -2320,8 +2385,11 @@ impl Translator<'_> {
                 ("byte_len", []) => format!("{}.count()", self.read(receiver)?),
                 ("matches", [text]) => {
                     let text = self.value(text, &Ty::Str)?;
+                    let receiver = self.read(receiver)?;
                     let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
-                    format!("{{ let text = {text}; rt.matches({}, text.text(), {})? }}", self.read(receiver)?, at(*span))
+                    let call = format!("rt.matches({receiver}, text.text(), {})", at(*span));
+                    let call = self.sync_after(call);
+                    format!("{{ let text = {text}; {call}? }}")
                 }
                 ("starts_with" | "ends_with", [needle]) if self.ty(receiver)? == Ty::Bytes => {
                     let receiver = self.bind_r("a0", receiver)?;
@@ -2939,7 +3007,9 @@ impl Translator<'_> {
         } else {
             String::new()
         };
-        Ok(format!("{code}rt.enter_call({function}); let result = {}(rt, image{call_site}{names}); result{left} }}", symbol(callee)))
+        let sync = self.sync_captures();
+        let sync = if sync.is_empty() { sync } else { format!("{sync} ") };
+        Ok(format!("{code}rt.enter_call({function}); let result = {}(rt, image{call_site}{names}); {sync}result{left} }}", symbol(callee)))
     }
 
     /// A sqlite operation on a handle: the evaluator's own helper, with its `Result` payload
@@ -3012,6 +3082,7 @@ impl Translator<'_> {
             arguments.join(", "),
             at(span),
         );
+        let call = self.sync_after(call);
         let call = match sqlite_payload(op) {
             Ty::Int => format!("{call}.map(|value| value.borrow().int())"),
             Ty::Bool => format!("{call}.map(|value| value.borrow().bool())"),
@@ -3027,9 +3098,6 @@ impl Translator<'_> {
         let name = callee.name.clone();
         if let Some(slot) = callee.rest {
             return refuse(format!("a call to {name}, which is not covered: rest parameter {slot}"));
-        }
-        if let Some((_, captured)) = used_capture(callee) {
-            return refuse(format!("a call to {name}, which is not covered: it uses the captured variable {captured}"));
         }
         let params = callee.params.clone();
         let defaults = callee.defaults.clone();
@@ -3093,8 +3161,10 @@ impl Translator<'_> {
             },
         };
         let own = self.function.index;
+        let sync = self.sync_captures();
+        let sync = if sync.is_empty() { sync } else { format!("{sync} ") };
         Ok(format!(
-            "{code}rt.enter_call({function}); let result = rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {}); result{conversion} }}",
+            "{code}rt.enter_call({function}); let result = rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {}); {sync}result{conversion} }}",
             at(span),
         ))
     }
@@ -3143,16 +3213,18 @@ impl Translator<'_> {
     /// The start of a loop that binds each item of a list. Two braces close it.
     fn loop_head(&mut self, slot: usize, iter: &Expr, body: &[Stmt], span: At) -> Emit {
         if let Expr::Range { start, end, at: bounds } = iter {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; let mut s{slot} = value; ",
-                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ {poll}; let mut s{slot} = value; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds),
             ));
         }
         if self.ty(iter)? == Ty::Bytes {
             if self.slots[slot] != Ty::Int { return refuse("a loop over bytes into a slot that is not Int"); }
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ {}for byte in bytes.bytes() {{ rt.poll({})?; let mut s{slot} = *byte as i64; ",
-                self.bytes_bind(iter)?, at(span),
+                "{{ {}for byte in bytes.bytes() {{ {poll}; let mut s{slot} = *byte as i64; ",
+                self.bytes_bind(iter)?,
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
@@ -3166,9 +3238,9 @@ impl Translator<'_> {
             _ => None,
         };
         if let Some(list_slot) = view {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
-                at(span),
+                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ {poll}; position += 1; let mut s{slot} = {value}; ",
             ));
         }
         let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
@@ -3176,9 +3248,9 @@ impl Translator<'_> {
             false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
         };
         let lookup = if dense_int { "get_int" } else { "get" };
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
-            at(span),
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ {poll}; position += 1; let mut s{slot} = {value}; ",
         ))
     }
 
@@ -3198,9 +3270,10 @@ impl Translator<'_> {
                 None => String::new(),
             };
             if value.is_some_and(|slot| self.slots[slot] != Ty::Int) { return refuse("a counted range loop into a value that is not Int"); }
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ {counter}let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; {bind} {bump}{value_bind} ",
-                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+                "{{ {counter}let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ {poll}; {bind} {bump}{value_bind} ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds),
             ));
         }
         if self.ty(iter)? == Ty::Bytes {
@@ -3214,9 +3287,10 @@ impl Translator<'_> {
                 }
                 None => String::new(),
             };
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ {counter}{}for byte in bytes.bytes() {{ rt.poll({})?; {bind} {bump}{value_bind} ",
-                self.bytes_bind(iter)?, at(span),
+                "{{ {counter}{}for byte in bytes.bytes() {{ {poll}; {bind} {bump}{value_bind} ",
+                self.bytes_bind(iter)?,
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse(format!("a counted loop over {:?}", self.ty(iter)?)) };
@@ -3234,9 +3308,9 @@ impl Translator<'_> {
             _ => None,
         };
         if let Some(list_slot) = view {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
-                at(span),
+                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ {poll}; {bind} position += 1; {value_bind} ",
             ));
         }
         let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
@@ -3244,9 +3318,9 @@ impl Translator<'_> {
             false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
         };
         let lookup = if dense_int { "get_int" } else { "get" };
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
-            at(span),
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ {poll}; {bind} position += 1; {value_bind} ",
         ))
     }
 
@@ -3261,35 +3335,38 @@ impl Translator<'_> {
         };
         let key_bind = bind(key, &key_ty, "key");
         let value_bind = bind(value, &value_ty, "value");
+        let entries = self.whole(iter)?;
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let entries = rt.map_entries({}); for (key, value) in entries {{ rt.poll({})?; {key_bind} {value_bind} ",
-            self.whole(iter)?, at(span),
+            "{{ let entries = rt.map_entries({entries}); for (key, value) in entries {{ {poll}; {key_bind} {value_bind} ",
         ))
     }
 
     /// The start of a comprehension loop that binds nothing (`for _ in iter`). Two braces close it.
     fn loop_head_discard(&mut self, iter: &Expr, span: At) -> Emit {
         if let Expr::Range { start, end, at: bounds } = iter {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for _ in range {{ rt.poll({})?; ",
-                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for _ in range {{ {poll}; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds),
             ));
         }
         if self.ty(iter)? == Ty::Bytes {
-            return Ok(format!("{{ {}for _ in bytes.bytes() {{ rt.poll({})?; ", self.bytes_bind(iter)?, at(span)));
+            let poll = self.poll_sync(span);
+            return Ok(format!("{{ {}for _ in bytes.bytes() {{ {poll}; ", self.bytes_bind(iter)?));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
         if let Expr::Slot(slot) = iter {
             if self.int_lists.contains(slot) {
+                let poll = self.poll_sync(span);
                 return Ok(format!(
-                    "{{ let mut position = 0; while position < l{slot}.len() {{ rt.poll({})?; position += 1; ",
-                    at(span),
+                    "{{ let mut position = 0; while position < l{slot}.len() {{ {poll}; position += 1; ",
                 ));
             }
             if self.lengths.contains(slot) {
+                let poll = self.poll_sync(span);
                 return Ok(format!(
-                    "{{ let mut position = 0; while position < len{slot} {{ rt.poll({})?; position += 1; ",
-                    at(span),
+                    "{{ let mut position = 0; while position < len{slot} {{ {poll}; position += 1; ",
                 ));
             }
         }
@@ -3298,9 +3375,9 @@ impl Translator<'_> {
             true => (self.borrow_place(iter, "")?, ""),
             false => (self.value(iter, &Ty::Any)?, ".borrow()"),
         };
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.{count}() {{ rt.poll({})?; position += 1; ",
-            at(span),
+            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.{count}() {{ {poll}; position += 1; ",
         ))
     }
 
@@ -3478,6 +3555,21 @@ impl Translator<'_> {
     }
 
     fn statement(&mut self, statement: &Stmt) -> Emit {
+        let written = match statement {
+            Stmt::Assign { slot, .. } | Stmt::Store { slot, .. } => Some(*slot),
+            _ => None,
+        };
+        if let Some(slot) = written && let Some(capture) = self.capture(slot) && !capture.mutable {
+            return refuse(format!("an assignment to the immutable captured variable {}", capture.name));
+        }
+        let code = self.statement_inner(statement)?;
+        let Some(slot) = written else { return Ok(code) };
+        let Some(capture) = self.capture(slot) else { return Ok(code) };
+        let publish = self.publish_capture(capture);
+        Ok(format!("{{ {code}\n{publish} }}"))
+    }
+
+    fn statement_inner(&mut self, statement: &Stmt) -> Emit {
         Ok(match statement {
             Stmt::Let { slot, value, .. } => {
                 let ty = self.slots[*slot].clone();
@@ -3712,20 +3804,23 @@ impl Translator<'_> {
                 self.loops += 1;
                 let body = self.block(body);
                 self.loops -= 1;
-                format!("while {condition} {{ rt.poll_while(call_site, {})?; {} }}", at(*span), body?)
+                let poll = self.poll_while_sync(*span);
+                format!("while {condition} {{ {poll}; {} }}", body?)
             }
             Stmt::Loop { body, at: span } => {
                 self.loops += 1;
                 let body = self.block(body);
                 self.loops -= 1;
-                format!("loop {{ rt.poll({})?; {} }}", at(*span), body?)
+                let poll = self.poll_sync(*span);
+                format!("loop {{ {poll}; {} }}", body?)
             }
             Stmt::For { slot, iter: Expr::List(items), body, at: span } if self.slots[*slot] == Ty::Int && !items.is_empty() => {
                 let items = items.iter().map(|item| self.value(item, &Ty::Int)).collect::<Emit<Vec<_>>>()?;
                 self.loops += 1;
                 let body = self.block(body);
                 self.loops -= 1;
-                format!("for mut s{slot} in [{}] {{ rt.poll({})?; {} }}", items.join(", "), at(*span), body?)
+                let poll = self.poll_sync(*span);
+                format!("for mut s{slot} in [{}] {{ {poll}; {} }}", items.join(", "), body?)
             }
             Stmt::For { slot, iter, body, at: span } => {
                 let head = self.loop_head(*slot, iter, body, *span)?;
@@ -3806,15 +3901,17 @@ fn rust_type(ty: &Ty, param: bool) -> &'static str {
     }
 }
 
-/// The first captured variable the body actually reads or writes.
-fn used_capture<'f>(function: &'f Function) -> Option<&'f (usize, String)> {
-    let mut captured = None;
-    walk(&function.body, &mut |node| {
-        if let Node::Expr(Expr::Slot(slot)) | Node::Stmt(Stmt::Assign { slot, .. } | Stmt::Store { slot, .. }) = node {
-            captured = captured.or(function.captured.iter().find(|capture| capture.0 == *slot));
-        }
+/// Whether the body reads or writes the slot.
+fn slot_used(body: &[Stmt], slot: usize) -> bool {
+    let mut found = false;
+    walk(body, &mut |node| {
+        found |= match node {
+            Node::Expr(Expr::Slot(target)) => *target == slot,
+            Node::Stmt(Stmt::Assign { slot: target, .. } | Stmt::Store { slot: target, .. }) => *target == slot,
+            _ => false,
+        };
     });
-    captured
+    found
 }
 
 /// The name of the Rust function for a function.
@@ -3824,7 +3921,17 @@ fn symbol(function: &Function) -> String {
 }
 
 fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>, hybrid: bool, precomputed_call_sites: Option<&[bool]>) -> Emit<Emitted> {
-    if let Some((_, name)) = used_capture(function) { return refuse(format!("the captured variable {name}")); }
+    let used_captures: Vec<usize> = function.captured.iter()
+        .filter(|capture| slot_used(&function.body, capture.slot))
+        .map(|capture| capture.slot)
+        .collect();
+    for capture in &function.captured {
+        if !used_captures.contains(&capture.slot) { continue; }
+        if let Some(reason) = &capture.refused { return refuse(reason.clone()); }
+        if unsigned(&capture.ty) { return refuse(format!("the captured variable {} of UInt", capture.name)); }
+        if capture.ty == Ty::Unknown { return refuse(format!("the captured variable {} of unknown type", capture.name)); }
+        if capture.ty == Ty::Unit { return refuse(format!("the captured variable {} of Unit", capture.name)); }
+    }
     let returned = match &function.returns {
         Returns::Plain(ty) | Returns::Result(ty) if unsigned(ty) => return refuse("a UInt result"),
         Returns::Plain(ty) | Returns::Result(ty) => ty,
@@ -3835,6 +3942,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
+    for capture in &function.captured { slots[capture.slot] = capture.ty.clone(); }
     let allowed_effects = function.effects.as_ref().map(|effects| effect_bits(effects));
     let int_lists: Vec<usize> = function.params.iter().enumerate().filter_map(|(slot, ty)| {
         (matches!(ty, Ty::List(item) if **item == Ty::Int) && !written(&function.body, slot) && reads_slot(&function.body, slot)).then_some(slot)
@@ -3854,12 +3962,21 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let mut translator = Translator {
         functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
         int_lists: int_lists.clone(), call_sites, tables, covered, hybrid, allowed_effects, boundaries: Vec::new(), temps: 0,
-        closures: 0, loops: 0, hoisted: Vec::new(),
+        closures: 0, loops: 0, hoisted: Vec::new(), used_captures,
     };
     while translator.infer(&function.body)? {}
     let taken = handed(function);
     let deferred = function.body.iter().any(|statement| matches!(statement, Stmt::Defer { .. }));
-    let mut prefix: String = taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect();
+    let mut prefix: String = String::new();
+    if translator.used_captures.iter().any(|slot| translator.capture(*slot).is_some_and(|capture| capture.mutable)) {
+        prefix.push_str("let mut __capture_stamp: u64 = rt.capture_stamp();\n");
+    }
+    for capture in &function.captured {
+        if !translator.used_captures.contains(&capture.slot) { continue; }
+        let declaration = if capture.mutable { "let mut" } else { "let" };
+        let _ = writeln!(prefix, "{declaration} s{}: {} = {}?;", capture.slot, rust_type(&capture.ty, false), translator.capture_load(capture));
+    }
+    prefix.push_str(&taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect::<String>());
     for slot in &int_lists {
         let _ = writeln!(prefix, "let l{slot} = s{slot}.int_list();");
     }
