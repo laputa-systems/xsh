@@ -310,6 +310,7 @@ fn random_dump_hex() -> String {
 /// OSC 7 lets terminal emulators track the working directory; it also marks
 /// the start of every prompt cycle for terminal tests.
 fn write_osc7(session: &Session) {
+    term::park_if_terminating();
     let pwd = env_str(session, b"PWD");
     if pwd.is_empty() {
         return;
