@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
-use std::io::Read;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
-
-const OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
+use std::time::Duration;
+use xsh::process::{
+    AcceptedExitCodes, FileRedirectionMode, ProcessInvocation, ProcessRedirection, RedirectionStream,
+    cancellation_requested_signal, run_capture_with_stderr,
+};
 
 pub(super) struct Checkout {
     pub(super) root: PathBuf,
@@ -17,32 +18,25 @@ pub(super) struct Changes {
     pub(super) tracked: BTreeSet<PathBuf>,
 }
 
-fn git(root: &Path, args: &[&OsStr]) -> Result<Vec<u8>, String> {
-    let mut command = Command::new("git");
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(key);
-        }
-    }
-    let mut child = command.current_dir(root)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"])
-        .args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().map_err(|error| format!("cannot start git: {error}"))?;
-    let mut output = Vec::new();
-    let read = child.stdout.take().ok_or("missing git output")?.take(OUTPUT_LIMIT + 1).read_to_end(&mut output);
-    if read.is_err() || output.len() as u64 > OUTPUT_LIMIT {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("cannot read bounded git output".into());
-    }
-    let status = child.wait().map_err(|error| format!("cannot wait for git: {error}"))?;
-    if !status.success() { return Err("git command failed".into()); }
-    Ok(output)
-}
-
 fn call(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    git(root, &args.iter().map(OsStr::new).collect::<Vec<_>>())
+    if cancellation_requested_signal().is_some() { return Err("git cancelled".into()); }
+    let argv = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
+        .into_iter().chain(args.iter().copied()).map(|arg| arg.as_bytes().to_owned()).collect();
+    let env = std::env::vars_os()
+        .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"))
+        .map(|(key, value)| (key.into_vec(), value.into_vec()))
+        .collect();
+    let git = ProcessInvocation {
+        target: b"git".to_vec(), argv0: b"git".to_vec(), argv, cwd: root.to_owned(), env,
+        env_overlay: [(b"GIT_OPTIONAL_LOCKS".to_vec(), b"0".to_vec())].into(),
+        redirections: vec![ProcessRedirection::File {
+            stream: RedirectionStream::Stdin, mode: FileRedirectionMode::Read, path: "/dev/null".into(),
+        }],
+        timeout: Some(Duration::from_secs(30)), accepted_exit_codes: Some(AcceptedExitCodes::new(&[0]).expect("zero exit")),
+        cpu_max: None, child_umask: None, address_space: None, cgroup: None,
+        credentials: None, namespaces: None, confinement: None, rooted_executable: None,
+    };
+    run_capture_with_stderr(&git).map(|output| output.stdout).map_err(|_| "git command failed".into())
 }
 
 fn line(bytes: &[u8]) -> Result<&str, String> {
@@ -83,7 +77,6 @@ fn checkout(cwd: &Path) -> Result<Checkout, String> {
 
 #[cfg(unix)]
 fn native_path(bytes: &[u8]) -> Result<PathBuf, String> {
-    use std::os::unix::ffi::OsStringExt;
     Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
 }
 

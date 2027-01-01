@@ -90,10 +90,18 @@ struct Index {
     tests: Vec<Entry>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, deser::Serialize)]
+enum SelectionMode {
+    #[deser(rename = "affected")]
+    Affected,
+    #[deser(rename = "shadow")]
+    Shadow,
+}
+
 #[derive(deser::Serialize)]
 struct Report {
     schema: u32,
-    mode: String,
+    mode: SelectionMode,
     selected_ids: Vec<String>,
     omitted_ids: Vec<String>,
     missed_failures: Vec<String>,
@@ -149,6 +157,9 @@ fn write(path: &Path, contents: &str) -> Result<(), String> {
     let publish = || -> std::io::Result<()> {
         let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
         temp.write_all(contents.as_bytes())?;
+        if xsh::process::cancellation_requested_signal().is_some() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         temp.persist(path)?;
         Ok(())
     };
@@ -292,11 +303,11 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
             }
             options.shadow || reason.is_some()
         });
-        let mode = if options.shadow { "shadow" } else { "affected" };
-        write_test_error(&format!("xsht: {mode} selects {} tests, omits {}{}\n", selected_ids.len(), omitted_ids.len(),
+        let (mode, label) = if options.shadow { (SelectionMode::Shadow, "shadow") } else { (SelectionMode::Affected, "affected") };
+        write_test_error(&format!("xsht: {label} selects {} tests, omits {}{}\n", selected_ids.len(), omitted_ids.len(),
             fallback.as_deref().map_or(String::new(), |reason| format!(" (full run: {reason})"))));
         Ok(Some(Run(Mode::Compare(Report {
-            schema: 1, mode: mode.into(), selected_ids, omitted_ids, missed_failures: Vec::new(), fallback,
+            schema: 1, mode, selected_ids, omitted_ids, missed_failures: Vec::new(), fallback,
             selected_us: 0, total_us: 0, selection_us: timer.elapsed().as_micros() as u64,
         }, snapshot))))
     } else {
@@ -310,7 +321,34 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
 }
 
 impl Run {
-    pub(super) fn recheck(&mut self) -> Result<(), String> {
+    pub(super) fn recheck(&mut self, coverage: Option<&CoverageCollector>) -> Result<(), String> {
+        if let Mode::Record { repo, index } = &mut self.0 {
+            let sources = coverage.ok_or("missing test coverage")?.impact_sources();
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            let snapshot = repo.changes(&repo.revision, None)?;
+            if !snapshot.paths.is_empty() {
+                return Err("workspace changed during recording".into());
+            }
+            for test in &mut index.tests {
+                if test.always.is_some() { continue; }
+                let Some(Some(paths)) = sources.get(&test.id) else {
+                    test.always = Some("incomplete line attribution".into());
+                    continue;
+                };
+                for path in paths {
+                    if let Some(source) = relative(&repo.root, &lexical_normalize(&cwd.join(path))) {
+                        test.observed.push(source);
+                    } else { test.always = Some("external source".into()); }
+                }
+                test.observed.sort();
+                test.observed.dedup();
+                if test.sources.iter().any(|name| !snapshot.tracked.contains(Path::new(name)))
+                    || test.observed.iter().any(|name| !snapshot.tracked.contains(Path::new(name)) && !missing(&repo.root, name))
+                {
+                    test.always.get_or_insert_with(|| "directory or input outside the Git index".into());
+                }
+            }
+        }
         if let Mode::Compare(report, Some(snapshot)) = &mut self.0
             && !report.omitted_ids.is_empty()
         {
@@ -327,7 +365,7 @@ impl Run {
     }
 
     pub(super) fn selected_only(&self) -> bool {
-        matches!(&self.0, Mode::Compare(report, _) if report.mode == "affected" && report.fallback.is_none())
+        matches!(&self.0, Mode::Compare(report, _) if report.mode == SelectionMode::Affected && report.fallback.is_none())
     }
 
     pub(super) fn observe(&mut self, id: &str, outcome: &TestOutcome) {
@@ -373,7 +411,7 @@ impl Run {
         }
     }
 
-    pub(super) fn finish(self, options: &TestOptions, coverage: Option<&CoverageCollector>, success: bool) -> Result<(), String> {
+    pub(super) fn finish(self, options: &TestOptions, success: bool) -> Result<(), String> {
         match self.0 {
             Mode::Compare(mut report, _) => {
                 report.missed_failures.sort();
@@ -384,32 +422,7 @@ impl Run {
                     write(path, &deser_json::to_string(&report).map_err(|error| error.to_string())?)?;
                 }
             }
-            Mode::Record { repo, mut index } if success => {
-                let sources = coverage.ok_or("missing test coverage")?.impact_sources();
-                let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-                let snapshot = repo.changes(&repo.revision, None)?;
-                if !snapshot.paths.is_empty() {
-                    return Err("workspace changed during recording".into());
-                }
-                for test in &mut index.tests {
-                    if test.always.is_some() { continue; }
-                    let Some(Some(paths)) = sources.get(&test.id) else {
-                        test.always = Some("incomplete line attribution".into());
-                        continue;
-                    };
-                    for path in paths {
-                        if let Some(source) = relative(&repo.root, &lexical_normalize(&cwd.join(path))) {
-                            test.observed.push(source);
-                        } else { test.always = Some("external source".into()); }
-                    }
-                    test.observed.sort();
-                    test.observed.dedup();
-                    if test.sources.iter().any(|name| !snapshot.tracked.contains(Path::new(name)))
-                        || test.observed.iter().any(|name| !snapshot.tracked.contains(Path::new(name)) && !missing(&repo.root, name))
-                    {
-                        test.always.get_or_insert_with(|| "directory or input outside the Git index".into());
-                    }
-                }
+            Mode::Record { index, .. } if success => {
                 index.publish(options.record_impact.as_deref().expect("recording destination"))?;
             }
             Mode::Record { .. } => {}

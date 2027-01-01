@@ -622,8 +622,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
 
     let mut impact = match impact::start(&options, &mut cases) {
         Ok(run) => run,
-        Err(error) => return test_input_error(error),
+        Err(error) => return native_cancellation_output().unwrap_or_else(|| test_input_error(error)),
     };
+    if let Some(output) = native_cancellation_output() { return output; }
     let run_id = test_run_id();
     let started = Instant::now();
     let ledger_workers = test_workers(&options, &cases);
@@ -788,10 +789,11 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
     if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
         && let Some(run) = &mut impact
-        && let Err(error) = run.recheck()
+        && let Err(error) = run.recheck(coverage.as_ref())
     {
         lifecycle_error = Some(error);
     }
+    if interrupted.is_none() { interrupted = native_cancellation_output(); }
     let required_skipped = skipped > 0 && (!options.exact_ids.is_empty()
         || impact.as_ref().is_some_and(impact::Run::selected_only));
     let status_text = if interrupted.is_some() { "CANCELLED" }
@@ -809,7 +811,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     let mut stderr = stderr;
     if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
         && let Some(run) = impact
-        && let Err(error) = run.finish(&options, coverage.as_ref(), status == 0)
+        && let Err(error) = run.finish(&options, status == 0)
     {
         stderr.push_str(&format!("xsht: {error}\n"));
         if status == 0 { status = 2; }

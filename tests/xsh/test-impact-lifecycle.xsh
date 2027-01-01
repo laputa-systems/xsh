@@ -156,3 +156,42 @@ test test_incomplete_event_ledger_cannot_leave_stale_report { |ctx|
   assert "run_finished" not in fp"{root}/.work/events".read_text()?
   assert !fp"{root}/.work/report".exists()?, "incomplete event ledger left a stale impact report"
 }
+
+proc cancel_git_read(ctx: TestContext, recording: Bool) {
+  let root = project(ctx)?
+  let directory = fp"{root}/.work/bin"
+  directory.mkdir()
+  let stub = fp"{directory}/git"
+  stub.write(r"""#!/bin/sh
+printf '%s\n' "$$" > .work/git-pid
+exec 3<>.work/git-gate
+: > .work/git-ready
+read -r release <&3
+exit 1
+""")
+  run chmod 755 $stub
+  let gate = fp"{root}/.work/git-gate"
+  fs.mkfifo(gate, 0o600)
+  let tool = fp"{ctx.xsh_bin.parent()}/xsht"
+  let options = if recording { ["--record-impact", ".work/fresh"] } else { ["--affected", ".work/index", "--impact-json", ".work/report"] }
+  let command = process.command_argv(tool, [tool, "test", "--jobs", "1", @options], cwd: root, env: {PATH: f"{directory}:/usr/bin:/bin"}, stdout: fp"{root}/.work/out", stderr: fp"{root}/.work/err", new_session: true)
+  let child = spawn command?
+  defer child.cancel(signal: "KILL", kill_after: 0ms)
+  wait until fp"{root}/.work/git-ready".exists() within 5s every 10ms
+  let stub_pid = fp"{root}/.work/git-pid".read_text()?.trim() as Int
+  process.kill(child.pid, signal: "TERM")
+  let prompt = process.wait_timeout([child], 1s)?
+  let stub_exited = process.kill(stub_pid, signal: "0") is Err(_)
+  run /bin/sh -c "exec 3<>\"$1\"; printf 'release\\n' >&3" -- $gate
+  let completion = if prompt == null { process.wait_timeout([child], 5s)? } else { prompt }
+  wait until process.kill(stub_pid, signal: "0") is Err(_) within 5s every 10ms
+  assert prompt != null, "xsht did not stop while Git kept stdout open"
+  assert stub_exited, "xsht left the Git process running"
+  assert completion != null
+  assert completion.status.exited_with(130), fp"{root}/.work/err".read_text()?
+  assert !fp"{root}/.work/fresh".exists()?
+  assert !fp"{root}/.work/report".exists()?
+}
+
+test test_cancel_during_git_read_affected { |ctx| cancel_git_read(ctx, false) }
+test test_cancel_during_git_read_recording { |ctx| cancel_git_read(ctx, true) }
