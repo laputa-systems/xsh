@@ -41,7 +41,12 @@ pub fn as_process(program: impl FnOnce(Vec<OsString>) -> ExitCode) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    program(std::env::args_os().skip(1).collect())
+    let observe = std::env::var_os("XSH_OWN_RSS_OBSERVATION").is_some_and(|value| value == "1");
+    let status = program(std::env::args_os().skip(1).collect());
+    if observe {
+        xsh::process::write_own_rss_observation(&mut std::io::stderr().lock());
+    }
+    status
 }
 
 pub fn main() -> ExitCode { as_process(run) }
