@@ -10,7 +10,8 @@ use super::super::indexed::full::decode::{
 };
 use super::super::indexed::full::schema::{BoolView, ExprView, IntView, PatternView, StmtView};
 use super::super::{
-    FullProgram, IndexOperand, LoweredCompTarget, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp,
+    FullProgram, IndexOperand, LoweredCompTarget, LoweredReturnKind, LoweredStrPredicate, LoweredType, LoweredTypeCheck, LoweredValue,
+    RuntimeOp,
 };
 use super::At;
 use crate::map_key::MapKey;
@@ -45,6 +46,48 @@ pub enum Ty {
     Error(String),
     Regex,
     Other(String),
+}
+
+/// Whether a leaf `Other` type is a module handle: an fd or identity-carrying capability.
+fn module_handle(name: &str) -> bool {
+    matches!(name,
+        "FsRoot" | "FsLock" | "FsFile" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket"
+        | "HttpStream" | "Http2Connection" | "ProcessHandle" | "NetJob" | "SshSession" | "SharedMap")
+}
+
+/// Whether a handle type has a defined lowered ABI for parameters, results and boundaries.
+fn adopted_handle(name: &str) -> bool {
+    matches!(name, "FsRoot" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket")
+}
+
+/// Whether a leaf `Other` type is a value with a lowered ABI across compiled code.
+/// `Float` is a plain lowered value; handles are checked separately by `missing_handle_abi`.
+fn opaque_value(name: &str) -> bool { matches!(name, "Path" | "Float") || adopted_handle(name) }
+
+fn missing_leaf<'a>(ty: &'a Ty, missing: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    match ty {
+        Ty::Other(name) if missing(name) => Some(name.as_str()),
+        Ty::List(item) | Ty::Optional(item) | Ty::Result(item) => missing_leaf(item, missing),
+        Ty::Map(key, value) => missing_leaf(key, missing).or_else(|| missing_leaf(value, missing)),
+        Ty::Record(fields) => fields.iter().find_map(|(_, field)| missing_leaf(field, missing)),
+        Ty::Union(members) => members.iter().find_map(|member| missing_leaf(member, missing)),
+        _ => None,
+    }
+}
+
+impl Ty {
+    /// The first leaf type whose lowered runtime value has no ABI across a compiled boundary.
+    pub fn missing_abi(&self) -> Option<&str> { missing_leaf(self, &|name| !opaque_value(name)) }
+
+    /// Whether every leaf value type has a lowered ABI across a compiled boundary.
+    pub fn value_abi(&self) -> bool { self.missing_abi().is_none() }
+
+    /// The first handle type without a defined lowered ABI, if any. Handles are the
+    /// fd/identity-carrying records that compiled code must not forge or pass without
+    /// the evaluator's own ownership check.
+    pub fn missing_handle_abi(&self) -> Option<&str> {
+        missing_leaf(self, &|name| module_handle(name) && !adopted_handle(name))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +157,8 @@ pub enum Expr {
     BytesWith { data: Box<Expr>, offset: Box<Expr>, patch: Box<Expr>, at: At },
     Format(Vec<Part>),
     Comprehension { value: Box<Expr>, clauses: Vec<Clause> },
+    /// `{key: value for ...}` with the clauses of its comprehension.
+    MapComprehension { key: Box<Expr>, value: Box<Expr>, clauses: Vec<Clause>, at: At },
     /// `range(start, end)`, which only a loop reads.
     Range { start: Box<Expr>, end: Box<Expr>, at: At },
     Error { family: String, identity: String, variant: String, fields: Vec<(String, Expr)> },
@@ -148,6 +193,8 @@ pub enum Expr {
 pub struct ModuleCallParam {
     pub ty: Ty,
     pub defaulted: bool,
+    /// Why an argument for this parameter cannot be lowered, when it cannot.
+    pub unsupported: Option<String>,
 }
 
 /// One native overload of a module call operation, as the registry declares it.
@@ -158,7 +205,8 @@ pub struct ModuleCallSig {
     pub returns: Ty,
     pub pure: bool,
     pub effects: Vec<Effect>,
-    /// Why this overload cannot be lowered, when its parameter or result type is outside the translator's values.
+    /// Why this overload cannot be lowered, when a required parameter or its result type is
+    /// outside the translator's values. A defaulted parameter only refuses an argument supplied for it.
     pub unsupported: Option<String>,
 }
 
@@ -179,6 +227,8 @@ pub enum Clause {
     For { slot: usize, iter: Expr, at: At },
     /// `for _ in iter` in a comprehension, which binds nothing.
     ForDiscard { iter: Expr, at: At },
+    /// `for {key, value} in map` in a map comprehension.
+    ForMap { key: Option<usize>, value: Option<usize>, iter: Expr, at: At },
     If(Expr),
 }
 
@@ -198,6 +248,8 @@ pub enum Pattern {
     ResultTest { ok: bool, inner: Box<Pattern> },
     /// `Enum.Variant(a, b)`: the field patterns in order, each with the declared field type.
     TagFields { variant: String, fields: Vec<Pattern>, types: Vec<Option<Ty>> },
+    /// `[a, b]`: every element pattern, for a list of that exact length.
+    List { items: Vec<Pattern> },
     /// `Ok(value)` or `Ok`: the slot of the bound value, and whether the value must be unit.
     ResultOk(Option<usize>, bool),
     /// `Err(value)` or `Err`: the slot of the bound error, and whether the error must be unit.
@@ -270,6 +322,8 @@ pub enum Stmt {
     IfLet { slot: usize, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
     /// `if let Ok(slot) = value { body } else { otherwise }`, and the same for `Err`.
     IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
+    /// `let {a, b: {c, ..}, ..} = source`: the field path of each bound slot, in source order.
+    LetRecord { source: Expr, bindings: Vec<(Vec<String>, usize)>, at: At },
     /// The default of a parameter, for a call that omits it.
     Default { slot: usize, value: Expr },
     Assign { slot: usize, op: AssignOp, value: Expr, check: Option<Check>, at: At },
@@ -301,6 +355,18 @@ pub enum Stmt {
 }
 
 #[derive(Clone, Debug)]
+pub struct Capture {
+    /// The slot that holds the captured binding's value.
+    pub slot: usize,
+    pub name: String,
+    /// The lowered type the translator gives the slot.
+    pub ty: Ty,
+    pub mutable: bool,
+    /// Why the translator cannot use this capture, when it cannot.
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Function {
     /// The place of the function in its program.
     pub index: usize,
@@ -309,8 +375,8 @@ pub struct Function {
     pub definition: Option<(String, usize, usize)>,
     /// The functions that the body calls, in the order in which it names them.
     pub calls: Vec<usize>,
-    /// The slots that hold values from outside the function, with their names.
-    pub captured: Vec<(usize, String)>,
+    /// The slots that hold values from outside the function.
+    pub captured: Vec<Capture>,
     pub params: Vec<Ty>,
     /// What a call that omits a parameter passes for it.
     pub defaults: Vec<Option<Expr>>,
@@ -329,6 +395,7 @@ pub(super) struct Facts {
     pub name: String,
     pub arity: usize,
     pub rest: Option<usize>,
+    pub params: Vec<Ty>,
     pub returns: Returns,
     pub effects: Option<Vec<Effect>>,
 }
@@ -339,6 +406,7 @@ impl Function {
             name: self.name.clone(),
             arity: self.params.len(),
             rest: self.rest,
+            params: self.params.clone(),
             returns: self.returns.clone(),
             effects: self.effects.clone(),
         }
@@ -362,6 +430,7 @@ pub(super) fn facts(program: &FullProgram, index: usize) -> Result<Facts, String
         name: key.display_name(),
         arity: header.params.len(),
         rest: header.param_rest.iter().position(|rest| *rest),
+        params: Vec::new(),
         returns: Returns::Other("a stream".into()),
         effects: None,
     };
@@ -374,6 +443,10 @@ pub(super) fn facts(program: &FullProgram, index: usize) -> Result<Facts, String
     };
     facts.arity = signature.params.len();
     facts.rest = signature.params.iter().position(|param| param.rest);
+    facts.params = signature.params.iter().map(|param| match param.rest {
+        true => Ty::Other("rest parameter".into()),
+        false => ty(&param.ty),
+    }).collect();
     facts.effects = signature.effects.concrete().ok().flatten();
     facts.returns = match (header.return_kind, ty(&signature.return_ty)) {
         (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
@@ -414,6 +487,7 @@ fn ty(ty: &Type) -> Ty {
         Type::ErrorFamily(name) => Ty::Error(name.to_string()),
         Type::ErrorVariant { family, .. } => Ty::Error(family.to_string()),
         Type::Regex => Ty::Regex,
+        Type::Validated(validated) => self::ty(validated.base()),
         other => Ty::Other(format!("{other:?}")),
     }
 }
@@ -448,20 +522,17 @@ fn unsupported_module_type(ty: &Type) -> Option<String> {
         Type::Command => Some("Command".into()),
         Type::ProcessHandle => Some("ProcessHandle".into()),
         Type::NetJob => Some("NetJob".into()),
-        Type::FsRoot => Some("FsRoot".into()),
+        Type::FsRoot | Type::TcpListener | Type::TcpConnection | Type::UdpSocket => None,
         Type::FsLock => Some("FsLock".into()),
         Type::FsFile => Some("FsFile".into()),
         Type::SharedMap => Some("SharedMap".into()),
         Type::SshSession => Some("SshSession".into()),
         Type::SqliteDb => Some("SqliteDb".into()),
-        Type::TcpListener => Some("TcpListener".into()),
-        Type::TcpConnection => Some("TcpConnection".into()),
-        Type::UdpSocket => Some("UdpSocket".into()),
         Type::HttpStream => Some("HttpStream".into()),
         Type::Http2Connection => Some("Http2Connection".into()),
         Type::Status => Some("Status".into()),
         Type::Union(_) => Some("Union".into()),
-        Type::Validated(_) => Some("a validated type".into()),
+        Type::Validated(validated) => unsupported_module_type(validated.base()),
         Type::ErasedRecord => Some("ErasedRecord".into()),
         Type::Module(_) | Type::DynamicModule => Some("a module".into()),
         Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_) => Some("a callable".into()),
@@ -486,21 +557,31 @@ fn module_call_label(op: RuntimeOp) -> String {
     format!("{op:?}")
 }
 
+/// Why a native module call cannot carry an argument for the parameter, if it cannot.
+fn unsupported_module_param(ty: &Type) -> Option<String> {
+    if matches!(ty, Type::Unit) {
+        Some("a parameter of Unit".to_string())
+    } else {
+        unsupported_module_type(ty).map(|kind| format!("a parameter of {kind}"))
+    }
+}
+
 fn module_call_candidates(op: RuntimeOp) -> Vec<ModuleCallSig> {
     let label = module_call_label(op);
     crate::modules::signature::native_static_operation_signatures(op)
         .filter(|sig| sig.binding == crate::modules::signature::ImplBinding::Native)
         .map(|sig| {
-            let unknown = sig.params.iter().find_map(|param| {
-                if matches!(param.ty, Type::Unit) {
-                    Some("a parameter of Unit".to_string())
-                } else {
-                    unsupported_module_type(&param.ty).map(|kind| format!("a parameter of {kind}"))
-                }
-            }).or_else(|| unsupported_module_type(&sig.return_ty).map(|kind| format!("a result of {kind}")));
+            // A defaulted parameter that the call omits never crosses from compiled code.
+            let unknown = sig.params.iter().filter(|param| !param.defaulted)
+                .find_map(|param| unsupported_module_param(&param.ty))
+                .or_else(|| unsupported_module_type(&sig.return_ty).map(|kind| format!("a result of {kind}")));
             ModuleCallSig {
                 label: label.clone(),
-                params: sig.params.iter().map(|param| ModuleCallParam { ty: module_ty(&param.ty), defaulted: param.defaulted }).collect(),
+                params: sig.params.iter().map(|param| ModuleCallParam {
+                    ty: module_ty(&param.ty),
+                    defaulted: param.defaulted,
+                    unsupported: unsupported_module_param(&param.ty),
+                }).collect(),
                 returns: module_ty(&sig.return_ty),
                 pure: sig.pure,
                 effects: sig.effects.to_vec(),
@@ -586,6 +667,32 @@ fn result_binding(arms: &[(Pattern, Expr)]) -> Option<(bool, Option<usize>, bool
         [(Pattern::ResultOk(slot, unit_only), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some((true, *slot, *unit_only)),
         [(Pattern::ResultErr(slot, unit_only), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some((false, *slot, *unit_only)),
         _ => None,
+    }
+}
+
+/// The pattern that the condition of an `if let` tests, when its arms are `pattern -> true`
+/// followed by a wildcard returning false.
+fn pattern_binding(arms: &[(Pattern, Expr)]) -> Option<&Pattern> {
+    match arms {
+        [(pattern, Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some(pattern),
+        _ => None,
+    }
+}
+
+/// The field path and slot of every binding in a record destructuring target.
+fn record_bindings(target: &LoweredCompTarget, path: &mut Vec<String>, bindings: &mut Vec<(Vec<String>, usize)>) -> bool {
+    match target {
+        LoweredCompTarget::Discard => true,
+        LoweredCompTarget::Slot(slot) => {
+            bindings.push((path.clone(), *slot));
+            true
+        }
+        LoweredCompTarget::Record { fields } => fields.iter().all(|(name, field, _)| {
+            path.push(name.to_string());
+            let ok = record_bindings(field, path, bindings);
+            path.pop();
+            ok
+        }),
     }
 }
 
@@ -746,6 +853,11 @@ impl Reader<'_, '_> {
                 };
                 self.calls.push(callee.index());
                 Expr::Call { function: callee.index(), args: self.arguments(args)?, at: at(span) }
+            }
+            ExprView::SelfCall { args, span } => {
+                let function = self.function;
+                self.calls.push(function);
+                Expr::Call { function, args: self.arguments(args)?, at: at(span) }
             }
             ExprView::ModuleCall { op, call_plan: None, args, span, .. } if let Some(kind) = sqlite_op(op) => {
                 let mut read = Vec::new();
@@ -932,6 +1044,43 @@ impl Reader<'_, '_> {
                 }
                 Expr::Comprehension { value: Box::new(self.expr(value.raw())?), clauses }
             }
+            ExprView::MapComp { key, value, qualifiers, span } => {
+                let mut clauses = Vec::new();
+                for qualifier in qualifiers {
+                    clauses.push(match qualifier? {
+                        CompQualifierView::For { target, iter, span } => {
+                            let iter = self.expr(iter.raw())?;
+                            match target.materialize()? {
+                                LoweredCompTarget::Slot(slot) => Clause::For { slot, iter, at: at(span) },
+                                LoweredCompTarget::Discard => Clause::ForDiscard { iter, at: at(span) },
+                                LoweredCompTarget::Record { fields } => {
+                                    let (mut key_slot, mut value_slot) = (None, None);
+                                    for (name, field, _) in fields.iter() {
+                                        let slot = match field.as_ref() {
+                                            LoweredCompTarget::Slot(slot) => Some(*slot),
+                                            LoweredCompTarget::Discard => None,
+                                            LoweredCompTarget::Record { .. } => return Ok(Expr::Refused("a nested record target in a comprehension".into())),
+                                        };
+                                        match name.as_str().as_str() {
+                                            "key" => key_slot = slot,
+                                            "value" => value_slot = slot,
+                                            other => return Ok(Expr::Refused(format!("a comprehension field {other} outside key and value"))),
+                                        }
+                                    }
+                                    Clause::ForMap { key: key_slot, value: value_slot, iter, at: at(span) }
+                                }
+                            }
+                        }
+                        CompQualifierView::If { condition, .. } => Clause::If(self.expr(condition.raw())?),
+                    });
+                }
+                Expr::MapComprehension {
+                    key: Box::new(self.expr(key.raw())?),
+                    value: Box::new(self.expr(value.raw())?),
+                    clauses,
+                    at: at(span),
+                }
+            }
             ExprView::ListPipeline { input, stages, span } => {
                 let mut views = Vec::new();
                 for stage in stages {
@@ -982,6 +1131,8 @@ impl Reader<'_, '_> {
                             Expr::IfLet { slot, value, then: Box::new(then), otherwise: Box::new(otherwise) }
                         } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
                             Expr::IfLetResult { ok, slot, unit_only, value, then: Box::new(then), otherwise: Box::new(otherwise) }
+                        } else if let Some(pattern) = pattern_binding(&arms) {
+                            Expr::Match { value, arms: vec![(pattern.clone(), then), (Pattern::Any, otherwise)] }
                         } else {
                             Expr::Refused("a condition with a pattern".into())
                         }
@@ -1066,6 +1217,12 @@ impl Reader<'_, '_> {
             }
             PatternView::ResultOk { slot, unit_only } => Pattern::ResultOk(slot, unit_only),
             PatternView::ResultErr { slot, unit_only } => Pattern::ResultErr(slot, unit_only),
+            PatternView::List { elements, rest } => {
+                if rest.is_some() { return Ok(Pattern::Refused("a list pattern with a rest".into())); }
+                let mut items = Vec::new();
+                for element in elements { items.push(self.pattern(element?.raw())?); }
+                Pattern::List { items }
+            }
             _ => Pattern::Refused(format!("pattern {tag:?}")),
         })
     }
@@ -1173,6 +1330,8 @@ impl Reader<'_, '_> {
                             Stmt::IfLet { slot, value: *value, body, otherwise }
                         } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
                             Stmt::IfLetResult { ok, slot, unit_only, value: *value, body, otherwise }
+                        } else if let Some(pattern) = pattern_binding(&arms) {
+                            Stmt::Match { value: *value, arms: vec![(pattern.clone(), body), (Pattern::Any, otherwise)], at: here }
                         } else {
                             Stmt::Refused("a condition with a pattern".into())
                         }
@@ -1203,9 +1362,16 @@ impl Reader<'_, '_> {
             }
             StmtView::LetRecord { source, target, .. } => {
                 let source = self.expr(source.raw())?;
-                match target.materialize()? {
-                    LoweredCompTarget::Discard => Stmt::Discard { value: source },
-                    _ => Stmt::Refused("a record target in a let".into()),
+                let target = target.materialize()?;
+                let mut path = Vec::new();
+                let mut bindings = Vec::new();
+                if !record_bindings(&target, &mut path, &mut bindings) {
+                    return Ok(Stmt::Refused("a record target in a let".into()));
+                }
+                if bindings.is_empty() {
+                    Stmt::Discard { value: source }
+                } else {
+                    Stmt::LetRecord { source, bindings, at: here }
                 }
             }
             StmtView::Value { value } => Stmt::Value(self.expr(value.raw())?),
@@ -1373,6 +1539,29 @@ pub(super) fn requirement(program: &FullProgram, index: usize, id: u32) -> Resul
     read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no requirement {id}"))
 }
 
+fn capture_ty(checked: Option<&Type>, kind: LoweredType, name: &str) -> Result<Ty, String> {
+    match kind {
+        LoweredType::Module => return Err(format!("the captured module {name}")),
+        LoweredType::Function(_) | LoweredType::SchemeCallable => return Err(format!("the captured callable {name}")),
+        LoweredType::Stream => return Err(format!("the captured stream {name}")),
+        LoweredType::Unit => return Err(format!("the captured variable {name} of Unit")),
+        _ => {}
+    }
+    if let Some(checked) = checked { return Ok(ty(checked)); }
+    Ok(match kind {
+        LoweredType::Int => Ty::Int,
+        LoweredType::Bool => Ty::Bool,
+        LoweredType::Str => Ty::Str,
+        LoweredType::Bytes => Ty::Bytes,
+        LoweredType::Path => Ty::Other("Path".into()),
+        LoweredType::Any => Ty::Any,
+        LoweredType::List => Ty::List(Box::new(Ty::Any)),
+        LoweredType::Map => Ty::Map(Box::new(Ty::Any), Box::new(Ty::Any)),
+        LoweredType::Result => Ty::Result(Box::new(Ty::Any)),
+        other => return Err(format!("the captured variable {name} of unsupported runtime type {other:?}")),
+    })
+}
+
 fn function(program: &FullProgram, index: usize) -> Read<Function> {
     let (key, kind) = program.function_identity(index)?;
     let view = program.function_view_at(index).expect("the program has a function at each index");
@@ -1381,12 +1570,26 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
         let file = program.shared_sources().get(span.source_id).map(|source| source.name().to_string()).unwrap_or_default();
         (file, span.start(), span.end())
     });
+    let checked_types = view.capture_checked_types();
+    let captured = header.captures.iter().enumerate().map(|(at, capture)| {
+        let name = capture.name.to_string();
+        let checked = checked_types.get(at).and_then(|ty| ty.as_deref());
+        let (ty, refused) = match capture_ty(checked, capture.kind, &name) {
+            Ok(ty) => (ty, None),
+            Err(reason) => (Ty::Unknown, Some(reason)),
+        };
+        let refused = refused.or_else(|| capture.runtime_identity.is_none()
+            .then(|| format!("the captured variable {name} has no lexical binding identity")));
+        let refused = refused.or_else(|| (ty == Ty::Unknown)
+            .then(|| format!("the captured variable {name} of unknown type")));
+        Capture { slot: capture.slot, name, ty, mutable: capture.mutable, refused }
+    }).collect();
     let mut read = Function {
         index,
         name: key.display_name(),
         definition,
         calls: Vec::new(),
-        captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
+        captured,
         params: Vec::new(),
         defaults: header.param_defaults.iter().enumerate().map(|(slot, default)| {
             default.as_ref().map(|value| match (constant(value), constant_ty(value)) {

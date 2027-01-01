@@ -522,7 +522,7 @@ impl PhaseClockReading {
     }
 }
 
-fn observe_phase_time<T>(duration: Option<PhaseDurationSlot<'_>>, operation: impl FnOnce() -> T) -> T {
+pub(crate) fn observe_phase_time<T>(duration: Option<PhaseDurationSlot<'_>>, operation: impl FnOnce() -> T) -> T {
     observe_phase_time_with_clock(duration, PhaseClockReading::now, operation)
 }
 
@@ -550,11 +550,50 @@ fn try_prepare_program(
     try_prepare_program_observed(options, None, CliLowering::SelectedEntry, || {})
 }
 
+/// An in-memory witness of the static import resolution used by the very same
+/// load that supplied a native package. Cwd and module search are sampled on
+/// either side of that load. Project config probes record the actual discovery
+/// walk; the selected config's contents are not captured or revalidated.
+/// The observed entry records the opened file's path identity, not a stable
+/// file handle or a snapshot of all runtime state. In particular, ordinary
+/// manifest replay without ModuleSourceReads checks alias path/inode identity
+/// but does not independently compare an alias row's bytes.
+/// This is not a cache key or an eligibility decision: aliases, dynamic loads,
+/// CLI projections and non-UTF8 paths need separate qualification or refusal.
+#[cfg_attr(not(feature = "native-lex"), allow(dead_code))]
+#[derive(Debug)]
+pub struct EntryManifestWitness {
+    pub schema: u32,
+    pub operand: PathBuf,
+    pub canonical: PathBuf,
+    pub importer: PathBuf,
+    pub cwd: PathBuf,
+    pub module_search: Option<OsString>,
+    pub module_roots: Vec<PathBuf>,
+    pub project_config: crate::project::ProjectConfigDiscovery,
+    pub manifest: Vec<u8>,
+    /// Ordered error kinds returned by the original import lookup. The legacy
+    /// manifest still merges absence classes; this is not replay authority.
+    #[cfg(any(test, feature = "native-lex"))]
+    pub absence_observations: Vec<crate::loader::ImportAbsenceObservation>,
+    pub source_digests: Vec<(String, [u8; 32])>,
+}
+
 fn try_prepare_program_observed(
     options: &RunOptions,
     phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
     parsed_entry: impl FnOnce(),
+) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
+    try_prepare_program_observed_with_manifest(options, phase_times, cli_lowering, parsed_entry, None)
+}
+
+fn try_prepare_program_observed_with_manifest(
+    options: &RunOptions,
+    phase_times: Option<&mut RuntimePhaseTimes>,
+    cli_lowering: CliLowering,
+    parsed_entry: impl FnOnce(),
+    manifest_capture: Option<&mut Option<EntryManifestWitness>>,
 ) -> Result<Result<PreparedRun, RunAttempt>, std::io::Error> {
     let route_witness_context =
         match crate::runtime::eval::route_witness::ChildCaptureContext::from_inherited_descriptor()
@@ -579,7 +618,10 @@ fn try_prepare_program_observed(
         }
     };
     let entry_source = crate::loader::entry_source_from_path(Path::new(&options.script), bytes);
-    Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
+    // The research capture is unavailable to inherited route witnesses.
+    // Selected-entry capture is available only to the private unit tests.
+    let manifest_capture = if route_witness.is_none() { manifest_capture } else { None };
+    Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry, manifest_capture).map(|mut prepared| {
         if let Some(capture) = &route_witness {
             prepared.evaluator.install_route_witness_sink(capture.sink());
         }
@@ -654,6 +696,7 @@ fn prepare_entry_source(
     mut phase_times: Option<&mut RuntimePhaseTimes>,
     cli_lowering: CliLowering,
     parsed_entry: impl FnOnce(),
+    mut manifest_capture: Option<&mut Option<EntryManifestWitness>>,
 ) -> Result<PreparedRun, RunAttempt> {
     let source_id = entry_source.source_id;
     if !entry_source.diagnostics.is_empty() {
@@ -666,12 +709,21 @@ fn prepare_entry_source(
             ),
         }));
     }
+    let selected_capture = cfg!(all(test, feature = "native-lex"))
+        && cli_lowering == CliLowering::SelectedEntry && manifest_capture.is_some();
+    let observe_manifest = cli_lowering == CliLowering::EveryEntry || selected_capture;
+    let mut project_config = (manifest_capture.is_some()
+        && observe_manifest && phase_times.is_none())
+        .then(crate::project::ProjectConfigDiscovery::default);
     let (module_roots, unread_config) = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
             |times| &mut times.project_parse_load_exclusive,
             |allocation| &mut allocation.project_parse_load_exclusive,
         )),
-        || crate::project::runnable_project_module_roots(Path::new(&options.script)),
+        || match project_config.as_mut() {
+            Some(discovery) => crate::project::runnable_project_module_roots_observed(Path::new(&options.script), discovery),
+            None => crate::project::runnable_project_module_roots(Path::new(&options.script)),
+        },
     ).map_err(|message| RunAttempt::Output(ScriptOutput {
         status: 2,
         stdout: Vec::new(),
@@ -700,6 +752,25 @@ fn prepare_entry_source(
         None => EntryOperand::uncached(script),
     };
     let operand = &operand;
+    // Keep the original operand used for loading. The file-backed operand is
+    // only an observation of the already opened entry, never a second load.
+    let capture_context = if manifest_capture.is_some()
+        && observe_manifest
+        && (!selected_capture || cache.is_none())
+        && phase_times.is_none()
+        && coverage_trace_dir.is_none()
+        && unread_config.is_none()
+        && matches!(requested, EntryScope::Complete)
+    {
+        let observed = EntryOperand::from_file(script, file);
+        observed.cache_path().filter(|_| observed.importer == operand.importer)
+            .and_then(|canonical| Some((
+                canonical.to_owned(), std::env::current_dir().ok()?,
+                std::env::var_os("XSH_MODULE_PATH"),
+            )))
+    } else {
+        None
+    };
     let mut prepare = |requested| {
         receipt::begin_entry(receipt_preparation_kind(requested));
         let locator = cache.as_ref().and_then(|cache| {
@@ -728,7 +799,15 @@ fn prepare_entry_source(
             }
         }
         receipt::entry_lookup(lookup);
-        let mut probes = locator.as_ref().map(|_| crate::loader::EntryProbes::default());
+        #[cfg(any(test, feature = "native-lex"))]
+        let mut probes = if capture_context.is_some() {
+            Some(crate::loader::EntryProbes::observing_absences())
+        } else {
+            locator.is_some().then(crate::loader::EntryProbes::default)
+        };
+        #[cfg(not(any(test, feature = "native-lex")))]
+        let mut probes = (locator.is_some() || capture_context.is_some())
+            .then(crate::loader::EntryProbes::default);
         let (sources, parsed, scope) = observe_phase_time(
             phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
                 |times| &mut times.project_parse_load_exclusive,
@@ -740,12 +819,58 @@ fn prepare_entry_source(
             receipt::entry_loaded(receipt_preparation_kind(scope), Proof::Absent, cache.is_some());
             return (scope, false, Err(diagnostic_attempt(sources, source_id, module_roots.clone())));
         }
+        let witness = capture_context.as_ref().and_then(|(canonical, cwd, module_search)| {
+            #[cfg(any(test, feature = "native-lex"))]
+            let probes = probes.as_mut()?;
+            #[cfg(not(any(test, feature = "native-lex")))]
+            let probes = probes.as_ref()?;
+            let project_config = project_config.as_ref()?;
+            // Discovery for a relative entry used its own earlier cwd sample.
+            // Do not attach a witness combining two different cwd samples.
+            if !project_config.matches_capture_cwd(script, cwd) {
+                return None;
+            }
+            // The observed loader keys file winners by their UTF-8 canonical
+            // spelling. Do not return package metadata when that is lossy.
+            if !matches!(scope, EntryScope::Complete)
+                || !probes.consistent_winner_contents()
+                || probes.found.iter().any(|item| item.path.to_str().is_none() || item.canonical.to_str().is_none())
+                || std::env::current_dir().ok().as_ref() != Some(cwd)
+                || std::env::var_os("XSH_MODULE_PATH").as_ref() != module_search.as_ref()
+            {
+                return None;
+            }
+            let manifest = crate::prepared_cache::entry_manifest(&sources, &parsed.arena, probes, scope)?;
+            Some(EntryManifestWitness {
+                schema: 1,
+                operand: script.to_owned(),
+                canonical: canonical.clone(),
+                importer: operand.importer.clone(),
+                cwd: cwd.clone(),
+                module_search: module_search.clone(),
+                module_roots: module_roots.clone(),
+                project_config: project_config.clone(),
+                manifest,
+                #[cfg(any(test, feature = "native-lex"))]
+                absence_observations: probes.take_absence_observations()?,
+                source_digests: crate::runtime::eval::source_digests(&sources),
+            })
+        });
         let store = locator.zip(probes).and_then(|(locator, probes)| {
             locator.prepare_store(&sources, &parsed.arena, &probes, scope, stored.as_deref())
         });
         let result = prepare_parsed_entry(options, sources, source_id, parsed, module_roots.clone(), phase_times.as_deref_mut(),
             cli_lowering, cache.clone(), coverage_trace_dir.clone(), store);
         receipt::entry_loaded(receipt_preparation_kind(scope), Proof::Absent, cache.is_some());
+        let capture_checked = result.is_ok();
+        #[cfg(all(test, feature = "native-lex"))]
+        let capture_checked = capture_checked && (!selected_capture ||
+            result.as_ref().is_ok_and(|prepared| prepared.plan.has_no_signature_cli_for_observation()));
+        if capture_checked
+            && let (Some(capture), Some(witness)) = (manifest_capture.as_deref_mut(), witness)
+        {
+            *capture = Some(witness);
+        }
         (scope, true, result)
     };
     let (scope, mut parsed, mut result) = prepare(requested);
@@ -791,19 +916,25 @@ fn prepare_parsed_entry(
     drop(cst);
     let arena = Arc::new(arena);
     let sources = Arc::new(sources);
+    // Move the nested ledger out while the outer slot borrows phase_times.
+    let mut checker_detail = phase_times.as_deref_mut().and_then(|times| times.checker_detail.take());
     let mut check = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
             |times| &mut times.check_solve_fact_build_exclusive,
             |allocation| &mut allocation.check_solve_fact_build_exclusive,
         )),
-        || Checker::check_arena_with_sources_options_and_type_program(
-            &arena,
-            &sources,
-            source_id,
-            CheckOptions::for_execution(),
-            Arc::clone(&arena),
-        ),
+        || match checker_detail.as_mut() {
+            Some(detail) => Checker::check_arena_with_sources_and_phase_detail(
+                &arena, &sources, source_id, CheckOptions::for_execution(), Arc::clone(&arena), detail,
+            ),
+            None => Checker::check_arena_with_sources_options_and_type_program(
+                &arena, &sources, source_id, CheckOptions::for_execution(), Arc::clone(&arena),
+            ),
+        },
     );
+    if let Some(times) = phase_times.as_deref_mut() {
+        times.checker_detail = checker_detail;
+    }
     if check
         .diagnostics
         .iter()
@@ -1160,6 +1291,222 @@ fn render_coverage_trace_jsonl(events: &[TraceEvent], sources: &SourceMap) -> St
     }
     output
 }
+// The ordinary preparation path is exercised without running a user program.
+// This is not the launcher or executable-reuse eligibility policy.
+#[cfg(all(test, feature = "native-lex"))]
+mod selected_entry_observation_tests {
+    use super::*;
+    use crate::project::{ProjectConfigProbeKind, ProjectConfigResolution};
+    use std::os::unix::ffi::OsStringExt;
+
+    const WORKER: &str = "XSH_SELECTED_ENTRY_OBSERVATION_TEST_WORKER";
+
+    // Reuse the sidecar's strict row/spelling scope. This test-only restriction
+    // is not evidence of absence of dynamic loads, a runtime cache key, or a
+    // statement of executable eligibility.
+    fn supported_context(witness: &EntryManifestWitness) -> bool {
+        let config = &witness.project_config;
+        let Some(parent) = witness.operand.parent() else { return false };
+        let paths: Vec<_> = parent.ancestors().map(|path|
+            path.join(crate::project::PROJECT_CONFIG_FILE_NAME)).collect();
+        witness.schema == 1
+            && crate::prepared_cache::entry_observation_absolute_spelling(&witness.operand)
+            && witness.operand.to_str().is_some()
+            && witness.operand.as_os_str() == witness.canonical.as_os_str()
+            && witness.operand.as_os_str() == witness.importer.as_os_str()
+            && crate::prepared_cache::entry_observation_absolute_spelling(&witness.cwd)
+            && witness.module_search.is_none() && witness.module_roots.is_empty()
+            && config.cwd.is_none() && config.cwd_error.is_none() && config.selected.is_none()
+            && config.reached_filesystem_root
+            && config.resolution == Some(ProjectConfigResolution::NoSelectedConfig)
+            && !config.probes.is_empty()
+            && config.probes.iter().map(|probe| probe.path.as_os_str())
+                .eq(paths.iter().map(|path| path.as_os_str()))
+            && config.probes.iter().all(|probe|
+                probe.followed == ProjectConfigProbeKind::NotFound
+                && probe.no_follow_after_not_found == Some(ProjectConfigProbeKind::NotFound))
+            && !witness.source_digests.is_empty()
+            && crate::prepared_cache::entry_manifest_observation_supported(
+                &witness.manifest, witness.source_digests.len() - 1)
+    }
+
+    fn inspect(options: &RunOptions, after_load: impl FnOnce())
+        -> (Result<PreparedRun, RunAttempt>, Option<EntryManifestWitness>)
+    {
+        assert_eq!(std::env::var_os(crate::prepared_cache::PREPARED_CACHE_ENV).as_deref(),
+            Some(std::ffi::OsStr::new("off")));
+        let mut witness = None;
+        let prepared = try_prepare_program_observed_with_manifest(
+            options, None, CliLowering::SelectedEntry, after_load, Some(&mut witness)
+        ).expect("read entry");
+        (prepared, witness)
+    }
+
+    fn worker(root: &Path) {
+        let script = root.join("main.xsh");
+        let helper = root.join("helper.xsh");
+        const HELPER: &str = "##! Capture helper fixture.\n## Append a label suffix.\nexport pure label(value: Str) -> Str { return value + \"!\" }\n";
+        let options = |args, coverage_trace_dir| RunOptions {
+            script: script.to_str().expect("UTF-8 fixture path").to_owned(),
+            args, coverage_trace_dir,
+        };
+        // Compare the checked evaluator binding itself, not merely RunOptions.
+        // Both fixtures would fail if run with these arguments; no PreparedRun
+        // is executed by the test.
+        for (kind, words, byte_entry) in [
+            ("Str", vec![OsString::from("--"), OsString::from("a b"), OsString::from("")], false),
+            ("Bytes", vec![OsString::from("--"), OsString::from_vec(vec![0xff, b'a']), OsString::from("")], true),
+        ] {
+            let source = format!("use helper\nproc main(...argv: List[{kind}]) {{\n  assert argv.len() == 999\n  assert helper.label(\"ok\") == \"never\"\n}}\n");
+            fs::write(&helper, HELPER).expect("write helper");
+            fs::write(&script, &source).expect("write entry");
+            let options = options(words, None);
+            let (prepared, witness) = inspect(&options, || {
+                // This callback is after the actual preparation; no second
+                // source load may silently replace the observation.
+                fs::write(&script, "print \"replacement\"\n").expect("change entry after preparation");
+                fs::write(&helper, HELPER.replace("\"!\"", "\"?\"")).expect("change helper after preparation");
+            });
+            let prepared = prepared.unwrap_or_else(|_| panic!("checked {kind} preparation failed"));
+            let witness = witness.expect("complete ordinary manifest");
+            assert!(supported_context(&witness), "{witness:?}");
+            assert_eq!(witness.operand.as_os_str(), script.as_os_str());
+            assert!(prepared.plan.has_no_signature_cli_for_observation());
+            assert!(prepared.route_witness.is_none());
+            assert!(prepared.coverage_trace_dir.is_none());
+            prepared.evaluator.assert_prepared_argument_observation(
+                byte_entry, &options.args, &options.script, &script_command_name(&options.script));
+            let sources = prepared.evaluator.into_sources();
+            assert_eq!(sources.get(prepared.source_id).expect("entry source").text(), source);
+            assert!(sources.files().iter().any(|file| file.text() == HELPER),
+                "retained helper has the loaded bytes, not the later edit");
+            assert_eq!(witness.source_digests.len(), 2);
+            assert_eq!(witness.source_digests, crate::runtime::eval::source_digests(&sources));
+        }
+
+        // The same invalid OS word is not silently converted by a checked text
+        // entry, and no manifest is published for failed preparation.
+        fs::write(&script, "proc main(...argv: List[Str]) { assert argv.len() == 999 }\n")
+            .expect("write text entry");
+        let (prepared, witness) = inspect(&options(vec![OsString::from_vec(vec![0xff])], None), || {});
+        let Err(RunAttempt::Output(output)) = prepared else { panic!("expected text argument refusal") };
+        assert_eq!(output.status, 2);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not valid UTF-8"));
+        assert!(witness.is_none());
+
+        fs::write(&script, "let value: Int = \"wrong\"\n").expect("write ill-typed entry");
+        let (prepared, witness) = inspect(&options(Vec::new(), None), || {});
+        assert!(prepared.is_err());
+        assert!(witness.is_none());
+
+        fs::write(&script, "print \"ok\"\n").expect("write ordinary fixture");
+        for options in [
+            options(vec![OsString::from("--help")], None),
+            options(Vec::new(), Some(root.join("coverage"))),
+        ] {
+            let (prepared, witness) = inspect(&options, || {});
+            assert!(prepared.is_ok(), "ordinary route still prepares");
+            assert!(witness.is_none(), "help or coverage route has no capture");
+        }
+        assert!(!root.join("coverage").exists(), "preparation did not write a coverage trace");
+
+        // Complete loading alone is not enough: a real signature CLI plan is
+        // refused even without the source pragma requesting a projection.
+        for prefix in ["", "# xsh: selected-cli\n"] {
+            fs::write(&script, format!("{prefix}cli main() {{ print \"ok\" }}\n"))
+                .expect("write signature CLI fixture");
+            let (prepared, witness) = inspect(&options(Vec::new(), None), || {});
+            let prepared = prepared.unwrap_or_else(|_| panic!("signature CLI preparation failed"));
+            assert!(!prepared.plan.has_no_signature_cli_for_observation());
+            assert!(witness.is_none(), "CLI plan is outside observation scope");
+        }
+
+        fs::write(&script, "print \"ok\"\n").expect("restore ordinary fixture");
+        let alias = root.join("alias.xsh");
+        std::os::unix::fs::symlink(&script, &alias).expect("fixture alias");
+        let (prepared, witness) = inspect(&RunOptions {
+            script: alias.to_str().expect("UTF-8 alias").to_owned(),
+            args: Vec::new(), coverage_trace_dir: None,
+        }, || {});
+        assert!(prepared.is_ok(), "ordinary alias still prepares");
+        assert!(witness.as_ref().is_none_or(|witness| !supported_context(witness)),
+            "alias cannot acquire strict observation");
+
+        // A successfully loaded project can have a raw research observation,
+        // but is outside the strict first sidecar context.
+        let lib = root.join("lib");
+        fs::create_dir(&lib).expect("create project module root");
+        fs::remove_file(&helper).expect("remove earlier helper");
+        fs::write(lib.join("helper.xsh"), HELPER).expect("write project helper");
+        let blocked = root.join("blocked");
+        fs::write(&blocked, "not a directory").expect("blocked module root");
+        fs::write(&script, "use helper\nlet value = helper.label(\"ok\")\nprint ${value}\n")
+            .expect("write project entry");
+        fs::write(root.join(crate::project::PROJECT_CONFIG_FILE_NAME), "module_path = blocked\n  lib\n")
+            .expect("write project config");
+        let (prepared, witness) = inspect(&options(Vec::new(), None), || {});
+        assert!(prepared.is_ok(), "ordinary project preparation still works");
+        let witness = witness.expect("raw project observation");
+        assert!(witness.project_config.selected.is_some());
+        assert!(!supported_context(&witness));
+        let blocked_candidate = blocked.join("helper.xsh");
+        let actual = witness.absence_observations.iter()
+            .filter(|event| event.path.as_os_str() == helper.as_os_str() || event.path.as_os_str() == blocked_candidate.as_os_str())
+            .map(|event| (event.path.clone(), event.kind, event.route)).collect::<Vec<_>>();
+        use crate::loader::{ImportAbsenceKind, ImportAbsenceRoute};
+        assert_eq!(actual, [
+            (helper, ImportAbsenceKind::NotFound, ImportAbsenceRoute::UserLookup),
+            (blocked_candidate, ImportAbsenceKind::NotADirectory, ImportAbsenceRoute::UserLookup),
+        ]);
+    }
+
+    #[test]
+    fn ordinary_selected_entry_observes_checked_arguments_and_refuses_other_routes() {
+        if std::env::var_os(WORKER).as_deref() == Some(std::ffi::OsStr::new("1")) {
+            // No path supplied by the environment can select a file to write.
+            let directory = tempfile::TempDir::new().expect("create worker fixture");
+            worker(&fs::canonicalize(directory.path()).expect("canonical worker fixture"));
+            return;
+        }
+        // Isolate the opt-out in a child Rust test process; never change the
+        // parent test process's current directory or environment.
+        let directory = tempfile::TempDir::new().expect("create observation fixture");
+        let root = fs::canonicalize(directory.path()).expect("canonical fixture");
+        let name = "runner::selected_entry_observation_tests::ordinary_selected_entry_observes_checked_arguments_and_refuses_other_routes";
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .arg("--exact").arg(name).arg("--nocapture").arg("--format").arg("pretty")
+            .current_dir(&root)
+            .env(WORKER, "1")
+            .env(crate::prepared_cache::PREPARED_CACHE_ENV, "off")
+            .env_remove("XSH_MODULE_PATH")
+            .env_remove(XSH_COVERAGE_TRACE_DIR)
+            .env_remove(XSH_COVERAGE_COUNTED_V1_DIR)
+            // These are precisely the selector/transport keys recognized by
+            // route_witness::is_harness_control_env_name_bytes. This child is
+            // the ordinary preparation test, not a route-witness invocation.
+            .env_remove("XSH_INTERNAL_ROUTE_WITNESS_FD_MARKER")
+            .env_remove("XSHT_INTERNAL_ROUTE_WITNESS_TEST_ID")
+            .env_remove("XSHT_INTERNAL_ROUTE_WITNESS_OUTPUT_DIR")
+            .stdin(std::process::Stdio::null())
+            .output().expect("run only the named Rust observation test");
+        assert_eq!(output.status.code(), Some(0),
+            "observation test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let stdout = std::str::from_utf8(&output.stdout).expect("UTF-8 Rust test receipt");
+        let rows: Vec<_> = stdout.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(rows.len(), 3, "unexpected Rust test receipt: {stdout}");
+        assert_eq!(rows[0], "running 1 test");
+        assert_eq!(rows[1], format!("test {name} ... ok"));
+        let (filtered, elapsed) = rows[2]
+            .strip_prefix("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")
+            .and_then(|tail| tail.split_once(" filtered out; finished in "))
+            .expect("exact successful one-test summary");
+        assert!(filtered.parse::<usize>().is_ok());
+        assert!(elapsed.strip_suffix('s').and_then(|seconds| seconds.parse::<f64>().ok())
+            .is_some_and(|seconds| seconds.is_finite() && seconds >= 0.0));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

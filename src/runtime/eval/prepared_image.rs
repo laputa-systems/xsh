@@ -24,6 +24,19 @@ pub(crate) struct PreparedImage {
     pub(in crate::runtime::eval) state: ImageRunState,
 }
 
+/// Test-only report of retained IR, not measured call coverage or an
+/// eligibility grant. Pool operations are distinct names, not invocation counts.
+#[cfg(all(test, feature = "native-lex"))]
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct StaticReuseCharacterization {
+    pub(crate) refusals: std::collections::BTreeSet<&'static str>,
+    pub(crate) instruction_tags: std::collections::BTreeMap<&'static str, usize>,
+    pub(crate) driver_tags: std::collections::BTreeMap<String, usize>,
+    pub(crate) value_tags: std::collections::BTreeMap<String, usize>,
+    pub(crate) runtime_operations: std::collections::BTreeSet<String>,
+    pub(crate) retained_functions: usize,
+}
+
 /// How a hit may verify a stored entry image.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ProofPolicy<'a> {
@@ -67,6 +80,21 @@ impl PreparedImage {
 
     pub(crate) fn byte_arguments(&self) -> bool {
         self.state.byte_arguments
+    }
+
+    /// This is only a conservative characterization of a verified entry image.
+    /// In particular, an empty refusal set does not authorize executable reuse:
+    /// it says nothing about the actual source/config/environment observations.
+    #[cfg(all(test, feature = "native-lex"))]
+    pub(crate) fn characterize_static_reuse(&self) -> StaticReuseCharacterization {
+        let mut report = self.program.characterize_static_reuse();
+        if self.state.signature_cli.is_some() {
+            report.refusals.insert("signature-cli");
+        }
+        if self.state.byte_arguments || self.state.auto_main_required || self.state.skip_final_main {
+            report.refusals.insert("argument-or-main-dispatch");
+        }
+        report
     }
 }
 

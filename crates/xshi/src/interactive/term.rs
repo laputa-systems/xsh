@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 use std::os::fd::{BorrowedFd, RawFd};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub const STDIN_FD: RawFd = 0;
 pub const STDOUT_FD: RawFd = 1;
@@ -8,11 +9,25 @@ pub const STDOUT_FD: RawFd = 1;
 pub type Termios = rustix::termios::Termios;
 
 static RESTORE_TERMIOS: OnceLock<Termios> = OnceLock::new();
+/// Set first by `restore_terminal_on_signal`. Once set, the handler owns the
+/// terminal cleanup and ends the process with `_exit`; no other thread may
+/// reopen raw mode or write prompt output again.
+static TERMINATING: AtomicBool = AtomicBool::new(false);
+
+/// Test-only delay between terminal cleanup and `_exit`, widening the window in
+/// which another thread could otherwise reopen raw mode and print a prompt.
+const TERMINATION_EXIT_DELAY_VARIABLE: &str = "XSHI_TEST_TERMINATION_EXIT_DELAY_MS";
+static TERMINATION_EXIT_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 
 fn install_restore_on_termination(orig: &Termios) -> io::Result<()> {
     if RESTORE_TERMIOS.set(orig.clone()).is_err() {
         return Ok(());
     }
+    let delay = std::env::var(TERMINATION_EXIT_DELAY_VARIABLE)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    TERMINATION_EXIT_DELAY_MS.store(delay, Ordering::Relaxed);
     for signal in [
         libc::SIGTERM,
         libc::SIGHUP,
@@ -51,11 +66,12 @@ fn install_restore_handler(signal: i32) -> io::Result<()> {
 }
 
 extern "C" fn restore_terminal_on_signal(signal: i32) {
+    TERMINATING.store(true, Ordering::SeqCst);
     if signal == libc::SIGTERM || signal == libc::SIGHUP {
         super::signal::end_foreground_job();
     }
     // SAFETY: OnceLock::get is a single atomic load, the termios was set before
-    // this handler was installed, and tcsetattr, write and _exit are
+    // this handler was installed, and tcsetattr and write are
     // async-signal-safe.
     unsafe {
         if let Some(termios) = RESTORE_TERMIOS.get() {
@@ -63,7 +79,56 @@ extern "C" fn restore_terminal_on_signal(signal: i32) {
             let _ = rustix::termios::tcsetattr(stdin, rustix::termios::OptionalActions::Now, termios);
         }
         let _ = libc::write(STDOUT_FD, b"\x1b[?2004l".as_ptr().cast(), 8);
+    }
+    let delay = TERMINATION_EXIT_DELAY_MS.load(Ordering::Relaxed);
+    if delay > 0 {
+        wait_before_exit(delay);
+    }
+    // SAFETY: _exit is async-signal-safe and ends the process.
+    unsafe {
         libc::_exit(128 + signal);
+    }
+}
+
+fn wait_before_exit(milliseconds: u64) {
+    let mut start = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes the initialized timespec `start`.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut start) } != 0 {
+        return;
+    }
+    loop {
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: clock_gettime writes the initialized timespec `now`.
+        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
+            return;
+        }
+        let elapsed_ms =
+            (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1_000_000;
+        let remaining = i64::try_from(milliseconds).unwrap_or(i64::MAX) - elapsed_ms;
+        if remaining <= 0 {
+            return;
+        }
+        let mut ignored = libc::pollfd { fd: -1, events: 0, revents: 0 };
+        // SAFETY: poll only reads and writes `ignored`, one initialized
+        // descriptor with a negative fd, and is async-signal-safe.
+        let _ = unsafe { libc::poll(&mut ignored, 1, i32::try_from(remaining).unwrap_or(i32::MAX)) };
+    }
+}
+
+fn terminating() -> bool {
+    TERMINATING.load(Ordering::SeqCst)
+}
+
+/// Parks the calling thread once termination is in progress. The handler
+/// restores the terminal, writes `\x1b[?2004l` and ends the process with
+/// `_exit`; parking here keeps the thread from reopening raw mode or printing
+/// a prompt after that cleanup.
+pub(super) fn park_if_terminating() {
+    if !terminating() {
+        return;
+    }
+    loop {
+        std::thread::park();
     }
 }
 
@@ -74,6 +139,7 @@ pub struct RawMode {
 
 impl RawMode {
     pub fn enable() -> io::Result<Self> {
+        park_if_terminating();
         let stdin = unsafe { BorrowedFd::borrow_raw(STDIN_FD) };
         let current = rustix::termios::tcgetattr(stdin)?;
         install_restore_on_termination(&current)?;
@@ -83,21 +149,30 @@ impl RawMode {
             .clone();
         let interrupt = super::signal::install_interrupt_handler();
 
+        park_if_terminating();
         rustix::termios::tcsetattr(stdin, rustix::termios::OptionalActions::Drain, &orig)?;
         let mut raw = orig.clone();
         raw.make_raw();
         raw.special_codes[rustix::termios::SpecialCodeIndex::VMIN] = 0;
         raw.special_codes[rustix::termios::SpecialCodeIndex::VTIME] = 0;
 
+        park_if_terminating();
         // SAFETY: tcsetattr with TCSADRAIN drains output, then applies settings.
         // Preserves pending input so typeahead typed during child execution
         // is available to read_line.
         rustix::termios::tcsetattr(stdin, rustix::termios::OptionalActions::Drain, &raw)?;
 
+        if terminating() {
+            // The handler restored the terminal while raw mode was being
+            // applied; put the original attributes back before parking.
+            let _ = rustix::termios::tcsetattr(stdin, rustix::termios::OptionalActions::Now, &orig);
+            park_if_terminating();
+        }
         // Enable bracketed paste mode so the terminal wraps pastes in
         // \x1b[200~ ... \x1b[201~, letting us distinguish paste from typing.
         let _ = io::stdout().write_all(b"\x1b[?2004h");
         let _ = io::stdout().flush();
+        park_if_terminating();
 
         Ok(Self { orig, interrupt })
     }
@@ -153,6 +228,7 @@ fn osc133_enabled() -> bool {
 
 fn write_osc133(kind: &str, status: Option<i32>) {
     use std::io::IsTerminal as _;
+    park_if_terminating();
     if !osc133_enabled() {
         return;
     }
@@ -178,6 +254,7 @@ pub fn write_osc7501_working() {
 
 fn write_osc7501(state: &str) {
     use std::io::IsTerminal as _;
+    park_if_terminating();
     static ENABLED: OnceLock<bool> = OnceLock::new();
     if !*ENABLED.get_or_init(|| {
         std::env::var_os("ISH_TEST_SUPPRESS_OSC7501").as_deref()
@@ -225,6 +302,7 @@ impl TermWriter {
     }
 
     pub fn flush_to_stdout(&mut self) -> io::Result<()> {
+        park_if_terminating();
         if !self.buf.is_empty() {
             let mut stdout = io::stdout().lock();
             stdout.write_all(&self.buf)?;

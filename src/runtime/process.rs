@@ -73,6 +73,76 @@ pub(crate) fn apply_sigpipe_disposition_to_child() {
     }
 }
 
+/// Observe this process's current post-exec resident-set high-water mark, in bytes.
+///
+/// This is a Linux-only, best-effort snapshot of the fixed `/proc/self/status`
+/// kernel record. It is not the final process peak or an observation of child
+/// processes. Unavailable, malformed or oversized records return `None`.
+pub(crate) fn own_post_exec_peak_rss_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        read_vmhwm(std::fs::File::open("/proc/self/status").ok()?)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_vmhwm(reader: impl io::Read) -> Option<u64> {
+    use std::io::Read;
+    const MAX_STATUS_BYTES: usize = 64 * 1024;
+    let mut status = String::new();
+    reader.take((MAX_STATUS_BYTES + 1) as u64).read_to_string(&mut status).ok()?;
+    if status.len() > MAX_STATUS_BYTES {
+        return None;
+    }
+    parse_vmhwm(&status)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_vmhwm(status: &str) -> Option<u64> {
+    let mut fields = status.lines().filter_map(|line| line.strip_prefix("VmHWM:"));
+    let mut words = fields.next()?.split_ascii_whitespace();
+    let digits = words.next()?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let kibibytes = digits.parse::<u64>().ok()?;
+    if words.next()? != "kB" || words.next().is_some() || fields.next().is_some() {
+        return None;
+    }
+    kibibytes.checked_mul(1024)
+}
+
+#[cfg(test)]
+mod own_peak_rss_tests {
+    use super::read_vmhwm;
+
+    #[test]
+    fn vmhwm_requires_an_exact_unique_field_and_checked_units() {
+        assert_eq!(read_vmhwm("VmRSS: 24 kB\nVmHWM:\t32 kB\n".as_bytes()), Some(32768));
+        for status in [
+            "", "VmRSS: 32 kB\n", "NotVmHWM: 32 kB\n", "VmHWM: -1 kB\n", "VmHWM: +1 kB\n",
+            "VmHWM: 32 MB\n", "VmHWM: 32 kB extra\n", "VmHWM: 32 kB\nVmHWM: 32 kB\n",
+            "VmHWM: 18446744073709551615 kB\n",
+        ] {
+            assert_eq!(read_vmhwm(status.as_bytes()), None, "{status}");
+        }
+    }
+
+    #[test]
+    fn vmhwm_refuses_truncated_and_non_utf8_records() {
+        let mut status = b"VmHWM: 32 kB\n".to_vec();
+        status.resize(64 * 1024, b'x');
+        assert_eq!(read_vmhwm(status.as_slice()), Some(32768));
+        status.push(b'x');
+        assert_eq!(read_vmhwm(status.as_slice()), None);
+        assert_eq!(read_vmhwm(b"VmHWM: 32 kB\n\xff".as_slice()), None);
+    }
+}
+
 pub fn install_cancellation_signal_handlers() -> io::Result<SignalHandlerGuard> {
     restore_default_sigchld()?;
     SignalHandlerGuard::install_many_preserving_ignored(&[libc::SIGINT, libc::SIGTERM])
@@ -950,6 +1020,18 @@ pub(crate) fn signal_wake_reader() -> io::Result<BorrowedFd<'static>> {
     }
 }
 
+/// The signal wake reader when its pipe is already open. The pipe is created on
+/// demand by the waits that need it; a process wait polls it only when it
+/// exists so a script that never opened it keeps its descriptor count (the
+/// cancellation handlers fall back to the periodic checkpoint when no wake
+/// pipe is open).
+pub(crate) fn open_signal_wake_reader() -> Option<BorrowedFd<'static>> {
+    match SIGNAL_WAKE.get() {
+        Some(Ok(wake)) => Some(wake.reader.as_fd()),
+        _ => None,
+    }
+}
+
 pub(crate) fn drain_signal_wake() {
     if let Some(Ok(wake)) = SIGNAL_WAKE.get() {
         let mut sink = [0u8; 64];
@@ -1666,6 +1748,8 @@ pub struct ManagedChild {
     input: Option<InputDelivery>,
     input_error: Option<RunError>,
     duplex: bool,
+    duplex_exit_fd: Option<OwnedFd>,
+    duplex_exit_seen: bool,
     stdout_readahead: StdoutReadahead,
     accepted_exit_codes: Option<AcceptedExitCodes>,
 }
@@ -2464,6 +2548,9 @@ pub(crate) const DUPLEX_CHUNK: usize = 64 * 1024;
 #[derive(Clone, Copy)]
 pub(crate) enum DuplexOutput { Stdout, Stderr }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DuplexWait { Read(DuplexOutput), Write }
+
 pub(crate) enum PipeStep { Progress(usize), Pending, Eof }
 
 pub(crate) enum LineStep { Line(Vec<u8>), More, Pending, Eof }
@@ -2507,6 +2594,7 @@ pub(crate) fn spawn_duplex_child(
     }
     child.duplex = true;
     child.deadline = Some(deadline);
+    child.duplex_exit_fd = open_child_exit_fd(child.pid);
     Ok(child)
 }
 
@@ -2516,6 +2604,61 @@ impl ManagedChild {
     pub(crate) fn close_duplex_stdin(&mut self) {
         debug_assert!(self.duplex);
         self.child.stdin = None;
+    }
+
+    /// Blocks until the duplex pipe can make progress, the child exits, a
+    /// signal wakes a wait or `limit` passes. A wait with no pipe to watch
+    /// returns at once so the next step reports its own error or end.
+    pub(crate) fn wait_duplex_ready(&mut self, wait: DuplexWait, limit: Duration) -> Result<(), RunError> {
+        debug_assert!(self.duplex);
+        if limit.is_zero() {
+            return Ok(());
+        }
+        let (fd, events) = match wait {
+            DuplexWait::Read(DuplexOutput::Stdout) =>
+                (self.child.stdout.as_ref().map(AsFd::as_fd), revent::PollFlags::IN),
+            DuplexWait::Read(DuplexOutput::Stderr) =>
+                (self.child.stderr.as_ref().map(AsFd::as_fd), revent::PollFlags::IN),
+            DuplexWait::Write =>
+                (self.child.stdin.as_ref().map(AsFd::as_fd), revent::PollFlags::OUT),
+        };
+        let Some(fd) = fd else { return Ok(()) };
+        let wake = open_signal_wake_reader();
+        let (exit_ready, woken) = {
+            let mut pollfds = Vec::with_capacity(3);
+            pollfds.push(revent::PollFd::from_borrowed_fd(fd, events));
+            let exit_index = if self.duplex_exit_seen {
+                None
+            } else {
+                self.duplex_exit_fd.as_ref().map(|exit| {
+                    let index = pollfds.len();
+                    pollfds.push(revent::PollFd::from_borrowed_fd(exit.as_fd(), revent::PollFlags::IN));
+                    index
+                })
+            };
+            let wake_index = wake.map(|wake| {
+                let index = pollfds.len();
+                pollfds.push(revent::PollFd::from_borrowed_fd(wake, revent::PollFlags::IN));
+                index
+            });
+            let timeout = revent::Timespec::try_from(limit).expect("a duplex wait fits Timespec");
+            match revent::poll(&mut pollfds, Some(&timeout)) {
+                Ok(_) => {
+                    let exit_ready = exit_index.is_some_and(|index| !pollfds[index].revents().is_empty());
+                    let woken = wake_index.is_some_and(|index| !pollfds[index].revents().is_empty());
+                    (exit_ready, woken)
+                }
+                Err(rio::Errno::INTR) => (false, false),
+                Err(error) => return Err(RunError::host("io", &error)),
+            }
+        };
+        if woken {
+            drain_signal_wake();
+        }
+        if exit_ready {
+            self.duplex_exit_seen = true;
+        }
+        Ok(())
     }
 
     pub(crate) fn step_duplex_write(&mut self, bytes: &[u8]) -> Result<PipeStep, RunError> {
@@ -2720,6 +2863,8 @@ fn spawn_managed_inner(
         input,
         input_error: None,
         duplex: false,
+        duplex_exit_fd: None,
+        duplex_exit_seen: false,
         stdout_readahead: StdoutReadahead::default(),
         accepted_exit_codes: invocation.accepted_exit_codes,
     };
@@ -3987,16 +4132,27 @@ pub(crate) fn open_child_exit_fd(_pid: u32) -> Option<OwnedFd> {
 }
 
 pub(crate) fn await_child_exit<'fd>(exit_fds: impl Iterator<Item = &'fd OwnedFd>, limit: Duration) {
+    let wake = open_signal_wake_reader();
     let mut pollfds: Vec<revent::PollFd<'fd>> = exit_fds
-        .map(|fd| revent::PollFd::new(fd, revent::PollFlags::IN))
+        .map(|fd| revent::PollFd::from_borrowed_fd(fd.as_fd(), revent::PollFlags::IN))
         .collect();
     if pollfds.is_empty() {
         std::thread::sleep(limit);
         return;
     }
+    let wake_index = wake.map(|wake| {
+        let index = pollfds.len();
+        pollfds.push(revent::PollFd::from_borrowed_fd(wake, revent::PollFlags::IN));
+        index
+    });
     let timeout = revent::Timespec::try_from(limit).expect("a wait poll fits Timespec");
     match revent::poll(&mut pollfds, Some(&timeout)) {
-        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+        Ok(_) => {
+            if wake_index.is_some_and(|index| !pollfds[index].revents().is_empty()) {
+                drain_signal_wake();
+            }
+        }
+        Err(rustix::io::Errno::INTR) => {}
         Err(_) => std::thread::sleep(limit),
     }
 }
@@ -4997,10 +5153,7 @@ fn wait_children(
                 return Err(with_optional_cleanup(error, cleanup));
             }
         };
-        if remaining == 0 {
-            break;
-        }
-        if timeout_elapsed(deadline) {
+        if remaining > 0 && timeout_elapsed(deadline) {
             return Err(pipeline_timeout(children, group, segment_statuses));
         }
         check_cancellation(group, children, &mut cancellation, policy);
@@ -5008,6 +5161,9 @@ fn wait_children(
             let cleanup = stop_pipeline(children, group, segment_statuses);
             policy.process_group_finished(group);
             return Err(with_optional_cleanup(canceled.error(None), cleanup));
+        }
+        if remaining == 0 {
+            break;
         }
         if ending {
             std::thread::sleep(WAIT_POLL);
@@ -6441,6 +6597,67 @@ mod tests {
         for pid in pids {
             wait_until_reaped(pid);
         }
+    }
+
+    #[test]
+    fn wait_children_observes_a_cancellation_recorded_as_the_last_stage_finishes() {
+        struct CancelAfterLastStage {
+            pids: Vec<u32>,
+            signal: i32,
+            checks: usize,
+            finished: usize,
+        }
+
+        impl CancellationPolicy for CancelAfterLastStage {
+            fn check_process_group(&mut self, _group: ProcessGroup) -> CancellationDecision {
+                self.checks += 1;
+                let all_reaped = self.pids.iter().all(|&pid| {
+                    let pid = rprocess::Pid::from_raw(pid as i32).expect("stage pid fits");
+                    matches!(
+                        rprocess::waitid(
+                            rprocess::WaitId::Pid(pid),
+                            rprocess::WaitIdOptions::NOHANG
+                                | rprocess::WaitIdOptions::EXITED
+                                | rprocess::WaitIdOptions::NOWAIT,
+                        ),
+                        Err(rustix::io::Errno::CHILD)
+                    )
+                });
+                if all_reaped {
+                    CancellationDecision::Forward(self.signal)
+                } else {
+                    CancellationDecision::Continue
+                }
+            }
+
+            fn process_group_finished(&mut self, _group: ProcessGroup) {
+                self.finished += 1;
+            }
+        }
+
+        let mut invocation = sleep_invocation();
+        invocation.argv = vec![b"0".to_vec()];
+        let invocations = [invocation.clone(), invocation];
+        let mut started = start_pipeline(
+            &invocations, false, None, StageFailure::Halt, &mut DefaultCancellationPolicy,
+        ).unwrap();
+        let mut policy = CancelAfterLastStage {
+            pids: started.children.iter().map(|stage| stage.child.id()).collect(),
+            signal: libc::SIGTERM,
+            checks: 0,
+            finished: 0,
+        };
+        let cancellation = wait_children(
+            &mut started.children,
+            started.group.expect("pipeline group"),
+            &mut started.segment_statuses,
+            None,
+            &mut policy,
+        ).unwrap().expect("a cancellation recorded as the last stage finished cancels the wait");
+        assert!(policy.checks > 0);
+        assert_eq!(policy.finished, 1);
+        assert_eq!(cancellation.signal, libc::SIGTERM);
+        assert_eq!(cancellation.error(None).kind, "canceled");
     }
 
     #[test]

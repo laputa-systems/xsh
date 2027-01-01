@@ -353,6 +353,11 @@ pub(crate) struct CompactIndexedRunPlan {
 }
 
 impl CompactIndexedRunPlan {
+    #[cfg(all(test, feature = "native-lex"))]
+    pub(crate) fn has_no_signature_cli_for_observation(&self) -> bool {
+        self.signature_cli.is_none()
+    }
+
     pub(crate) fn selected_cli_statement(&self) -> Option<Span> {
         self.signature_cli.as_ref()?.selected_statement
     }
@@ -4677,6 +4682,8 @@ struct CoverageCounts {
 
 struct CoverageShared {
     counted_trace: bool,
+    #[cfg(feature = "native-tests")]
+    impact: Option<Arc<Mutex<Option<std::collections::BTreeSet<PathBuf>>>>>,
     data: Mutex<CoverageData>,
 }
 
@@ -4877,11 +4884,12 @@ struct LoweredSharedState {
 }
 
 #[cfg(feature = "native-tests")]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum TestObservation {
     None,
     Trace,
     Coverage,
+    Impact(Arc<Mutex<Option<std::collections::BTreeSet<PathBuf>>>>),
 }
 
 #[cfg(feature = "native-tests")]
@@ -4911,6 +4919,25 @@ impl PreparedTestProgram {
         cancellation: TestCancellation,
     ) -> TestEvalOutput {
         self.eval_test_observed(test_name, ctx, TestObservation::Coverage, force_frames, env_overlay, cancellation)
+    }
+
+    #[doc(hidden)]
+    pub fn eval_test_for_impact(
+        &self,
+        test_name: &str,
+        ctx: Value,
+        force_frames: bool,
+        env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
+        cancellation: TestCancellation,
+    ) -> (TestEvalOutput, Option<std::collections::BTreeSet<PathBuf>>) {
+        let paths = Arc::new(Mutex::new(None));
+        let output = self.eval_test_observed(test_name, ctx, TestObservation::Impact(Arc::clone(&paths)), force_frames, env_overlay, cancellation.clone());
+        let paths = if cancellation.level() == 0 && output.output.status == 0 && output.output.diagnostics.is_empty() {
+            paths.lock().ok().and_then(|mut paths| paths.take())
+        } else {
+            None
+        };
+        (output, paths)
     }
 
     fn eval_test_observed(
@@ -4970,7 +4997,7 @@ impl PreparedTestProgram {
         let symbols = self.symbols.clone();
         run_eval(move || {
             symbols.with_current(|| {
-                let trace_enabled = !matches!(observation, TestObservation::None);
+                let trace_enabled = !matches!(&observation, TestObservation::None);
                 if !trace_enabled && let Some(failure) = &self.setup_failure {
                     return failure.clone();
                 }
@@ -4993,8 +5020,16 @@ impl PreparedTestProgram {
                     evaluator = evaluator.with_env_var(name, value);
                 }
                 evaluator = evaluator.without_harness_control_env();
-                if matches!(observation, TestObservation::Coverage) {
+                if matches!(&observation, TestObservation::Coverage | TestObservation::Impact(_)) {
                     evaluator = evaluator.with_coverage_tracing();
+                    if let TestObservation::Impact(paths) = observation {
+                        if let Ok(mut collected) = paths.lock() {
+                            *collected = Some(std::collections::BTreeSet::new());
+                        }
+                        if let Some(coverage) = &mut evaluator.coverage {
+                            Arc::get_mut(&mut coverage.shared).expect("new coverage collector").impact = Some(paths);
+                        }
+                    }
                 } else {
                     if coverage_enabled {
                         evaluator = evaluator.with_coverage();
@@ -5018,36 +5053,71 @@ impl PreparedTestProgram {
     }
 }
 
+struct ScopeParent {
+    scope: u64,
+    parent: u64,
+    /// The number of parent steps to a scope with no entry of its own.
+    depth: u32,
+}
+
+/// Scope parents in scope order, with each scope's depth so descent can skip
+/// chains that are too shallow before walking them.
 #[derive(Default)]
-struct ScopeParents(Vec<(u64, u64)>);
+struct ScopeParents(Vec<ScopeParent>);
 
 impl ScopeParents {
-    fn get(&self, scope: &u64) -> Option<&u64> {
+    fn find(&self, scope: u64) -> Option<usize> {
         match self.0.last() {
-            Some((last, parent)) if last == scope => Some(parent),
-            _ => self.0.binary_search_by_key(scope, |entry| entry.0).ok().map(|at| &self.0[at].1),
+            Some(last) if last.scope == scope => Some(self.0.len() - 1),
+            _ => self.0.binary_search_by_key(&scope, |entry| entry.scope).ok(),
         }
+    }
+
+    fn get(&self, scope: &u64) -> Option<&u64> {
+        self.find(*scope).map(|at| &self.0[at].parent)
+    }
+
+    fn depth(&self, scope: u64) -> u32 {
+        self.find(scope).map_or(0, |at| self.0[at].depth)
     }
 
     #[cfg(test)]
     fn contains_key(&self, scope: &u64) -> bool {
-        self.get(scope).is_some()
+        self.find(*scope).is_some()
     }
 
     fn insert(&mut self, scope: u64, parent: u64) {
-        match self.0.last() {
-            Some((last, _)) if *last >= scope => match self.0.binary_search_by_key(&scope, |entry| entry.0) {
-                Ok(at) => self.0[at].1 = parent,
-                Err(at) => self.0.insert(at, (scope, parent)),
-            },
-            _ => self.0.push((scope, parent)),
+        if self.0.last().is_none_or(|last| last.scope < scope) {
+            let depth = self.depth(parent) + 1;
+            self.0.push(ScopeParent { scope, parent, depth });
+            return;
+        }
+        match self.0.binary_search_by_key(&scope, |entry| entry.scope) {
+            Ok(at) => {
+                if self.0[at].parent == parent {
+                    return;
+                }
+                self.0[at].parent = parent;
+                // A reparented scope (a resumed producer) changes the depth of the
+                // scopes entered inside it, which follow it in scope order.
+                for index in at..self.0.len() {
+                    let parent = self.0[index].parent;
+                    let depth = self.0.binary_search_by_key(&parent, |entry| entry.scope)
+                        .map_or(0, |parent_at| self.0[parent_at].depth) + 1;
+                    self.0[index].depth = depth;
+                }
+            }
+            Err(at) => {
+                let depth = self.depth(parent) + 1;
+                self.0.insert(at, ScopeParent { scope, parent, depth });
+            }
         }
     }
 
     fn remove(&mut self, scope: &u64) {
-        if self.0.last().is_some_and(|(last, _)| last == scope) {
+        if self.0.last().is_some_and(|last| last.scope == *scope) {
             self.0.pop();
-        } else if let Ok(at) = self.0.binary_search_by_key(scope, |entry| entry.0) {
+        } else if let Some(at) = self.find(*scope) {
             self.0.remove(at);
         }
     }
@@ -5319,6 +5389,28 @@ impl Evaluator {
         }
     }
 
+    #[cfg(all(test, feature = "native-lex"))]
+    pub(crate) fn assert_prepared_argument_observation(
+        &self, byte_entry: bool, expected: &[OsString], operand: &str, command: &str,
+    ) {
+        assert!(self.indexed_program.is_some(), "checked indexed program installed");
+        assert_eq!(self.script_arguments.byte_entry, byte_entry);
+        assert_eq!(self.command_name, command);
+        assert_eq!(self.script_operand.as_deref(), Some(operand));
+        assert!(self.stdout.is_empty() && self.stderr.is_empty(), "no execution output");
+        let Value::List(words) = self.script_arguments.binding.value.clone().into_value()
+            else { panic!("prepared argument binding is not a list") };
+        assert_eq!(words.len(), expected.len());
+        for (word, expected) in words.iter().zip(expected) {
+            let bytes = match word {
+                Value::Str(text) if !byte_entry => text.as_bytes(),
+                Value::Bytes(bytes) if byte_entry => bytes.as_slice(),
+                _ => panic!("prepared argument has wrong checked type"),
+            };
+            assert_eq!(bytes, expected.as_bytes());
+        }
+    }
+
     pub fn into_sources(self) -> SourceMap {
         Arc::try_unwrap(Arc::clone(&self.sources)).unwrap_or_else(|sources| (*sources).clone())
     }
@@ -5538,6 +5630,8 @@ impl Evaluator {
     fn with_coverage_mode(mut self, counted_trace: bool) -> Self {
         self.coverage = Some(CoverageCounts::new(Arc::new(CoverageShared {
             counted_trace,
+            #[cfg(feature = "native-tests")]
+            impact: None,
             data: Mutex::new(CoverageData { sources: (*self.sources).clone(), source_ids: FxHashMap::default(), source_snapshots: Vec::new(), hits: BTreeMap::new(), trace_sites: BTreeMap::new() }),
         })));
         self
@@ -9306,22 +9400,46 @@ impl Evaluator {
         if counts.activities == 0 && counts.capabilities == 0 { self.owned_scope_counts.remove(&scope); }
     }
 
-    fn scope_descends_from(&self, mut scope: u64, ancestor: u64) -> bool {
-        while scope != ancestor {
-            let Some(parent) = self.owned_scope_parents.get(&scope) else { return false; };
-            scope = *parent;
+    fn scope_descends_from(&self, scope: u64, ancestor: u64) -> bool {
+        self.scope_descends_from_depth(scope, ancestor, self.owned_scope_parents.depth(ancestor))
+    }
+
+    /// `scope_descends_from` with the ancestor's depth already looked up.
+    fn scope_descends_from_depth(&self, mut scope: u64, ancestor: u64, ancestor_depth: u32) -> bool {
+        let Some(mut at) = self.owned_scope_parents.find(scope) else { return scope == ancestor; };
+        loop {
+            if scope == ancestor {
+                return true;
+            }
+            let entry = &self.owned_scope_parents.0[at];
+            if entry.depth <= ancestor_depth {
+                return false;
+            }
+            scope = entry.parent;
+            match self.owned_scope_parents.find(scope) {
+                Some(next) => at = next,
+                None => return scope == ancestor,
+            }
         }
-        true
     }
 
     /// Whether a value could carry a live resource out to `target`. Ownership
     /// only moves from a scope to one of its ancestors, so without an owner
     /// below `target` a value need not be searched, however large it is. With
     /// many owners, asking each one could cost more than the search.
+    #[inline]
     fn may_own_below(&self, target: u64) -> bool {
         const ASKED: usize = 8;
-        self.owned_scope_counts.len() > ASKED
-            || self.owned_scope_counts.keys().any(|scope| *scope != target && self.scope_descends_from(*scope, target))
+        if self.owned_scope_counts.is_empty() {
+            return false;
+        }
+        if self.owned_scope_counts.len() > ASKED {
+            return true;
+        }
+        let target_depth = self.owned_scope_parents.depth(target);
+        self.owned_scope_counts.keys().any(|scope| {
+            *scope != target && self.scope_descends_from_depth(*scope, target, target_depth)
+        })
     }
 
     fn push_host_capability(&mut self, value: HostCapability) -> i64 {
@@ -9786,6 +9904,16 @@ impl Evaluator {
         if !self.may_own_below(target_scope) {
             return;
         }
+        self.transfer_owned_host_resources_in_lowered_value_unchecked(value, target_scope);
+    }
+
+    /// Transfers resources when the caller already established that an owned
+    /// scope descends from `target_scope`.
+    fn transfer_owned_host_resources_in_lowered_value_unchecked(
+        &mut self,
+        value: &LoweredValue,
+        target_scope: u64,
+    ) {
         let mut worklist = ResourceTransferWorklist::default();
         self.collect_lowered_resources(value, &mut worklist);
         self.apply_resource_transfer_worklist(worklist, target_scope);
@@ -10331,6 +10459,7 @@ impl Evaluator {
     /// at the evaluator's working directory.
     pub(super) fn kernel_path(&self, path: &PathValue) -> PathBuf {
         let path = pathbuf_from_path_value(path);
+        self.observe_impact_path(&path);
         if path.is_absolute() || PROCESS_CWD.get() == Some(&self.cwd) {
             path
         } else {
@@ -10342,10 +10471,39 @@ impl Evaluator {
     /// paths at the evaluator's current working directory.
     pub(super) fn host_path(&self, path: &PathValue) -> PathBuf {
         let path = pathbuf_from_path_value(path);
+        self.observe_impact_path(&path);
         if path.is_absolute() {
             path
         } else {
             self.cwd.join(path)
+        }
+    }
+
+    fn observe_impact_path(&self, path: &std::path::Path) {
+        #[cfg(feature = "native-tests")]
+        if let Some(paths) = self.coverage.as_ref().and_then(|coverage| coverage.shared.impact.as_ref()) {
+            let Ok(mut paths) = paths.lock() else { return };
+            let Some(collected) = paths.as_mut() else { return };
+            let absolute = if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) };
+            if !absolute.is_absolute() {
+                *paths = None;
+            } else if !collected.contains(&absolute) && collected.len() >= 4096 {
+                *paths = None;
+            } else {
+                collected.insert(absolute);
+            }
+        }
+        #[cfg(not(feature = "native-tests"))]
+        let _ = path;
+    }
+
+    #[inline]
+    fn invalidate_impact_paths(&self) {
+        #[cfg(feature = "native-tests")]
+        if let Some(paths) = self.coverage.as_ref().and_then(|coverage| coverage.shared.impact.as_ref()) {
+            if let Ok(mut paths) = paths.lock() {
+                *paths = None;
+            }
         }
     }
 }
@@ -12204,8 +12362,17 @@ mod capture_transfer_tests {
         evaluator.reattach_owned_host_scopes(&[producer, nested]);
         assert_eq!(evaluator.owned_scope_parents.get(&producer), Some(&consumer));
         assert_eq!(evaluator.owned_scope_parents.get(&nested), Some(&producer));
+        assert_eq!(evaluator.owned_scope_parents.depth(root), 0);
+        assert_eq!(evaluator.owned_scope_parents.depth(outer), 1);
+        assert_eq!(evaluator.owned_scope_parents.depth(consumer), 2);
+        assert_eq!(evaluator.owned_scope_parents.depth(producer), 3);
+        assert_eq!(evaluator.owned_scope_parents.depth(nested), 4);
         assert!(evaluator.scope_descends_from(nested, outer));
+        assert!(evaluator.scope_descends_from(nested, consumer));
+        assert!(evaluator.scope_descends_from(producer, outer));
         assert!(!evaluator.scope_descends_from(consumer, nested));
+        assert!(!evaluator.scope_descends_from(outer, nested));
+        assert!(evaluator.scope_descends_from(outer, root));
         evaluator.exit_owned_host_scope(nested).unwrap();
         evaluator.detach_owned_host_scopes(1);
         evaluator.exit_owned_host_scope(consumer).unwrap();
@@ -12217,6 +12384,39 @@ mod capture_transfer_tests {
         evaluator.exit_owned_host_scope(outer).unwrap();
         assert!(!evaluator.owned_scope_parents.contains_key(&producer));
         assert!(!evaluator.owned_scope_parents.contains_key(&outer));
+        assert_eq!(evaluator.current_scope_id(), root);
+    }
+
+    #[test]
+    fn may_own_below_follows_owned_scopes_through_reparenting() {
+        let mut evaluator = Evaluator::new(Vec::new());
+        let root = evaluator.current_scope_id();
+        let outer = evaluator.enter_owned_host_scope();
+        let producer = evaluator.enter_owned_host_scope();
+        let nested = evaluator.enter_owned_host_scope();
+        assert!(!evaluator.may_own_below(outer));
+        evaluator.register_owned_resource(nested, ResourceKind::Activity);
+        // An owner below the target counts; one at the target does not.
+        assert!(evaluator.may_own_below(producer));
+        assert!(evaluator.may_own_below(outer));
+        assert!(evaluator.may_own_below(root));
+        assert!(!evaluator.may_own_below(nested));
+        // A suspended scope owns nothing below a consumer until it is reparented there.
+        evaluator.detach_owned_host_scopes(2);
+        let consumer = evaluator.enter_owned_host_scope();
+        assert!(!evaluator.may_own_below(consumer));
+        evaluator.reattach_owned_host_scopes(&[producer, nested]);
+        assert!(evaluator.may_own_below(consumer));
+        assert!(evaluator.may_own_below(outer));
+        evaluator.forget_owned_resource(nested, ResourceKind::Activity);
+        assert!(!evaluator.may_own_below(consumer));
+        assert!(!evaluator.may_own_below(outer));
+        evaluator.exit_owned_host_scope(nested).unwrap();
+        evaluator.detach_owned_host_scopes(1);
+        evaluator.exit_owned_host_scope(consumer).unwrap();
+        evaluator.reattach_owned_host_scopes(&[producer]);
+        evaluator.exit_owned_host_scope(producer).unwrap();
+        evaluator.exit_owned_host_scope(outer).unwrap();
         assert_eq!(evaluator.current_scope_id(), root);
     }
 
@@ -12619,5 +12819,95 @@ mod lowered_value_layout_tests {
     fn dense_lists_keep_lowered_values_at_thirty_two_bytes() {
         assert_eq!(std::mem::size_of::<LoweredValue>(), 32);
         assert!(std::mem::size_of::<DenseList>() <= std::mem::size_of::<LoweredValue>());
+    }
+}
+
+#[cfg(test)]
+mod shared_tag_value_tests {
+    use super::{LoweredTagFields, LoweredTagValue, LoweredValue, Name};
+    use std::sync::Arc;
+
+    fn tag(name: &str, fields: Vec<LoweredValue>) -> LoweredValue {
+        LoweredValue::Tag(Arc::new(LoweredTagValue {
+            type_name: Name::intern("Ast"),
+            name: Arc::from(name),
+            fields: LoweredTagFields::from_vec(fields),
+            wire: None,
+        }))
+    }
+
+    #[test]
+    fn recursive_tag_binding_shares_its_subtree_without_cloning_it() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut node = tag("Atom", vec![LoweredValue::Str(Arc::from("a"))]);
+            for _ in 0..400 {
+                node = tag("Binary", vec![node, LoweredValue::Int(1)]);
+            }
+            let (root_pointer, child_pointer) = match &node {
+                LoweredValue::Tag(root) => {
+                    let LoweredValue::Tag(child) = &root.fields[0] else {
+                        unreachable!("left-deep chain child is a tag")
+                    };
+                    (Arc::as_ptr(root), Arc::as_ptr(child))
+                }
+                _ => unreachable!("built node is a tag"),
+            };
+            let bound = node.clone();
+            let (original_root, bound_root) = match (&node, &bound) {
+                (LoweredValue::Tag(original), LoweredValue::Tag(bound)) => (original, bound),
+                _ => unreachable!("bound value is a tag"),
+            };
+            assert!(Arc::ptr_eq(original_root, bound_root));
+            assert_eq!(Arc::as_ptr(bound_root), root_pointer);
+            assert_eq!(Arc::strong_count(bound_root), 2);
+            let LoweredValue::Tag(bound_child) = &bound_root.fields[0] else {
+                unreachable!("bound child is a tag")
+            };
+            assert_eq!(Arc::as_ptr(bound_child), child_pointer);
+            // Cloning the root must not walk the tree: the child keeps one owner.
+            assert_eq!(Arc::strong_count(bound_child), 1);
+            assert_eq!(node, bound);
+        });
+    }
+
+    #[test]
+    fn mutating_a_bound_tag_subtree_leaves_the_original_unchanged() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let original = tag(
+                "Binary",
+                vec![tag("Atom", vec![LoweredValue::Int(1)]), LoweredValue::Int(9)],
+            );
+            let mut bound = original.clone();
+            let (LoweredValue::Tag(original_root), LoweredValue::Tag(bound_root)) =
+                (&original, &bound)
+            else {
+                unreachable!("built values are tags")
+            };
+            assert!(Arc::ptr_eq(original_root, bound_root));
+            bound.visit_children_mut(
+                &mut |child| {
+                    if let LoweredValue::Tag(tag) = child {
+                        Arc::make_mut(tag).fields[0] = LoweredValue::Int(2);
+                    }
+                },
+                &mut |_| {},
+            );
+            let (LoweredValue::Tag(original_root), LoweredValue::Tag(bound_root)) =
+                (&original, &bound)
+            else {
+                unreachable!("built values are tags")
+            };
+            assert!(!Arc::ptr_eq(original_root, bound_root));
+            assert_eq!(
+                original_root.fields[0],
+                tag("Atom", vec![LoweredValue::Int(1)])
+            );
+            assert_eq!(
+                bound_root.fields[0],
+                tag("Atom", vec![LoweredValue::Int(2)])
+            );
+            assert_eq!(original_root.fields[1], LoweredValue::Int(9));
+            assert_eq!(bound_root.fields[1], LoweredValue::Int(9));
+        });
     }
 }

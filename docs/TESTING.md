@@ -519,6 +519,14 @@ A test whose fixture needs a facility macOS lacks skips with the facility's
 name, through `core/tests/support/requires.xsh` or the
 `system.uname()?.sysname != "Linux"` idiom. Linux runs every such test.
 
+The `darwin.hv` guest smoke boots only where Hypervisor.framework runs on the
+host: a host without it returns `Unsupported` from `darwin.hv_vm_create` and
+the smoke skips there. The virtualized m1-max CI runner's Hypervisor.framework
+availability varies between runner instances: one instance returned
+`HV_UNSUPPORTED` (the fail-closed test accepts `Denied` or `Unsupported`), and
+another had Hypervisor.framework present; the guest smoke never boots on that
+runner.
+
 SQLite's native gate passed all 20 cases with zero skips on macOS arm64 at
 `78c02dd01`. Run it with
 `cargo dev gate --case native-tests/xsh/stdlib/sqlite.xsh`. The

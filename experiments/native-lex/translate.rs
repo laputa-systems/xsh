@@ -4,7 +4,7 @@
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, DeferKind, Effect, Expr, Function, ModuleCallSig, PackEndian, Part, Pattern, Returns, SqliteOp, Stage, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Capture, Check, Clause, DeferKind, Effect, Expr, Function, ModuleCallSig, PackEndian, Part, Pattern, Returns, SqliteOp, Stage, Step, Stmt, Ty};
 use xsh::native_lex::{effect_bits, At, Boundary, BoundaryReturn};
 
 type Emit<T = String> = Result<T, String>;
@@ -15,6 +15,8 @@ fn refuse<T>(construct: impl Into<String>) -> Emit<T> { Err(construct.into()) }
 struct Emitted {
     code: String,
     boundaries: Vec<Boundary>,
+    /// The fallbacks of its guarded recursive calls, admitted when the guard first falls back.
+    fallbacks: Vec<Boundary>,
 }
 
 fn effect_names(effects: &[Effect]) -> String {
@@ -25,6 +27,7 @@ fn scalar(ty: &Ty) -> bool { matches!(ty, Ty::Int | Ty::Bool) }
 
 /// The name of a type in a refusal.
 fn described(ty: &Ty) -> String {
+    if let Some(name) = ty.missing_abi() { return name.to_string(); }
     match ty {
         Ty::Other(name) => name.clone(),
         Ty::Error(name) if name.is_empty() => "Error".into(),
@@ -32,25 +35,16 @@ fn described(ty: &Ty) -> String {
     }
 }
 
-/// Whether a parameter or result is an opaque runtime value: `Path`, a `SqliteDb` handle or generic `Error`.
-fn opaque(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error(_) => true,
-        Ty::Other(name) => name == "Path" || name == "SqliteDb",
-        _ => false,
-    }
-}
-
 fn sqlite_db() -> Ty { Ty::Other("SqliteDb".into()) }
 
 /// Whether a parameter is refused for its type.
 fn refused_param(ty: &Ty) -> bool {
-    unsigned(ty) || matches!(ty, Ty::Unit | Ty::Union(_)) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+    unsigned(ty) || matches!(ty, Ty::Unit | Ty::Union(_)) || !ty.value_abi()
 }
 
 /// Whether a result is refused for its type.
 fn refused_result(ty: &Ty) -> bool {
-    unsigned(ty) || matches!(ty, Ty::Union(_)) || (matches!(ty, Ty::Other(_)) && !opaque(ty))
+    unsigned(ty) || matches!(ty, Ty::Union(_)) || !ty.value_abi()
 }
 
 /// Whether a type is a plain cell value that can join a union of cells.
@@ -281,9 +275,13 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Part::Text(_) => None,
         }).collect(),
         Expr::Comprehension { value, clauses } => clauses.iter().map(|clause| match clause {
-            Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } => iter,
+            Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } | Clause::ForMap { iter, .. } => iter,
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
+        Expr::MapComprehension { key, value, clauses, .. } => clauses.iter().map(|clause| match clause {
+            Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } | Clause::ForMap { iter, .. } => iter,
+            Clause::If(condition) => condition,
+        }).chain([&**key, &**value]).collect(),
         Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::EmptyMap | Expr::Slot(_)
         | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Capture { .. } | Expr::Refused(_) => Vec::new(),
         Expr::Variant { fields, .. } => fields.iter().collect(),
@@ -305,7 +303,7 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
         match statement {
             Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
             | Stmt::Value(value) | Stmt::Return(value) | Stmt::Default { value, .. }
-            | Stmt::Discard { value } => walk_expr(value, visit),
+            | Stmt::Discard { value } | Stmt::LetRecord { source: value, .. } => walk_expr(value, visit),
             Stmt::IfLet { value, body, otherwise, .. } | Stmt::IfLetResult { value, body, otherwise, .. } => {
                 walk_expr(value, visit);
                 walk(body, visit);
@@ -371,7 +369,7 @@ fn refused(body: &[Stmt]) -> Vec<&str> {
 /// Whether evaluating the expression needs the runtime for itself: a call, a loop or a statement.
 fn calls(expr: &Expr) -> bool {
     match expr {
-        Expr::Call { .. } | Expr::ModuleCall { .. } | Expr::SqliteCall { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } | Expr::Capture { .. } => true,
+        Expr::Call { .. } | Expr::ModuleCall { .. } | Expr::SqliteCall { .. } | Expr::Comprehension { .. } | Expr::MapComprehension { .. } | Expr::Pipeline { .. } | Expr::Capture { .. } => true,
         Expr::Block(body) => !matches!(&body[..], [Stmt::Value(value)] if !calls(value)),
         _ => children(expr).into_iter().any(calls),
     }
@@ -452,7 +450,7 @@ fn used_once(expr: &Expr) -> Vec<usize> {
     let all = uses(expr);
     let mut repeated = Vec::new();
     walk_expr(expr, &mut |node| match node {
-        Node::Expr(loops @ Expr::Comprehension { .. }) => repeated.extend(uses(loops)),
+        Node::Expr(loops @ (Expr::Comprehension { .. } | Expr::MapComprehension { .. })) => repeated.extend(uses(loops)),
         Node::Stmt(Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body, .. }) => {
             walk(body, &mut |node| if let Node::Expr(Expr::Slot(slot)) = node { repeated.push(*slot); });
         }
@@ -467,9 +465,10 @@ fn items(body: &[Stmt]) -> Vec<usize> {
     let mut items = Vec::new();
     walk(body, &mut |node| match node {
         Node::Stmt(Stmt::For { slot, .. }) => items.push(*slot),
-        Node::Expr(Expr::Comprehension { clauses, .. }) => items.extend(clauses.iter().filter_map(|clause| match clause {
-            Clause::For { slot, .. } => Some(*slot),
-            Clause::ForDiscard { .. } | Clause::If(_) => None,
+        Node::Expr(Expr::Comprehension { clauses, .. } | Expr::MapComprehension { clauses, .. }) => items.extend(clauses.iter().flat_map(|clause| match clause {
+            Clause::For { slot, .. } => vec![*slot],
+            Clause::ForMap { key, value, .. } => key.iter().chain(value.iter()).copied().collect(),
+            Clause::ForDiscard { .. } | Clause::If(_) => Vec::new(),
         })),
         _ => {}
     });
@@ -611,6 +610,16 @@ fn chain(expr: &Expr) -> Option<(usize, String)> {
     }
 }
 
+/// Whether a parameter's default is computed: not a constant its callers can pass, so a
+/// caller that omits the argument hands the callee the omitted marker instead and the callee
+/// evaluates the default in its own frame.
+fn computed_default(function: &Function, slot: usize, tables: &mut Tables) -> bool {
+    match function.defaults.get(slot).and_then(Option::as_ref) {
+        Some(default) if !matches!(default, Expr::PreparedDefault { .. }) => literal(tables, default).is_none(),
+        _ => false,
+    }
+}
+
 /// The parameters that a function takes from its callers.
 fn taken(function: &Function) -> Vec<Taken<'_>> {
     let copies = function.body.iter().enumerate().filter_map(|(at, statement)| match statement {
@@ -671,14 +680,18 @@ struct Translator<'f> {
     /// Which functions receive the logical call site as `call_site`.
     call_sites: &'f [bool],
     tables: &'f mut Tables,
-    /// The functions compiled in this translation, in hybrid mode; `None` compiles every call directly.
+    /// The functions compiled in this translation; `None` compiles every call directly.
     covered: Option<&'f [bool]>,
+    /// The covered functions whose direct calls are guarded, because they can recurse.
+    recursive: Option<&'f [bool]>,
     /// Whether this translation admits verified boundaries and gated effectful module calls.
     hybrid: bool,
     /// The effects the calling function's verified contract allows, when it has a finite one.
     allowed_effects: Option<u8>,
     /// The boundary calls this function makes, in the order they were emitted.
     boundaries: Vec<Boundary>,
+    /// The recursive fallback boundaries this function makes, in the order they were emitted.
+    fallbacks: Vec<Boundary>,
     /// The next name for an intermediate value of a nested store.
     temps: usize,
     /// How many generated block closures (defer blocks, try blocks) enclose the current code.
@@ -687,9 +700,67 @@ struct Translator<'f> {
     loops: usize,
     /// The block slots whose declarations are hoisted out of a defer closure.
     hoisted: Vec<usize>,
+    /// The captured slots the body reads or writes.
+    used_captures: Vec<usize>,
 }
 
 impl Translator<'_> {
+    /// The capture that holds the slot, when the slot is captured.
+    fn capture(&self, slot: usize) -> Option<&Capture> {
+        self.function.captured.iter().find(|capture| capture.slot == slot)
+    }
+
+    /// The captures the body reads or writes, in header order.
+    fn used_captures(&self) -> Vec<&Capture> {
+        self.function.captured.iter().filter(|capture| self.used_captures.contains(&capture.slot)).collect()
+    }
+
+    /// The runtime call that loads the captured binding's current value.
+    fn capture_load(&self, capture: &Capture) -> String {
+        match capture.ty {
+            Ty::Int => format!("rt.capture_int({}, {})", self.function.index, capture.slot),
+            Ty::Bool => format!("rt.capture_bool({}, {})", self.function.index, capture.slot),
+            _ => format!("rt.capture_value({}, {})", self.function.index, capture.slot),
+        }
+    }
+
+    /// The statement that stores the local capture back into its shared binding.
+    fn publish_capture(&self, capture: &Capture) -> String {
+        match capture.ty {
+            Ty::Int => format!("__capture_stamp = rt.publish_capture_int({}, {}, s{})?;", self.function.index, capture.slot, capture.slot),
+            Ty::Bool => format!("__capture_stamp = rt.publish_capture_bool({}, {}, s{})?;", self.function.index, capture.slot, capture.slot),
+            _ => format!("__capture_stamp = rt.publish_capture_value({}, {}, s{}.clone())?;", self.function.index, capture.slot, capture.slot),
+        }
+    }
+
+    /// The code that reloads every mutable capture whose shared binding changed since the last load.
+    fn sync_captures(&self) -> String {
+        let mutable: Vec<&Capture> = self.used_captures().into_iter().filter(|capture| capture.mutable).collect();
+        if mutable.is_empty() { return String::new(); }
+        let mut code = String::from("if __capture_stamp != rt.capture_stamp() {");
+        for capture in mutable {
+            let _ = write!(code, " s{} = {}?;", capture.slot, self.capture_load(capture));
+        }
+        code.push_str(" __capture_stamp = rt.capture_stamp(); }");
+        code
+    }
+
+    /// A runtime call's `Result` expression with the mutable captures reloaded before it returns.
+    fn sync_after(&self, call: String) -> String {
+        let sync = self.sync_captures();
+        if sync.is_empty() { call } else { format!("({{ let __outcome = {call}; {sync} __outcome }})") }
+    }
+
+    /// `rt.poll`, with the mutable captures reloaded afterwards.
+    fn poll_sync(&self, span: At) -> String {
+        format!("{}?", self.sync_after(format!("rt.poll({})", at(span))))
+    }
+
+    /// `rt.poll_while`, with the mutable captures reloaded afterwards.
+    fn poll_while_sync(&self, span: At) -> String {
+        format!("{}?", self.sync_after(format!("rt.poll_while(call_site, {})", at(span))))
+    }
+
     /// The registry overload a module call selects for its arguments and the effects it requires.
     fn module_call_sig(&mut self, expr: &Expr) -> Emit<ModuleCallSig> {
         let Expr::ModuleCall { sigs, args, .. } = expr else { return refuse("a module call signature of another expression") };
@@ -752,7 +823,13 @@ impl Translator<'_> {
                 Some(arg) => {
                     let ty = self.ty(arg)?;
                     if ty == Ty::Unit { return refuse(format!("ExprModuleCall[{}]: a Unit argument", sig.label)); }
-                    if !sig.params.get(index).is_some_and(|param| call_fits(&ty, &param.ty)) {
+                    let Some(param) = sig.params.get(index) else {
+                        return refuse(format!("ExprModuleCall[{}]: an argument of {ty:?}", sig.label));
+                    };
+                    if let Some(reason) = &param.unsupported {
+                        return refuse(format!("ExprModuleCall[{}]: {reason}", sig.label));
+                    }
+                    if !call_fits(&ty, &param.ty) {
                         return refuse(format!("ExprModuleCall[{}]: an argument of {ty:?}", sig.label));
                     }
                     let value = self.value(arg, &Ty::Any)?;
@@ -764,6 +841,7 @@ impl Translator<'_> {
         }
         let bits = effect_bits(&sig.effects);
         let call = format!("rt.module_call(RuntimeOp::{op:?}, vec![{}], {}, {bits}u8)", values.join(", "), at(*span));
+        let call = self.sync_after(call);
         Ok(format!("{code}{call} }}"))
     }
 
@@ -910,6 +988,7 @@ impl Translator<'_> {
                 (Ty::Bytes, "utf8", 0) => Ty::Result(Box::new(Ty::Str)),
                 (Ty::Bytes, "decode_lossy", 0) => Ty::Str,
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
+                (Ty::List(item), "push" | "extend", 1) => Ty::List(item),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
                 }
             }
@@ -945,6 +1024,15 @@ impl Translator<'_> {
             Expr::Require { ty, .. } if unsigned(ty) => return refuse("a requirement of UInt"),
             Expr::Require { ty, .. } => Ty::Result(Box::new(ty.clone())),
             Expr::Comprehension { value, .. } => list(self.ty(value)?),
+            Expr::MapComprehension { key, value, .. } => {
+                let key_ty = match self.ty(key)? {
+                    key @ (Ty::Str | Ty::Int | Ty::Bool | Ty::Bytes) => key,
+                    Ty::Other(name) if name == "Path" => Ty::Other(name),
+                    Ty::Unknown => Ty::Unknown,
+                    other => return refuse(format!("a map key of {other:?}")),
+                };
+                Ty::Map(Box::new(key_ty), Box::new(self.ty(value)?))
+            }
             Expr::Pipeline { input, .. } => match self.ty(input)? {
                 ty @ Ty::List(_) => ty,
                 other => return refuse(format!("a pipeline over {other:?}")),
@@ -1033,6 +1121,26 @@ impl Translator<'_> {
                         changed |= self.learn_item(*slot, iter)?;
                     }
                     Clause::ForDiscard { iter, .. } => changed |= self.infer_expr(iter)?,
+                    Clause::ForMap { .. } => return refuse("a map target in a list comprehension"),
+                    Clause::If(_) => {}
+                }
+            }
+        }
+        if let Expr::MapComprehension { clauses, .. } = expr {
+            for clause in clauses {
+                match clause {
+                    Clause::For { slot, iter, .. } => {
+                        changed |= self.infer_expr(iter)?;
+                        changed |= self.learn_item(*slot, iter)?;
+                    }
+                    Clause::ForDiscard { iter, .. } => changed |= self.infer_expr(iter)?,
+                    Clause::ForMap { key, value, iter, .. } => {
+                        changed |= self.infer_expr(iter)?;
+                        if let Ty::Map(entry_key, entry_value) = self.ty(iter)? {
+                            if let Some(slot) = key { changed |= self.learn(*slot, &entry_key)?; }
+                            if let Some(slot) = value { changed |= self.learn(*slot, &entry_value)?; }
+                        }
+                    }
                     Clause::If(_) => {}
                 }
             }
@@ -1113,6 +1221,18 @@ impl Translator<'_> {
                 }
                 Ok(changed)
             }
+            Pattern::List { items } => {
+                let Ty::List(item) = ty else { return refuse(format!("a list pattern on {ty:?}")) };
+                let mut changed = false;
+                for pattern in items {
+                    match pattern {
+                        Pattern::Bind(slot) => changed |= self.learn(*slot, item)?,
+                        Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => {}
+                        nested => changed |= self.learn_pattern(nested, item)?,
+                    }
+                }
+                Ok(changed)
+            }
             Pattern::Bind(_) | Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => Ok(false),
             Pattern::Refused(construct) => refuse(construct),
         }
@@ -1127,6 +1247,21 @@ impl Translator<'_> {
                     changed |= self.learn(*slot, ty)?;
                     let value = self.ty(value)?;
                     changed |= self.learn(*slot, &value)?;
+                }
+                Stmt::LetRecord { source, bindings, .. } => {
+                    changed |= self.infer_expr(source)?;
+                    let source_ty = self.ty(source)?;
+                    for (path, slot) in bindings {
+                        let mut ty = source_ty.clone();
+                        for name in path {
+                            let Ty::Record(fields) = ty else { break; };
+                            match fields.iter().find(|(own, _)| own == name) {
+                                Some((_, field)) => ty = field.clone(),
+                                None => { ty = Ty::Unknown; break; }
+                            }
+                        }
+                        if ty != Ty::Unknown { changed |= self.learn(*slot, &ty)?; }
+                    }
                 }
                 Stmt::Guard { slot, value, otherwise } => {
                     changed |= self.infer_expr(value)?;
@@ -1292,7 +1427,10 @@ impl Translator<'_> {
     /// Whether borrowing the expression borrows something that outlives the statement.
     fn place(&mut self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
-            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
+            // A mutable capture is reloaded after an interpreted call or a poll, which could
+            // not assign to its local while a borrow of that local is held.
+            Expr::Slot(slot) => self.capture(*slot).is_none_or(|capture| !capture.mutable),
+            Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
             Expr::Variant { .. } => false,
             Expr::List(_) => literal(self.tables, expr).is_some(),
             Expr::Field { base, .. } if matches!(self.ty(base)?, Ty::Error(_)) => false,
@@ -1642,7 +1780,7 @@ impl Translator<'_> {
                     format!("matches!({}, {})", self.read(left)?, items.join(" | "))
                 }
                 (_, Ty::Str) if left_ty == Ty::Str => format!("text_in({}, {})", self.read(left)?, self.read(right)?),
-                (_, Ty::List(item)) if left_ty == **item && (scalar(item) || **item == Ty::Str) => {
+                (_, Ty::List(item)) if left_ty == **item && (scalar(item) || matches!(**item, Ty::Str | Ty::Tag(_))) => {
                     if calls(left) || calls(right) {
                         let needle = self.bind_member("a0", left)?;
                         let list = self.bind_r("a1", right)?;
@@ -1909,7 +2047,7 @@ impl Translator<'_> {
         let payload = rust_type(want, false);
         let normal = if *want == Ty::Unit { "Ok(value)".to_string() } else { format!("Ok::<{payload}, Exit>(value)") };
         Ok(format!(
-            "{{ match {outcome} {{ Ok(Flow::Normal(value)) => {normal}, Ok(Flow::Return(result)) => {{ {returned} }}, Ok(Flow::Break) => {{ {broken} }}, Ok(Flow::Continue) => {{ {continued} }}, Err(exit) => Err(exit) }} }}"
+            "{{ match {outcome} {{ Ok(Flow::Normal(value)) => {normal}, Ok(Flow::Return(result)) => {{ {returned} }}, Ok(Flow::Break) => {{ {broken} }}, Ok(Flow::Continue) => {{ {continued} }}, Err(exit) => Err(rt.captured(exit)) }} }}"
         ))
     }
 
@@ -2049,6 +2187,16 @@ impl Translator<'_> {
                         let field_ty = types.get(index).and_then(|ty| ty.clone()).unwrap_or(Ty::Any);
                         let place = format!("subject.borrow().tag_field({index}, {})?", at(At(0, 0, 0)));
                         self.field_match(&place, &field_ty, field, &mut conds, &mut binds)?;
+                    }
+                    let _ = write!(code, "if {} {{ {binds}{arm} }} else ", conds.join(" && "));
+                }
+                Pattern::List { items } if matches!(ty, Ty::List(_)) => {
+                    let Ty::List(item) = ty else { unreachable!("a list subject") };
+                    let mut conds = vec![format!("subject.borrow().list_count() == {}", items.len())];
+                    let mut binds = String::new();
+                    for (index, pattern) in items.iter().enumerate() {
+                        let place = format!("subject.borrow().get({index}_i64).expect(\"index in list\")");
+                        self.field_match(&place, item, pattern, &mut conds, &mut binds)?;
                     }
                     let _ = write!(code, "if {} {{ {binds}{arm} }} else ", conds.join(" && "));
                 }
@@ -2199,6 +2347,14 @@ impl Translator<'_> {
                     self.field_match(&child, &field_ty, field, conds, binds)?;
                 }
             }
+            Pattern::List { items } if matches!(ty, Ty::List(_)) => {
+                let Ty::List(item) = ty else { unreachable!("a list field") };
+                conds.push(format!("({place}).list_count() == {}", items.len()));
+                for (index, pattern) in items.iter().enumerate() {
+                    let child = format!("({place}).get({index}_i64).expect(\"index in list\")");
+                    self.field_match(&child, item, pattern, conds, binds)?;
+                }
+            }
             _ => return refuse("a nested pattern inside a variant pattern"),
         }
         Ok(())
@@ -2208,29 +2364,32 @@ impl Translator<'_> {
     fn pipeline(&mut self, input: &Expr, stages: &[Stage], span: At) -> Emit {
         let Ty::List(item) = self.ty(input)? else { return refuse("a pipeline over anything but a list") };
         let item = *item;
-        let span = at(span);
+        let span_at = at(span);
         let mut code = format!("{{ let mut pipeline = {}; ", self.value(input, &Ty::Any)?);
         for stage in stages {
             match stage {
                 Stage::Where { slot, predicate } => {
                     let bound = Self::found(Found::Borrowed, &item, &self.slots[*slot])?;
                     let keep = self.read(predicate)?;
+                    let poll = self.poll_sync(span);
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut out = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; if {keep} {{ out.push(value.to_owned()); }} position += 1; }} V::list(out) }}; ",
+                        "pipeline = {{ let input = pipeline; let mut out = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ {poll}; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; if {keep} {{ out.push(value.to_owned()); }} position += 1; }} V::list(out) }}; ",
                     );
                 }
                 Stage::SortBy { slot, key, descending } => {
                     let bound = Self::found(Found::Borrowed, &item, &self.slots[*slot])?;
                     let key_value = self.value(key, &Ty::Any)?;
                     let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
+                    let poll = self.poll_sync(span);
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; let key = {key_value}; pairs.push((key, value.to_owned())); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ {poll}; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; let key = {key_value}; pairs.push((key, value.to_owned())); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span_at})? }}; ",
                     );
                 }
                 Stage::Sort { descending } => {
                     let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
+                    let poll = self.poll_sync(span);
                     let _ = write!(code,
-                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\").to_owned(); pairs.push((value.to_owned(), value)); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().list_count(); while position < count {{ {poll}; let value = input.borrow().get(position).expect(\"index in list\").to_owned(); pairs.push((value.to_owned(), value)); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span_at})? }}; ",
                     );
                 }
             }
@@ -2320,8 +2479,11 @@ impl Translator<'_> {
                 ("byte_len", []) => format!("{}.count()", self.read(receiver)?),
                 ("matches", [text]) => {
                     let text = self.value(text, &Ty::Str)?;
+                    let receiver = self.read(receiver)?;
                     let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
-                    format!("{{ let text = {text}; rt.matches({}, text.text(), {})? }}", self.read(receiver)?, at(*span))
+                    let call = format!("rt.matches({receiver}, text.text(), {})", at(*span));
+                    let call = self.sync_after(call);
+                    format!("{{ let text = {text}; {call}? }}")
                 }
                 ("starts_with" | "ends_with", [needle]) if self.ty(receiver)? == Ty::Bytes => {
                     let receiver = self.bind_r("a0", receiver)?;
@@ -2568,6 +2730,7 @@ impl Translator<'_> {
                     match clause {
                         Clause::For { slot, iter, at: span } => code.push_str(&self.loop_head(*slot, iter, &[], *span)?),
                         Clause::ForDiscard { iter, at: span } => code.push_str(&self.loop_head_discard(iter, *span)?),
+                        Clause::ForMap { .. } => return refuse("a map target in a list comprehension"),
                         Clause::If(condition) => { let _ = write!(code, "if {} {{ ", self.read(condition)?); }
                     }
                 }
@@ -2578,6 +2741,30 @@ impl Translator<'_> {
                 }
                 for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. } | Clause::ForDiscard { .. }) { "} } " } else { "} " }); }
                 format!("{code}{} }}", if ints { "rt.int_list(items)" } else { "V::list(items)" })
+            }
+            Expr::MapComprehension { key, value, clauses, at: span } => {
+                let mut code = String::from("{ let mut map = V::empty_map(); ");
+                for clause in clauses {
+                    match clause {
+                        Clause::For { slot, iter, at: span } => code.push_str(&self.loop_head(*slot, iter, &[], *span)?),
+                        Clause::ForDiscard { iter, at: span } => code.push_str(&self.loop_head_discard(iter, *span)?),
+                        Clause::ForMap { key: key_slot, value: value_slot, iter, at: span } => {
+                            code.push_str(&self.map_head(*key_slot, *value_slot, iter, *span)?);
+                        }
+                        Clause::If(condition) => { let _ = write!(code, "if {} {{ ", self.read(condition)?); }
+                    }
+                }
+                let key_value = self.value(key, &Ty::Any)?;
+                let item_value = self.value(value, &Ty::Any)?;
+                let _ = write!(code, "let key = {key_value}; let item = {item_value}; rt.map_insert(&mut map, &key, item, {})?; ", at(*span));
+                for clause in clauses {
+                    code.push_str(match clause {
+                        Clause::For { .. } | Clause::ForDiscard { .. } | Clause::ForMap { .. } => "} } ",
+                        Clause::If(_) => "} ",
+                    });
+                }
+                code.push_str("map }");
+                code
             }
             Expr::Method { receiver, .. } if matches!(self.ty(receiver)?, Ty::Other(known) if known == "Path") => {
                 let Expr::Method { name, args, .. } = expr else { unreachable!("a method") };
@@ -2669,6 +2856,18 @@ impl Translator<'_> {
                     let from = self.bind_text("a1", from)?;
                     let to = self.bind_text("a2", to)?;
                     format!("{{ {receiver}{from}{to}rt.text_replace(a0, a1, a2) }}")
+                }
+                ("push", [value]) if matches!(self.ty(receiver)?, Ty::List(_)) => {
+                    let receiver_ty = self.ty(receiver)?;
+                    let list = self.value(receiver, &receiver_ty)?;
+                    let item = self.value(value, &Ty::Any)?;
+                    format!("{{ let mut list = {list}; let item = {item}; rt.list_push(&mut list, item); list }}")
+                }
+                ("extend", [other]) if matches!(self.ty(receiver)?, Ty::List(_)) => {
+                    let receiver_ty = self.ty(receiver)?;
+                    let list = self.value(receiver, &receiver_ty)?;
+                    let other = self.value(other, &Ty::Any)?;
+                    format!("{{ let mut list = {list}; let other = {other}; rt.list_extend(&mut list, &other); list }}")
                 }
                 _ => return refuse(format!("method {name}")),
             },
@@ -2885,46 +3084,75 @@ impl Translator<'_> {
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
                 };
-                if !fits(&ty, want) || *want == Ty::Unit { return refuse(format!("{ty:?} as {want:?}")); }
-                if scalar(want) { format!("{code}.map(|value| value.borrow(){})", part(want)) } else { code }
+                if !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
+                if *want == Ty::Unit { format!("{code}.map(|_| ())") }
+                else if scalar(want) { format!("{code}.map(|value| value.borrow(){})", part(want)) }
+                else { code }
             }
         })
     }
 
-    /// The value of a Result, whose error leaves the function at `span`.
+    /// The value of a Result, whose error leaves the function at `span`. A plain-returning
+    /// function's caller observes it as that call failing, not as a Result.
     fn propagated(&mut self, value: &Expr, want: &Ty, span: At) -> Emit {
-        if !matches!(self.function.returns, Returns::Result(_)) { return refuse("an error that leaves a function without a Result"); }
         let value = self.attempt(value, want)?;
         Ok(format!("match {value} {{ Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, {})) }}", at(span)))
     }
 
     fn call(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
         if self.covered.is_some_and(|covered| !covered.get(function).copied().unwrap_or(false)) {
+            if !self.hybrid {
+                return refuse(format!("a call to {}, which is not covered", self.functions[function].name));
+            }
             return self.call_boundary(function, args, span);
         }
+        if self.recursive.is_some_and(|recursive| recursive.get(function).copied().unwrap_or(false)) {
+            let direct = self.direct_call(function, args, span)?;
+            // The two branches share the caller's slots, so the interpreted fallback copies the
+            // arguments that the direct branch borrows instead of moving them.
+            let last = std::mem::take(&mut self.last);
+            let fallback = self.recursive_boundary(function, args, span);
+            self.last = last;
+            return Ok(format!("if rt.native_room() {{ {direct} }} else {{ {} }}", fallback?));
+        }
+        self.direct_call(function, args, span)
+    }
+
+    /// A direct call from compiled code to a covered function.
+    fn direct_call(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
         let callee = &self.functions[function];
         let left = match callee.returns {
             Returns::Result(_) => format!(".map_err(|exit| rt.left(exit, {function}, {}))", at(span)),
-            _ => String::new(),
+            Returns::Plain(_) => format!(".map_err(|exit| rt.escaped(exit, {function}, {}))", at(span)),
+            Returns::Other(_) => String::new(),
         };
         let params = callee.params.clone();
         let defaults = callee.defaults.clone();
         let callee_name = callee.name.clone();
         let handed: Vec<usize> = handed(callee).into_iter().map(|taken| taken.param).collect();
-        let args: Vec<&Expr> = (0..params.len()).map(|slot| match args.get(slot) {
+        let defaulted: Vec<usize> = (0..params.len()).filter(|slot| computed_default(callee, *slot, self.tables)).collect();
+        let args: Vec<Option<&Expr>> = (0..params.len()).map(|slot| match args.get(slot) {
             Some(Expr::Omitted(_)) | None => match &defaults[slot] {
-                Some(default) if literal(self.tables, default).is_some() => Ok(default),
+                Some(default) if literal(self.tables, default).is_some() => Ok(Some(default)),
+                Some(_) if defaulted.contains(&slot) => Ok(None),
                 _ => refuse(format!("a computed default of {callee_name}")),
             },
-            Some(arg) => Ok(arg),
+            Some(arg) => Ok(Some(arg)),
         }).collect::<Emit<_>>()?;
         let mut code = String::from("{ ");
         let mut names = String::new();
         for (index, (arg, param)) in args.into_iter().zip(&params).enumerate() {
+            let Some(arg) = arg else {
+                let _ = write!(code, "let a{index} = V::omitted(); ");
+                let _ = write!(names, ", a{index}");
+                continue;
+            };
             let ty = self.ty(arg)?;
             if !fits(&ty, param) { return refuse(format!("an argument {ty:?} for a parameter {param:?}")); }
             let whole = !matches!(param, Ty::Str) && ty == Ty::Str;
-            let (value, part) = if scalar(param) || handed.contains(&index) {
+            let (value, part) = if defaulted.contains(&index) {
+                (self.value(arg, &Ty::Any)?, "")
+            } else if scalar(param) || handed.contains(&index) {
                 (self.value(arg, param)?, "")
             } else if !scalar(&ty) && !whole && self.place(arg)? {
                 (self.borrow_place(arg, part(param))?, "")
@@ -2939,7 +3167,9 @@ impl Translator<'_> {
         } else {
             String::new()
         };
-        Ok(format!("{code}rt.enter_call({function}); let result = {}(rt, image{call_site}{names}); result{left} }}", symbol(callee)))
+        let sync = self.sync_captures();
+        let sync = if sync.is_empty() { sync } else { format!("{sync} ") };
+        Ok(format!("{code}rt.enter_call({function}); let result = {}(rt, image{call_site}{names}); {sync}result{left} }}", symbol(callee)))
     }
 
     /// A sqlite operation on a handle: the evaluator's own helper, with its `Result` payload
@@ -3012,6 +3242,7 @@ impl Translator<'_> {
             arguments.join(", "),
             at(span),
         );
+        let call = self.sync_after(call);
         let call = match sqlite_payload(op) {
             Ty::Int => format!("{call}.map(|value| value.borrow().int())"),
             Ty::Bool => format!("{call}.map(|value| value.borrow().bool())"),
@@ -3023,52 +3254,69 @@ impl Translator<'_> {
 
     /// A direct call to an interpreted function through a verified boundary.
     fn call_boundary(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
+        let why = format!("a call to {}, which is not covered", self.functions[function].name);
+        self.boundary_call(function, args, span, &why, false)
+    }
+
+    /// The interpreted call a recursive direct call falls back to when compiled recursion has
+    /// used its stack budget.
+    fn recursive_boundary(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
+        let why = format!("a recursive call to {} without an interpreted boundary", self.functions[function].name);
+        self.boundary_call(function, args, span, &why, true)
+    }
+
+    /// A call to an interpreted function through a verified boundary, refused with `why`. A
+    /// fallback boundary is admitted the first time it is used, not when the program loads.
+    fn boundary_call(&mut self, function: usize, args: &[Expr], span: At, why: &str, fallback: bool) -> Emit {
         let callee = &self.functions[function];
         let name = callee.name.clone();
         if let Some(slot) = callee.rest {
-            return refuse(format!("a call to {name}, which is not covered: rest parameter {slot}"));
-        }
-        if let Some((_, captured)) = used_capture(callee) {
-            return refuse(format!("a call to {name}, which is not covered: it uses the captured variable {captured}"));
+            return refuse(format!("{why}: rest parameter {slot}"));
         }
         let params = callee.params.clone();
         let defaults = callee.defaults.clone();
         let returns = callee.returns.clone();
         let callee_effects = callee.effects.clone();
         if let Some(ty) = params.iter().find(|ty| refused_param(ty)) {
-            return refuse(format!("a call to {name}, which is not covered: a parameter of {}", described(ty)));
+            return refuse(format!("{why}: a parameter of {}", described(ty)));
         }
         let (shape, returned) = match &returns {
             Returns::Plain(Ty::Unit) => (BoundaryReturn::Unit, Ty::Unit),
             Returns::Plain(ty) => (BoundaryReturn::Plain, ty.clone()),
             Returns::Result(ty) => (BoundaryReturn::Result, ty.clone()),
-            Returns::Other(kind) => return refuse(format!("a call to {name}, which is not covered: it returns {kind}")),
+            Returns::Other(kind) => return refuse(format!("{why}: it returns {kind}")),
         };
         if refused_result(&returned) {
-            return refuse(format!("a call to {name}, which is not covered: a result of {}", described(&returned)));
+            return refuse(format!("{why}: a result of {}", described(&returned)));
         }
         let Some(allowed) = self.allowed_effects else {
-            return refuse(format!("a call to {name}, which is not covered: the caller has no finite effect contract"));
+            return refuse(format!("{why}: the caller has no finite effect contract"));
         };
         let Some(target_effects) = callee_effects else {
-            return refuse(format!("a call to {name}, which is not covered: the callee has no finite effect contract"));
+            return refuse(format!("{why}: the callee has no finite effect contract"));
         };
         if effect_bits(&target_effects) & !allowed != 0 {
             let caller_effects = self.function.effects.as_deref().unwrap_or(&[]);
             return refuse(format!(
-                "a call to {name}, which is not covered: its effects [{}] are not within the caller's [{}]",
+                "{why}: its effects [{}] are not within the caller's [{}]",
                 effect_names(&target_effects), effect_names(caller_effects),
             ));
         }
-        let args: Vec<&Expr> = (0..params.len()).map(|slot| match args.get(slot) {
+        let defaulted: Vec<usize> = (0..params.len()).filter(|slot| computed_default(callee, *slot, self.tables)).collect();
+        let args: Vec<Option<&Expr>> = (0..params.len()).map(|slot| match args.get(slot) {
             Some(Expr::Omitted(_)) | None => match &defaults[slot] {
-                Some(default) if literal(self.tables, default).is_some() => Ok(default),
+                Some(default) if literal(self.tables, default).is_some() => Ok(Some(default)),
+                Some(_) if defaulted.contains(&slot) => Ok(None),
                 _ => refuse(format!("a computed default of {name}")),
             },
-            Some(arg) => Ok(arg),
+            Some(arg) => Ok(Some(arg)),
         }).collect::<Emit<_>>()?;
         let mut code = String::from("{ ");
         for (index, (arg, param)) in args.iter().zip(&params).enumerate() {
+            let Some(arg) = arg else {
+                let _ = write!(code, "let a{index} = V::omitted(); ");
+                continue;
+            };
             let ty = self.ty(arg)?;
             if !fits(&ty, param) { return refuse(format!("an argument {ty:?} for a parameter {param:?}")); }
             let value = if *param == Ty::Int {
@@ -3080,8 +3328,8 @@ impl Translator<'_> {
             };
             let _ = write!(code, "let a{index} = {value}; ");
         }
-        let slot = self.boundaries.len();
-        self.boundaries.push(Boundary { target: function, arity: params.len(), returns: shape, effects: allowed });
+        let own = self.function.index;
+        let boundary = Boundary { target: function, arity: params.len(), returns: shape, effects: allowed };
         let names = (0..params.len()).map(|index| format!("a{index}")).collect::<Vec<_>>().join(", ");
         let conversion = match shape {
             BoundaryReturn::Unit => ".map(|_| ())",
@@ -3092,11 +3340,18 @@ impl Translator<'_> {
                 _ => "",
             },
         };
-        let own = self.function.index;
-        Ok(format!(
-            "{code}rt.enter_call({function}); let result = rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {}); result{conversion} }}",
-            at(span),
-        ))
+        let sync = self.sync_captures();
+        let sync = if sync.is_empty() { sync } else { format!("{sync} ") };
+        let call = if fallback {
+            let slot = self.fallbacks.len();
+            self.fallbacks.push(boundary);
+            format!("rt.call_interpreted_deferred({own}, FALLBACKS_{own}[{slot}], vec![{names}], {})", at(span))
+        } else {
+            let slot = self.boundaries.len();
+            self.boundaries.push(boundary);
+            format!("rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {})", at(span))
+        };
+        Ok(format!("{code}rt.enter_call({function}); let result = {call}; {sync}result{conversion} }}"))
     }
 
     /// The Exit that returning an Err stands for.
@@ -3143,16 +3398,18 @@ impl Translator<'_> {
     /// The start of a loop that binds each item of a list. Two braces close it.
     fn loop_head(&mut self, slot: usize, iter: &Expr, body: &[Stmt], span: At) -> Emit {
         if let Expr::Range { start, end, at: bounds } = iter {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; let mut s{slot} = value; ",
-                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ {poll}; let mut s{slot} = value; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds),
             ));
         }
         if self.ty(iter)? == Ty::Bytes {
             if self.slots[slot] != Ty::Int { return refuse("a loop over bytes into a slot that is not Int"); }
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ {}for byte in bytes.bytes() {{ rt.poll({})?; let mut s{slot} = *byte as i64; ",
-                self.bytes_bind(iter)?, at(span),
+                "{{ {}for byte in bytes.bytes() {{ {poll}; let mut s{slot} = *byte as i64; ",
+                self.bytes_bind(iter)?,
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
@@ -3166,9 +3423,9 @@ impl Translator<'_> {
             _ => None,
         };
         if let Some(list_slot) = view {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
-                at(span),
+                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ {poll}; position += 1; let mut s{slot} = {value}; ",
             ));
         }
         let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
@@ -3176,9 +3433,9 @@ impl Translator<'_> {
             false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
         };
         let lookup = if dense_int { "get_int" } else { "get" };
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
-            at(span),
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ {poll}; position += 1; let mut s{slot} = {value}; ",
         ))
     }
 
@@ -3198,9 +3455,10 @@ impl Translator<'_> {
                 None => String::new(),
             };
             if value.is_some_and(|slot| self.slots[slot] != Ty::Int) { return refuse("a counted range loop into a value that is not Int"); }
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ {counter}let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; {bind} {bump}{value_bind} ",
-                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+                "{{ {counter}let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ {poll}; {bind} {bump}{value_bind} ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds),
             ));
         }
         if self.ty(iter)? == Ty::Bytes {
@@ -3214,9 +3472,10 @@ impl Translator<'_> {
                 }
                 None => String::new(),
             };
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ {counter}{}for byte in bytes.bytes() {{ rt.poll({})?; {bind} {bump}{value_bind} ",
-                self.bytes_bind(iter)?, at(span),
+                "{{ {counter}{}for byte in bytes.bytes() {{ {poll}; {bind} {bump}{value_bind} ",
+                self.bytes_bind(iter)?,
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse(format!("a counted loop over {:?}", self.ty(iter)?)) };
@@ -3234,9 +3493,9 @@ impl Translator<'_> {
             _ => None,
         };
         if let Some(list_slot) = view {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
-                at(span),
+                "{{ let mut position = 0; while let Some(value) = l{list_slot}.get(position) {{ {poll}; {bind} position += 1; {value_bind} ",
             ));
         }
         let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
@@ -3244,9 +3503,9 @@ impl Translator<'_> {
             false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
         };
         let lookup = if dense_int { "get_int" } else { "get" };
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
-            at(span),
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.{lookup}(position) {{ {poll}; {bind} position += 1; {value_bind} ",
         ))
     }
 
@@ -3261,35 +3520,44 @@ impl Translator<'_> {
         };
         let key_bind = bind(key, &key_ty, "key");
         let value_bind = bind(value, &value_ty, "value");
+        // A call in the iterable is evaluated before `rt.map_entries` borrows the runtime.
+        let entries = if calls(iter) {
+            let bound = self.bind_r("__map", iter)?;
+            format!("{{ {bound}rt.map_entries(__map) }}")
+        } else {
+            format!("rt.map_entries({})", self.whole(iter)?)
+        };
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let entries = rt.map_entries({}); for (key, value) in entries {{ rt.poll({})?; {key_bind} {value_bind} ",
-            self.whole(iter)?, at(span),
+            "{{ let entries = {entries}; for (key, value) in entries {{ {poll}; {key_bind} {value_bind} ",
         ))
     }
 
     /// The start of a comprehension loop that binds nothing (`for _ in iter`). Two braces close it.
     fn loop_head_discard(&mut self, iter: &Expr, span: At) -> Emit {
         if let Expr::Range { start, end, at: bounds } = iter {
+            let poll = self.poll_sync(span);
             return Ok(format!(
-                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for _ in range {{ rt.poll({})?; ",
-                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for _ in range {{ {poll}; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds),
             ));
         }
         if self.ty(iter)? == Ty::Bytes {
-            return Ok(format!("{{ {}for _ in bytes.bytes() {{ rt.poll({})?; ", self.bytes_bind(iter)?, at(span)));
+            let poll = self.poll_sync(span);
+            return Ok(format!("{{ {}for _ in bytes.bytes() {{ {poll}; ", self.bytes_bind(iter)?));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
         if let Expr::Slot(slot) = iter {
             if self.int_lists.contains(slot) {
+                let poll = self.poll_sync(span);
                 return Ok(format!(
-                    "{{ let mut position = 0; while position < l{slot}.len() {{ rt.poll({})?; position += 1; ",
-                    at(span),
+                    "{{ let mut position = 0; while position < l{slot}.len() {{ {poll}; position += 1; ",
                 ));
             }
             if self.lengths.contains(slot) {
+                let poll = self.poll_sync(span);
                 return Ok(format!(
-                    "{{ let mut position = 0; while position < len{slot} {{ rt.poll({})?; position += 1; ",
-                    at(span),
+                    "{{ let mut position = 0; while position < len{slot} {{ {poll}; position += 1; ",
                 ));
             }
         }
@@ -3298,9 +3566,9 @@ impl Translator<'_> {
             true => (self.borrow_place(iter, "")?, ""),
             false => (self.value(iter, &Ty::Any)?, ".borrow()"),
         };
+        let poll = self.poll_sync(span);
         Ok(format!(
-            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.{count}() {{ rt.poll({})?; position += 1; ",
-            at(span),
+            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.{count}() {{ {poll}; position += 1; ",
         ))
     }
 
@@ -3478,6 +3746,21 @@ impl Translator<'_> {
     }
 
     fn statement(&mut self, statement: &Stmt) -> Emit {
+        let written = match statement {
+            Stmt::Assign { slot, .. } | Stmt::Store { slot, .. } => Some(*slot),
+            _ => None,
+        };
+        if let Some(slot) = written && let Some(capture) = self.capture(slot) && !capture.mutable {
+            return refuse(format!("an assignment to the immutable captured variable {}", capture.name));
+        }
+        let code = self.statement_inner(statement)?;
+        let Some(slot) = written else { return Ok(code) };
+        let Some(capture) = self.capture(slot) else { return Ok(code) };
+        let publish = self.publish_capture(capture);
+        Ok(format!("{{ {code}\n{publish} }}"))
+    }
+
+    fn statement_inner(&mut self, statement: &Stmt) -> Emit {
         Ok(match statement {
             Stmt::Let { slot, value, .. } => {
                 let ty = self.slots[*slot].clone();
@@ -3488,6 +3771,37 @@ impl Translator<'_> {
                 } else {
                     format!("let mut s{slot} = {value};")
                 }
+            }
+            Stmt::LetRecord { source, bindings, at: span } => {
+                let source_ty = self.ty(source)?;
+                let source = self.value(source, &source_ty)?;
+                let temp = self.temps;
+                self.temps += 1;
+                let mut code = format!("let __record{temp} = {source}; let __source{temp} = __record{temp}.borrow(); ");
+                for (path, slot) in bindings {
+                    let want = self.slots[*slot].clone();
+                    if want == Ty::Unit { return refuse("a slot of Unit"); }
+                    let mut ty = source_ty.clone();
+                    let mut place = format!("__source{temp}");
+                    for name in path {
+                        let field_ty = match &ty {
+                            Ty::Record(fields) => fields.iter().find(|(own, _)| own == name).map(|(_, field)| field.clone()),
+                            _ => return refuse(format!("a record target field {name} on {ty:?}")),
+                        };
+                        let Some(field_ty) = field_ty else { return refuse(format!("the undeclared field {name}")); };
+                        let (shape, field) = self.field(&ty, name)?;
+                        place = format!("image.shape{shape}.field({place}, {field}, {})?", at(*span));
+                        ty = field_ty;
+                    }
+                    let bound = Self::found(Found::Borrowed, &ty, &want)?;
+                    let assignment = format!("let value = {place}; {bound}");
+                    if self.hoisted.contains(slot) {
+                        let _ = write!(code, "s{slot} = {{ {assignment} }}; ");
+                    } else {
+                        let _ = write!(code, "let mut s{slot} = {{ {assignment} }}; ");
+                    }
+                }
+                code
             }
             Stmt::Guard { slot, value, otherwise } => {
                 let ty = self.slots[*slot].clone();
@@ -3532,10 +3846,9 @@ impl Translator<'_> {
                     ),
                 }
             }
-            Stmt::Default { value, .. } => {
-                if literal(self.tables, value).is_none() { return refuse("a computed default"); }
-                String::new()
-            }
+            // A literal default is passed by its callers, and a computed default is evaluated
+            // in the parameter prologue when the argument is omitted.
+            Stmt::Default { .. } => String::new(),
             Stmt::Assign { slot, op, value, check, at: span } => {
                 if self.param(*slot) { return refuse("an assignment to a parameter"); }
                 let ty = self.slots[*slot].clone();
@@ -3712,20 +4025,23 @@ impl Translator<'_> {
                 self.loops += 1;
                 let body = self.block(body);
                 self.loops -= 1;
-                format!("while {condition} {{ rt.poll_while(call_site, {})?; {} }}", at(*span), body?)
+                let poll = self.poll_while_sync(*span);
+                format!("while {condition} {{ {poll}; {} }}", body?)
             }
             Stmt::Loop { body, at: span } => {
                 self.loops += 1;
                 let body = self.block(body);
                 self.loops -= 1;
-                format!("loop {{ rt.poll({})?; {} }}", at(*span), body?)
+                let poll = self.poll_sync(*span);
+                format!("loop {{ {poll}; {} }}", body?)
             }
             Stmt::For { slot, iter: Expr::List(items), body, at: span } if self.slots[*slot] == Ty::Int && !items.is_empty() => {
                 let items = items.iter().map(|item| self.value(item, &Ty::Int)).collect::<Emit<Vec<_>>>()?;
                 self.loops += 1;
                 let body = self.block(body);
                 self.loops -= 1;
-                format!("for mut s{slot} in [{}] {{ rt.poll({})?; {} }}", items.join(", "), at(*span), body?)
+                let poll = self.poll_sync(*span);
+                format!("for mut s{slot} in [{}] {{ {poll}; {} }}", items.join(", "), body?)
             }
             Stmt::For { slot, iter, body, at: span } => {
                 let head = self.loop_head(*slot, iter, body, *span)?;
@@ -3806,15 +4122,17 @@ fn rust_type(ty: &Ty, param: bool) -> &'static str {
     }
 }
 
-/// The first captured variable the body actually reads or writes.
-fn used_capture<'f>(function: &'f Function) -> Option<&'f (usize, String)> {
-    let mut captured = None;
-    walk(&function.body, &mut |node| {
-        if let Node::Expr(Expr::Slot(slot)) | Node::Stmt(Stmt::Assign { slot, .. } | Stmt::Store { slot, .. }) = node {
-            captured = captured.or(function.captured.iter().find(|capture| capture.0 == *slot));
-        }
+/// Whether the body reads or writes the slot.
+fn slot_used(body: &[Stmt], slot: usize) -> bool {
+    let mut found = false;
+    walk(body, &mut |node| {
+        found |= match node {
+            Node::Expr(Expr::Slot(target)) => *target == slot,
+            Node::Stmt(Stmt::Assign { slot: target, .. } | Stmt::Store { slot: target, .. }) => *target == slot,
+            _ => false,
+        };
     });
-    captured
+    found
 }
 
 /// The name of the Rust function for a function.
@@ -3823,18 +4141,31 @@ fn symbol(function: &Function) -> String {
     format!("xsh_{}_{name}", function.index)
 }
 
-fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>, hybrid: bool, precomputed_call_sites: Option<&[bool]>) -> Emit<Emitted> {
-    if let Some((_, name)) = used_capture(function) { return refuse(format!("the captured variable {name}")); }
+fn function(functions: &[Function], function: &Function, tables: &mut Tables, covered: Option<&[bool]>, recursive: Option<&[bool]>, hybrid: bool, precomputed_call_sites: Option<&[bool]>) -> Emit<Emitted> {
+    let used_captures: Vec<usize> = function.captured.iter()
+        .filter(|capture| slot_used(&function.body, capture.slot))
+        .map(|capture| capture.slot)
+        .collect();
+    for capture in &function.captured {
+        if !used_captures.contains(&capture.slot) { continue; }
+        if let Some(reason) = &capture.refused { return refuse(reason.clone()); }
+        if unsigned(&capture.ty) { return refuse(format!("the captured variable {} of UInt", capture.name)); }
+        if capture.ty == Ty::Unknown { return refuse(format!("the captured variable {} of unknown type", capture.name)); }
+        if capture.ty == Ty::Unit { return refuse(format!("the captured variable {} of Unit", capture.name)); }
+        if let Some(name) = capture.ty.missing_handle_abi() { return refuse(format!("the captured variable {} of {name}", capture.name)); }
+    }
     let returned = match &function.returns {
         Returns::Plain(ty) | Returns::Result(ty) if unsigned(ty) => return refuse("a UInt result"),
         Returns::Plain(ty) | Returns::Result(ty) => ty,
         Returns::Other(kind) => return refuse(format!("a function that returns {kind}")),
     };
+    if let Some(name) = returned.missing_handle_abi() { return refuse(format!("a result of {name}")); }
     if let Some(ty) = function.params.iter().find(|ty| refused_param(ty)) {
         return refuse(format!("a parameter of {}", described(ty)));
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
+    for capture in &function.captured { slots[capture.slot] = capture.ty.clone(); }
     let allowed_effects = function.effects.as_ref().map(|effects| effect_bits(effects));
     let int_lists: Vec<usize> = function.params.iter().enumerate().filter_map(|(slot, ty)| {
         (matches!(ty, Ty::List(item) if **item == Ty::Int) && !written(&function.body, slot) && reads_slot(&function.body, slot)).then_some(slot)
@@ -3842,6 +4173,11 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let lengths: Vec<usize> = function.params.iter().enumerate().filter_map(|(slot, ty)| {
         (matches!(ty, Ty::List(_) | Ty::Bytes | Ty::Str) && !written(&function.body, slot) && reads_length(&function.body, slot)).then_some(slot)
     }).collect();
+    let taken = handed(function);
+    let defaulted: Vec<usize> = (0..function.params.len()).filter(|slot| computed_default(function, *slot, tables)).collect();
+    if defaulted.iter().any(|slot| taken.iter().any(|taken| taken.param == *slot)) {
+        return refuse("a parameter with a computed default and a field read before it was changed");
+    }
     let computed;
     let call_sites = match precomputed_call_sites {
         Some(sites) => sites,
@@ -3853,13 +4189,42 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let needs_call_site = call_sites.get(function.index).copied().unwrap_or(false);
     let mut translator = Translator {
         functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
-        int_lists: int_lists.clone(), call_sites, tables, covered, hybrid, allowed_effects, boundaries: Vec::new(), temps: 0,
-        closures: 0, loops: 0, hoisted: Vec::new(),
+        int_lists: int_lists.clone(), call_sites, tables, covered, recursive, hybrid, allowed_effects, boundaries: Vec::new(), fallbacks: Vec::new(), temps: 0,
+        closures: 0, loops: 0, hoisted: Vec::new(), used_captures,
     };
     while translator.infer(&function.body)? {}
-    let taken = handed(function);
     let deferred = function.body.iter().any(|statement| matches!(statement, Stmt::Defer { .. }));
-    let mut prefix: String = taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect();
+    let mut prefix: String = String::new();
+    if translator.used_captures.iter().any(|slot| translator.capture(*slot).is_some_and(|capture| capture.mutable)) {
+        prefix.push_str("let mut __capture_stamp: u64 = rt.capture_stamp();\n");
+    }
+    for capture in &function.captured {
+        if !translator.used_captures.contains(&capture.slot) { continue; }
+        let declaration = if capture.mutable { "let mut" } else { "let" };
+        let _ = writeln!(prefix, "{declaration} s{}: {} = {}?;", capture.slot, rust_type(&capture.ty, false), translator.capture_load(capture));
+    }
+    prefix.push_str(&taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect::<String>());
+    for slot in &defaulted {
+        let ty = function.params[*slot].clone();
+        let default = function.defaults[*slot].as_ref().expect("a computed default");
+        let _ = writeln!(prefix, "let mut __default{slot}: Option<V> = None;");
+        let binding = match &ty {
+            ty if scalar(ty) => {
+                let value = translator.value(default, ty)?;
+                format!("let s{slot}: {} = if p{slot}.borrow().is_omitted() {{ {value} }} else {{ p{slot}.borrow(){part} }};", rust_type(ty, false), part = part(ty))
+            }
+            Ty::Str => {
+                let value = translator.value(default, &Ty::Str)?;
+                format!("let s{slot}: &str = if p{slot}.borrow().is_omitted() {{ __default{slot} = Some({value}); __default{slot}.as_ref().expect(\"a default\").borrow().text() }} else {{ p{slot}.borrow().text() }};")
+            }
+            _ => {
+                let value = translator.value(default, &ty)?;
+                format!("let s{slot} = if p{slot}.borrow().is_omitted() {{ __default{slot} = Some({value}); __default{slot}.as_ref().expect(\"a default\").borrow() }} else {{ p{slot}.borrow() }};")
+            }
+        };
+        prefix.push_str(&binding);
+        prefix.push('\n');
+    }
     for slot in &int_lists {
         let _ = writeln!(prefix, "let l{slot} = s{slot}.int_list();");
     }
@@ -3890,6 +4255,9 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         for statement in &function.body {
             match statement {
                 Stmt::Let { slot, .. } | Stmt::Guard { slot, .. } if !hoisted.contains(slot) => hoisted.push(*slot),
+                Stmt::LetRecord { bindings, .. } => {
+                    for (_, slot) in bindings { if !hoisted.contains(slot) { hoisted.push(*slot); } }
+                }
                 _ => {}
             }
         }
@@ -3965,7 +4333,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         }
     }
     let params: String = function.params.iter().enumerate()
-        .map(|(slot, ty)| match taken.iter().any(|taken| taken.param == slot) {
+        .map(|(slot, ty)| match defaulted.contains(&slot) || taken.iter().any(|taken| taken.param == slot) {
             true => format!(", p{slot}: V"),
             false => format!(", s{slot}: {}", rust_type(ty, true)),
         })
@@ -3980,7 +4348,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         "\nfn {}(rt: &mut Runtime<'_>, image: &Image{call_site_param}{params}) -> Result<{}, Exit> {{\nlet _profile_frame = rt.profile_frame({});\n{body}{end}}}\n",
         symbol(function), rust_type(returned, false), function.index,
     );
-    Ok(Emitted { code, boundaries: translator.boundaries })
+    Ok(Emitted { code, boundaries: translator.boundaries, fallbacks: translator.fallbacks })
 }
 
 /// The functions that the roots call, directly or not, and the roots.
@@ -3993,83 +4361,58 @@ pub fn reachable(functions: &[Function], roots: &[usize]) -> Vec<usize> {
     (0..functions.len()).filter(|index| found[*index]).collect()
 }
 
-/// How a function takes part in a translation.
-#[derive(Clone)]
-enum Cover {
-    /// The function and the calls below it, the longest chain counted.
-    Depth(usize),
-    Refused(Refusal),
-}
-
-/// Why a function does not compile: what stops it outright, and every construct that must be
-/// admitted before it can compile, its refused callees included.
-#[derive(Clone)]
-struct Refusal {
-    direct: String,
-    required: Vec<String>,
-    /// The refused callee that holds the function back, when that is the direct reason.
-    callee: Option<usize>,
-}
-
-impl Refusal {
-    fn alone(construct: &str) -> Self { Self { direct: construct.into(), required: vec![construct.into()], callee: None } }
-}
-
-/// Decides which functions are covered, together with every function they call.
-struct Coverage<'f> { functions: &'f [Function], call_sites: &'f [bool], hybrid: bool, open: Vec<usize>, known: Vec<Option<Cover>> }
-
-impl Coverage<'_> {
-    fn of(&mut self, index: usize) -> Cover {
-        if let Some(known) = &self.known[index] { return known.clone(); }
-        if self.open.contains(&index) { return Cover::Refused(Refusal::alone("recursion")); }
-        let own = &self.functions[index];
-        self.open.push(index);
-        let mut depth = 0;
-        let mut first_refused: Option<usize> = None;
-        let mut required: Vec<String> = Vec::new();
-        for callee in &own.calls {
-            match self.of(*callee) {
-                Cover::Depth(below) => depth = depth.max(below),
-                Cover::Refused(refusal) => {
-                    for construct in &refusal.required {
-                        if !required.contains(construct) {
-                            required.push(construct.clone());
-                        }
-                    }
-                    if first_refused.is_none() {
-                        first_refused = Some(*callee);
-                    }
-                }
+/// The functions of `covered` that can reach themselves through calls to covered functions.
+/// Their direct calls are guarded: compiled recursion must stay within its stack budget.
+fn cyclic_functions(functions: &[Function], covered: &[bool]) -> Vec<bool> {
+    struct Search<'a> {
+        functions: &'a [Function],
+        covered: &'a [bool],
+        index: Vec<usize>,
+        low: Vec<usize>,
+        open: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        cyclic: Vec<bool>,
+    }
+    fn visit(node: usize, search: &mut Search<'_>) {
+        search.index[node] = search.next;
+        search.low[node] = search.next;
+        search.next += 1;
+        search.stack.push(node);
+        search.open[node] = true;
+        let functions = search.functions;
+        for &callee in &functions[node].calls {
+            if !search.covered.get(callee).copied().unwrap_or(false) { continue; }
+            if search.index[callee] == usize::MAX {
+                visit(callee, search);
+                search.low[node] = search.low[node].min(search.low[callee]);
+            } else if search.open[callee] {
+                search.low[node] = search.low[node].min(search.index[callee]);
             }
         }
-        self.open.pop();
-        let cover = match function(self.functions, own, &mut Tables::default(), None, self.hybrid, Some(self.call_sites)) {
-            Err(construct) => {
-                let mut direct: Vec<String> = refused(&own.body).into_iter().map(str::to_string).collect();
-                direct.retain(|other| *other != construct);
-                let direct = direct.join(", ");
-                let direct = if direct.is_empty() { construct.clone() } else { format!("{construct}, {direct}") };
-                if !required.contains(&construct) {
-                    required.push(construct);
-                }
-                required.sort();
-                required.dedup();
-                Cover::Refused(Refusal { direct, required, callee: None })
-            }
-            Ok(_) => match first_refused {
-                None => Cover::Depth(depth + 1),
-                Some(_) if reachable(self.functions, &own.calls).contains(&index) => Cover::Refused(Refusal::alone("recursion")),
-                Some(callee) => {
-                    required.sort();
-                    required.dedup();
-                    let direct = format!("a call to {}, which is not covered", self.functions[callee].name);
-                    Cover::Refused(Refusal { direct, required, callee: Some(callee) })
-                }
-            },
-        };
-        self.known[index] = Some(cover.clone());
-        cover
+        if search.low[node] != search.index[node] { return; }
+        let mut start = search.stack.len() - 1;
+        while search.stack[start] != node { start -= 1; }
+        let members: Vec<usize> = search.stack[start..].to_vec();
+        let cyclic = members.len() > 1
+            || functions[node].calls.iter().any(|callee| members.contains(callee));
+        if cyclic {
+            for member in members { search.cyclic[member] = true; }
+        }
+        for &member in &search.stack[start..] { search.open[member] = false; }
+        search.stack.truncate(start);
     }
+    let n = functions.len();
+    let mut search = Search {
+        functions, covered, index: vec![usize::MAX; n], low: vec![0; n], open: vec![false; n],
+        stack: Vec::new(), next: 0, cyclic: vec![false; n],
+    };
+    for node in 0..n {
+        if covered.get(node).copied().unwrap_or(false) && search.index[node] == usize::MAX {
+            visit(node, &mut search);
+        }
+    }
+    search.cyclic
 }
 
 /// The Rust module for the functions that the translator covers, and why it refuses each other one.
@@ -4083,6 +4426,8 @@ pub struct Translation {
     pub required: Vec<(usize, Vec<String>)>,
     /// The boundary calls of each covered function, in emission order.
     pub boundaries: Vec<(usize, Vec<Boundary>)>,
+    /// The recursive fallback boundaries of each covered function, in emission order.
+    pub fallbacks: Vec<(usize, Vec<Boundary>)>,
 }
 
 /// Translates the functions at the given indexes. Those they call have to be among them.
@@ -4096,77 +4441,108 @@ pub fn translate_hybrid(functions: &[Function], wanted: &[usize]) -> Emit<Transl
     translate_with(functions, wanted, true)
 }
 
-/// The static native-call depth of a covered function, its own call included.
-fn depth_of(index: usize, functions: &[Function], covered: &[bool], memo: &mut [Option<usize>]) -> usize {
+/// The static native-call depth of a covered function, its own call included. The calls below
+/// a guarded recursive function are bounded by its guard, so only its own frame is counted.
+fn depth_of(index: usize, functions: &[Function], covered: &[bool], cyclic: &[bool], memo: &mut [Option<usize>]) -> usize {
     if let Some(depth) = memo[index] { return depth; }
-    memo[index] = Some(usize::MAX);
     let mut depth = 1;
-    for callee in &functions[index].calls {
-        if covered.get(*callee).copied().unwrap_or(false) {
-            depth = depth.max(1usize.saturating_add(depth_of(*callee, functions, covered, memo)));
-        }
+    for &callee in &functions[index].calls {
+        if !covered.get(callee).copied().unwrap_or(false) { continue; }
+        let below = if cyclic[callee] { 1 } else { depth_of(callee, functions, covered, cyclic, memo) };
+        depth = depth.max(1usize.saturating_add(below));
     }
     memo[index] = Some(depth);
     depth
 }
 
+/// Whether the function's body translates when every call is direct.
+fn own_body(functions: &[Function], index: usize, hybrid: bool, call_sites: &[bool]) -> Result<(), String> {
+    let mut tables = Tables::default();
+    function(functions, &functions[index], &mut tables, None, None, hybrid, Some(call_sites)).map(|_| ())
+}
+
 fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emit<Translation> {
     let unmasked_call_sites = call_site_users(functions, None);
-    let mut coverage = Coverage { functions, call_sites: &unmasked_call_sites, hybrid, open: Vec::new(), known: vec![None; functions.len()] };
-    for index in wanted { let _ = coverage.of(*index); }
-    let mut covered_flags = vec![false; functions.len()];
-    let mut refusal_reasons: Vec<Option<String>> = vec![None; functions.len()];
-    for index in wanted {
-        match coverage.known.get(*index) {
-            Some(Some(Cover::Depth(_))) => covered_flags[*index] = true,
-            Some(Some(Cover::Refused(refusal))) => refusal_reasons[*index] = Some(refusal.direct.clone()),
-            _ => {}
+    let mut wanted_flags = vec![false; functions.len()];
+    for index in wanted { wanted_flags[*index] = true; }
+    // Start with every wanted function covered and drop the ones that cannot translate, or that
+    // call a dropped function without a boundary. A recursive group stays covered together while
+    // its members translate, so its calls to covered functions remain direct.
+    let mut covered_flags = wanted_flags.clone();
+    let mut own_results: Vec<Option<Result<(), String>>> = vec![None; functions.len()];
+    let mut removal_reason: Vec<Option<String>> = vec![None; functions.len()];
+    for &index in wanted {
+        let result = own_body(functions, index, hybrid, &unmasked_call_sites);
+        if result.is_err() { covered_flags[index] = false; }
+        own_results[index] = Some(result);
+    }
+    let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
+    for &index in wanted {
+        for &callee in &functions[index].calls { callers[callee].push(index); }
+    }
+    // Probe the callers of dropped functions one round at a time, so a function is probed
+    // once per round rather than once per callee that drops.
+    let mut dirty: Vec<usize> = Vec::new();
+    let mut marked = vec![false; functions.len()];
+    for index in 0..functions.len() {
+        if covered_flags[index] { continue; }
+        for &caller in &callers[index] {
+            if wanted_flags[caller] && covered_flags[caller] && !marked[caller] {
+                marked[caller] = true;
+                dirty.push(caller);
+            }
         }
     }
-    if hybrid {
-        let candidates: Vec<usize> = wanted.iter().copied().filter(|index| {
-            matches!(coverage.known.get(*index), Some(Some(Cover::Refused(refusal))) if refusal.callee.is_some())
-        }).collect();
-        let is_candidate: Vec<bool> = {
-            let mut flags = vec![false; functions.len()];
-            for index in &candidates { flags[*index] = true; }
-            flags
-        };
-        let mut queue: std::collections::VecDeque<usize> = candidates.iter().copied().collect();
-        let mut queued = vec![false; functions.len()];
-        for index in &candidates { queued[*index] = true; }
-        let mut waiters: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
-        while let Some(index) = queue.pop_front() {
-            queued[index] = false;
-            if covered_flags[index] { continue; }
+    while !dirty.is_empty() {
+        let recursive = cyclic_functions(functions, &covered_flags);
+        let mut removed: Vec<(usize, String)> = Vec::new();
+        for &index in &dirty {
+            marked[index] = false;
+            if !covered_flags[index] { continue; }
             let mut probe_tables = Tables::default();
-            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid, None) {
-                Ok(_) => {
-                    covered_flags[index] = true;
-                    let wake = std::mem::take(&mut waiters[index]);
-                    for waiter in wake {
-                        if is_candidate[waiter] && !covered_flags[waiter] && !queued[waiter] {
-                            queued[waiter] = true;
-                            queue.push_back(waiter);
-                        }
+            if let Err(reason) = function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), Some(&recursive), hybrid, None) {
+                removed.push((index, reason));
+            }
+        }
+        dirty.clear();
+        if removed.is_empty() { break; }
+        for (index, reason) in removed {
+            covered_flags[index] = false;
+            removal_reason[index] = Some(reason);
+            for &caller in &callers[index] {
+                if wanted_flags[caller] && covered_flags[caller] && !marked[caller] {
+                    marked[caller] = true;
+                    dirty.push(caller);
+                }
+            }
+        }
+    }
+    let recursive = cyclic_functions(functions, &covered_flags);
+    // Every construct that must be admitted before a refused function can compile, its refused
+    // callees included.
+    let mut required_of: Vec<Vec<String>> = vec![Vec::new(); functions.len()];
+    for &index in wanted {
+        if covered_flags[index] { continue; }
+        if let Some(Some(Err(construct))) = own_results.get(index) { required_of[index].push(construct.clone()); }
+    }
+    loop {
+        let mut changed = false;
+        for &index in wanted {
+            if covered_flags[index] { continue; }
+            for &callee in &functions[index].calls {
+                if covered_flags.get(callee).copied().unwrap_or(true) { continue; }
+                let inherited = required_of[callee].clone();
+                for construct in inherited {
+                    if !required_of[index].contains(&construct) {
+                        required_of[index].push(construct);
+                        changed = true;
                     }
                 }
-                Err(_) => {
-                    let waiting: Vec<usize> = functions[index].calls.iter().copied()
-                        .filter(|callee| !covered_flags[*callee]).collect();
-                    for callee in waiting { waiters[callee].push(index); }
-                }
             }
         }
-        for index in candidates {
-            if covered_flags[index] { continue; }
-            let mut probe_tables = Tables::default();
-            match function(functions, &functions[index], &mut probe_tables, Some(&covered_flags), hybrid, None) {
-                Ok(_) => return refuse(format!("hybrid admission did not cover {}", functions[index].name)),
-                Err(reason) => refusal_reasons[index] = Some(reason),
-            }
-        }
+        if !changed { break; }
     }
+    for constructs in &mut required_of { constructs.sort(); constructs.dedup(); }
     let mut depths = vec![None; functions.len()];
     let masked_call_sites;
     let call_sites = if hybrid {
@@ -4183,21 +4559,31 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
     let mut refusals = Vec::new();
     let mut required = Vec::new();
     let mut boundaries = Vec::new();
+    let mut fallbacks = Vec::new();
     for index in wanted {
         let own = &functions[*index];
         if !covered_flags[*index] {
-            let refusal = match coverage.known.get(*index) {
-                Some(Some(Cover::Refused(refusal))) => refusal,
-                _ => return refuse(format!("{} has no coverage decision", own.name)),
+            let direct = match own_results.get(*index) {
+                Some(Some(Err(construct))) => {
+                    let mut direct: Vec<String> = refused(&own.body).into_iter().map(str::to_string).collect();
+                    direct.retain(|other| other != construct);
+                    if direct.is_empty() { construct.clone() } else { format!("{construct}, {}", direct.join(", ")) }
+                }
+                _ => removal_reason[*index].clone().unwrap_or_else(|| {
+                    own.calls.iter()
+                        .find(|callee| !covered_flags.get(**callee).copied().unwrap_or(false))
+                        .map(|callee| format!("a call to {}, which is not covered", functions[*callee].name))
+                        .unwrap_or_else(|| "a function without a translation".into())
+                }),
             };
-            refusals.push((*index, refusal_reasons[*index].clone().unwrap_or_else(|| refusal.direct.clone())));
-            required.push((*index, refusal.required.clone()));
+            refusals.push((*index, direct));
+            required.push((*index, required_of[*index].clone()));
             continue;
         }
         covered += 1;
-        let depth = depth_of(*index, functions, &covered_flags, &mut depths);
-        let Emitted { code: body, boundaries: function_boundaries } =
-            function(functions, own, &mut tables, hybrid.then_some(&covered_flags), hybrid, Some(call_sites))?;
+        let depth = depth_of(*index, functions, &covered_flags, &recursive, &mut depths);
+        let Emitted { code: body, boundaries: function_boundaries, fallbacks: function_fallbacks } =
+            function(functions, own, &mut tables, Some(&covered_flags), Some(&recursive), hybrid, Some(call_sites))?;
         code.push_str(&body);
         let boundary_list = if function_boundaries.is_empty() {
             "&[]".to_string()
@@ -4219,8 +4605,30 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
             boundaries.push((*index, function_boundaries));
             format!("BOUNDARIES_{index}")
         };
+        let fallback_list = if function_fallbacks.is_empty() {
+            "&[]".to_string()
+        } else {
+            let mut list = String::new();
+            for boundary in &function_fallbacks {
+                let returns = match boundary.returns {
+                    BoundaryReturn::Plain => "BoundaryReturn::Plain",
+                    BoundaryReturn::Result => "BoundaryReturn::Result",
+                    BoundaryReturn::Unit => "BoundaryReturn::Unit",
+                };
+                let _ = writeln!(
+                    list,
+                    "    Boundary {{ target: {}, arity: {}, returns: {returns}, effects: {} }},",
+                    boundary.target, boundary.arity, boundary.effects,
+                );
+            }
+            let _ = writeln!(boundary_consts, "const FALLBACKS_{index}: &[Boundary] = &[\n{list}];\n");
+            fallbacks.push((*index, function_fallbacks));
+            format!("FALLBACKS_{index}")
+        };
         let handed = handed(own);
+        let defaulted: Vec<usize> = (0..own.params.len()).filter(|slot| computed_default(own, *slot, &mut tables)).collect();
         let args: String = own.params.iter().zip(&own.defaults).enumerate().map(|(slot, (ty, default))| {
+            if defaulted.contains(&slot) { return format!(", args.at({slot}).to_owned()"); }
             let own = if handed.iter().any(|taken| taken.param == slot) { ".to_owned()" } else { part(ty) };
             match default.as_ref().and_then(|default| literal(&mut tables, default)) {
                 Some(code) => format!(", args.or({slot}, &image.constants[{}]){own}", entry(&mut tables.constants, code)),
@@ -4240,7 +4648,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         };
         let _ = writeln!(
             entries,
-            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: {run}, boundaries: {boundary_list} }},",
+            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: {run}, boundaries: {boundary_list}, fallbacks: {fallback_list} }},",
             own.name, matches!(own.returns, Returns::Result(_)),
         );
     }
@@ -4276,5 +4684,6 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         refusals,
         required,
         boundaries,
+        fallbacks,
     })
 }

@@ -1720,6 +1720,146 @@ proc case_hybrid_module_process(n: Int, text: Str) [process, error] -> Result[Li
   Ok([if pid > 0 { 1 } else { 0 }, n, text.byte_len()])
 }
 
+# Recursive functions compile with direct compiled calls; deep recursion falls back to the
+# interpreted implementation once compiled frames have used their stack budget.
+pure recursive_countdown(k: Int) -> Int {
+  if k < 1 { 0 } else { recursive_countdown(k - 1) + 1 }
+}
+
+# A default that is not a constant is passed as an omitted argument and evaluated by the
+# callee in its own frame.
+type Options = {count: Int}
+
+pure default_options() -> Options {
+  Options(3)
+}
+
+pure defaulted_options(n: Int, options: Options = default_options()) -> Int {
+  n + options.count
+}
+
+pure case_computed_default(n: Int, text: Str) -> Int {
+  defaulted_options(n) + defaulted_options(n, Options(text.byte_len()))
+}
+
+pure defaulted_lines_row() -> NamedRow {
+  NamedRow("kept", 2)
+}
+
+pure hybrid_lines_with_default(text: Str, row: NamedRow = defaulted_lines_row()) -> Int {
+  text.lines().len() + row.at
+}
+
+pure case_hybrid_computed_default(n: Int, text: Str) -> Int {
+  hybrid_lines_with_default(text) + n
+}
+
+pure case_recursive_countdown(n: Int, text: Str) -> Int {
+  let k = if n > 17 { 17 } else if n < 1 { 0 } else { n }
+  recursive_countdown(k) + text.byte_len()
+}
+
+pure recursive_even(k: Int) -> Bool {
+  if k < 1 { true } else { recursive_odd(k - 1) }
+}
+
+pure recursive_odd(k: Int) -> Bool {
+  if k < 1 { false } else { recursive_even(k - 1) }
+}
+
+pure case_recursive_mutual(n: Int, text: Str) -> Int {
+  let k = if n > 17 { 17 } else if n < 1 { 0 } else { n }
+  if recursive_even(k) { k + text.byte_len() } else { k - text.byte_len() }
+}
+
+pure case_recursive_deep(n: Int, text: Str) -> Int {
+  let depth = if n < 0 { 3 } else if n == 0 { 0 } else { 12000 }
+  recursive_countdown(depth) + text.byte_len()
+}
+
+# Pattern conditions over enum variants and record destructuring in a let compile directly.
+pure case_pattern_if(n: Int, text: Str) -> Int {
+  let frame: Frame = if n < 0 { .Idle } else if n < 2 { .Payload(n) } else { .Note(n, text) }
+  var total = 0
+  if let .Payload(value) = frame { total += value } else { total += 5 }
+  if let .Note(amount, label) = frame { total += amount + label.byte_len() } else { total += 20 }
+  if let .Idle = frame { total += 40 }
+  total
+}
+
+pure push_item(items: List[Int], value: Int) -> List[Int] {
+  items.push(value)
+}
+
+pure push_word(words: List[Str], value: Str) -> List[Str] {
+  words.push(value)
+}
+
+pure extend_items(items: List[Int], more: List[Int]) -> List[Int] {
+  items.extend(more)
+}
+
+pure case_list_push(n: Int, text: Str) -> Int {
+  var items = push_item([], n)
+  items = push_item(items, text.byte_len())
+  var words = push_word([], text)
+  let grown = extend_items(items, [7, 8])
+  grown.len() + words.len() + (grown.get(0) ?? 0)
+}
+
+pure case_list_pattern(n: Int, text: Str) -> Int {
+  let items = [n, text.byte_len()]
+  var total = 0
+  if let [first, second] = items { total += first + second } else { total += 100 }
+  let size: Size = if n < 0 { .Empty } else if n < 2 { .Short } else { .Long }
+  let small: List[Size] = [.Empty, .Short]
+  if size in small { total += 3 } else { total += 4 }
+  total + items.len()
+}
+
+pure increment_map(source: Map[Int]) -> Map[Int] {
+  {key: value + 1 for {key, value} in source}
+}
+
+pure case_map_comp(n: Int, text: Str) -> Int {
+  var source: Map[Int] = {}
+  source["a"] = 1
+  source["b"] = n
+  let derived = increment_map(source)
+  var total = 0
+  for {key: name, value} in derived {
+    total += value + name.byte_len() + text.byte_len()
+  }
+  total + (derived.get("a") ?? -1)
+}
+
+type Destructured = {start: Int, name: Str, nested: NamedRow}
+
+pure case_record_let(n: Int, text: Str) -> Int {
+  let row = Destructured(n, text, NamedRow(text, n + 1))
+  let {start: begin, nested: {at, ..}, ..} = row
+  let {name, ..} = row
+  begin + at + name.byte_len()
+}
+
+# A Float literal refuses compilation of the helper, so it stays interpreted and its record
+# with a Float field crosses the boundary into compiled code and back out through a result.
+type Weighted = {name: Str, weight: Float}
+
+pure float_weighted(text: Str) -> Weighted {
+  Weighted(text, 1.5)
+}
+
+pure weighted_name(row: Weighted) -> Str {
+  row.name
+}
+
+pure case_hybrid_float_record(_: Int, text: Str) -> Weighted {
+  let row = float_weighted(text)
+  let name = weighted_name(row)
+  Weighted(name, row.weight)
+}
+
 test test_module_calls {
   let unpacked = case_module_unpack(0, "ab") ?? [-1]
   assert unpacked == [24930, 25185, 24930, 2, 0, 2]
@@ -1761,6 +1901,29 @@ test test_generic_constructs {
   assert case_defer_block_failure(-1, "ab") == Err(Case.Failed(message: "ab", code: -1))
   assert case_defer_block_failure(1, "ab")? == 2
   assert case_defer_return(1, "ab")? == 2
+}
+
+test test_recursive_and_float_cases {
+  assert case_recursive_countdown(3, "ab") == 5
+  assert case_recursive_countdown(-2, "") == 0
+  assert case_recursive_countdown(20, "abcd") == 21
+  assert case_recursive_mutual(3, "ab") == 5
+  assert case_recursive_mutual(2, "ab") == 0
+  assert case_recursive_deep(1, "ab") == 12002
+  assert weighted_name(float_weighted("ab")) == "ab"
+  let row = case_hybrid_float_record(1, "ab")
+  assert row.name == "ab" and row.weight == 1.5
+  assert case_pattern_if(1, "ab") == 1 + 20
+  assert case_pattern_if(3, "ab") == 5 + 3 + 2
+  assert case_pattern_if(-1, "") == 5 + 20 + 40
+  assert case_record_let(2, "ab") == 2 + 3 + 2
+  assert case_list_push(2, "ab") == 4 + 1 + 2
+  assert case_list_pattern(1, "ab") == 1 + 2 + 3 + 2
+  assert case_list_pattern(3, "ab") == 3 + 2 + 4 + 2
+  assert case_list_pattern(-1, "") == -1 + 0 + 3 + 2
+  assert case_map_comp(2, "ab") == 2 + 2 + 1 + 3 + 2 + 1 + 2
+  assert case_computed_default(2, "ab") == 2 + 3 + 2 + 2
+  assert case_hybrid_computed_default(2, "a\nb") == 2 + 2 + 2
 }
 
 test test_hybrid_cases_keep_their_results {
@@ -2106,6 +2269,251 @@ test test_hv_vcpu_handle {
     }
     Err(other) => {
       test.fail(f"hv_guest_fixture failed: {other.message}")
+    }
+  }
+}
+
+# Captured top-level state: compiled code reads and writes the binding that
+# interpreted code shares at entry and around calls.
+var captured_state = 0
+
+proc captured_add(n: Int) -> Int { captured_state = captured_state + n; captured_state }
+
+proc probe_capture_read(n: Int) -> Int { captured_state + n }
+
+proc probe_capture_write(n: Int) -> Int { captured_state = n; captured_state }
+
+proc probe_capture_step(n: Int) -> Int { captured_state = captured_state + n; captured_state }
+
+proc probe_capture_roundtrip(n: Int) -> Int {
+  let before = captured_state
+  let _ = probe_capture_step(n)
+  captured_state - before
+}
+
+var captured_row = {count: 0}
+var captured_items: List[Int] = []
+
+proc probe_capture_row_read(n: Int) -> Int { captured_row.count + n }
+
+proc probe_capture_row_store(n: Int) -> Int { captured_row.count = n; captured_row.count }
+
+proc probe_capture_items_add(n: Int) -> Int { captured_items += [n]; captured_items.len() }
+
+proc probe_capture_items_sum(n: Int) -> Int { captured_items.len() + n }
+
+# The differential probes are called by `compare` and `compare-cases`; this test
+# keeps them reachable from the module and pins their interpreted results.
+test test_captured_top_level_state_round_trips {
+  captured_state = 0
+  assert captured_add(2) == 2
+  assert probe_capture_read(1) == 3
+  assert probe_capture_write(5) == 5
+  assert probe_capture_step(2) == 7
+  assert probe_capture_roundtrip(3) == 3
+  captured_row = {count: 0}
+  captured_items = []
+  assert probe_capture_row_read(1) == 1
+  assert probe_capture_row_store(4) == 4
+  assert probe_capture_items_add(7) == 1
+  assert probe_capture_items_sum(1) == 2
+}
+
+# --- module handles ---------------------------------------------------------
+
+# A fresh rooted temporary directory for the handle cases; the driver opens one
+# per engine run.
+proc handle_fixture() [fs, error] -> Result[FsRoot, Error] {
+  fs.tempdir()
+}
+
+# A handle parameter passes through a compiled callee and back to its caller.
+pure handle_root_identity(root: FsRoot) -> FsRoot {
+  root
+}
+
+# Refused by the translator (`bit_and`), so a caller reaches it through a
+# verified boundary with the handle it was given.
+proc hybrid_handle_read(root: FsRoot, name: RelPath) [fs, error] -> Result[Int, Error] {
+  let one = 1
+  let _ = one.bit_and(one)
+  Ok(root.read_bytes(name)?.len())
+}
+
+proc hybrid_handle_pick(root: FsRoot) [fs, error] -> Result[FsRoot, Error] {
+  let one = 1
+  let _ = one.bit_and(one)
+  Ok(root)
+}
+
+proc hybrid_handle_present(found: FsRoot?, name: RelPath) [fs, error] -> Result[Int, Error] {
+  let one = 1
+  let _ = one.bit_and(one)
+  if let root = found {
+    Ok(root.read_bytes(name)?.len() + 100)
+  } else {
+    Ok(-1)
+  }
+}
+
+# A handle value crosses compiled -> interpreted and interpreted -> compiled
+# boundaries, and both sides observe the same reads and writes.
+proc case_hybrid_handle_boundary(root: FsRoot, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let name: RelPath = fp"probe.bin".require()?
+  let alias = hybrid_handle_pick(root)?
+  let same = handle_root_identity(alias)
+  let _ = same.write(name, bytes.from_text(text))?
+  let direct = root.read_bytes(name)?
+  let seen_before = hybrid_handle_read(root, name)?
+  let _ = alias.write(name, bytes.from_text(text + "!"))?
+  let seen_after = hybrid_handle_read(same, name)?
+  let _ = root.write(name, bytes.from_text(f"{n}:"))?
+  let final_len = alias.read_text(name)?.byte_len()
+  let _ = root.close()
+  Ok([direct.len(), seen_before, seen_after, final_len, n, text.byte_len()])
+}
+
+# An optional handle parameter crosses the boundary as null and as a handle.
+proc case_hybrid_handle_optional(root: FsRoot, n: Int, text: Str) [fs, error] -> Result[List[Int], Error] {
+  let name: RelPath = fp"optional.bin".require()?
+  let _ = root.write(name, bytes.from_text(text))?
+  let row = {present: root, missing: null}
+  let present = hybrid_handle_present(row.present, name)?
+  let absent = hybrid_handle_present(null, name)?
+  let _ = root.close()
+  Ok([present, absent, n, text.byte_len()])
+}
+
+# The differential helper probes are called by `compare` and `compare-cases`;
+# this test keeps them reachable from the module and pins their interpreted
+# results.
+test test_module_handle_round_trips {
+  let root = handle_fixture()?
+  let alias = handle_root_identity(root)
+  let name: RelPath = fp"probe.bin".require()?
+  let _ = alias.write(name, bytes.from_text("hello"))?
+  assert hybrid_handle_read(root, name)? == 5
+  let picked = hybrid_handle_pick(root)?
+  let _ = picked.write(name, bytes.from_text("worlds"))?
+  assert root.read_text(name)? == "worlds"
+  assert hybrid_handle_present(root, name)? == 106
+  assert hybrid_handle_present(null, name)? == -1
+  let _ = root.close()
+  assert case_hybrid_handle_boundary(handle_fixture()?, 2, "ab")? == [2, 2, 3, 2, 2, 2]
+  assert case_hybrid_handle_optional(handle_fixture()?, 2, "ab")? == [102, -1, 2, 2]
+}
+
+# --- plain-return propagated errors -----------------------------------------
+
+# A Result error propagated inside a plain-returning function fails the call;
+# it unwinds through callers until a `try` or the program boundary reports it.
+pure plain_escape_leaf(n: Int, text: Str) -> Result[Int] {
+  return Err(Case.Failed(message: f"plain {text.byte_len()}", code: n)) when n < 0
+  Ok(n + text.byte_len())
+}
+
+proc plain_escape_mid(n: Int, text: Str) [error] -> Int {
+  defer { print f"mid cleanup {n} {text.byte_len()}" }
+  let value = plain_escape_leaf(n, text)?
+  value + text.byte_len()
+}
+
+proc case_plain_escape(n: Int, text: Str) [error] -> Int {
+  defer { print f"case cleanup {n} {text.byte_len()}" }
+  plain_escape_mid(n, text) + 1
+}
+
+proc plain_escape_holder(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(plain_escape_mid(n, text) + 2)
+}
+
+# A Result-returning caller does not capture an error that left a plain function.
+proc case_plain_escape_result(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(plain_escape_holder(n, text)?)
+}
+
+proc case_plain_escape_cleanup(n: Int, text: Str) [error] -> Result[Int] {
+  defer { print f"result cleanup {n} {text.byte_len()}" }
+  Ok(plain_escape_mid(n, text) + 6)
+}
+
+proc case_plain_escape_try(n: Int, text: Str) [error] -> Result[Int] {
+  let caught = try { plain_escape_mid(n, text) }
+  match caught {
+    Ok(value) => Ok(value + 3)
+    Err(problem) => Err(problem)
+  }
+}
+
+proc case_plain_escape_caught(n: Int, text: Str) [error] -> List[Int] {
+  let caught = try { plain_escape_mid(n, text) }
+  match caught {
+    Ok(value) => [0, value]
+    Err(problem) => [1, problem.message.byte_len(), n]
+  }
+}
+
+proc case_plain_escape_try_question(n: Int, text: Str) [error] -> Result[Int] {
+  Ok(try { plain_escape_mid(n, text) }? + 4)
+}
+
+# `??` on a Result value handles the Result's Err, not a fatal unwind from inside the callee.
+proc case_plain_escape_fallback(n: Int, text: Str) [error] -> Int {
+  plain_escape_holder(n, text) ?? 11
+}
+
+proc plain_escape_step(n: Int, text: Str) [error] {
+  fail f"step {text.byte_len()}" when n < 0
+}
+
+# A statement-position Result[Unit] call propagates out of a plain function.
+proc case_plain_escape_statement(n: Int, text: Str) [error] -> Int {
+  plain_escape_step(n, text)
+  n + text.byte_len()
+}
+
+test test_plain_return_propagation {
+  assert plain_escape_leaf(1, "ab")? == 3
+  assert plain_escape_mid(1, "ab") == 5
+  assert case_plain_escape(1, "ab") == 6
+  assert case_plain_escape_result(1, "ab")? == 7
+  assert case_plain_escape_cleanup(1, "ab")? == 11
+  assert case_plain_escape_try(1, "ab")? == 8
+  assert case_plain_escape_caught(1, "ab") == [0, 5]
+  assert case_plain_escape_try_question(1, "ab")? == 9
+  assert case_plain_escape_fallback(1, "ab") == 7
+  assert case_plain_escape_statement(1, "ab") == 3
+  let caught = try { plain_escape_mid(-1, "ab") }
+  match caught {
+    Ok(_) => assert false
+    Err(problem) => {
+      if let Case.Failed { code, .. } = problem {
+        assert code == -1
+      } else {
+        assert false
+      }
+    }
+  }
+  let result = try { case_plain_escape_result(-1, "ab")? }
+  match result {
+    Ok(_) => assert false
+    Err(problem) => {
+      if let Case.Failed { code, .. } = problem {
+        assert code == -1
+      } else {
+        assert false
+      }
+    }
+  }
+  let statement = try { case_plain_escape_fallback(-1, "ab") }
+  match statement {
+    Ok(_) => assert false
+    Err(problem) => {
+      if let Case.Failed { code, .. } = problem {
+        assert code == -1
+      } else {
+        assert false
+      }
     }
   }
 }

@@ -1,5 +1,66 @@
 use super::common::*;
 
+#[test]
+fn own_rss_observation_preserves_cli_output_and_status() {
+    const SELECTOR: &str = "XSH_OWN_RSS_OBSERVATION";
+    const MARKER: &str = "xsh-own-rss-observation ";
+    let fixtures = [
+        ("print \"rss stdout\"\neprint \"rss stderr\"\n", 0),
+        ("print \"rss stdout\"\neprint \"rss stderr\"\nproc load() -> Result[Int] {\n  fail \"no configuration\"\n}\n\nlet value = load()?\n", 3),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("observation.xsh");
+    for (source, expected_status) in fixtures {
+        std::fs::write(&script, source).unwrap();
+        let run = |selector: Option<&str>| {
+            let mut command = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"));
+            command.arg(&script)
+                .env("LC_ALL", "C")
+                .env("XSH_PREPARED_CACHE", "off")
+                .env_remove("XSH_PREPARED_CACHE_RECEIPT")
+                .env_remove("XSH_NATIVE_TEST_DISPATCH")
+                .env_remove(SELECTOR)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(value) = selector {
+                command.env(SELECTOR, value);
+            }
+            let child = command.spawn().unwrap();
+            let pid = child.id();
+            (pid, child.wait_with_output().unwrap())
+        };
+        let (_, baseline) = run(None);
+        assert_eq!(baseline.status.code(), Some(expected_status));
+        assert_eq!(baseline.stdout, b"rss stdout\n");
+        assert!(String::from_utf8_lossy(&baseline.stderr).contains("rss stderr"));
+        if expected_status != 0 {
+            assert!(String::from_utf8_lossy(&baseline.stderr).contains("no configuration"));
+        }
+        assert!(!String::from_utf8_lossy(&baseline.stderr).contains(MARKER));
+        for selector in ["0", "unexpected"] {
+            let (_, actual) = run(Some(selector));
+            assert_eq!(actual.status, baseline.status);
+            assert_eq!(actual.stdout, baseline.stdout);
+            assert_eq!(actual.stderr, baseline.stderr);
+        }
+        let (pid, observed) = run(Some("1"));
+        assert_eq!(observed.status, baseline.status);
+        assert_eq!(observed.stdout, baseline.stdout);
+        let text = std::str::from_utf8(&observed.stderr).unwrap();
+        assert_eq!(text.lines().filter(|line| line.starts_with(MARKER)).count(), 1);
+        let marker = text.strip_suffix('\n').unwrap().rsplit('\n').next().unwrap();
+        let prefix = format!("{MARKER}version=1 pid={pid} source=linux-proc-self-status-vmhwm point=after-program-return peak_rss_bytes=");
+        let peak = marker.strip_prefix(&prefix).unwrap();
+        let original = observed.stderr.len() - marker.len() - 1;
+        assert_eq!(&observed.stderr[..original], baseline.stderr.as_slice());
+        #[cfg(target_os = "linux")]
+        assert!(!peak.is_empty() && peak.bytes().all(|byte| byte.is_ascii_digit()) && peak.parse::<u64>().unwrap() > 0);
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(peak, "null");
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use xsh::process::{
     ChildWaitOutcome, FileRedirectionMode, ProcessGroup, ProcessInvocation, ProcessRedirection,

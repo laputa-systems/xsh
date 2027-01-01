@@ -1,0 +1,26 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-781"
+  },
+  "title": "Interactive xshi re-enters the prompt after a termination signal",
+  "priority": "P3",
+  "state": "closed",
+  "problem": "A SIGTERM or SIGHUP delivered to interactive xshi can print a prompt after cleanup. `crates/xshi/src/interactive/term.rs` installs `restore_terminal_on_signal` for SIGTERM/SIGHUP/etc.; the handler restores the termios and writes `\\x1b[?2004l`, then `_exit(128 + signal)`. While the handler runs on the receiving thread, the main thread can re-enter `RawMode::enable()` (interactive/repl.rs, interactive/pk.rs) which puts the terminal back in raw mode and writes the bracketed-paste-on sequence `\\x1b[?2004h` (the prompt) before `_exit` completes, so the terminal sees a prompt after the cleanup escapes. macos27's F4-51 lane hit this on the frozen df05e890-era pin (xshi_parity catchup sigterm/sighup flake: container 24.04 catchup 8/10 isolated, full binary 376/1 in 2/4 runs; native xsh 35/35; editor flake 10/10 isolated and 20/20 loaded; probe lib_parity_catchup_sigterm). The race is still present in current master's term.rs.",
+  "recommendation": "Set a `TERMINATING: AtomicBool` in `restore_terminal_on_signal` before restoring the terminal, and check it in `RawMode::enable()` (and any code that reopens raw mode or writes the prompt) so once termination is in progress the raw-mode reopen and the `\\x1b[?2004h` prompt are skipped and the caller returns instead of blocking/printing. macos27's lane validated this shape on native: 5/5 pass with a 400 ms injected window. Reproduce with their `lib_parity_catchup_sigterm` probe or an equivalent harness that delivers SIGTERM/SIGHUP while xshi is at or returning to the prompt.",
+  "done_when": [
+    "When SIGTERM or SIGHUP lands in the window between terminal cleanup and exit, interactive xshi prints no `\\x1b[?2004h` prompt (or any prompt output) after the `\\x1b[?2004l` cleanup, and exits with 128 + signal.",
+    "The catchup sigterm/sighup probe (macos27 F4-51 `lib_parity_catchup_sigterm` or an equivalent) passes repeatedly, including with an injected delay between cleanup and `_exit`.",
+    "Normal Ctrl-C handling and ordinary interactive use are unchanged."
+  ],
+  "scope": [
+    "crates/xshi/src/interactive"
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "a600c573c74a134d2d4e1c9e282a657e854dd5a0",
+    "verified": "Fixed in a600c573: the termination handler stores TERMINATING first and RawMode::enable/prompt output paths park once it is set. New terminal_storm::termination_signal_does_not_reprint_the_prompt_after_cleanup failed before the fix (prompt and ?2004h after cleanup, terminal left raw) and passes 5/5 after it with a 400 ms handler exit delay for SIGTERM and SIGHUP. cargo test --locked --profile verification -p xsh --test xshi_cli terminal_storm: 4 passed. catchup::sigterm_and_sighup_end_a_blocked_foreground_child_and_exit_promptly passed 10/10; catchup::sigint_during_editing_cancels_the_line, catchup::sigterm_and_sighup_restore_the_terminal_and_exit_with_the_signal_status, catchup::sigterm_and_sighup_end_a_foreground_child_that_ignores_hangup, catchup::shell_sighup_at_prompt_exits_and_restores_terminal, catchup::interactive_final_sigterm_interrupts_oversized_paste_drain, fdu::sigterm_terminates_shell_running_fdu and fs::native_fs_sigterm_cancels_and_restores_the_terminal passed. cargo check --locked -p xshi and cargo test --locked -p xshi (359 passed) passed."
+  }
+}

@@ -986,18 +986,25 @@ struct InstructionMarks {
 }
 
 #[derive(Debug)]
-struct PreparedFieldSpellings(FxHashMap<Name, NameText>);
+struct PreparedFieldSpellings(std::sync::OnceLock<FxHashMap<Name, NameText>>);
 
 impl PreparedFieldSpellings {
-    fn collect(store: &FullStore) -> Self {
-        let mut spellings = FxHashMap::default();
-        for (instruction, tag) in store.tags.iter().enumerate() {
-            if !matches!(tag, FullTag::ExprField | FullTag::IntFieldSlot) { continue; }
-            let Some(&word) = store.extra.get(store.data[instruction].lhs as usize + 1) else { continue };
-            let name = Name::from_symbol(Symbol::from_raw(word));
-            spellings.entry(name).or_insert_with(|| name.as_str());
-        }
-        Self(spellings)
+    fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    fn get(&self, store: &FullStore, name: Name) -> Option<&str> {
+        let spellings = self.0.get_or_init(|| {
+            let mut spellings = FxHashMap::default();
+            for (instruction, tag) in store.tags.iter().enumerate() {
+                if !matches!(tag, FullTag::ExprField | FullTag::IntFieldSlot) { continue; }
+                let Some(&word) = store.extra.get(store.data[instruction].lhs as usize + 1) else { continue };
+                let name = Name::from_symbol(Symbol::from_raw(word));
+                spellings.entry(name).or_insert_with(|| name.as_str());
+            }
+            spellings
+        });
+        spellings.get(&name).map(NameText::as_str)
     }
 }
 
@@ -1030,7 +1037,7 @@ impl InstructionMarks {
             + self.immediate.retained_bytes()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
             + (self.plain_values.len() + self.inline_exprs.len() + self.hand_overs.len()) * size_of::<std::sync::atomic::AtomicU8>()
-            + self.field_spellings.0.capacity() * size_of::<(Name, NameText)>()
+            + self.field_spellings.0.get().map_or(0, |spellings| spellings.capacity() * size_of::<(Name, NameText)>())
     }
 }
 
@@ -5382,6 +5389,18 @@ impl<'a> FullFunctionView<'a> {
         self.program.headers.get(self.program.store.functions.len(), self.index, || self.decode_header().map(Arc::new))
     }
 
+    /// The checked type of every capture of the function, in the header's capture order.
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn capture_checked_types(&self) -> SmallVec<[Option<Arc<Type>>; 4]> {
+        let function = self.program.store.functions[self.index];
+        let Some(range) = function.captures.bounds(self.program.store.captures.len()) else {
+            return SmallVec::new();
+        };
+        self.program.store.captures[range].iter()
+            .map(|capture| self.program.store.checked_type(capture.type_id).ok())
+            .collect()
+    }
+
     pub(in crate::runtime::eval) fn traceback_name(&self) -> Result<crate::trace::TracebackName, IrVerifyError> {
         let program = self.program;
         program.traceback_names.get(program.store.functions.len(), self.index, || {
@@ -8770,7 +8789,8 @@ fn stream_factory_item_type(mut ty: &Type) -> Option<&Type> {
 impl<'p> FullExecution<'p> {
     #[inline]
     pub(in crate::runtime::eval) fn field_spelling(&self, name: Name) -> Option<&str> {
-        self.store().in_place.get()?.field_spellings.0.get(&name).map(NameText::as_str)
+        let store = self.store();
+        store.in_place.get()?.field_spellings.get(store, name)
     }
 
     /// The shared value of a string-pool entry, built once per program.
@@ -24403,7 +24423,7 @@ impl FullVerifier {
         let mut proof = Some((in_place_marks.in_place, immediate));
         let marks = store.in_place.get_or_init(|| {
             let (in_place, immediate) = proof.take().expect("the proof is installed once");
-            InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::collect(store)))
+            InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::new()))
         });
         if let Some((in_place, immediate)) = proof && (marks.in_place != in_place || marks.immediate != immediate) {
             return Err(IrVerifyError::new(
@@ -65369,8 +65389,39 @@ pub(in crate::runtime::eval) mod wire_shape {
         Choice(Vec<(u32, PayloadShape)>),
         Repeat(Box<PayloadShape>),
         Block(u8, Box<PayloadShape>),
-        Named(&'static str, fn() -> &'static PayloadShape),
+        Named(NamedShape),
         TextPattern,
+    }
+
+    /// A named payload shape resolved once; recursive definitions keep the
+    /// indirection through `resolve` until their first walk.
+    #[derive(Clone)]
+    pub(in crate::runtime::eval) struct NamedShape {
+        name: &'static str,
+        resolve: fn() -> &'static PayloadShape,
+        resolved: std::sync::OnceLock<&'static PayloadShape>,
+    }
+
+    impl NamedShape {
+        pub(in crate::runtime::eval) fn new(name: &'static str, resolve: fn() -> &'static PayloadShape) -> Self {
+            Self { name, resolve, resolved: std::sync::OnceLock::new() }
+        }
+
+        #[inline]
+        pub(in crate::runtime::eval) fn name(&self) -> &'static str {
+            self.name
+        }
+
+        #[inline]
+        pub(in crate::runtime::eval) fn shape(&self) -> &'static PayloadShape {
+            *self.resolved.get_or_init(self.resolve)
+        }
+    }
+
+    impl std::fmt::Debug for NamedShape {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.debug_tuple("Named").field(&self.name).finish()
+        }
     }
 
     pub(in crate::runtime::eval) trait PayloadWords {
@@ -65387,6 +65438,24 @@ pub(in crate::runtime::eval) mod wire_shape {
     pub(in crate::runtime::eval) struct SimplePayload {
         pub(in crate::runtime::eval) len: u32,
         pub(in crate::runtime::eval) checks: Vec<(u32, WordRole)>,
+        pub(in crate::runtime::eval) slots: Vec<u32>,
+        pub(in crate::runtime::eval) closed_choices: Vec<(u32, u32)>,
+        pub(in crate::runtime::eval) child_program: bool,
+    }
+
+    /// The variant a choice tag names. Dense tables index the tag directly
+    /// before falling back to the ordered scan.
+    #[inline]
+    pub(in crate::runtime::eval) fn choice_variant<'a>(
+        variants: &'a [(u32, PayloadShape)],
+        tag: u32,
+    ) -> Option<&'a PayloadShape> {
+        if let Some((candidate, shape)) = variants.get(tag as usize)
+            && *candidate == tag
+        {
+            return Some(shape);
+        }
+        variants.iter().find(|(candidate, _)| *candidate == tag).map(|(_, shape)| shape)
     }
 
     /// The flattened payload shape of every instruction tag, indexed by its
@@ -65403,21 +65472,56 @@ pub(in crate::runtime::eval) mod wire_shape {
     }
 
     pub(in crate::runtime::eval) fn simple_roles(fields: Vec<PayloadShape>) -> Option<SimplePayload> {
-        fn append(shape: PayloadShape, offset: &mut u32, checks: &mut Vec<(u32, WordRole)>) -> Option<()> {
+        fn append(
+            shape: &PayloadShape,
+            offset: &mut u32,
+            checks: &mut Vec<(u32, WordRole)>,
+            slots: &mut Vec<u32>,
+            closed_choices: &mut Vec<(u32, u32)>,
+            child_program: &mut bool,
+            visiting: &mut Vec<*const PayloadShape>,
+        ) -> Option<()> {
             match shape {
                 PayloadShape::Word(role) => {
-                    if matches!(role, WordRole::Symbol | WordRole::Expr | WordRole::Stmt | WordRole::Int
+                    if *role == WordRole::Slot {
+                        slots.push(*offset);
+                    }
+                    if *role == WordRole::ChildProgram {
+                        *child_program = true;
+                    }
+                    if matches!(*role, WordRole::Symbol | WordRole::Expr | WordRole::Stmt | WordRole::Int
                         | WordRole::Bool | WordRole::Pattern | WordRole::Stage | WordRole::Value
                         | WordRole::String | WordRole::Location)
                     {
-                        checks.push((*offset, role));
+                        checks.push((*offset, *role));
                     }
                     *offset = offset.checked_add(1)?;
                 }
                 PayloadShape::Fields(fields) => {
                     for field in fields {
-                        append(field, offset, checks)?;
+                        append(field, offset, checks, slots, closed_choices, child_program, visiting)?;
                     }
+                }
+                PayloadShape::Choice(variants) => {
+                    let count = u32::try_from(variants.len()).ok()?;
+                    if !variants.iter().enumerate().all(|(index, (tag, variant))|
+                        *tag == index as u32 && matches!(variant, PayloadShape::Fields(fields) if fields.is_empty()))
+                    {
+                        return None;
+                    }
+                    closed_choices.push((*offset, count));
+                    *offset = offset.checked_add(1)?;
+                }
+                PayloadShape::Named(named) => {
+                    let resolved = named.shape();
+                    let pointer = resolved as *const PayloadShape;
+                    if visiting.contains(&pointer) {
+                        return None;
+                    }
+                    visiting.push(pointer);
+                    let result = append(resolved, offset, checks, slots, closed_choices, child_program, visiting);
+                    visiting.pop();
+                    result?;
                 }
                 _ => return None,
             }
@@ -65425,10 +65529,14 @@ pub(in crate::runtime::eval) mod wire_shape {
         }
         let mut offset = 0u32;
         let mut checks = Vec::new();
-        for field in fields {
-            append(field, &mut offset, &mut checks)?;
+        let mut slots = Vec::new();
+        let mut closed_choices = Vec::new();
+        let mut child_program = false;
+        let mut visiting = Vec::new();
+        for field in &fields {
+            append(field, &mut offset, &mut checks, &mut slots, &mut closed_choices, &mut child_program, &mut visiting)?;
         }
-        Some(SimplePayload { len: offset, checks })
+        Some(SimplePayload { len: offset, checks, slots, closed_choices, child_program })
     }
 
 }

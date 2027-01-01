@@ -26,6 +26,7 @@ const ISOLATE = [
   "XSH_COVERAGE_COUNTED_V1_DIR",
   "XSH_INTERNAL_TEST_FORCE_FRAMES",
   "XSH_NATIVE_TEST_DISPATCH",
+  "XSH_OWN_RSS_OBSERVATION",
 ]
 
 type Kit = {dir: Path, manifest: Str, envelope: Str, revision: Str, translator: Str, require_proof: Bool}
@@ -33,7 +34,7 @@ type KitMember = {name: Str, size: Int, sha256: Str, mode: Int}
 type KitBuildReceipt = {
   route: Str, runtime_revision: Str, target: Str, profile: Str,
   manifest_sha256: Str, toolchain_envelope: Str, translator_sha256: Str, rustc_units: Int,
-  output: Str, output_sha256: Str, program_sha256: Str, package_format: Str, package_members: List[KitMember],
+  output: Str, output_sha256: Str, output_size: Int, program_sha256: Str, package_format: Str, package_members: List[KitMember],
 }
 type Context = {repo: Path, work: Path, interpreter: Path, cargo: Str, inventory: Str, xts: Str, kit: Kit?}
 type Program = {xsh: Path, script: Path, artifact: Path?}
@@ -125,14 +126,15 @@ pure kit_package_hash(row: KitBuildReceipt) -> Result[Str, Error] {
   bytes.from_text(json.encode({format: row.package_format, members})?).sha256().hex()
 }
 
-pure kit_build_receipt(output: Bytes, kit: Kit, script_sha: Str, artifact: Str, artifact_sha: Str) -> Result[KitBuildReceipt, Error] {
+pure kit_build_receipt(output: Bytes, kit: Kit, script_sha: Str, artifact: Str, artifact_sha: Str, artifact_size: Int) -> Result[KitBuildReceipt, Error] {
   let rows = output.utf8()?.lines() |> where .starts_with(KIT_RECEIPT) |> collect
   guard rows.len() == 1 else { fail "missing or duplicate prebuilt kit receipt" }
   let row = json.decode(rows[0][KIT_RECEIPT.byte_len()..])?.require(KitBuildReceipt)?
   guard row.route == "prebuilt-kit" and row.runtime_revision == kit.revision and
     row.target == TARGET and row.profile == "verification" and row.manifest_sha256 == kit.manifest and
     row.toolchain_envelope == kit.envelope and row.translator_sha256 == kit.translator and row.rustc_units == 1 and
-    row.output == artifact and row.output_sha256 == artifact_sha and row.program_sha256 == script_sha else {
+    row.output == artifact and row.output_sha256 == artifact_sha and row.output_size == artifact_size and artifact_size > 0 and
+    row.program_sha256 == script_sha else {
     fail "native kit did not report the exact pinned build route and artifact"
   }
   var names: Set[Str] = set.empty()
@@ -198,7 +200,15 @@ proc kit_build(ctx: Context, kit: Kit, script: Path, artifact: Path, cache: Path
     fail f"prebuilt kit build failed or changed its source ({built.status}): {built.stderr.utf8() ?? "<bytes>"}"
   }
   let coverage = builder_receipt(built.stdout)?
-  let row = kit_build_receipt(built.stdout, kit, before, artifact.display(), measure.sha256_file(artifact)?)?
+  let artifact_before = fs.stat(artifact, follow_symlinks: false)?
+  guard artifact_before.kind == "file" and artifact_before.size > 0 else { fail "native artifact is not a nonempty regular file" }
+  let artifact_sha = measure.sha256_file(artifact)?
+  let artifact_after = fs.stat(artifact, follow_symlinks: false)?
+  guard artifact_after.kind == "file" and artifact_before.dev == artifact_after.dev and
+    artifact_before.ino == artifact_after.ino and artifact_before.mode == artifact_after.mode and
+    artifact_before.size == artifact_after.size and artifact_before.mtime_ns == artifact_after.mtime_ns and
+    artifact_before.ctime_ns == artifact_after.ctime_ns else { fail "native artifact changed during identity observation" }
+  let row = kit_build_receipt(built.stdout, kit, before, artifact.display(), artifact_sha, artifact_before.size)?
   measure.write_json(fp"{receipt}.kit.json", row)
   measure.write_json(fp"{receipt}.package.json", {coverage, package_sha256: kit_package_hash(row)?, binary_sha256: row.output_sha256})
   built
@@ -379,6 +389,48 @@ proc checked_invocation(ctx: Context, program: Program, argv: List[Str], observe
   result(program, output.status, output.stdout, output.stderr, observe)
 }
 
+# Observe the same owned native inventory executable once, after its existing
+# semantic witness passed. This diagnostic never enters a timed arm.
+proc observe_inventory_rss(ctx: Context, program: Program, input: Path, admitted: Exit) [fs, process, time, error] {
+  guard let artifact = program.artifact else { fail "own RSS observation needs the actual native executable" }
+  let executable_sha = measure.sha256_file(artifact)?
+  let argv = command(program, [input.display()])
+  let out = fp"{ctx.work}/inventory-own-rss.stdout.txt"
+  let err = fp"{ctx.work}/inventory-own-rss.stderr"
+  let receipt = fp"{ctx.work}/inventory-own-rss.json"
+  guard !out.exists(follow_symlinks: false) and !err.exists(follow_symlinks: false) and !receipt.exists(follow_symlinks: false) else {
+    fail "own RSS observation evidence already exists"
+  }
+  let env: Map[Bytes] = {LC_ALL: b"C", XSH_PREPARED_CACHE: b"off", XSH_NATIVE_TEST_DISPATCH: b"1", XSH_OWN_RSS_OBSERVATION: b"1"}
+  let plan = process.command_argv(argv[0], argv, cwd: ctx.work, env:, env_clear: true, stdin: p"/dev/null", stdout: out, stderr: err, timeout: 180s)
+  let handle = spawn plan?
+  guard let done = process.wait_timeout([handle], 180s)? else { fail "own RSS observation did not complete" }
+  let status = done.status.shell_code()?
+  let stdout = out.read_bytes()?
+  let stderr = err.read_bytes()?
+  let text = stderr as Str
+  let lines = text.split("\n")
+  guard lines.len() >= 2 and lines[-1] == "" and (lines |> where .starts_with("xsh-own-rss-observation ") |> count()) == 1 else {
+    fail "own RSS observation requires exactly one complete final marker"
+  }
+  let marker = lines[-2]
+  let prefix = f"xsh-own-rss-observation version=1 pid={handle.pid} source=linux-proc-self-status-vmhwm point=after-program-return peak_rss_bytes="
+  guard marker.starts_with(prefix) else { fail "own RSS marker identity differs from the owned child" }
+  let peak_text = marker[prefix.byte_len()..]
+  guard rx"^[0-9]+$".matches(peak_text) else { fail "own RSS observation unavailable or malformed" }
+  let peak = peak_text as Int
+  guard peak > 0 else { fail "own RSS observation is not positive" }
+  let without_marker = bytes.from_text(text[..text.byte_len() - marker.byte_len() - 1])
+  let observed = result(program, status, stdout, without_marker, true)?
+  parity("inventory own RSS opt-in", admitted, observed)
+  guard observed.dispatch == admitted.dispatch and executable_sha == measure.sha256_file(artifact)? else {
+    fail "own RSS observation changed native dispatch or executable identity"
+  }
+  measure.write_json(receipt, {version: 1, pid: handle.pid, source: "linux-proc-self-status-vmhwm", point: "after-program-return",
+    peak_rss_bytes: peak, status, argv, executable_sha256: executable_sha, stdout_sha256: stdout.sha256().hex(),
+    stderr_sha256: stderr.sha256().hex(), semantic_stderr_sha256: observed.stderr.sha256().hex(), dispatch: observed.dispatch})
+}
+
 proc inventory(ctx: Context) [fs, process, env, time, error, io] {
   guard ctx.inventory != "" else { fail "correctness needs the verified frozen Stuff inventory" }
   let valid_input = fp"{ctx.inventory}".resolve()?
@@ -396,6 +448,7 @@ proc inventory(ctx: Context) [fs, process, env, time, error, io] {
   guard positive.status == 0 and !positive.stdout.is_empty() and saw(admitted.dispatch, "parse_repository") else {
     fail "inventory did not produce the expected native result"
   }
+  observe_inventory_rss(ctx, native, valid_input, admitted)
   let invalid_json = fp"{ctx.work}/inventory-invalid-json"
   let invalid_shape = fp"{ctx.work}/inventory-invalid-shape"
   invalid_json.write("{")
@@ -1651,16 +1704,27 @@ export pure check_kit_receipt_control() -> Result[Unit, Error] {
   let members = [KitMember(name:, size: 1, sha256: digest, mode: 0o644) for name in ["compiled.rs", "image", "sources", "proof"]]
   let expected = KitBuildReceipt(route: "prebuilt-kit", runtime_revision: revision, target: TARGET, profile: "verification",
     manifest_sha256: digest, toolchain_envelope: digest, translator_sha256: digest, rustc_units: 1,
-    output: "/out", output_sha256: digest, program_sha256: digest, package_format: "embedded-proof", package_members: members)
+    output: "/out", output_sha256: digest, output_size: 123, program_sha256: digest, package_format: "embedded-proof", package_members: members)
   let line = KIT_RECEIPT + json.encode(expected)? + "\n"
-  let actual = kit_build_receipt(bytes.from_text(line), kit, digest, "/out", digest)?
-  guard actual == expected and kit_package_hash(actual)? == kit_package_hash({...expected, package_members: [members[3], members[1], members[0], members[2]]})? else {
+  let actual = kit_build_receipt(bytes.from_text(line), kit, digest, "/out", digest, 123)?
+  for observed_size in [0, -1, 122, 124] {
+    if let Ok(_) = kit_build_receipt(bytes.from_text(line), kit, digest, "/out", digest, observed_size) { fail "kit receipt oracle accepted a wrong observed output size" }
+  }
+  let prior = {route: expected.route, runtime_revision: expected.runtime_revision, target: expected.target, profile: expected.profile,
+    manifest_sha256: expected.manifest_sha256, toolchain_envelope: expected.toolchain_envelope, translator_sha256: expected.translator_sha256,
+    rustc_units: expected.rustc_units, output: expected.output, output_sha256: expected.output_sha256, program_sha256: expected.program_sha256,
+    package_format: expected.package_format, package_members: expected.package_members}
+  if let Ok(_) = kit_build_receipt(bytes.from_text(KIT_RECEIPT + json.encode(prior)? + "\n"), kit, digest, "/out", digest, 123) {
+    fail "kit receipt oracle accepted a missing output size"
+  }
+  guard actual == expected and kit_package_hash(actual)? == kit_package_hash({...expected, output_size: 124})? and
+    kit_package_hash(actual)? == kit_package_hash({...expected, package_members: [members[3], members[1], members[0], members[2]]})? else {
     fail "kit receipt oracle did not bind the actual member set"
   }
   let legacy = {...expected, package_format: "full-verification", package_members: members[..3]}
   let legacy_bytes = bytes.from_text(KIT_RECEIPT + json.encode(legacy)? + "\n")
-  guard kit_build_receipt(legacy_bytes, {...kit, require_proof: false}, digest, "/out", digest)? == legacy else { fail "kit receipt oracle rejected a proof-less full-verification package" }
-  if let Ok(_) = kit_build_receipt(legacy_bytes, kit, digest, "/out", digest) { fail "kit receipt oracle accepted a legacy package when proof was required" }
+  guard kit_build_receipt(legacy_bytes, {...kit, require_proof: false}, digest, "/out", digest, 123)? == legacy else { fail "kit receipt oracle rejected a proof-less full-verification package" }
+  if let Ok(_) = kit_build_receipt(legacy_bytes, kit, digest, "/out", digest, 123) { fail "kit receipt oracle accepted a legacy package when proof was required" }
   let different_proof = {...members[3], sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
   guard kit_package_hash(actual)? != kit_package_hash({...expected, package_members: [members[0], members[1], members[2], different_proof]})? else {
     fail "kit package identity ignored the proof member"
@@ -1670,14 +1734,15 @@ export pure check_kit_receipt_control() -> Result[Unit, Error] {
     {...expected, target: "wrong"}, {...expected, profile: "release"}, {...expected, manifest_sha256: "wrong"},
     {...expected, toolchain_envelope: "wrong"}, {...expected, translator_sha256: "wrong"},
     {...expected, output: "/other"}, {...expected, output_sha256: "wrong"}, {...expected, program_sha256: "wrong"},
+    {...expected, output_size: 0}, {...expected, output_size: -1}, {...expected, output_size: 122}, {...expected, output_size: 124},
     {...expected, package_members: members[..3]}, {...expected, package_members: [@members, members[0]]},
     {...expected, package_format: "full-verification"}, {...expected, package_format: "unknown"},
     {...expected, package_members: [{...members[0], size: 0}, members[1], members[2], members[3]]},
   ] {
     let encoded = bytes.from_text(KIT_RECEIPT + json.encode(mutant)? + "\n")
-    if let Ok(_) = kit_build_receipt(encoded, kit, digest, "/out", digest) { fail "kit receipt oracle accepted a wrong identity or route" }
+    if let Ok(_) = kit_build_receipt(encoded, kit, digest, "/out", digest, 123) { fail "kit receipt oracle accepted a wrong identity or route" }
   }
-  if let Ok(_) = kit_build_receipt(bytes.from_text(line + line), kit, digest, "/out", digest) { fail "kit receipt oracle accepted duplicate receipts" }
+  if let Ok(_) = kit_build_receipt(bytes.from_text(line + line), kit, digest, "/out", digest, 123) { fail "kit receipt oracle accepted duplicate receipts" }
   Ok()
 }
 

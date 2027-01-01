@@ -139,6 +139,22 @@ fn awk_options() -> crate::execution::script::RunOptions {
 }
 
 #[test]
+fn image_symbol_collection_matches_the_clone_based_reference() {
+    super::super::super::tests::run_with_large_stack(|| {
+        for (script, args) in [(AWK_SCRIPT, &[AWK_PROGRAM][..]), (PROOF_TABLES_SCRIPT, &[][..]), (COLLISION_SCRIPT, &[][..])] {
+            let entry = prepare_checked(script, args);
+            let program = entry.evaluator.indexed_program.as_ref().unwrap();
+            FullVerifier::verify(program).unwrap();
+            let state = entry.evaluator.image_run_state(&entry.plan, entry.byte_arguments).unwrap();
+            let dynamic_names = assert_borrowed_symbol_collection_matches_clone(program, &state);
+            if script == COLLISION_SCRIPT {
+                assert!(dynamic_names > 0, "the symbol rekey fixture exercises real dynamic names");
+            }
+        }
+    });
+}
+
+#[test]
 fn awk_program_image_round_trip_matches_the_checked_run() {
     super::super::super::tests::run_with_large_stack(|| {
         let (image, transfers) = {
@@ -295,6 +311,45 @@ fn a_first_hit_derives_the_proof_a_later_hit_trusts() {
             panic!("a second derivation derives a proof");
         };
         assert!(again == fixture.proof, "two derivations of one image encode the same proof");
+    });
+}
+
+#[test]
+fn entry_image_detail_keeps_trusted_and_refused_proof_routes_identical() {
+    super::super::super::tests::run_with_large_stack(|| {
+        use crate::prepared_cache::receipt::capture_entry_image_details;
+        let fixture = proof_fixture_of(PROOF_TABLES_SCRIPT, &[]);
+        let truncated = &fixture.proof[..fixture.proof.len() - 1];
+        for (proof, policy, counts, expected_outcome) in [
+            (fixture.proof.as_slice(), trusting(&PROOF_EXECUTABLE, false), [1, 1, 1, 0, 1, 0], ImageProof::Trusted),
+            (fixture.proof.as_slice(), trusting(&PROOF_EXECUTABLE, true), [2, 2, 1, 1, 1, 1], ImageProof::Trusted),
+            (fixture.proof.as_slice(), ProofPolicy::Full, [1, 1, 0, 1, 0, 1], ImageProof::Absent),
+            (truncated, trusting(&PROOF_EXECUTABLE, false), [1, 2, 1, 1, 1, 1], ImageProof::Refused(Some(fixture.proof.clone()))),
+        ] {
+            let load = || load_entry_image(&fixture.image, fixture.image_digest, Some(proof), &fixture.sources, &fixture.digests, fixture.source_id, policy).expect("the image itself verifies");
+            let (program, state, outcome) = load();
+            assert_eq!(outcome, expected_outcome);
+            let baseline = fixture.run(program, state);
+            let ((program, state, outcome), details) = capture_entry_image_details(load);
+            assert_eq!(outcome, expected_outcome);
+            let actual = fixture.run(program, state);
+            assert_eq!(actual.status, baseline.status);
+            assert_eq!(actual.stdout, baseline.stdout);
+            assert_eq!(actual.stderr, baseline.stderr);
+            assert_eq!(details.len(), 1);
+            let detail = &details[0];
+            assert!(detail.accepted);
+            assert_eq!(detail.counts, counts);
+            assert_eq!(detail.nanos.iter().sum::<u64>() + detail.residual_ns.expect("exclusive intervals reconcile"), detail.total_ns);
+        }
+        let (invalid, details) = capture_entry_image_details(|| load_entry_image(
+            &fixture.image[..1], image_digest(&fixture.image[..1]), None, &fixture.sources, &fixture.digests, fixture.source_id, ProofPolicy::Full,
+        ));
+        assert!(invalid.is_none());
+        assert_eq!(details.len(), 1);
+        assert!(!details[0].accepted);
+        assert_eq!(details[0].counts, [1, 0, 0, 0, 0, 0]);
+        assert_eq!(details[0].nanos.iter().sum::<u64>() + details[0].residual_ns.expect("failed decode reconciles"), details[0].total_ns);
     });
 }
 

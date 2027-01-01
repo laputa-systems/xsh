@@ -25,6 +25,7 @@ use super::{
 use crate::runtime::eval::indexed::semantic::{RawSemanticTables, TypeTag};
 use crate::runtime::eval::PreparedConstantOrigin;
 use crate::symbol::SymbolOwner;
+use std::borrow::Cow;
 use std::num::NonZeroU32;
 use crate::runtime::eval::indexed::semantic::{RawSemanticPools, SemanticPools};
 use crate::prepared_cache::receipt::{ImagePhase, image_phase};
@@ -138,7 +139,7 @@ macro_rules! raw_full_rows {
                 let arguments = EncodedColumn::take(input)?;
                 let children = EncodedColumn::take(input)?;
                 let schema_identities = EncodedValue::take(input)?;
-                let symbols_table: Arc<[Name]> = input.symbols.clone().unwrap_or_default().into();
+                let symbols_table: Arc<[Name]> = input.symbols.as_deref().unwrap_or_default().into();
                 let semantic = take_semantic(input, symbols)?;
                 let encoded = Some(Arc::new(EncodedSchemaColumns {
                     symbols: symbols_table,
@@ -206,7 +207,7 @@ impl<T: ImageCodec> EncodedValue<T> {
     fn get(&self, symbols: &[Name], module_layout: Option<&ModuleImageLayout>, what: &str) -> Result<&T, IrVerifyError> {
         let decoded = self.decoded.get_or_init(|| {
             let mut reader = ImageReader::new(&self.bytes);
-            reader.symbols = Some(symbols.to_vec());
+            reader.symbols = Some(Cow::Borrowed(symbols));
             reader.module_layout = module_layout;
             T::take(&mut reader)
                 .and_then(|value| { reader.finish()?; Ok(value) })
@@ -249,7 +250,7 @@ impl<T: ImageCodec> EncodedColumn<T> {
     fn get(&self, symbols: &[Name], module_layout: Option<&ModuleImageLayout>, what: &str) -> Result<&[T], IrVerifyError> {
         let decoded = self.decoded.get_or_init(|| {
             let mut reader = ImageReader::new(&self.bytes);
-            reader.symbols = Some(symbols.to_vec());
+            reader.symbols = Some(Cow::Borrowed(symbols));
             reader.module_layout = module_layout;
             T::take_vec(&mut reader, self.count)
                 .and_then(|values| { reader.finish()?; Ok(values) })
@@ -617,7 +618,7 @@ pub(super) struct ImageReader<'a> {
     type_ids: BTreeMap<u64, crate::sema::constraints::TypeVariableId>,
     effect_ids: BTreeMap<u64, crate::sema::constraints::EffectVariableId>,
     owners: BTreeMap<u64, crate::sema::scheme_callable::SchemeCallableOwner>,
-    symbols: Option<Vec<Name>>,
+    symbols: Option<Cow<'a, [Name]>>,
     sources: Option<&'a SourceMap>,
     module_layout: Option<&'a ModuleImageLayout>,
     regexes: BTreeMap<String, Arc<regex_lite::Regex>>,
@@ -737,6 +738,7 @@ impl PlainWord for u32 {}
 impl PlainWord for u64 {}
 #[cfg(target_endian = "little")]
 impl PlainWord for i64 {}
+const _: () = assert!(size_of::<bool>() == 1);
 #[cfg(target_endian = "little")]
 const _: () = assert!(size_of::<IrData>() == 8);
 #[cfg(target_endian = "little")]
@@ -884,13 +886,16 @@ impl ImageCodec for bool {
 
     fn take_vec(input: &mut ImageReader<'_>, len: usize) -> ImageResult<Vec<Self>> {
         let bytes = input.take_bytes(len)?;
-        let mut values = Vec::with_capacity(len);
-        for &byte in bytes {
-            match byte {
-                0 => values.push(false),
-                1 => values.push(true),
-                _ => return malformed("a flag is not 0 or 1"),
-            }
+        if bytes.iter().any(|&byte| byte > 1) {
+            return malformed("a flag is not 0 or 1");
+        }
+        let mut values: Vec<Self> = Vec::with_capacity(len);
+        // SAFETY: structure(none): every byte of `bytes` was checked to be 0 or
+        // 1, the only valid `bool` bit patterns, and `bool` is one byte wide, so
+        // the copy initializes all `len` elements of `values`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), values.as_mut_ptr().cast::<u8>(), len);
+            values.set_len(len);
         }
         Ok(values)
     }
@@ -3017,14 +3022,157 @@ pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut Im
     let mut collector = ImageWriter {
         symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), extent: Some(ImageExtent::default()), ..ImageWriter::default()
     };
-    let mut packed = rows.clone();
-    map_packed_symbols(&mut packed, |word| {
+    // Collection is a read-only pass over the same validated positions used
+    // by the later canonical remap. Do not clone the owned rows for an
+    // identity remap: the original rows are encoded just below.
+    let (extra, semantic) = packed_symbol_positions(rows)?;
+    for position in extra {
+        collector.symbol(Name::from_symbol(Symbol::from_raw(rows.extra[position])))?;
+    }
+    for position in semantic {
+        let word = position.read_word(&rows.semantic.tables);
         collector.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
-        Ok(word)
-    })?;
+    }
     encode(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
     Ok((spelling_ordered(names), collector.extent.unwrap_or_default()))
+}
+
+#[cfg(test)]
+pub(super) fn assert_borrowed_symbol_collection_matches_clone(program: &FullProgram, state: &ImageRunState) -> usize {
+    let _symbols = program.symbols.enter();
+    let rows = RawFullRows::capture(program).unwrap();
+    let encode = |output: &mut ImageWriter| -> ImageResult<()> {
+        program.function_definition_spans.put(output)?;
+        put_statement_spans(&program.statement_spans, output)?;
+        rows.put_image(output)?;
+        program.script_driver.put(output)?;
+        state.put(output)
+    };
+    // This is the full collection callback used by encode_image, including
+    // the entry driver and run state. The clone-based oracle is test-only.
+    let (actual_table, actual_extent) = canonical_symbol_table(&rows, &encode).unwrap();
+    let (extra, semantic) = packed_symbol_positions(&rows).unwrap();
+    // Some legitimate checked fixtures have no packed extra-symbol words.
+    // The complete real-image oracle still applies; a shape-controlled probe
+    // below independently requires both kinds of packed symbol positions.
+    let actual_words = extra.into_iter().map(|position| rows.extra[position])
+        .chain(semantic.into_iter().map(|position| position.read_word(&rows.semantic.tables)))
+        .collect::<Vec<_>>();
+    let mut legacy = ImageWriter {
+        symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), extent: Some(ImageExtent::default()), ..ImageWriter::default()
+    };
+    let mut packed = rows.clone();
+    let mut legacy_words = Vec::new();
+    map_packed_symbols(&mut packed, |word| {
+        legacy_words.push(word);
+        legacy.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
+        Ok(word)
+    }).unwrap();
+    assert_eq!(actual_words, legacy_words);
+    encode(&mut legacy).unwrap();
+    let SymbolCanon::Collect(names) = legacy.symbols else { panic!("collector changed mode") };
+    let expected_table = spelling_ordered(names);
+    let dynamic_names = expected_table.len();
+    assert_eq!(actual_table, expected_table);
+    let expected_extent = legacy.extent.unwrap();
+    assert_eq!(actual_extent.sources, expected_extent.sources);
+    assert_eq!(actual_extent.definitions, expected_extent.definitions);
+
+    // Reconstruct the full prior entry-image writer using the old clone
+    // collector's table. Compare every byte, including canonical remapped
+    // row words, bitmap, spans, source digests, driver and run state.
+    let (expected_map, expected_rows, expected_bitmap) = canonical_packed_rows(packed, &expected_table).unwrap();
+    let mut expected_writer = ImageWriter {
+        symbols: SymbolCanon::Canonical(expected_map), sources: Some(Arc::clone(&program.sources)), ..ImageWriter::default()
+    };
+    expected_writer.bytes.extend_from_slice(IMAGE_MAGIC);
+    source_digests(&program.sources).put(&mut expected_writer).unwrap();
+    expected_table.iter().map(|name| name.as_str().as_str().to_owned()).collect::<Vec<String>>()
+        .put(&mut expected_writer).unwrap();
+    program.function_definition_spans.put(&mut expected_writer).unwrap();
+    put_statement_spans(&program.statement_spans, &mut expected_writer).unwrap();
+    put_symbol_bitmap(&expected_bitmap, &mut expected_writer).unwrap();
+    expected_rows.put_image(&mut expected_writer).unwrap();
+    program.script_driver.put(&mut expected_writer).unwrap();
+    state.put(&mut expected_writer).unwrap();
+    assert_eq!(encode_image(program, state).unwrap().bytes, expected_writer.bytes);
+
+    assert_borrowed_symbol_shape_probe(program, &rows);
+
+    // The exact same malformed positions must refuse before the callback.
+    let mut malformed_rows = rows;
+    assert!(malformed_rows.semantic.tables.type_tags.pop().is_some());
+    let mut legacy_malformed = malformed_rows.clone();
+    let legacy_error = map_packed_symbols(&mut legacy_malformed, Ok).unwrap_err();
+    let actual_error = canonical_symbol_table(&malformed_rows, |_| panic!("malformed positions reached encoding"))
+        .err().expect("malformed positions must refuse");
+    assert_eq!(actual_error, legacy_error);
+    dynamic_names
+}
+
+#[cfg(test)]
+fn assert_borrowed_symbol_shape_probe(program: &FullProgram, rows: &RawFullRows) {
+    // This synthetic row exists only in a private collection probe, never
+    // in a verified program or passed to an image writer/installer. ExprField
+    // has the exact packed shape Expr, Symbol, Location.
+    let spellings = ["canonical_collection_probe_field", "canonical_collection_probe_family", "canonical_collection_probe_variant"];
+    let names = spellings.map(|text| program.symbols.intern(text));
+    assert!(names.iter().all(|name| !name.is_preloaded()));
+    let [field, family, variant] = names;
+    let (original_extra, original_semantic) = packed_symbol_positions(rows).unwrap();
+    let mut probe = rows.clone();
+    let start = probe.extra.len();
+    probe.extra.extend([0, field.symbol().raw(), 0]);
+    probe.tags.push(FullTag::ExprField);
+    probe.data.push(IrData { lhs: u32::try_from(start).unwrap(), rhs: 3 });
+
+    // ErrorVariant has exactly two symbol-bearing semantic-data words.
+    let index = probe.semantic.tables.type_data.len();
+    probe.semantic.tables.type_tags.push(TypeTag::ErrorVariant);
+    probe.semantic.tables.type_data.push(IrData { lhs: family.symbol().raw(), rhs: variant.symbol().raw() });
+    let (extra, semantic) = packed_symbol_positions(&probe).unwrap();
+    assert_eq!(extra.len(), original_extra.len() + 1);
+    assert_eq!(&extra[..original_extra.len()], original_extra.as_slice());
+    assert_eq!(extra.last(), Some(&(start + 1)));
+    assert_eq!(probe.extra[start + 1], field.symbol().raw());
+    assert_eq!(semantic.len(), original_semantic.len() + 2);
+    let added = [shapes::SemanticSymbol::TypeLhs(index), shapes::SemanticSymbol::TypeRhs(index)];
+    assert!(added.iter().all(|position| semantic.contains(position)));
+    assert!(semantic.iter().copied().filter(|position| !added.contains(position))
+        .eq(original_semantic.iter().copied()));
+
+    // Feed a real source ID to the collector to exercise nonempty extent,
+    // without encoding the synthetic row into any image.
+    let source = program.sources.files().first().unwrap().id();
+    let encode = |output: &mut ImageWriter| source.put(output);
+    let (actual_table, actual_extent) = canonical_symbol_table(&probe, &encode).unwrap();
+    let actual_words = extra.into_iter().map(|position| probe.extra[position])
+        .chain(semantic.into_iter().map(|position| position.read_word(&probe.semantic.tables)))
+        .collect::<Vec<_>>();
+    let mut legacy = ImageWriter {
+        symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), extent: Some(ImageExtent::default()), ..ImageWriter::default()
+    };
+    let mut packed = probe.clone();
+    let mut legacy_words = Vec::new();
+    map_packed_symbols(&mut packed, |word| {
+        legacy_words.push(word);
+        legacy.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
+        Ok(word)
+    }).unwrap();
+    assert_eq!(actual_words, legacy_words);
+    encode(&mut legacy).unwrap();
+    let SymbolCanon::Collect(expected_names) = legacy.symbols else { panic!("collector changed mode") };
+    assert_eq!(actual_table, spelling_ordered(expected_names));
+    for (name, spelling) in names.into_iter().zip(spellings) {
+        assert!(actual_table.contains(&name), "missing packed symbol {spelling}");
+        assert_eq!(name.as_str().as_str(), spelling);
+    }
+    let expected_extent = legacy.extent.unwrap();
+    assert_eq!(actual_extent.sources, expected_extent.sources);
+    assert_eq!(actual_extent.definitions, expected_extent.definitions);
+    assert_eq!(actual_extent.sources.len(), 1);
+    assert!(actual_extent.sources.contains(&source));
 }
 
 pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows, Vec<u64>)> {
@@ -3379,7 +3527,7 @@ fn check_source_digests(input: &mut ImageReader<'_>, digests: &SourceDigests) ->
 
 /// Decodes a sorted symbol table by interning each borrowed spelling, without
 /// allocating an owned copy of every string.
-fn take_symbol_table<'a>(input: &mut ImageReader<'a>, symbols: &SymbolOwner) -> ImageResult<Vec<Name>> {
+fn take_symbol_table<'a>(input: &mut ImageReader<'a>, symbols: &SymbolOwner) -> ImageResult<Cow<'a, [Name]>> {
     let count = input.len()?;
     let mut texts = Vec::<&'a str>::with_capacity(count.min(input.input.len() / 4));
     for _ in 0..count {
@@ -3395,7 +3543,7 @@ fn take_symbol_table<'a>(input: &mut ImageReader<'a>, symbols: &SymbolOwner) -> 
             return malformed(format!("image symbol `{text}` is a preloaded spelling"));
         }
     }
-    Ok(names)
+    Ok(Cow::Owned(names))
 }
 
 fn decode_program<T>(
@@ -3548,7 +3696,7 @@ pub(in crate::runtime::eval) fn decode_run_state(bytes: &[u8]) -> ImageResult<(I
         let name = symbols.intern(text);
         if name.is_preloaded() { malformed(format!("run state symbol `{text}` is a preloaded spelling")) } else { Ok(name) }
     }).collect::<ImageResult<Vec<_>>>()?;
-    input.symbols = Some(names);
+    input.symbols = Some(Cow::Owned(names));
     let state = {
         let _current = symbols.enter();
         ImageRunState::take(&mut input)?
@@ -3599,6 +3747,97 @@ fn borrowed_source_digests_match_the_owning_decoder() {
     // First byte of the first length-prefixed source name.
     invalid_text[8] = 0xff;
     compare(&invalid_text, &digests);
+}
+
+#[test]
+fn lazy_image_symbol_reads_match_owned_table_decoding() {
+    let owner = SymbolOwner::new();
+    let _current = owner.enter();
+    let first = first_dynamic_symbol();
+    let table: Arc<[Name]> = vec![
+        owner.intern("lazy_image_symbol_one_test"),
+        owner.intern("lazy_image_symbol_two_test"),
+    ].into();
+    assert!(first > 0 && table.iter().all(|name| !name.is_preloaded()));
+    let preloaded = Name::from_symbol(Symbol::from_raw(first - 1));
+    let expected = [table[0], preloaded, table[1]];
+    let bytes = [first, first - 1, first + 1].into_iter()
+        .flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+
+    let mut borrowed = ImageReader::new(&bytes);
+    borrowed.symbols = Some(Cow::Borrowed(&table));
+    let Some(Cow::Borrowed(attached)) = &borrowed.symbols else { panic!("lazy table must be borrowed") };
+    assert!(std::ptr::eq(*attached, table.as_ref()));
+    assert_eq!(Name::take_vec(&mut borrowed, expected.len()).unwrap(), expected);
+    borrowed.finish().unwrap();
+
+    let owned_column = |bytes: &[u8], count| {
+        let mut reader = ImageReader::new(bytes);
+        reader.symbols = Some(Cow::Owned(table.to_vec()));
+        let values = Name::take_vec(&mut reader, count)?;
+        reader.finish()?;
+        Ok::<_, ImageError>(values)
+    };
+    let owned_value = |bytes: &[u8]| {
+        let mut reader = ImageReader::new(bytes);
+        reader.symbols = Some(Cow::Owned(table.to_vec()));
+        let value = Name::take(&mut reader)?;
+        reader.finish()?;
+        Ok::<_, ImageError>(value)
+    };
+    let make_column = |bytes: &[u8]| EncodedColumn::<Name> {
+        count: expected.len(),
+        bytes: bytes.into(),
+        decoded: std::sync::OnceLock::new(),
+    };
+    let make_value = |bytes: &[u8]| EncodedValue::<Name> {
+        bytes: bytes.into(),
+        decoded: std::sync::OnceLock::new(),
+    };
+    let column = make_column(&bytes);
+    let decoded = column.get(&table, None, "symbol test").unwrap();
+    assert_eq!(decoded, owned_column(&bytes, expected.len()).unwrap().as_slice());
+    assert_eq!(decoded, &expected);
+    assert!(std::ptr::eq(decoded, column.get(&table, None, "symbol test").unwrap()));
+    let value = make_value(&bytes[..4]);
+    let decoded = value.get(&table, None, "symbol test").unwrap();
+    assert_eq!(*decoded, owned_value(&bytes[..4]).unwrap());
+    assert_eq!(*decoded, table[0]);
+    assert!(std::ptr::eq(decoded, value.get(&table, None, "symbol test").unwrap()));
+
+    // Invalid dynamic ordinal, truncated word, and trailing bytes must fail
+    // with the same decoder attribution on both lazy shapes.
+    let mut invalid_column = bytes.clone();
+    invalid_column[8..12].copy_from_slice(&(first + 2).to_le_bytes());
+    let mut trailing_column = bytes.clone();
+    trailing_column.push(0);
+    let invalid_word = (first + 2).to_le_bytes();
+    let mut trailing_word = bytes[..4].to_vec();
+    trailing_word.push(0);
+    for input in [&invalid_column[..], &bytes[..11], &trailing_column[..]] {
+        let ImageError::Malformed(detail) = owned_column(input, expected.len()).unwrap_err() else { panic!("expected malformed image") };
+        let column = make_column(input);
+        let error = column.get(&table, None, "symbol test").unwrap_err();
+        assert_eq!(error.message, format!("symbol test column: {detail}"));
+        assert_eq!(column.get(&table, None, "symbol test").unwrap_err().message, error.message);
+    }
+    for input in [&invalid_word[..], &bytes[..3], &trailing_word[..]] {
+        let ImageError::Malformed(detail) = owned_value(input).unwrap_err() else { panic!("expected malformed image") };
+        let value = make_value(input);
+        let error = value.get(&table, None, "symbol test").unwrap_err();
+        assert_eq!(error.message, format!("symbol test column: {detail}"));
+        assert_eq!(value.get(&table, None, "symbol test").unwrap_err().message, error.message);
+    }
+
+    // The initially decoded table still owns exactly the ordered names.
+    let mut output = ImageWriter::default();
+    vec!["lazy_image_symbol_one_test".to_owned(), "lazy_image_symbol_two_test".to_owned()].put(&mut output).unwrap();
+    let mut reader = ImageReader::new(&output.bytes);
+    reader.symbols = Some(take_symbol_table(&mut reader, &owner).unwrap());
+    assert!(matches!(&reader.symbols, Some(Cow::Owned(names)) if names.as_slice() == table.as_ref()));
+    let retained: Arc<[Name]> = reader.symbols.as_deref().unwrap_or_default().into();
+    assert_eq!(retained.as_ref(), table.as_ref());
+    reader.finish().unwrap();
 }
 
 #[test]

@@ -1877,9 +1877,50 @@ pub fn resolve_user_module(
 #[derive(Default)]
 pub(crate) struct EntryProbes {
     pub missing: BTreeSet<PathBuf>,
+    // Absent on ordinary legacy cache recording. Only explicit same-load
+    // research callers request the ordered observations.
+    #[cfg(any(test, feature = "native-lex"))]
+    observed_absences: Option<Vec<ImportAbsenceObservation>>,
     pub found: Vec<ImportObservation>,
     pub library_copies: BTreeMap<PathBuf, &'static str>,
     pub uncacheable: bool,
+}
+
+/// The error kind returned by an existing import lookup, not a metadata
+/// result or a claim that the path will remain absent.
+#[cfg(any(test, feature = "native-lex"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportAbsenceKind {
+    NotFound,
+    NotADirectory,
+}
+
+/// How the existing resolver obtained the returned error. Workspace reads
+/// may be memoized; their result must not be interpreted as a fresh open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImportAbsenceRoute {
+    UserLookup,
+    EmbeddedLibraryLookup,
+    WorkspaceRead,
+}
+
+/// Non-authorizing raw observation in resolver visit order. Retain lexical
+/// spelling, including aliases, repeated rows and relative paths.
+#[cfg(any(test, feature = "native-lex"))]
+#[derive(Debug)]
+pub struct ImportAbsenceObservation {
+    pub path: PathBuf,
+    pub kind: ImportAbsenceKind,
+    pub route: ImportAbsenceRoute,
+}
+
+#[cfg(any(test, feature = "native-lex"))]
+impl ImportAbsenceObservation {
+    /// Only an already absolute candidate is available as an absolute
+    /// observation. Do not resolve, normalize or infer relative candidates.
+    pub fn absolute_candidate(&self) -> Option<&Path> {
+        self.path.is_absolute().then_some(self.path.as_path())
+    }
 }
 
 pub(crate) struct ImportObservation {
@@ -1897,6 +1938,33 @@ impl ImportObservation {
 }
 
 impl EntryProbes {
+    #[cfg(any(test, feature = "native-lex"))]
+    pub(crate) fn observing_absences() -> Self {
+        Self { observed_absences: Some(Vec::new()), ..Self::default() }
+    }
+
+    #[cfg(any(test, feature = "native-lex"))]
+    pub(crate) fn take_absence_observations(&mut self) -> Option<Vec<ImportAbsenceObservation>> {
+        self.observed_absences.take()
+    }
+
+    fn record_absence(&mut self, path: PathBuf, kind: std::io::ErrorKind, route: ImportAbsenceRoute) {
+        #[cfg(not(any(test, feature = "native-lex")))]
+        let _ = (kind, route);
+        #[cfg(any(test, feature = "native-lex"))]
+        if let Some(observed) = &mut self.observed_absences {
+            let kind = match kind {
+                std::io::ErrorKind::NotFound => ImportAbsenceKind::NotFound,
+                std::io::ErrorKind::NotADirectory => ImportAbsenceKind::NotADirectory,
+                _ => unreachable!("only the resolver's existing absence arms record absence"),
+            };
+            observed.push(ImportAbsenceObservation { path: path.clone(), kind, route });
+        }
+        // The legacy set, including its deduplication and equality semantics,
+        // is unchanged regardless of the optional ordered research record.
+        self.missing.insert(path);
+    }
+
     pub(crate) fn consistent_winner_contents(&self) -> bool {
         let mut seen = FxHashMap::default();
         self.found.iter().all(|observation| {
@@ -1949,7 +2017,7 @@ fn resolve_user_module_recording(
             }),
             Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
                 if let Some(probes) = probes.as_deref_mut() {
-                    probes.missing.insert(candidate.clone());
+                    probes.record_absence(candidate.clone(), error.kind(), ImportAbsenceRoute::UserLookup);
                 }
             }
             Err(error) => return Err(format!("`{}`: {error}", candidate.display())),
@@ -2074,7 +2142,7 @@ fn resolve_library(
                 library.name, candidate.display(),
             )),
             Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
-                if let Some(probes) = probes.as_deref_mut() { probes.missing.insert(candidate); }
+                if let Some(probes) = probes.as_deref_mut() { probes.record_absence(candidate, error.kind(), ImportAbsenceRoute::EmbeddedLibraryLookup); }
             }
             Err(error) => return Err(format!("`{}`: {error}", candidate.display())),
         }
@@ -2110,7 +2178,7 @@ fn resolve_user_module_observed(
                 });
             }
             Err(failure) if matches!(failure.kind, std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
-                if let Some(probes) = probes.as_deref_mut() { probes.missing.insert(candidate.clone()); }
+                if let Some(probes) = probes.as_deref_mut() { probes.record_absence(candidate.clone(), failure.kind, ImportAbsenceRoute::WorkspaceRead); }
             }
             Err(failure) => return Err(failure.message),
         }
@@ -2234,6 +2302,90 @@ mod tests {
             assert!(snapshot.unchanged(&roots, &ModuleSourceReads::default()));
             fs::write(&candidate, "export const value = 2\n").unwrap();
             assert!(!snapshot.unchanged(&roots, &ModuleSourceReads::default()));
+        });
+    }
+
+    #[test]
+    fn import_absence_observation_preserves_lookup_order_and_legacy_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let importer = root.join("entry.xsh");
+        let missing = root.join("probe_helper.xsh");
+        let blocked = root.join("not_a_directory");
+        fs::write(&blocked, "regular file").unwrap();
+        let not_directory = blocked.join("probe_helper.xsh");
+        let later = root.join("lib");
+        fs::create_dir(&later).unwrap();
+        let winner = later.join("probe_helper.xsh");
+        fs::write(&winner, "export const value = 1\n").unwrap();
+        let roots = [blocked.clone(), later];
+        SymbolOwner::new().with_current(|| {
+            let path = [Name::intern("probe_helper")];
+            let mut observed = EntryProbes::observing_absences();
+            let mut legacy = EntryProbes::default();
+            for _ in 0..2 {
+                for probe in [Some(&mut observed), Some(&mut legacy), None] {
+                    let resolution = resolve_user_module_recording(&importer, &path, &roots, ModuleSearch::Roots, probe).unwrap();
+                    let UserModuleResolution::Found { path, bytes } = resolution.resolution else { panic!("expected later winner") };
+                    assert_eq!(path.as_os_str(), winner.as_os_str());
+                    assert_eq!(bytes, b"export const value = 1\n");
+                }
+            }
+            assert_eq!(observed.missing, legacy.missing);
+            assert_eq!(legacy.missing, BTreeSet::from([missing.clone(), not_directory.clone()]));
+            assert!(legacy.take_absence_observations().is_none());
+            let events = observed.take_absence_observations().unwrap();
+            assert_eq!(events.len(), 4);
+            for pair in events.chunks_exact(2) {
+                for (event, path, kind) in [
+                    (&pair[0], &missing, ImportAbsenceKind::NotFound),
+                    (&pair[1], &not_directory, ImportAbsenceKind::NotADirectory),
+                ] {
+                    assert_eq!(event.path.as_os_str(), path.as_os_str());
+                    assert_eq!(event.absolute_candidate().unwrap().as_os_str(), path.as_os_str());
+                    assert_eq!(event.kind, kind);
+                    assert_eq!(event.route, ImportAbsenceRoute::UserLookup);
+                }
+            }
+            // The embedded-library resolver visits all candidates, including
+            // absent ones, without replacing the embedded source.
+            let library = crate::stdlib::library_by_key("<xsh-library:fuzzy>").unwrap();
+            let mut observed = EntryProbes::observing_absences();
+            let resolution = resolve_library(library, vec![missing.clone(), not_directory.clone()], Some(&mut observed)).unwrap();
+            assert!(matches!(resolution.resolution, UserModuleResolution::Library(found) if found.key == library.key));
+            let events = observed.take_absence_observations().unwrap();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].path.as_os_str(), missing.as_os_str());
+            assert_eq!(events[0].kind, ImportAbsenceKind::NotFound);
+            assert_eq!(events[1].path.as_os_str(), not_directory.as_os_str());
+            assert_eq!(events[1].kind, ImportAbsenceKind::NotADirectory);
+            assert!(events.iter().all(|event| event.route == ImportAbsenceRoute::EmbeddedLibraryLookup));
+
+            // A missing candidate through a directory alias keeps the exact
+            // spelling used by the lookup, not a guessed canonical path.
+            let physical = root.join("physical");
+            let alias = root.join("alias");
+            fs::create_dir(&physical).unwrap();
+            std::os::unix::fs::symlink(&physical, &alias).unwrap();
+            let mut observed = EntryProbes::observing_absences();
+            resolve_user_module_recording(&alias.join("entry.xsh"), &path, &roots, ModuleSearch::Roots, Some(&mut observed)).unwrap();
+            let events = observed.take_absence_observations().unwrap();
+            assert_eq!(events[0].path.as_os_str(), alias.join("probe_helper.xsh").as_os_str());
+            assert_ne!(events[0].path.as_os_str(), physical.join("probe_helper.xsh").as_os_str());
+            assert_eq!(events[0].absolute_candidate().unwrap().as_os_str(), events[0].path.as_os_str());
+            assert_eq!(events[0].kind, ImportAbsenceKind::NotFound);
+
+            // Workspace reads can reuse an earlier failure. The observed
+            // result is labeled as such, never inferred to be a fresh absence.
+            let reads = ModuleSourceReads::default();
+            assert_eq!(reads.read(&missing).err().unwrap().kind, std::io::ErrorKind::NotFound);
+            fs::write(&missing, "export const value = 2\n").unwrap();
+            let mut observed = EntryProbes::observing_absences();
+            resolve_user_module_observed(&importer, &path, &roots, &reads, Some(&mut observed)).unwrap();
+            let events = observed.take_absence_observations().unwrap();
+            assert_eq!(events[0].path.as_os_str(), missing.as_os_str());
+            assert_eq!(events[0].kind, ImportAbsenceKind::NotFound);
+            assert_eq!(events[0].route, ImportAbsenceRoute::WorkspaceRead);
         });
     }
 

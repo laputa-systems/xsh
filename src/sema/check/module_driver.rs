@@ -204,12 +204,30 @@ impl Checker {
         type_program: Arc<ArenaProgram>,
         sources: Option<&SourceMap>,
         records: &mut ModuleRecordCache,
-        mut imports: Option<&mut Vec<super::module_record::CompactImport>>,
+        imports: Option<&mut Vec<super::module_record::CompactImport>>,
         loader_args_domain: Option<ArgsDomain>,
     ) -> CheckOutput {
+        Self::check_bundle_for_publication_observed(view, source, options, type_program, sources, records, imports, loader_args_domain, None)
+    }
+
+    pub(super) fn check_bundle_for_publication_observed(
+        view: &CheckBundleView<'_>,
+        source: &str,
+        options: CheckOptions,
+        type_program: Arc<ArenaProgram>,
+        sources: Option<&SourceMap>,
+        records: &mut ModuleRecordCache,
+        mut imports: Option<&mut Vec<super::module_record::CompactImport>>,
+        loader_args_domain: Option<ArgsDomain>,
+        mut detail: Option<&mut crate::runtime_stats::CheckerPhaseDetail>,
+    ) -> CheckOutput {
+        use crate::runtime_stats::CheckerPhase;
+        use crate::runner::observe_phase_time;
         let program = view.program;
         program.symbol_owner().with_current(|| {
-            let args_domain = loader_args_domain.or_else(|| records.checked_entry_domain(view)).unwrap_or_else(|| {
+            let args_domain = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::ArgsDomain)),
+                || loader_args_domain.or_else(|| records.checked_entry_domain(view)).unwrap_or_else(|| {
                 if !Self::entry_declares_main(view) {
                     return ArgsDomain::Str;
                 }
@@ -232,26 +250,39 @@ impl Checker {
                 } else {
                     ArgsDomain::Str
                 }
-            });
-            let active_records = records.get_or_prepare(view, args_domain);
+            }));
+            let active_records = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::ModuleRecords)),
+                || records.get_or_prepare(view, args_domain),
+            );
+            let mut module_detail = detail.as_deref_mut().and_then(|detail| detail.module_detail.take());
             let (
                 module_signatures,
                 summaries,
                 module_outputs,
                 suppressed_resource_transfers,
                 origin_summaries,
-            ) = Self::check_modules(
-                view,
-                &active_records,
-                options,
-                type_program.clone(),
-                sources,
-                source,
-                args_domain,
+            ) = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::ModuleCheck)),
+                || Self::check_modules(
+                    view,
+                    &active_records,
+                    options,
+                    type_program.clone(),
+                    sources,
+                    source,
+                    args_domain,
+                    module_detail.as_mut(),
+                ),
             );
+            if let Some(detail) = detail.as_deref_mut() {
+                detail.module_detail = module_detail;
+            }
 
             let byte_script_arguments = args_domain == ArgsDomain::Bytes;
-            let checked_entry = active_records.root().check_once(active_records.trace(), || {
+            let checked_entry = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::EntryCheck)),
+                || active_records.root().check_once(active_records.trace(), || {
                 #[cfg(test)]
                 ENTRY_CHECKS.with(|checks| checks.set(checks.get() + 1));
                 let record_options = CheckOptions {
@@ -305,7 +336,10 @@ impl Checker {
                     suppressed_body_transfers: ResourceTransferFacts::default(),
                     body_fact_rows: std::sync::OnceLock::new(),
                 }
-            });
+            }));
+            observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::OutputPublication)),
+                || {
             let mut output = checked_entry.output.clone();
             let has_constant_declarations = output
                 .resolved_bindings
@@ -394,6 +428,8 @@ impl Checker {
                 note_missing_imports(&mut output.diagnostics, sources);
             }
             output
+                },
+            )
         })
     }
 
@@ -405,6 +441,7 @@ impl Checker {
         sources: Option<&SourceMap>,
         entry_source: &str,
         args_domain: ArgsDomain,
+        mut detail: Option<&mut crate::runtime_stats::ModulePhaseDetail>,
     ) -> (
         Arc<FxHashMap<String, UserModuleSig>>,
         std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
@@ -420,12 +457,18 @@ impl Checker {
         let mut suppressed_resource_transfers = ResourceTransferFacts::default();
         for module in view.modules.iter().copied() {
             crate::runtime::process::preparation_checkpoint();
+            if let Some(detail) = detail.as_deref_mut() {
+                detail.visits += 1;
+            }
             let record = records
                 .module(&module.key)
                 .expect("reachable module has a prepared record")
                 .clone();
             debug_assert_eq!(record.args_domain(), args_domain);
             let checked = record.check_once(records.trace(), || {
+                if let Some(detail) = detail.as_deref_mut() {
+                    detail.checked += 1;
+                }
                 Self::check_module_record(
                     view,
                     module,
@@ -442,6 +485,7 @@ impl Checker {
                     &signatures,
                     &summaries,
                     &origin_summaries,
+                    detail.as_deref_mut(),
                 )
             });
             if !record.is_embedded() {
@@ -449,29 +493,28 @@ impl Checker {
                 else { assert!(checked.output.diagnostics.iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error), "a rejected module reports a checking failure"); }
             }
             Self::extend_effect_summaries(&mut summaries, &checked.output.function_effect_facts);
-            Arc::make_mut(&mut origin_summaries).extend(checked.output.stream_origin_summaries.clone());
+            checked.output.stream_origin_summaries.publish(Arc::make_mut(&mut origin_summaries));
             if Self::publish_embedded_record(view.program, module, options) {
                 outputs.insert(module.key.clone(), checked);
             } else {
-                suppressed_resource_transfers.extend(checked.suppressed_body_transfers.clone());
+                Self::extend_suppressed_resource_transfers(&mut suppressed_resource_transfers, &checked.suppressed_body_transfers);
             }
         }
-        let publication_order = view
-            .program
-            .modules
-            .iter()
-            .filter(|module| module.internal && module.statements != view.root_statements)
-            .map(|module| module.key.clone())
-            .chain(
-                view.modules
-                    .iter()
-                    .filter(|module| !module.internal)
-                    .map(|module| module.key.clone()),
-            );
-        let outputs = publication_order
-            .filter_map(|key| outputs.remove(&key))
+        let outputs = Self::module_publication_order(view)
+            .filter_map(|key| outputs.remove(key))
             .collect();
         (signatures, summaries, outputs, suppressed_resource_transfers, origin_summaries)
+    }
+
+    fn module_publication_order<'a>(view: &'a CheckBundleView<'_>) -> impl Iterator<Item = &'a str> + 'a {
+        view.program.modules.iter()
+            .filter(move |module| module.internal && module.statements != view.root_statements)
+            .map(|module| module.key.as_str())
+            .chain(view.modules.iter().filter(|module| !module.internal).map(|module| module.key.as_str()))
+    }
+
+    fn extend_suppressed_resource_transfers(destination: &mut ResourceTransferFacts, source: &ResourceTransferFacts) {
+        destination.extend(source.iter().map(|(&site, &transferred)| (site, transferred)));
     }
 
     fn check_module_record(
@@ -486,25 +529,44 @@ impl Checker {
         dependencies: &Arc<FxHashMap<String, UserModuleSig>>,
         dependency_summaries: &std::collections::BTreeMap<EffectDeclarationId, EffectSummary>,
         dependency_origins: &Arc<super::stream_origins::StreamOriginSummaries>,
+        mut detail: Option<&mut crate::runtime_stats::ModulePhaseDetail>,
     ) -> CheckedModuleFacts {
+        use crate::runner::observe_phase_time;
+        use crate::runtime_stats::{ModulePhase, ModuleProbePhase};
         let program = view.program;
-        let mut module_view = CheckBundleView::for_module_owner(
-            program,
-            module,
-            sources,
-            record.source_id(),
+        let (module_view, source, byte_script_arguments, visible_bindings) = observe_phase_time(
+            detail.as_deref_mut().map(|detail| detail.slot(ModulePhase::RecordSetup)),
+            || {
+                let mut module_view = CheckBundleView::for_module_owner(
+                    program,
+                    module,
+                    sources,
+                    record.source_id(),
+                );
+                module_view.fact_slots = Arc::clone(&view.fact_slots);
+                let source = sources.map_or(entry_source, |sources| {
+                    sources
+                        .get(record.source_id())
+                        .expect("module source belongs to the session source map")
+                        .text()
+                });
+                let byte_script_arguments = record.args_domain() == ArgsDomain::Bytes;
+                let visible_bindings = record.prepared_facts().visible_bindings();
+                (module_view, source, byte_script_arguments, visible_bindings)
+            },
         );
-        module_view.fact_slots = Arc::clone(&view.fact_slots);
-        let source = sources.map_or(entry_source, |sources| {
-            sources
-                .get(record.source_id())
-                .expect("module source belongs to the session source map")
-                .text()
-        });
-        let byte_script_arguments = record.args_domain() == ArgsDomain::Bytes;
-        let visible_bindings = record.prepared_facts().visible_bindings();
-        let effect_probe = Self::solve_file_effect_probes(
+        // Keep the child probe slots separate from the inclusive solve slot.
+        let mut probe_detail = detail.as_deref_mut().map(|detail| std::mem::take(&mut detail.probes));
+        let effect_probe = observe_phase_time(
+            detail.as_deref_mut().map(|detail| detail.slot(ModulePhase::SolveInclusive)),
+            || Self::solve_file_effect_probes(
             |provisional, origin_probe| {
+                if let Some(detail) = probe_detail.as_mut() {
+                    detail.passes += 1;
+                }
+                let mut probe = observe_phase_time(
+                    probe_detail.as_mut().map(|detail| detail.slot(ModuleProbePhase::Setup)),
+                    || {
                 let mut probe = Self::session_effect_checker(
                     options,
                     byte_script_arguments,
@@ -523,23 +585,35 @@ impl Checker {
                     &bundle_record.prepared_facts().record_constructors,
                 );
                 probe.diagnostics.clear();
-                let signature = probe.check_user_module_arena(
-                    &module_view,
-                    record,
-                    type_program.clone(),
-                    source,
-                    module,
+                probe
+                    },
+                );
+                let signature = observe_phase_time(
+                    probe_detail.as_mut().map(|detail| detail.slot(ModuleProbePhase::Body)),
+                    || probe.check_user_module_arena(
+                        &module_view,
+                        record,
+                        type_program.clone(),
+                        source,
+                        module,
+                    ),
                 );
                 (probe, signature)
             },
             dependency_summaries,
             dependency_origins,
-        );
+        ));
+        if let Some(detail) = detail.as_deref_mut() {
+            detail.probes = probe_detail.expect("module detail owns probe slots");
+        }
         let (mut checker, mut signature) = match effect_probe {
             Ok(effects) => effects,
             Err(failure) => return Self::rejected_file_inference(failure),
         };
 
+        let checked = observe_phase_time(
+            detail.as_deref_mut().map(|detail| detail.slot(ModulePhase::Finalize)),
+            || {
         checker.resolve_checked_types();
         checker.report_untyped_lists(program, record.statements());
         let instances = checker
@@ -591,6 +665,12 @@ impl Checker {
             suppressed_body_transfers,
             body_fact_rows: std::sync::OnceLock::new(),
         }
+            },
+        );
+        if let Some(detail) = detail {
+            detail.finalized += 1;
+        }
+        checked
     }
 
     fn rejected_file_inference(failure: FileInferenceFailure) -> CheckedModuleFacts {
@@ -3251,6 +3331,27 @@ export pure check(payload) -> Result[Int, Failure] {
     }
 
     #[test]
+    fn borrowed_suppressed_transfer_aggregation_matches_owned_last_wins() {
+        use super::super::resource::ResourceTransferSite as Site;
+        let a = Site::Return(crate::syntax::arena::StmtId::from_index(0));
+        let b = Site::Assignment(crate::syntax::arena::StmtId::from_index(1));
+        let c = Site::BlockValue(crate::syntax::arena::BlockId::from_index(0));
+        let source = ResourceTransferFacts::from_iter([(a, false), (b, true)]);
+        let original = ResourceTransferFacts::from_iter([(a, true), (c, false)]);
+        for destination in [ResourceTransferFacts::default(), original.clone()] {
+            let mut expected = destination.clone();
+            expected.extend(source.clone());
+            let mut actual = destination;
+            Checker::extend_suppressed_resource_transfers(&mut actual, &source);
+            assert_eq!(actual, expected);
+            assert!(!actual[&a]);
+            assert!(actual[&b]);
+            assert!(!source[&a]);
+        }
+        assert!(original[&a]);
+    }
+
+    #[test]
     fn cached_module_facts_match_fresh_checks_for_every_option_order() {
         let mut sources = SourceMap::new();
         let root_text = "use shared\nproc main(value: Int) {}\n";
@@ -3294,6 +3395,16 @@ export pure check(payload) -> Result[Int, Failure] {
             Some(&sources),
             Some(root_source),
         );
+        // The borrowed publication iterator must retain the complete old key
+        // sequence: program-order internal modules before reachable user modules.
+        let old_order = view.program.modules.iter()
+            .filter(|module| module.internal && module.statements != view.root_statements)
+            .map(|module| module.key.clone())
+            .chain(view.modules.iter().filter(|module| !module.internal).map(|module| module.key.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(old_order, ["embedded-probe".to_owned(), "shared".to_owned()]);
+        assert_eq!(Checker::module_publication_order(&view).collect::<Vec<_>>(),
+            old_order.iter().map(String::as_str).collect::<Vec<_>>());
         let options = [
             CheckOptions::default(),
             CheckOptions::for_execution(),

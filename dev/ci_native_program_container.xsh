@@ -77,9 +77,10 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
+  publish_result_files(fp"{work}/checker-module-phases", fp"{published}/checker-module-phases")
   let generated = fp"{work}/regenerated"
   if generated.exists(follow_symlinks: false) and fs.stat(generated, follow_symlinks: false)?.kind == "dir" {
     let dest = fp"{published}/regenerated"
@@ -108,6 +109,208 @@ export proc publish_evidence(work: Path) [fs, error] {
       publish_result_files(fp"{source}/{name}", fp"{dest}/{name}")
     }
   }
+}
+
+# Qualify the research capture tests in the same pinned feature-enabled
+# runtime as the existing leaf/frame gate. A zero-test or partial run cannot
+# establish package/source-observation evidence.
+proc qualify_manifest_units(root: Path, work: Path, scratch: Path, revision: Str, unit_filter: Str, receipt: Str, names: List[Str]) [fs, process, env, time, error] {
+  let argv = [FORGE, "test", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--lib", "--features", "native-lex", unit_filter, "--", "--format", "pretty", "--test-threads=1"]
+  let unit = measure.launch(argv, root, {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}, [], 1800s, scratch)?
+  fp"{work}/{receipt}.stdout.txt".write(unit.stdout)
+  fp"{work}/{receipt}.stderr".write(unit.stderr)
+  let unit_lines = (unit.stdout as Str).lines()
+  let expected = [f"test {name} ... ok" for name in names] |> sort |> collect
+  let observed = unit_lines |> where .starts_with("test ") and !.starts_with("test result: ") |> sort |> collect
+  let running = unit_lines |> where .starts_with("running ") and (.ends_with(" test") or .ends_with(" tests")) |> collect
+  let summaries = unit_lines |> where .starts_with("test result: ") |> collect
+  let count = names.len()
+  let expected_running = if count == 1 { "running 1 test" } else { f"running {count} tests" }
+  let passed = unit.status == 0 and running == [expected_running] and observed == expected and summaries.len() == 1 and
+    summaries[0].starts_with(f"test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured;")
+  measure.write_json(fp"{work}/{receipt}.json", {revision, target: TARGET, profile: "verification", feature: "native-lex", argv,
+    status: unit.status, expected, observed, running, summaries, passed,
+    stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
+  guard passed else { fail f"native-lex {unit_filter} unit gate must run and pass exactly its named tests" }
+}
+
+type CheckerClock = {
+  outer_check_inclusive: Int, args_domain_and_headers: Int, module_records_prepare: Int,
+  module_check_aggregate: Int, entry_check_aggregate: Int, check_output_publication: Int, other_exclusive: Int,
+}
+
+type CheckerPhaseReceipt = {
+  format: Str, source_bundle_sha256: Str, image_sha256: Str, proof_sha256: Str,
+  compiled_sha256: Str, proof_identity: Str, monotonic_wall_ns: CheckerClock, process_cpu_ns: CheckerClock,
+}
+
+type ModuleCheckerClock = {
+  module_check_inclusive: Int, module_record_setup: Int, module_solve_inclusive: Int,
+  module_finalize: Int, module_orchestration_other: Int, probe_setup_aggregate: Int,
+  probe_body_aggregate: Int, fixedpoint_other: Int,
+}
+
+type ModuleCheckerReceipt = {
+  format: Str, checker: CheckerPhaseReceipt, module_visits: Int, module_checked: Int,
+  module_cache_hits: Int, module_finalized: Int, probe_passes: Int,
+  monotonic_wall_ns: ModuleCheckerClock, process_cpu_ns: ModuleCheckerClock,
+}
+
+# This is an actual package comparison, never a prepared-cache or launch authority.
+proc qualify_checker_phases(native: Path, root: Path, work: Path, scratch: Path, revision: Str, fixture: Path, module_phases: Bool) [fs, process, env, time, error] {
+  let fixture_sha256 = measure.sha256_file(fixture)?
+  let native_sha256 = measure.sha256_file(native)?
+  let plain = fp"{work}/checker-phases-plain"
+  let observed = fp"{work}/checker-phases-observed"
+  private_work(plain)
+  private_work(observed)
+  let plain_argv = [native.display(), "package", fixture.display(), plain.display()]
+  let observed_command = if module_phases { "package-checker-module-phases" } else { "package-checker-phases" }
+  let receipt_name = if module_phases { "checker-module-phases.json" } else { "checker-phases.json" }
+  let observed_argv = [native.display(), observed_command, fixture.display(), observed.display()]
+  let timeout = if module_phases { 60s } else { 180s }
+  let a = measure.launch(plain_argv, root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], timeout, scratch)?
+  let b = measure.launch(observed_argv, root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], timeout, scratch)?
+  fp"{work}/checker-phases-plain.stdout.txt".write(a.stdout)
+  fp"{work}/checker-phases-plain.stderr".write(a.stderr)
+  fp"{work}/checker-phases-observed.stdout.txt".write(b.stdout)
+  fp"{work}/checker-phases-observed.stderr".write(b.stderr)
+  measure.write_json(fp"{work}/checker-phases-launch.json", {
+    revision, fixture_sha256, native_sha256, plain_argv, observed_argv,
+    plain_status: a.status, observed_status: b.status,
+    plain_stdout_sha256: a.stdout.sha256().hex(), plain_stderr_sha256: a.stderr.sha256().hex(),
+    observed_stdout_sha256: b.stdout.sha256().hex(), observed_stderr_sha256: b.stderr.sha256().hex(),
+  })
+  guard a.status == 0 and b.status == 0 and a.stdout == b.stdout and !a.stdout.is_empty() and a.stderr.is_empty() and b.stderr.is_empty() else {
+    fail "checker phase observation must preserve actual package status and output; partial results are not reusable"
+  }
+  let package_names = ["compiled.rs", "image", "proof", "sources"]
+  let observed_names = [receipt_name, @package_names]
+  guard ([entry.name for entry in fs.children(plain)?] |> sort |> collect) == package_names and
+    ([entry.name for entry in fs.children(observed)?] |> sort |> collect) == observed_names else {
+    fail "checker phase gate requires exact fresh package inventory"
+  }
+  for name in package_names {
+    let af = fp"{plain}/{name}"
+    let bf = fp"{observed}/{name}"
+    guard fs.stat(af, follow_symlinks: false)?.kind == "file" and fs.stat(bf, follow_symlinks: false)?.kind == "file" and
+      af.read_bytes()? == bf.read_bytes()? else {
+      fail f"checker phase observation changed package member {name}"
+    }
+  }
+  let receipt_file = fp"{observed}/{receipt_name}"
+  guard fs.stat(receipt_file, follow_symlinks: false)?.kind == "file" else { fail "checker phase receipt is not a regular file" }
+  let receipt_bytes = receipt_file.read_bytes()?
+  let text = receipt_bytes as Str
+  fp"{work}/{receipt_name}".write(receipt_bytes)
+  # The canonical Rust receipt has one LF and only unescaped ASCII field names
+  # and hex/revision values. Exact key counts reject duplicate-key collapse.
+  guard text == f"{text.trim()}\n" and text.lines().len() == 1 and " " not in text and "\t" not in text and "\r" not in text and "\\" not in text else {
+    fail "checker phase receipt is not a single canonical JSON row"
+  }
+  let wrapper = json.decode(text)?
+  let decoded = if module_phases {
+    let outer = wrapper.require(Map[Any])?
+    let outer_keys = ["checker", "format", "module_cache_hits", "module_checked", "module_finalized", "module_visits", "monotonic_wall_ns", "probe_passes", "process_cpu_ns"]
+    let module_clock_keys = ["fixedpoint_other", "module_check_inclusive", "module_finalize", "module_orchestration_other", "module_record_setup", "module_solve_inclusive", "probe_body_aggregate", "probe_setup_aggregate"]
+    guard (outer.keys() |> sort |> collect) == outer_keys else { fail "module checker receipt outer fields differ" }
+    for key in outer_keys {
+      let occurrences = if key in ["format", "monotonic_wall_ns", "process_cpu_ns"] { 2 } else { 1 }
+      guard text.split(f"\"{key}\":").len() == occurrences + 1 else { fail "module checker receipt duplicate or missing outer field" }
+    }
+    for name in ["monotonic_wall_ns", "process_cpu_ns"] {
+      let raw = outer[name].require(Map[Any])?
+      guard (raw.keys() |> sort |> collect) == module_clock_keys else { fail "module checker clock fields differ" }
+    }
+    for key in module_clock_keys {
+      guard text.split(f"\"{key}\":").len() == 3 else { fail "module checker duplicate or missing clock field" }
+    }
+    let module = wrapper.require(ModuleCheckerReceipt)?
+    guard module.format == "xsh-native-checker-module-phases/1" and module.module_checked > 0 and module.module_visits >= module.module_checked and
+      module.module_cache_hits == module.module_visits - module.module_checked and
+      module.module_finalized == module.module_checked and module.probe_passes >= module.module_checked else {
+      fail "module checker receipt lacks a complete actual module/probe inventory"
+    }
+    let clocks = [module.monotonic_wall_ns, module.process_cpu_ns]
+    let parents = [module.checker.monotonic_wall_ns.module_check_aggregate, module.checker.process_cpu_ns.module_check_aggregate]
+    for index in range(clocks.len()) {
+      let clock = clocks[index]
+      let parts = [clock.module_record_setup, clock.module_solve_inclusive, clock.module_finalize, clock.module_orchestration_other,
+        clock.probe_setup_aggregate, clock.probe_body_aggregate, clock.fixedpoint_other]
+      guard clock.module_check_inclusive == parents[index] and clock.module_check_inclusive >= 0 and (parts |> all . >= 0) and
+        clock.module_check_inclusive == clock.module_record_setup + clock.module_solve_inclusive + clock.module_finalize + clock.module_orchestration_other and
+        clock.module_solve_inclusive == clock.probe_setup_aggregate + clock.probe_body_aggregate + clock.fixedpoint_other else {
+        fail "module checker nested clocks do not reconcile with their parents"
+      }
+    }
+    outer["checker"]
+  } else {
+    wrapper
+  }
+  let fields = decoded.require(Map[Any])?
+  let top_keys = ["compiled_sha256", "format", "image_sha256", "monotonic_wall_ns", "process_cpu_ns", "proof_identity", "proof_sha256", "source_bundle_sha256"]
+  let clock_keys = ["args_domain_and_headers", "check_output_publication", "entry_check_aggregate", "module_check_aggregate", "module_records_prepare", "other_exclusive", "outer_check_inclusive"]
+  guard (fields.keys() |> sort |> collect) == top_keys else { fail "checker phase receipt top-level fields differ" }
+  for key in top_keys {
+    let occurrences = if module_phases and key in ["format", "monotonic_wall_ns", "process_cpu_ns"] { 2 } else { 1 }
+    guard text.split(f"\"{key}\":").len() == occurrences + 1 else { fail "checker phase receipt duplicate top-level field" }
+  }
+  for name in ["monotonic_wall_ns", "process_cpu_ns"] {
+    let raw = fields[name].require(Map[Any])?
+    guard (raw.keys() |> sort |> collect) == clock_keys else { fail "checker phase clock fields differ" }
+  }
+  for key in clock_keys {
+    guard text.split(f"\"{key}\":").len() == 3 else { fail "checker phase clock duplicate or missing field" }
+  }
+  let receipt = decoded.require(CheckerPhaseReceipt)?
+  let actual = {
+    source_bundle_sha256: measure.sha256_file(fp"{observed}/sources")?,
+    image_sha256: measure.sha256_file(fp"{observed}/image")?,
+    proof_sha256: measure.sha256_file(fp"{observed}/proof")?,
+    compiled_sha256: measure.sha256_file(fp"{observed}/compiled.rs")?,
+  }
+  guard receipt.format == "xsh-native-checker-phases/1" and receipt.proof_identity == f"xsh-native-embedded-v1:{revision}" and
+    receipt.source_bundle_sha256 == actual.source_bundle_sha256 and receipt.image_sha256 == actual.image_sha256 and
+    receipt.proof_sha256 == actual.proof_sha256 and receipt.compiled_sha256 == actual.compiled_sha256 else {
+    fail "checker phase receipt does not bind actual package bytes and revision"
+  }
+  for clock in [receipt.monotonic_wall_ns, receipt.process_cpu_ns] {
+    let parts = [clock.args_domain_and_headers, clock.module_records_prepare, clock.module_check_aggregate, clock.entry_check_aggregate, clock.check_output_publication, clock.other_exclusive]
+    guard clock.outer_check_inclusive >= 0 and (parts |> all . >= 0) and
+      clock.outer_check_inclusive == clock.args_domain_and_headers + clock.module_records_prepare + clock.module_check_aggregate + clock.entry_check_aggregate + clock.check_output_publication + clock.other_exclusive else {
+      fail "checker phase clock does not reconcile with its inclusive parent"
+    }
+  }
+  guard fixture_sha256 == measure.sha256_file(fixture)? and native_sha256 == measure.sha256_file(native)? else { fail "checker phase fixture or translator changed" }
+  if module_phases {
+    guard receipt.monotonic_wall_ns.outer_check_inclusive <= b.wall_ns and
+      receipt.process_cpu_ns.outer_check_inclusive <= b.user_ns + b.system_ns else {
+      fail "module checker receipt is inconsistent with actual package launch clocks"
+    }
+    measure.write_json(fp"{work}/checker-module-clocks.json", {
+      plain: {wall_ns: a.wall_ns, user_ns: a.user_ns, system_ns: a.system_ns},
+      observed: {wall_ns: b.wall_ns, user_ns: b.user_ns, system_ns: b.system_ns},
+      allocation: null, workload_execution: false,
+    })
+  }
+  measure.write_json(fp"{work}/checker-phases-qualification.json", {
+    revision, fixture_sha256, native_sha256, package_names, observed_names,
+    actual, receipt_sha256: receipt_bytes.sha256().hex(), passed: true,
+  })
+}
+
+# A tiny real imported-module fixture already used by the whole-program
+# traceback qualification. Package only: do not execute these failure paths.
+proc qualify_module_checker_receipt(native: Path, root: Path, work: Path, scratch: Path, revision: Str) {
+  let scope = fp"{work}/checker-module-phases"
+  private_work(scope)
+  let fixture_root = fp"{root}/dev/fixtures/native-program"
+  let names = ["traceback.xsh", "traceback_outer.xsh", "traceback_inner.xsh"]
+  let before = {name: measure.sha256_file(fp"{fixture_root}/{name}")? for name in names}
+  qualify_checker_phases(native, root, scope, scratch, revision, fp"{fixture_root}/traceback.xsh", true)
+  let after = {name: measure.sha256_file(fp"{fixture_root}/{name}")? for name in names}
+  guard before == after else { fail "module checker fixture source inventory changed" }
+  measure.write_json(fp"{scope}/fixture-dependencies.json", {revision, names, before, after, passed: true})
 }
 
 # The default case translation intentionally excludes the hybrid-only roots.
@@ -250,12 +453,50 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       status: cache_unit.status, expected: expected_tests, observed: cache_tests, running: cache_running, summaries: cache_summaries, passed: cache_passed,
       source_sha256: cache_source_sha, source_after_sha256: cache_source_after, stdout_sha256: cache_unit.stdout.sha256().hex(), stderr_sha256: cache_unit.stderr.sha256().hex()})
     guard cache_passed else { fail "native executable cache unit gate requires exact five verified tests" }
+    qualify_manifest_units(root, work, scratch, revision, "runner::native_program::tests", "native-manifest-unit", [
+      "runner::native_program::tests::package_capture_preserves_native_package_and_replays_exact_sources",
+      "runner::native_program::tests::captured_manifest_uses_loaded_bytes_not_a_second_load",
+      "runner::native_program::tests::captured_shadow_absence_rejects_a_new_earlier_candidate",
+      "runner::native_program::tests::captured_stdlib_copy_must_remain_equal_to_the_embedded_library",
+      "runner::native_program::tests::unavailable_entry_and_help_projection_do_not_capture_a_manifest",
+      "runner::native_program::tests::captured_project_discovery_precedes_parsed_entry_callback",
+      "runner::native_program::tests::capture_records_project_roots_and_literal_alias_without_admitting_them",
+      "runner::native_program::tests::embedded_proof_routes_are_revision_bound_and_fail_closed",
+      "runner::native_program::tests::unrevisioned_package_keeps_full_verification",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "project::tests", "project-discovery-unit", [
+      "project::tests::project_module_roots_come_from_the_nearest_config_above_the_entry",
+      "project::tests::observed_relative_config_walk_records_cwd_and_exhaustion_without_selection",
+      "project::tests::observed_config_walk_uses_the_same_selection_and_stops_at_the_nearest_file",
+      "project::tests::observed_config_walk_distinguishes_nonregular_dangling_and_metadata_error",
+      "project::tests::parent_components_cancel_before_the_walk",
+      "project::tests::a_relative_entry_keeps_a_project_config_relative_to_the_working_directory",
+      "project::tests::an_entry_without_a_config_has_no_project_roots",
+      "project::tests::a_malformed_config_is_an_error_not_an_empty_module_path",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "runner::native_program::static_reuse_characterization_tests", "static-reuse-characterization-unit", [
+      "runner::native_program::static_reuse_characterization_tests::literal_screen_does_not_change_ordinary_package_or_execution",
+      "runner::native_program::static_reuse_characterization_tests::screen_reports_source_loading_and_runtime_identity_without_running_them",
+      "runner::native_program::static_reuse_characterization_tests::screen_refuses_retained_uninvoked_and_nested_callable_routes",
+      "runner::native_program::static_reuse_characterization_tests::screen_refuses_prepared_module_driver_and_byte_main_dispatch",
+      "runner::native_program::static_reuse_characterization_tests::static_screen_is_independent_of_project_config_eligibility",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "runner::native_program::entry_observation_sidecar_tests", "entry-observation-sidecar-unit", [
+      "runner::native_program::entry_observation_sidecar_tests::entry_observation_binds_existing_package_without_another_load",
+      "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_unqualified_context_and_resolution_rows",
+      "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_package_or_proof_identity_mismatch",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "runner::selected_entry_observation_tests", "selected-entry-observation-unit", [
+      "runner::selected_entry_observation_tests::ordinary_selected_entry_observes_checked_arguments_and_refuses_other_routes",
+    ])
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
     guard output([interpreter.display(), "--version"], root, scratch)?.ends_with(expected) else {
       fail "matched interpreter must come from the exact clean source revision"
     }
     verify_regeneration(native, root, work, scratch, revision)
+    qualify_checker_phases(native, root, work, scratch, revision, fp"{root}/dev/fixtures/native-program/width-spread.xsh", false)
+    qualify_module_checker_receipt(native, root, work, scratch, revision)
     let differential = measure.launch([native.display(), "compare"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
     fp"{work}/native-compare.txt".write(differential.stdout)
     fp"{work}/native-compare.stderr".write(differential.stderr)

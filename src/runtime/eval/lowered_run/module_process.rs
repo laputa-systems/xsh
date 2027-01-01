@@ -8,7 +8,7 @@ use super::{
     lowered_bool_arg_or, lowered_path_arg, lowered_path_list_arg, path_value_from_pathbuf, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
 };
 use crate::runtime::process::{
-    CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
+    CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, DuplexWait, LineStep, PipeStep, WAIT_POLL, await_child_exit,
     cancel_managed, open_child_exit_fd, poll_managed_with_deadline, run_capture_with_limit, spawn_duplex_child, with_cleanup_error,
 };
 use crate::runtime::confinement::TcpAccess;
@@ -320,6 +320,7 @@ impl Evaluator {
                 live.child.close_duplex_stdin();
                 return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));
             }
+            let channel = if method == "read_stdout" { DuplexOutput::Stdout } else { DuplexOutput::Stderr };
             let step = if by_line {
                 match live.child.step_duplex_read_line(max_line) {
                     Ok(LineStep::Line(line)) => {
@@ -333,7 +334,6 @@ impl Evaluator {
             } else if writing {
                 live.child.step_duplex_write(bytes)
             } else {
-                let channel = if method == "read_stdout" { DuplexOutput::Stdout } else { DuplexOutput::Stderr };
                 live.child.step_duplex_read(channel, &mut buffer)
             };
             match step {
@@ -353,9 +353,18 @@ impl Evaluator {
                 return Ok(error("timeout", "duplex pipe operation timed out"));
             }
             let until = op_deadline.map_or(deadline, |limit| limit.min(deadline));
-            let tick = until.saturating_duration_since(now).min(WAIT_POLL);
-            if !tick.is_zero() {
-                std::thread::sleep(tick);
+            let wait = until.saturating_duration_since(now).min(WAIT_POLL);
+            if !wait.is_zero() {
+                let ready = if writing {
+                    DuplexWait::Write
+                } else if by_line {
+                    DuplexWait::Read(DuplexOutput::Stdout)
+                } else {
+                    DuplexWait::Read(channel)
+                };
+                if let Err(error) = live.child.wait_duplex_ready(ready, wait) {
+                    return Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span))));
+                }
             }
         }
     }

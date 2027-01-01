@@ -240,15 +240,15 @@ impl<'a> CheckBundleView<'a> {
     /// order. A pass over one module's rows must not cost the whole shared
     /// arena, so this reads the arena's per-source index.
     pub(super) fn expr_ids(&self) -> Vec<ExprId> {
-        self.view_ids(self.program.arena.expr_tags.len(), ExprId::from_index, |rows, source| {
-            rows.expr_ids(source).collect()
+        self.view_ids(self.program.arena.expr_tags.len(), ExprId::from_index, |rows, source, ids| {
+            ids.extend(rows.expr_ids(source));
         })
     }
 
     /// The statements whose span lies in a source of this view, in table order.
     pub(super) fn stmt_ids(&self) -> Vec<StmtId> {
-        self.view_ids(self.program.arena.stmt_tags.len(), StmtId::from_index, |rows, source| {
-            rows.stmt_ids(source).collect()
+        self.view_ids(self.program.arena.stmt_tags.len(), StmtId::from_index, |rows, source, ids| {
+            ids.extend(rows.stmt_ids(source));
         })
     }
 
@@ -256,17 +256,18 @@ impl<'a> CheckBundleView<'a> {
         &self,
         table_len: usize,
         from_index: fn(usize) -> I,
-        in_source: impl Fn(&crate::syntax::arena::SourceRows, SourceId) -> Vec<I>,
+        in_source: impl Fn(&crate::syntax::arena::SourceRows, SourceId, &mut Vec<I>),
     ) -> Vec<I> {
         if self.all_sources {
             return (0..table_len).map(from_index).collect();
         }
         let rows = self.program.arena.source_rows();
-        let mut ids = self
-            .source_ids
-            .iter()
-            .flat_map(|&source| in_source(&rows, source))
-            .collect::<Vec<_>>();
+        // Each indexed source iterator can append directly to the result;
+        // no temporary row vector is needed before the table-order sort.
+        let mut ids = Vec::new();
+        for &source in &self.source_ids {
+            in_source(&rows, source, &mut ids);
+        }
         ids.sort_unstable();
         ids
     }
@@ -2342,6 +2343,25 @@ impl Checker {
             type_program,
             Some(sources),
             Some(entry_source_id),
+        )
+    }
+
+    /// Observed preparation follows the same selected bundle and checker
+    /// as the ordinary source-loaded path, without rechecking the input.
+    pub(crate) fn check_arena_with_sources_and_phase_detail(
+        program: &crate::syntax::arena::ArenaProgram,
+        sources: &SourceMap,
+        entry_source_id: SourceId,
+        options: CheckOptions,
+        type_program: Arc<crate::syntax::arena::ArenaProgram>,
+        detail: &mut crate::runtime_stats::CheckerPhaseDetail,
+    ) -> CheckOutput {
+        let source = sources.get(entry_source_id)
+            .expect("entry source id must exist in the source map").text();
+        let view = CheckBundleView::new(program, Some(sources), Some(entry_source_id));
+        Self::check_bundle_for_publication_observed(
+            &view, source, options, type_program, view.sources,
+            &mut ModuleRecordCache::default(), None, None, Some(detail),
         )
     }
 

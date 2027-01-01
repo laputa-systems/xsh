@@ -330,7 +330,7 @@ impl<'a> PayloadScan<'a> {
             }
             PayloadShape::Choice(variants) => {
                 let tag = self.take(cursor, end)?;
-                let (_, variant) = variants.iter().find(|(candidate, _)| *candidate == tag)
+                let variant = crate::runtime::eval::indexed::full::wire_shape::choice_variant(variants, tag)
                     .ok_or_else(|| format!("choice tag {tag} is not declared"))?;
                 self.field(variant, cursor, end)?;
             }
@@ -355,14 +355,14 @@ impl<'a> PayloadScan<'a> {
                 let (start, block_end) = self.block(raw, *flags)?;
                 self.exact(element, start, block_end)?;
             }
-            PayloadShape::Named(name, definition) => {
+            PayloadShape::Named(named) => {
                 if self.depth == MAX_NAMED_DEPTH {
                     return Err("payload shapes nest more deeply than a parsed program can".into());
                 }
                 self.depth += 1;
-                let nested = self.shape(definition(), cursor, end);
+                let nested = self.shape(named.shape(), cursor, end);
                 self.depth -= 1;
-                nested.map_err(|error| format!("{name}: {error}"))?;
+                nested.map_err(|error| format!("{}: {error}", named.name()))?;
             }
             PayloadShape::TextPattern => {
                 let holes = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(word(WordRole::Pattern)))));
@@ -410,6 +410,12 @@ impl<'a> PayloadScan<'a> {
             if role == WordRole::Symbol {
                 let at = start + offset as usize;
                 self.symbols[at >> 6] |= 1 << (at & 63);
+            }
+        }
+        for &(offset, count) in &shape.closed_choices {
+            let tag = self.extra[start + offset as usize];
+            if tag >= count {
+                return Err(format!("{}: choice tag {tag} is not declared", row()));
             }
         }
         Ok(())
@@ -492,6 +498,14 @@ pub(super) fn semantic_symbol_positions(tables: &RawSemanticTables) -> Result<Ve
 }
 
 impl SemanticSymbol {
+    pub(super) fn read_word(self, tables: &RawSemanticTables) -> u32 {
+        match self {
+            Self::TypeLhs(index) => tables.type_data[index].lhs,
+            Self::TypeRhs(index) => tables.type_data[index].rhs,
+            Self::SignatureWord(index) => tables.signature_extra[index],
+        }
+    }
+
     pub(in crate::runtime::eval::indexed::full) fn word(self, tables: &mut RawSemanticTables) -> &mut u32 {
         match self {
             Self::TypeLhs(index) => &mut tables.type_data[index].lhs,
@@ -522,6 +536,28 @@ fn a_payload_scan_refuses_blocks_shared_past_its_word_table() {
     assert!(refused.as_ref().is_err_and(|error| error.contains("more words than the image holds")), "{refused:?}");
     let mut scan = PayloadScan::new(&extra, &blocks);
     assert_eq!(scan.row(&[words], IrData { lhs: 0, rhs: 1 }, || "row".into()), Ok(()));
+}
+
+#[test]
+fn semantic_symbol_reads_match_identity_remap_for_each_position_kind() {
+    use crate::runtime::eval::indexed::semantic::TypeTag;
+    let mut tables = RawSemanticTables {
+        scheme_callable_owner: crate::sema::scheme_callable::SchemeCallableOwner::fresh(),
+        scheme_callable_count: 0,
+        type_tags: vec![TypeTag::ErrorVariant],
+        type_data: vec![IrData { lhs: 17, rhs: 23 }],
+        type_extra: Vec::new(),
+        signature_data: vec![IrData { lhs: 0, rhs: 6 }],
+        signature_extra: vec![0, IR_NONE, 1, 31, 0, 0],
+        shapes: Vec::new(),
+        shape_fields: Vec::new(),
+    };
+    let positions = semantic_symbol_positions(&tables).unwrap();
+    assert_eq!(positions, vec![SemanticSymbol::TypeLhs(0), SemanticSymbol::TypeRhs(0), SemanticSymbol::SignatureWord(3)]);
+    let read: Vec<_> = positions.iter().map(|position| position.read_word(&tables)).collect();
+    let remapped: Vec<_> = positions.into_iter().map(|position| *position.word(&mut tables)).collect();
+    assert_eq!(read, vec![17, 23, 31]);
+    assert_eq!(read, remapped);
 }
 
 #[test]

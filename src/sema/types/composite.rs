@@ -15,18 +15,20 @@ pub struct Composite<T>(Arc<Node<T>>);
 struct Node<T> {
     value: T,
     summary: OnceLock<TypeSummary>,
+    record_flags: OnceLock<RecordFlags>,
 }
 
 impl<T: Clone> Clone for Node<T> {
-    fn clone(&self) -> Self { Self { value: self.value.clone(), summary: self.summary.clone() } }
+    fn clone(&self) -> Self { Self { value: self.value.clone(), summary: self.summary.clone(), record_flags: self.record_flags.clone() } }
 }
 
 impl<T> Composite<T> {
-    pub fn new(value: T) -> Self { Self(Arc::new(Node { value, summary: OnceLock::new() })) }
+    pub fn new(value: T) -> Self { Self(Arc::new(Node { value, summary: OnceLock::new(), record_flags: OnceLock::new() })) }
 
     pub fn make_mut(this: &mut Self) -> &mut T where T: Clone {
         let node = Arc::make_mut(&mut this.0);
         node.summary = OnceLock::new();
+        node.record_flags = OnceLock::new();
         &mut node.value
     }
 
@@ -212,6 +214,34 @@ fn visit_node<'a>(
     ty.for_each_child(|child| stack.push((child, walk + 1, resolve + 1)));
 }
 
+/// What searches over a record's shared field table would find. Cached on
+/// the shared node so repeated verification walks stop at the field map.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RecordFlags {
+    pub unsigned_constraint: bool,
+    pub typed_callable: bool,
+    pub module_callable_export: bool,
+    pub recovery: bool,
+    pub any: bool,
+    pub validated: bool,
+}
+
+impl Composite<BTreeMap<Name, Type>> {
+    pub(crate) fn record_flags(&self) -> RecordFlags {
+        *self.0.record_flags.get_or_init(|| {
+            let fields = &self.0.value;
+            RecordFlags {
+                unsigned_constraint: fields.values().any(Type::has_unsigned_constraint),
+                typed_callable: fields.values().any(Type::contains_typed_callable),
+                module_callable_export: fields.values().any(Type::reaches_module_callable_export),
+                recovery: fields.values().any(Type::contains_recovery),
+                any: fields.values().any(Type::contains_any),
+                validated: fields.values().any(Type::holds_validated),
+            }
+        })
+    }
+}
+
 pub type RecordFields = Composite<BTreeMap<Name, Type>>;
 pub type SharedModule = Composite<ModuleType>;
 pub type SharedCallable = Composite<TypedCallable>;
@@ -253,6 +283,31 @@ mod tests {
             ]))));
             let summary = module.summary();
             assert_eq!((summary.walk_height, summary.resolve_height), (2, 3));
+        });
+    }
+
+    #[test]
+    fn record_flags_cache_nested_records_and_follow_mutation() {
+        SymbolOwner::new().with_current(|| {
+            let nested = record(vec![("inner", record(vec![("u", Type::UInt)]))]);
+            assert!(nested.has_unsigned_constraint());
+            assert!(nested.summary().node_count >= 2);
+            let mut ty = record(vec![("a", Type::Int)]);
+            let shared = ty.clone();
+            assert!(!ty.has_unsigned_constraint());
+            assert!(!ty.contains_typed_callable());
+            let Type::Record(fields) = &mut ty else { unreachable!() };
+            Composite::make_mut(fields).insert(Name::intern("b"), Type::UInt);
+            assert!(ty.has_unsigned_constraint());
+            assert!(!shared.has_unsigned_constraint());
+            let callable = Type::Callable(Composite::new(TypedCallable {
+                kind: CallableKind::Pure,
+                sig: CallableType { params: Vec::new(), return_ty: Box::new(Type::Unit), effects: CallableEffects::finite([]) },
+            }));
+            let Type::Record(fields) = &mut ty else { unreachable!() };
+            Composite::make_mut(fields).insert(Name::intern("c"), callable);
+            assert!(ty.contains_typed_callable());
+            assert!(!shared.contains_typed_callable());
         });
     }
 

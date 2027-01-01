@@ -199,7 +199,7 @@ impl<'a> PayloadWalk<'a> {
             }
             PayloadShape::Choice(variants) => {
                 let tag = self.take(cursor, end)?;
-                let (_, variant) = variants.iter().find(|(candidate, _)| *candidate == tag)
+                let variant = super::wire_shape::choice_variant(variants, tag)
                     .ok_or_else(|| S::PayloadShapes.refuse(format_args!("choice tag {tag} is not declared")))?;
                 self.field(variant, cursor, end)?;
             }
@@ -224,12 +224,12 @@ impl<'a> PayloadWalk<'a> {
                 let (start, block_end) = self.block(raw, *flags)?;
                 self.exact(element, start, block_end)?;
             }
-            PayloadShape::Named(_, definition) => {
+            PayloadShape::Named(named) => {
                 if self.depth == MAX_NAMED_DEPTH {
                     return Err(S::PayloadShapes.refuse("payload shapes nest more deeply than a parsed program can"));
                 }
                 self.depth += 1;
-                let nested = self.shape(definition(), cursor, end);
+                let nested = self.shape(named.shape(), cursor, end);
                 self.depth -= 1;
                 nested?;
             }
@@ -286,6 +286,13 @@ impl<'a> PayloadWalk<'a> {
             let at = range.start + offset as usize;
             let word = self.store.extra[at];
             self.checked_word(role, word, at).map_err(|error| IrVerifyError::new(format!("{}: {}", row(), error.message)))?;
+        }
+        for &(offset, count) in &shape.closed_choices {
+            let tag = self.store.extra[range.start + offset as usize];
+            if tag >= count {
+                let error = S::PayloadShapes.refuse(format_args!("choice tag {tag} is not declared"));
+                return Err(IrVerifyError::new(format!("{}: {}", row(), error.message)));
+            }
         }
         Ok(())
     }
@@ -434,6 +441,91 @@ impl VerifiedProgram {
 
     pub(in crate::runtime::eval) fn into_program(self) -> FullProgram {
         self.0
+    }
+
+    /// Test-only characterization of all retained instruction and driver rows.
+    /// The deliberately tiny literal subset is not an execution authorization:
+    /// source observation, runtime identity and real dispatch parity are separate.
+    #[cfg(all(test, feature = "native-lex"))]
+    pub(in crate::runtime::eval) fn characterize_static_reuse(&self) -> crate::runtime::eval::prepared_image::StaticReuseCharacterization {
+        use super::{FullDriverTag as D, FullTag as T, FullValueTag as V, RuntimeOp as O};
+        use crate::runtime::eval::prepared_image::StaticReuseCharacterization;
+        let program = self.program();
+        let store = &program.store;
+        let mut report = StaticReuseCharacterization::default();
+        report.retained_functions = store.functions.len();
+        if report.retained_functions != 0 {
+            report.refusals.insert("function-inventory");
+        }
+        if program.dynamic_identities.is_some() || !store.links.is_empty() {
+            report.refusals.insert("external-or-dynamic-linkage");
+        }
+        if !store.registered_calls.is_empty() || !store.prepared_module_call_plans.is_empty()
+            || !store.checked_call_targets.is_empty()
+        {
+            report.refusals.insert("call-plan");
+        }
+        for op in store.runtime_ops.iter().copied()
+            .chain(store.registered_calls.values().map(|plan| plan.signature.op))
+        {
+            report.runtime_operations.insert(format!("{op:?}"));
+            // No registered runtime operation is admitted to the initial
+            // literal subset. Preserve more specific reasons for known
+            // code-loading and executable/operand identity routes.
+            report.refusals.insert("runtime-operation");
+            match op {
+                O::ModuleLoad | O::TestRunScript | O::TestRunXsh | O::TestRunXshtTrace => {
+                    report.refusals.insert("runtime-source-loading");
+                }
+                O::AppletCurrentExe | O::AppletTestHost | O::AppletCurrentEuid
+                | O::ProcessScriptPath | O::ProcessCurrentPid | O::ProcessArgvWords
+                | O::ModulePath | O::CliApplet => {
+                    report.refusals.insert("runtime-identity");
+                }
+                _ => {}
+            }
+        }
+        for &tag in &store.tags {
+            *report.instruction_tags.entry(tag.name()).or_default() += 1;
+            match tag {
+                T::ExprNull | T::ExprUnit | T::ExprInt | T::ExprUInt | T::ExprFloat
+                | T::ExprDuration | T::ExprBool | T::ExprStr | T::IntInt | T::BoolBool
+                | T::StmtPrint => {}
+                T::ExprExternalCall | T::ExprDynamicCall | T::ExprTypedCall
+                | T::ExprFunctionRef | T::ExprCall | T::ExprDirectPureCall | T::ExprSelfCall => {
+                    report.refusals.insert("callable-instruction");
+                }
+                T::ExprRunCapture | T::ExprRunPipeline | T::ExprSpawnRun | T::ExprSpawnCommand
+                | T::ExprWait | T::ExprProcessCommandArgv | T::StmtRun => {
+                    report.refusals.insert("process-instruction");
+                }
+                _ => { report.refusals.insert("unsupported-instruction"); }
+            }
+        }
+        for step in &store.driver_steps {
+            *report.driver_tags.entry(format!("{:?}", step.tag)).or_default() += 1;
+            match step.tag {
+                D::Skip | D::Stmt | D::Expr | D::Discard => {}
+                D::Use => { report.refusals.insert("module-driver"); }
+                _ => { report.refusals.insert("unsupported-driver"); }
+            }
+        }
+        if store.driver_programs.len() != 1 {
+            report.refusals.insert("driver-program-inventory");
+        }
+        for &tag in &store.values {
+            *report.value_tags.entry(format!("{tag:?}")).or_default() += 1;
+            if !matches!(tag, V::Null | V::Unit | V::Int | V::Float | V::Duration | V::Bool | V::Str) {
+                report.refusals.insert("unsupported-value");
+            }
+        }
+        if !store.patterns.is_empty() || !store.stages.is_empty()
+            || !store.prepared_constants.is_empty() || !store.prepared_regexes.is_empty()
+            || !store.prepared_schemas.is_empty() || store.resource_transfers.iter().any(|&mark| mark)
+        {
+            report.refusals.insert("auxiliary-store");
+        }
+        report
     }
 }
 
@@ -656,10 +748,10 @@ impl ProofBounds<'_> {
                 return Err(refuse_proof("names an immediate block inside another block"));
             }
         }
-        let mut row_seg = vec![0u32; rows.len()];
+        let mut row_seg = Vec::with_capacity(rows.len());
         let mut seg_count = 0usize;
-        for (index, row) in rows.iter().enumerate() {
-            row_seg[index] = seg_count as u32;
+        for row in rows {
+            row_seg.push(seg_count as u32);
             if *row == in_place::ImmediateRow::End {
                 seg_count += 1;
             }
@@ -741,9 +833,10 @@ impl ProofBounds<'_> {
             || [table.rows.len(), table.branches.len(), table.arms.len(), table.lazies.len(), table.nodes.len()].into_iter().any(|len| len >= IR_NONE as usize) {
             return Err(refuse_proof("tables differ in length from the program they prove"));
         }
-        for (&marked, &tag) in in_place.iter().zip(&store.tags) {
-            if marked
-                && tag.in_place_class() != super::schema::InPlaceClass::Operands
+        for (index, &marked) in in_place.iter().enumerate() {
+            if !marked { continue; }
+            let tag = store.tags[index];
+            if tag.in_place_class() != super::schema::InPlaceClass::Operands
                 && !matches!(tag, FullTag::ExprValueBlock | FullTag::StmtValue)
             {
                 return Err(refuse_proof("marks a scheduled instruction as in-place"));
@@ -827,7 +920,7 @@ impl FullVerifier {
             let slots = store.functions.iter().map(|function| function.slot_count)
                 .chain(store.driver_steps.iter().map(|step| step.slot_count)).max().unwrap_or(0);
             ProofBounds { store, rows: immediate.rows.len(), slots, table: &immediate }.check(&in_place)?;
-            let marks = InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::collect(store)));
+            let marks = InstructionMarks::new(in_place, immediate, Arc::new(PreparedFieldSpellings::new()));
             store.in_place.set(marks).map_err(|_| refuse_proof("found a proof already installed"))
         });
         match installed {
@@ -1042,6 +1135,21 @@ assert kind == "many"
         refused(&forge(&|forged| forged.store.locations[0].len = u32::MAX), StructuralInvariant::Locations);
         refused(&forge(&|forged| forged.store.function_instruction_starts[0] = instructions + 1), StructuralInvariant::OwnerRanges);
         refused(&forge(&|forged| forged.store.driver_steps[0].instruction_start = instructions + 1), StructuralInvariant::OwnerRanges);
+    }
+
+    #[test]
+    fn the_structural_pass_refuses_a_forged_closed_choice_tag() {
+        let program = prepare("let flag = true\nassert flag\n");
+        FullVerifier::verify_structure(&program).unwrap();
+        let index = program.store.tags.iter().position(|tag| *tag == super::super::FullTag::ExprBool)
+            .expect("the source has a boolean value");
+        let shape = super::super::wire_shape::simple_payload_table()[super::super::FullTag::ExprBool as usize]
+            .expect("a boolean payload is flat");
+        let &(offset, count) = shape.closed_choices.first().expect("a boolean payload is a closed choice");
+        let mut forged = program.clone();
+        let word = forged.store.data[index].lhs as usize + offset as usize;
+        forged.store.extra[word] = count;
+        refused(&forged, StructuralInvariant::PayloadShapes);
     }
 
     #[test]

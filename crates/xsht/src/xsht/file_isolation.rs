@@ -311,7 +311,7 @@ impl FileReceipt {
                 kind, duration,
                 stdout: take_part(directory, STDOUT)?,
                 stderr: take_part(directory, STDERR)?,
-                coverage_trace: (!text.is_empty() || error.is_some()).then_some(CoverageTrace { text, error }),
+                coverage_trace: (!text.is_empty() || error.is_some()).then_some(CoverageTrace { paths: None, text, error }),
                 cleanup_error: None,
             })
         } else { self.settling = true; Event::Other };
@@ -681,7 +681,7 @@ fn plan_files(cases: Vec<TestCase>) -> Result<VecDeque<Work>, String> {
     let mut invalid = Vec::new();
     for case in cases {
         match case {
-            TestCase::Native(NativeTestCase { id, file, .. }) | TestCase::Listed { id, file } => {
+            TestCase::Native(NativeTestCase { id, file, .. }) | TestCase::Listed { id, file, .. } => {
                 let slot = *slots.entry(file.clone()).or_insert_with(|| {
                     files.push((file, Vec::new()));
                     files.len() - 1
