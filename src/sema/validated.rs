@@ -386,7 +386,7 @@ impl Type {
             Self::Map(key, value) | Self::Result(key, value) => {
                 key.holds_validated() || value.holds_validated()
             }
-            Self::Record(fields) => fields.values().any(Self::holds_validated),
+            Self::Record(fields) => fields.record_flags().validated,
             Self::Union(members) => members.iter().any(Self::holds_validated),
             _ => false,
         }
