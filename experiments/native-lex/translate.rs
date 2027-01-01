@@ -1969,7 +1969,7 @@ impl Translator<'_> {
         let payload = rust_type(want, false);
         let normal = if *want == Ty::Unit { "Ok(value)".to_string() } else { format!("Ok::<{payload}, Exit>(value)") };
         Ok(format!(
-            "{{ match {outcome} {{ Ok(Flow::Normal(value)) => {normal}, Ok(Flow::Return(result)) => {{ {returned} }}, Ok(Flow::Break) => {{ {broken} }}, Ok(Flow::Continue) => {{ {continued} }}, Err(exit) => Err(exit) }} }}"
+            "{{ match {outcome} {{ Ok(Flow::Normal(value)) => {normal}, Ok(Flow::Return(result)) => {{ {returned} }}, Ok(Flow::Break) => {{ {broken} }}, Ok(Flow::Continue) => {{ {continued} }}, Err(exit) => Err(rt.captured(exit)) }} }}"
         ))
     }
 
@@ -2959,9 +2959,9 @@ impl Translator<'_> {
         })
     }
 
-    /// The value of a Result, whose error leaves the function at `span`.
+    /// The value of a Result, whose error leaves the function at `span`. A plain-returning
+    /// function's caller observes it as that call failing, not as a Result.
     fn propagated(&mut self, value: &Expr, want: &Ty, span: At) -> Emit {
-        if !matches!(self.function.returns, Returns::Result(_)) { return refuse("an error that leaves a function without a Result"); }
         let value = self.attempt(value, want)?;
         Ok(format!("match {value} {{ Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, {})) }}", at(span)))
     }
@@ -2973,7 +2973,8 @@ impl Translator<'_> {
         let callee = &self.functions[function];
         let left = match callee.returns {
             Returns::Result(_) => format!(".map_err(|exit| rt.left(exit, {function}, {}))", at(span)),
-            _ => String::new(),
+            Returns::Plain(_) => format!(".map_err(|exit| rt.escaped(exit, {function}, {}))", at(span)),
+            Returns::Other(_) => String::new(),
         };
         let params = callee.params.clone();
         let defaults = callee.defaults.clone();

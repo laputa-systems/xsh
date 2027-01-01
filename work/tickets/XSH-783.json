@@ -7,7 +7,7 @@
   },
   "title": "Native-lex: admit Result errors propagated from a plain-returning function",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "After XSH-771 (captured top-level variables) and XSH-772 (typed module handles) the last native-lex refusal class left in XNET's adapter loop is `an error that leaves a function without a Result` (experiments/native-lex/translate.rs ~2964, `propagated`: `if !matches!(self.function.returns, Returns::Result(_)) { return refuse(\"an error that leaves a function without a Result\"); }`). A plain-returning function that calls a Result-returning callee and handles the error with `?` / statement-position propagation (e.g. `relay_flush_tx()` returning Result[Unit] called in a Bool-returning proc) is refused, so after PR #1934 the five remaining interpreted loop procedures of xnet 094bae9 (`relay_process_rx`, `relay_io_nonblocking`, `drain_wg_nonblocking`, `drain_underlay_nonblocking`, `wait_dispatch`) stay interpreted only for this reason; the first four surface it only once module handles compile. XNET's per-datagram hot path is 23/23 loop procedures compiled except these.",
   "recommendation": "Admit a propagated error in a function that does not return Result in hybrid compilation: the interpreter turns an uncaught error leaving such a function into the runtime error / exit path the compiled boundary already models (look at how the plain-returning function's error reaches the caller or the top-level in the interpreted engine, and how native-lex emits `rt.propagated(exit, span)` and `rt.left(exit, function, span)` for Result-returning functions; reuse that representation for a function whose checked signature returns a value, e.g. an exit/panic path with the same error value and span). Fail closed if the error cannot be represented without changing observable behaviour (error value, span, cleanup/defer ordering). Keep diagnostics identical to the interpreter when the error escapes to a caller that handles it.",
   "done_when": [
@@ -19,5 +19,10 @@
     "experiments/native-lex",
     "src/runtime/eval/lowered_run",
     "tests"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "564576de73b28606e49786d1f3e415ccf2de1c82",
+    "verified": "PR #1938 (head 564576de7 on feat/xsh-783-plain-return-error), macOS arm64 sentry. Cause: propagated() refused an error leaving a plain-returning function, keeping XNET's five loop procedures interpreted. Fix: ExitKind::Unwound marks a checked error after a plain boundary (rt.escaped at plain call sites, frames preserved via rt.left), Entry::run_inner and Program::native turn it into the interpreter's fatal RuntimeError at the plain call span with propagated=true, try captures via rt.captured as a fresh Result Err carrying the boundary span, and caught/settle refuse the fatal unwind. Differential cases cover top-level escape with defer cleanup, Result non-capture, try capture/span/traceback, ?? non-capture, statement Result[Unit] propagation. Evidence: compare-cases 3836 inputs/710 fail/0 differ; --hybrid 4284/803/0; compare 3898/757/0; cargo test --locked --features native-lex --lib native_lex 17 passed; xsht lint cases.xsh clean; XNET loop.xsh package --hybrid 73 of 77 compiled (was 66), loop.xsh 28/28 (was 23/28), boundaries 2 (was 3), packaged compiled.rs cargo check passes. Remaining refusals: identity key_from_text/key_text/bytes_text, looplib backoff_failed (other classes)."
+  }
 }
