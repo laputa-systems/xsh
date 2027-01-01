@@ -36,6 +36,8 @@ use xsh::process::{cancellation_escalated_signal, cancellation_requested_signal,
 
 #[path = "file_isolation.rs"]
 mod file_isolation;
+#[path = "test/impact/mod.rs"]
+mod impact;
 pub(crate) use file_isolation::supervise_test_file;
 
 #[derive(Clone, Debug)]
@@ -45,6 +47,12 @@ pub(crate) struct TestOptions {
     pub(crate) list_json: bool,
     pub(crate) exact: bool,
     pub(crate) exact_ids: Vec<String>,
+    pub(crate) record_impact: Option<PathBuf>,
+    pub(crate) affected: Option<PathBuf>,
+    pub(crate) affected_since: Option<String>,
+    pub(crate) shadow: bool,
+    pub(crate) explain: bool,
+    pub(crate) impact_json: Option<PathBuf>,
     pub(crate) isolate_files: bool,
     /// The private directory of a file worker's evaluator.
     pub(crate) worker_directory: Option<PathBuf>,
@@ -65,7 +73,7 @@ pub(crate) struct TestOptions {
 
 impl TestOptions {
     fn collect_coverage(&self) -> bool {
-        self.coverage || self.coverage_json_out.is_some()
+        self.coverage || self.coverage_json_out.is_some() || self.record_impact.is_some()
     }
 }
 
@@ -373,22 +381,29 @@ impl TestRunLedger {
 const EXACT_IDS_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 fn read_exact_ids_file(path: &Path) -> Result<String, String> {
-    let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(|error| format!("cannot read exact IDs file {}: {error}", path.display()))?;
+    read_manifest(path, "exact IDs file")
+}
+
+fn read_manifest(path: &Path, label: &str) -> Result<String, String> {
+    let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(|error| format!("cannot read {label} {}: {error}", path.display()))?;
     let file = fs::File::from(fd);
-    if !file.metadata().map_err(|error| format!("cannot read exact IDs file {}: {error}", path.display()))?.is_file() {
-        return Err(format!("exact IDs file {} must be a regular file", path.display()));
+    if !file.metadata().map_err(|error| format!("cannot read {label} {}: {error}", path.display()))?.is_file() {
+        return Err(format!("{label} {} must be a regular file", path.display()));
     }
     let mut bytes = Vec::new();
-    file.take(EXACT_IDS_FILE_MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("cannot read exact IDs file {}: {error}", path.display()))?;
+    file.take(EXACT_IDS_FILE_MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("cannot read {label} {}: {error}", path.display()))?;
     if bytes.len() as u64 > EXACT_IDS_FILE_MAX_BYTES {
-        return Err(format!("exact IDs file {} exceeds 16 MiB", path.display()));
+        return Err(format!("{label} {} exceeds 16 MiB", path.display()));
     }
-    String::from_utf8(bytes).map_err(|error| format!("cannot read exact IDs file {}: {error}", path.display()))
+    String::from_utf8(bytes).map_err(|error| format!("cannot read {label} {}: {error}", path.display()))
 }
 
 pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if let Some(output) = native_cancellation_output() {
         return output;
+    }
+    if let Err(error) = impact::validate(&options) {
+        return test_input_error(error);
     }
     if let Some(path) = &options.exact_ids_file {
         if !options.filters.is_empty() || options.exact || !options.exact_ids.is_empty() {
@@ -483,7 +498,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     let configs = ConfigCache::default();
     // A worker sends its traces to the runner, which reports the coverage.
     let report_coverage = options.collect_coverage() && options.worker_directory.is_none();
-    if report_coverage {
+    if report_coverage && (options.coverage || options.coverage_json_out.is_some()) {
         match discover_scripts(&[], &config, &configs, DiscoveryFor::Scripts) {
             Ok(files) => coverage_source_files = files,
             Err(message) => {
@@ -605,6 +620,11 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         };
     }
 
+    let mut impact = match impact::start(&options, &mut cases) {
+        Ok(run) => run,
+        Err(error) => return native_cancellation_output().unwrap_or_else(|| test_input_error(error)),
+    };
+    if let Some(output) = native_cancellation_output() { return output; }
     let run_id = test_run_id();
     let started = Instant::now();
     let ledger_workers = test_workers(&options, &cases);
@@ -641,6 +661,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
             TestRunEvent::Finished(id, outcome) => (id, outcome),
         };
         if let Err(error) = ledger.finish(&id, &outcome) { lifecycle_error.get_or_insert(error); }
+        if let Some(run) = impact.as_mut() { run.observe(&id, &outcome); }
         case_failed |= matches!(&outcome.kind, TestOutcomeKind::Failed(_) | TestOutcomeKind::TimedOut { .. });
         if let Some(error) = &outcome.cleanup_error { cleanup_error.get_or_insert(error.clone()); }
         if let Some(output) = native_cancellation_output() { interrupted = Some(output); }
@@ -766,19 +787,40 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     }
 
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
+    if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
+        && let Some(run) = &mut impact
+        && let Err(error) = run.recheck(coverage.as_ref())
+        && cancellation_requested_signal().is_none()
+    {
+        lifecycle_error = Some(error);
+    }
+    if interrupted.is_none() { interrupted = native_cancellation_output(); }
+    let required_skipped = skipped > 0 && (!options.exact_ids.is_empty()
+        || impact.as_ref().is_some_and(impact::Run::selected_only));
+    let completion = RunCompletion::select(interrupted.is_some(), cleanup_error.as_deref(), lifecycle_error.as_deref(),
+        coverage_error.as_deref(), case_failed, required_skipped);
+    let mut status = completion.status();
+    if let Err(error) = ledger.final_summary(completion, started.elapsed()) { lifecycle_error.get_or_insert(error); if status != 130 && status != 1 { status = 2; } }
+    let mut stderr = stderr;
+    if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
+        && let Some(run) = impact
+    {
+        let result = run.finish(&options, status == 0);
+        if let Some(output) = native_cancellation_output() {
+            status = output.status;
+            interrupted = Some(output);
+        } else if let Err(error) = result {
+            stderr.push_str(&format!("xsht: {error}\n"));
+            if status == 0 { status = 2; }
+        }
+    }
     let status_text = if interrupted.is_some() { "CANCELLED" }
         else if failed > 0 { "FAILED" }
-        else if lifecycle_error.is_some() || cleanup_error.is_some() || (!options.exact_ids.is_empty() && skipped > 0) { "INCOMPLETE" }
+        else if status != 0 { "INCOMPLETE" }
         else { "ok" };
     stdout.push_str(&format!(
         "test result: {status_text}. {passed} passed; {failed} failed; {skipped} skipped\n"
     ));
-
-    let completion = RunCompletion::select(interrupted.is_some(), cleanup_error.as_deref(), lifecycle_error.as_deref(),
-        coverage_error.as_deref(), case_failed, !options.exact_ids.is_empty() && skipped > 0);
-    let mut status = completion.status();
-    if let Err(error) = ledger.final_summary(completion, started.elapsed()) { lifecycle_error.get_or_insert(error); if status != 130 && status != 1 { status = 2; } }
-    let mut stderr = stderr;
     if let Some(output) = interrupted { stderr.push_str(&bytes_text_lossy(&output.stderr)); }
     for error in lifecycle_error.into_iter().chain(cleanup_error) { stderr.push_str(&format!("xsht: {error}\n")); }
     // The runner reports what a worker's receipt already says.
@@ -1095,7 +1137,7 @@ impl ParallelTestQueue {
 enum TestCase {
     Native(NativeTestCase),
     /// A checked test whose file only its own process prepares.
-    Listed { id: String, file: String },
+    Listed { id: String, file: String, inputs: Option<impact::Inputs> },
     Invalid { id: String, file: String, message: String },
 }
 
@@ -1128,6 +1170,7 @@ fn id_is_in_file(id: &str, file: &str) -> bool {
 
 #[derive(Clone)]
 struct NativeTestCase {
+    inputs: Option<impact::Inputs>,
     id: String,
     file: String,
     name: String,
@@ -1146,6 +1189,7 @@ struct TestOutcome {
 }
 
 struct CoverageTrace {
+    paths: Option<BTreeSet<PathBuf>>,
     text: String,
     error: Option<String>,
 }
@@ -1184,6 +1228,7 @@ fn registered_test_declaration(program: &ArenaProgram, id: StmtId) -> Option<Fun
 /// that consume its cases. Manifest IDs remain opaque, including their paths.
 enum NativeTestSelection<'a> {
     All,
+    Impact(&'a [String]),
     Fuzzy(&'a [String]),
     LegacyExact(&'a [String]),
     ExactIds(BTreeSet<&'a str>),
@@ -1199,7 +1244,9 @@ impl<'a> NativeTestSelection<'a> {
             }
             return Ok(Self::ExactIds(ids));
         }
-        Ok(if options.filters.is_empty() {
+        Ok(if options.record_impact.is_some() || options.affected.is_some() {
+            Self::Impact(&options.filters)
+        } else if options.filters.is_empty() {
             Self::All
         } else if options.exact {
             Self::LegacyExact(&options.filters)
@@ -1210,8 +1257,8 @@ impl<'a> NativeTestSelection<'a> {
 
     fn matches_id(&self, id: &str) -> bool {
         match self {
-            Self::All => true,
-            Self::Fuzzy(filters) => filters.iter().any(|filter| id.contains(filter.as_str())),
+            Self::All | Self::Impact([]) => true,
+            Self::Fuzzy(filters) | Self::Impact(filters) => filters.iter().any(|filter| id.contains(filter.as_str())),
             Self::LegacyExact(filters) => filters.iter().any(|filter| id == filter),
             Self::ExactIds(ids) => ids.contains(id),
         }
@@ -1241,10 +1288,10 @@ impl<'a> NativeTestSelection<'a> {
     /// has no `:` and appears verbatim in its source.
     fn may_select_file(&self, file: &str, mut read_source: impl FnMut() -> Option<String>) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::Impact([]) => true,
             Self::ExactIds(ids) => Self::exact_ids_select_file(ids, file),
             Self::LegacyExact(filters) => filters.iter().any(|filter| id_is_in_file(filter, file)),
-            Self::Fuzzy(filters) => {
+            Self::Fuzzy(filters) | Self::Impact(filters) => {
                 let mut text = None;
                 filters.iter().any(|filter| {
                     if file.contains(filter.as_str()) || file.contains(':') {
@@ -1626,6 +1673,9 @@ fn discover_native_test_entry(
     }
 
     let program = view.program();
+    let imports = matches!(selection, NativeTestSelection::Impact(_)).then(||
+        Arc::new(crate::xsht::cli::import_closure(&file_name, statements, program, &workspace.sources).1)
+    );
     let mut matching_tests = Vec::new();
     for stmt_id in view.statement_ids() {
         let Some(def_id) = registered_test_declaration(program, stmt_id) else {
@@ -1634,17 +1684,25 @@ fn discover_native_test_entry(
         let name = program.arena.function_def(def_id).name;
         let id = format!("{file_name}::{name}");
         if selection.matches_id(&id) {
-            matching_tests.push((id, name.to_string(), def_id));
+            let inputs = imports.as_ref().map(|imports| {
+                let def = program.arena.function_def(def_id);
+                let body = program.arena.span(program.arena.block(def.body).span);
+                let declaration = xsh::frontend::check::EffectDeclarationId { namespace: None, body };
+                let effects = checked.function_effect_facts.get(&declaration)
+                    .and_then(|fact| fact.required.concrete().ok().flatten());
+                impact::Inputs::new(Arc::clone(imports), effects.as_deref())
+            });
+            matching_tests.push((id, name.to_string(), def_id, inputs));
         }
     }
     if matching_tests.is_empty() {
         return cases;
     }
     if !prepare {
-        return matching_tests.into_iter().map(|(id, _, def_id)| {
+        return matching_tests.into_iter().map(|(id, _, def_id, inputs)| {
             let file = file_name.clone();
             match native_test_signature_uses_ctx(program, def_id) {
-                Ok(_) => TestCase::Listed { id, file },
+                Ok(_) => TestCase::Listed { id, file, inputs },
                 Err(message) => TestCase::Invalid { id, file, message },
             }
         }).collect();
@@ -1675,7 +1733,7 @@ fn discover_native_test_entry(
                     message,
                 });
             } else {
-                for (id, _, _) in matching_tests {
+                for (id, _, _, _) in matching_tests {
                     cases.push(TestCase::Invalid {
                         id,
                         file: file_name.clone(),
@@ -1686,9 +1744,10 @@ fn discover_native_test_entry(
             return cases;
         }
     };
-    for (id, name, def_id) in matching_tests {
+    for (id, name, def_id, inputs) in matching_tests {
         match native_test_signature_uses_ctx(program, def_id) {
             Ok(has_ctx) => cases.push(TestCase::Native(NativeTestCase {
+                inputs,
                 id,
                 file: file_name.clone(),
                 name,
@@ -2124,9 +2183,10 @@ fn run_native_test_in_directory(
         Value::Unit
     };
 
-    let nested_coverage_dir = options
-        .collect_coverage()
-        .then(|| temp_root.join("coverage-traces"));
+    let record_inputs = options.record_impact.is_some()
+        && case.inputs.as_ref().is_some_and(impact::Inputs::needs_trace);
+    let trace = record_inputs || options.coverage || options.coverage_json_out.is_some();
+    let nested_coverage_dir = trace.then(|| temp_root.join("coverage-traces"));
     let mut env_overlay = Vec::new();
     env_overlay.push((b"CARGO_BIN_EXE_xsh".to_vec(), path_bytes(&xsh_binary)));
     if let Some(tool_dir) = xsh_binary.parent() {
@@ -2159,10 +2219,12 @@ fn run_native_test_in_directory(
             path_bytes(output_dir),
         ));
     }
-    let evaluated = if options.collect_coverage() {
-        case.prepared.eval_test_for_coverage(&case.name, ctx, options.force_frames, env_overlay, cancellation)
+    let (evaluated, paths) = if record_inputs {
+        case.prepared.eval_test_for_impact(&case.name, ctx, options.force_frames, env_overlay, cancellation)
+    } else if trace {
+        (case.prepared.eval_test_for_coverage(&case.name, ctx, options.force_frames, env_overlay, cancellation), None)
     } else {
-        case.prepared.eval_test(&case.name, ctx, false, options.force_frames, env_overlay, cancellation)
+        (case.prepared.eval_test(&case.name, ctx, false, options.force_frames, env_overlay, cancellation), None)
     };
 
     let mut detail = String::new();
@@ -2176,14 +2238,19 @@ fn run_native_test_in_directory(
         detail.push_str(&TracebackRenderer::new().render(traceback, &evaluated.output.sources));
     }
 
-    let coverage_trace = if options.collect_coverage() {
+    let coverage_trace = if trace {
         let mut trace = CoverageTrace {
+            paths,
             text: CoverageTraceRenderer::new().render_events(&evaluated.output.trace_events, &evaluated.output.sources),
             error: None,
         };
         if let Some(dir) = &nested_coverage_dir {
             match read_nested_coverage_traces(dir) {
-                Ok(nested) => { trace.text.push_str(&nested.text); trace.error = nested.error; }
+                Ok(nested) => {
+                    if !nested.text.is_empty() { trace.paths = None; }
+                    trace.text.push_str(&nested.text);
+                    trace.error = nested.error;
+                }
                 Err(message) => trace.error = Some(message),
             }
         }
@@ -2782,7 +2849,7 @@ fn test_context_value(
 
 fn read_nested_coverage_traces(dir: &Path) -> Result<CoverageTrace, String> {
     if !dir.exists() {
-        return Ok(CoverageTrace { text: String::new(), error: None });
+        return Ok(CoverageTrace { paths: None, text: String::new(), error: None });
     }
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(|err| {
@@ -2799,7 +2866,7 @@ fn read_nested_coverage_traces(dir: &Path) -> Result<CoverageTrace, String> {
     }
     files.sort_unstable();
 
-    let mut output = CoverageTrace { text: String::new(), error: None };
+    let mut output = CoverageTrace { paths: None, text: String::new(), error: None };
     for file in files {
         let bytes = match fs::read(&file) {
             Ok(bytes) => bytes,
@@ -2888,7 +2955,7 @@ mod tests {
         let utf8 = super::read_nested_coverage_traces(utf8_dir.path()).unwrap();
         assert!(utf8.error.unwrap().contains("invalid UTF-8"));
         assert_eq!(utf8.text, format!("{}{}", event(5), event(6)));
-        let malformed = super::CoverageTrace { text: format!("{}invalid\n{}", event(1), event(4)), error: None };
+        let malformed = super::CoverageTrace { paths: None, text: format!("{}invalid\n{}", event(1), event(4)), error: None };
         let mut collector = super::CoverageCollector::with_api_and_excludes(false, &[]);
         let error = super::ingest_coverage_trace(&mut collector, "malformed", Some(&malformed)).unwrap_err();
         assert!(error.contains("failed to parse trace JSONL"), "{error}");
@@ -2897,10 +2964,10 @@ mod tests {
         assert_eq!(report.get("test_collection").unwrap().get("malformed").unwrap().as_str(), Some("incomplete"));
         let source = &report.get("unavailable_sources").unwrap().as_seq().unwrap()[0];
         assert!(source.get("line_tests").unwrap().get("4").is_some());
-        let missing_kind = super::CoverageTrace { text: format!("{{}}\n{}", event(4)), error: None };
+        let missing_kind = super::CoverageTrace { paths: None, text: format!("{{}}\n{}", event(4)), error: None };
         let error = super::ingest_coverage_trace(&mut collector, "missing-kind", Some(&missing_kind)).unwrap_err();
         assert!(error.contains("no event kind"), "{error}");
-        let blank = super::CoverageTrace { text: format!("\n{}", event(4)), error: None };
+        let blank = super::CoverageTrace { paths: None, text: format!("\n{}", event(4)), error: None };
         let error = super::ingest_coverage_trace(&mut collector, "blank", Some(&blank)).unwrap_err();
         assert!(error.contains("line 1 is empty"), "{error}");
     }
@@ -2915,6 +2982,7 @@ mod tests {
 
     fn runner_options() -> super::TestOptions {
         super::TestOptions { filters: Vec::new(), list: false, list_json: false, exact: false, exact_ids: Vec::new(), isolate_files: false, worker_directory: None, exact_ids_file: None, events_jsonl: None,
+            record_impact: None, affected: None, affected_since: None, shadow: false, explain: false, impact_json: None,
             progress: false, nocapture: false, fail_fast: false, keep_temp: false, jobs: Some(2), timeout: None,
             coverage: false, api: false, coverage_json_out: None, force_frames: false }
     }

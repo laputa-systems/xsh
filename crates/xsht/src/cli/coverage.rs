@@ -86,6 +86,27 @@ struct SourceFileCoverage {
 }
 
 impl CoverageCollector {
+    #[cfg(feature = "native-tests")]
+    pub(crate) fn impact_sources(&self) -> BTreeMap<String, Option<BTreeSet<String>>> {
+        let mut sources = self.test_status.iter().map(|(id, status)| {
+            (id.clone(), (status == "complete").then(BTreeSet::new))
+        }).collect::<BTreeMap<_, _>>();
+
+        for (source, coverage) in &self.source_hits {
+            for tests in coverage.line_tests.values() {
+                for id in tests {
+                    if let Some(Some(files)) = sources.get_mut(id) {
+                        files.insert(source.clone());
+                    }
+                }
+            }
+        }
+
+        sources.into_iter().map(|(id, files)| {
+            (id, files.filter(|files| !files.is_empty()))
+        }).collect()
+    }
+
     // These constructors are for callers that do not need API or exclusion configuration.
     #[allow(dead_code)]
     pub fn new() -> Self {
@@ -1416,6 +1437,13 @@ mod tests {
         assert_eq!(collector.test_status["partial"], "incomplete");
         assert!(collector.source_hits["/missing.xsh"].line_tests[&3].contains("partial"));
         assert_eq!(collector.test_status["one"], "complete");
+        assert_eq!(collector.impact_sources(), BTreeMap::from([
+            ("one".to_string(), Some(BTreeSet::from(["/missing.xsh".to_string()]))),
+            ("two".to_string(), Some(BTreeSet::from(["/missing.xsh".to_string()]))),
+            ("missing".to_string(), None),
+            ("truncated".to_string(), None),
+            ("partial".to_string(), None),
+        ]));
         let output = tempfile::tempdir().unwrap();
         let report = output.path().join("coverage.json");
         collector.write_json(report.to_str().unwrap()).unwrap();
