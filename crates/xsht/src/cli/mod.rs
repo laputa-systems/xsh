@@ -96,6 +96,8 @@ mod module_graph;
 mod refactor;
 mod profile;
 mod surface;
+#[cfg(feature = "native-tests")]
+pub(crate) use {profile::sha256_reader, surface::{import_closure, lexical_normalize}};
 mod syntax_tree;
 mod timing;
 mod trace;

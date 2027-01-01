@@ -9322,7 +9322,7 @@ impl Evaluator {
             {
                 // A fully bound call owns its evaluated arguments. Use that vector
                 // as the frame slots so the binding step need not copy the values.
-                args.resize(lowered.slot_count, LoweredValue::Int(0));
+                args.resize_with(lowered.slot_count, || LoweredValue::Int(0));
                 return Ok(args);
             }
         }
@@ -9435,7 +9435,7 @@ impl Evaluator {
     pub(super) fn take_lowered_slots(&mut self, slot_count: usize) -> Vec<LoweredValue> {
         let mut slots = self.lowered_slot_pool.pop().unwrap_or_default();
         slots.clear();
-        slots.resize(slot_count, LoweredValue::Int(0));
+        slots.resize_with(slot_count, || LoweredValue::Int(0));
         slots
     }
 

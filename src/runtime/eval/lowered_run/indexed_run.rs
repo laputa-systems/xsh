@@ -1552,6 +1552,7 @@ pub(super) fn indexed_frame_apply_value(
         }
         ExprView::Glob { pattern, span } => {
             assert!(values.next().is_none(), "glob has no operands");
+            evaluator.invalidate_impact_paths();
             let matches = crate::runtime::eval::expand_glob_pattern(&evaluator.cwd, pattern, span)?;
             let values = matches
                 .into_iter()
