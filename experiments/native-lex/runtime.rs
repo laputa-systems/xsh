@@ -2581,6 +2581,16 @@ fn verify_boundary(caller: usize, caller_facts: &read::Facts, boundary: &Boundar
     if target.arity != boundary.arity {
         return Err(format!("{from} passes {} arguments, but {} takes {}", boundary.arity, target.name, target.arity));
     }
+    if let Some((position, name)) = target.params.iter().enumerate()
+        .find_map(|(position, ty)| ty.missing_abi().map(|name| (position, name)))
+    {
+        return Err(format!("{from}: target parameter {position} is {name}, which has no boundary ABI"));
+    }
+    if let read::Returns::Plain(ty) | read::Returns::Result(ty) = &target.returns
+        && let Some(name) = ty.missing_abi()
+    {
+        return Err(format!("{from}: target result {name} has no boundary ABI"));
+    }
     let shape = match &target.returns {
         read::Returns::Plain(read::Ty::Unit) => BoundaryReturn::Unit,
         read::Returns::Plain(_) => BoundaryReturn::Plain,
@@ -2888,6 +2898,7 @@ fn compiled_bytes_zero_and_concat_return_shared_bytes() {
 #[cfg(test)]
 mod boundary_tests {
     use super::super::lowered_run::indexed_run::explicit_run::MAX_CALL_DEPTH;
+    use crate::runtime::value::{FsRootValue, NetEndpoint, NetSocketValue};
     use super::*;
 
     fn index_of(program: &FullProgram, name: &str) -> usize {
@@ -2976,6 +2987,7 @@ pure callee(n: Int) -> Result[Int] { Ok(n) }
 proc effectful(n: Int) [fs] -> Int { n }
 pure takes_rest(...items: List[Int]) -> Int { 0 }
 pure unit_fn() -> Unit { () }
+pure takes_file(file: FsFile) -> Int { 0 }
 ";
         let program = Program::load("verify.xsh", source).expect("program");
         let functions = program.read().expect("functions");
@@ -3017,6 +3029,11 @@ pure unit_fn() -> Unit { () }
         let unit_shape = Boundary { returns: BoundaryReturn::Plain, ..unit_boundary };
         let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&unit_shape))]).unwrap_err();
         assert!(error.contains("expects Plain") && error.contains("returns Unit"), "{error}");
+
+        let takes_file = index_of(&program.program, "takes_file");
+        let file_boundary = Boundary { target: takes_file, arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
+        let error = verify_boundaries(&functions, &[(caller, std::slice::from_ref(&file_boundary))]).unwrap_err();
+        assert!(error.contains("no boundary ABI") && error.contains("FsFile"), "{error}");
     }
 
     #[test]
@@ -3162,5 +3179,63 @@ proc drive(n: Int) [error] -> List[Int] {
         install_simple(&mut hybrid, "mid", "leaf", 1, BoundaryReturn::Result, 2, true, run_mid).expect("install");
         assert_eq!(marks(&mut hybrid, -1), [1]);
         assert_eq!(marks(&mut hybrid, 3), [1, 3]);
+    }
+
+    #[test]
+    fn handle_boundaries_reject_forged_and_foreign_values() {
+        let source = "\
+proc read_root(root: FsRoot) [fs, error] -> Result[Int, Error] {
+  Ok(root.host_path()?.bytes().len())
+}
+proc caller(root: FsRoot) [fs, error] -> Result[Int, Error] { read_root(root) }
+";
+        fn run_root(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
+            let at = At(0, 0, 0);
+            match call(rt, "read_root", 1, BoundaryReturn::Result, vec![args.at(0).to_owned()], at) {
+                Ok(value) => Ok(value),
+                Err(exit) => Err(rt.propagated(exit, at)),
+            }
+        }
+        let mut program = Program::load("handles.xsh", source).expect("program");
+        let boundary = Boundary {
+            target: index_of(&program.program, "read_root"),
+            arity: 1,
+            returns: BoundaryReturn::Result,
+            effects: effect_bits(&[Effect::Fs, Effect::Error]),
+        };
+        install(&mut program, "caller", 2, true, run_root, boundary).expect("verified boundary installs");
+        // A value of another type cannot enter the interpreted callee through the boundary.
+        let forged = program.interpret("caller", vec![V::int(0)]).unwrap_err();
+        assert_eq!(forged.kind, "type-error", "{forged:?}");
+        assert!(
+            forged.message.contains("lowered call expected FsRoot, found Int"),
+            "{}",
+            forged.message
+        );
+        // A UdpSocket where an FsRoot is expected is refused by the same boundary check.
+        let socket = V(LoweredValue::NetSocket(Box::new(NetSocketValue {
+            id: 1,
+            owner: Arc::new(()),
+            endpoint: NetEndpoint::UdpSocket { local: "127.0.0.1:0".parse().expect("address") },
+        })));
+        let wrong_kind = program.interpret("caller", vec![socket]).unwrap_err();
+        assert_eq!(wrong_kind.kind, "type-error", "{wrong_kind:?}");
+        assert!(wrong_kind.message.contains("found UdpSocket"), "{}", wrong_kind.message);
+        // A forged handle with a foreign owner passes the type check and is refused by
+        // the evaluator's existing ownership check inside the interpreted callee.
+        let forged_root = V(LoweredValue::FsRoot(FsRootValue { id: 1, owner: Arc::new(()) }));
+        let outcome = program.interpret("caller", vec![forged_root]);
+        let (failed, shown) = program.shown(&outcome);
+        assert!(failed && shown.contains("root handle is not active"), "{shown}");
+        // A handle another evaluator opened is refused the same way.
+        let mut foreign = Program::load(
+            "foreign-handle.xsh",
+            "proc make() [fs, error] -> Result[FsRoot, Error] { fs.tempdir() }",
+        )
+        .expect("foreign program");
+        let handle = unwrap(foreign.interpret("make", Vec::new()).expect("fixture")).expect("root handle");
+        let outcome = program.interpret("caller", vec![handle]);
+        let (failed, shown) = program.shown(&outcome);
+        assert!(failed && shown.contains("root handle is not active"), "{shown}");
     }
 }

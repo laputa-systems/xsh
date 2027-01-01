@@ -60,7 +60,7 @@ const SQLITE_REFUSED: [(&str, &str); 2] = [
 ];
 
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 12] = [
+const REFUSED: [(&str, &str); 15] = [
     ("var counter: UInt = 0\nproc f() -> UInt { counter }", "captured variable counter of UInt"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
@@ -71,6 +71,9 @@ const REFUSED: [(&str, &str); 12] = [
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
     ("proc f() [fs, error] -> Result[Int] { let root = fs.open_root(p\"/\")?; Ok(1) }", "ExprModuleCall[fs.open_root]"),
     ("proc f() [time, error] -> Result[Int] { let value = time.now()?; Ok(value) }", "ExprModuleCall[time.now]"),
+    ("pure f(file: FsFile) -> Int { 0 }", "a parameter of FsFile"),
+    ("pure f(files: List[FsFile]) -> Int { files.len() }", "a parameter of FsFile"),
+    ("proc f() [fs, error] -> Result[Int] { let file = fs.open_file(p\"/x\")?; Ok(1) }", "a result of FsFile"),
     ("type Narrow = {a: Int}\npure f(left: Narrow, right: Narrow) -> Narrow { {...left, a: 4, ...right, a: 9} }", "a second record spread"),
     ("type Narrow = {a: Int}\npure f(row: Narrow) -> Narrow { {a: 4, ...row} }", "a record spread after a field"),
 ];
@@ -141,6 +144,10 @@ fn is_hv_case(name: &str) -> bool {
     name.starts_with("case_hv_") || name.starts_with("case_hybrid_hv_")
 }
 
+fn is_handle_case(name: &str) -> bool {
+    name.starts_with("case_handle_") || name.starts_with("case_hybrid_handle_")
+}
+
 /// The VM and vCPU handles the interpreted fixture created, or the refusal it
 /// met off Apple Silicon.
 fn hv_fixture(program: &mut Program) -> Result<(i64, i64), RuntimeError> {
@@ -168,6 +175,15 @@ fn sqlite_fixture(program: &mut Program) -> Result<V, RuntimeError> {
     }
 }
 
+/// A fresh rooted temporary directory, opened by the interpreted fixture of the cases module.
+fn handle_fixture(program: &mut Program) -> Result<V, RuntimeError> {
+    let value = program.interpret("handle_fixture", Vec::new())?;
+    match xsh::native_lex::unwrap(value) {
+        Ok(value) => Ok(value),
+        Err(exit) => Err(RuntimeError::new("handle-fixture", format!("{exit:?}"))),
+    }
+}
+
 fn run_case<I>(
     Compiled { program, image }: &mut Compiled<I>,
     engine: Engine,
@@ -186,6 +202,14 @@ fn run_case<I>(
     if is_hv_case(&case.name) {
         let (vm, vcpu) = hv_fixture(program)?;
         let arguments = [V::int(vm), V::int(vcpu), V::int(number), V::str(text)];
+        return match engine {
+            Engine::Interpreter => program.interpret(case.name, arguments.to_vec()),
+            Engine::Native => program.native(case, image, &arguments),
+        };
+    }
+    if is_handle_case(&case.name) {
+        let fixture = handle_fixture(program)?;
+        let arguments = [fixture, V::int(number), V::str(text)];
         return match engine {
             Engine::Interpreter => program.interpret(case.name, arguments.to_vec()),
             Engine::Native => program.native(case, image, &arguments),
@@ -708,6 +732,15 @@ fn compare(paths: &[String]) -> Result<(), String> {
     }
     let (hybrid_cases, hybrid_refusals) = translate_cases(CASES, true)?;
     if !hybrid_refusals.is_empty() { return Err(hybrid_refusals.join("\n")); }
+    let handle_case_entry = hybrid_cases.lines().find(|line| line.contains("name: \"case_hybrid_handle_boundary\""));
+    if !handle_case_entry.is_some_and(|line| line.contains("boundaries: BOUNDARIES_")) {
+        return Err("case_hybrid_handle_boundary did not compile with an interpreted boundary".into());
+    }
+    for helper in ["hybrid_handle_read", "hybrid_handle_pick", "hybrid_handle_present"] {
+        if hybrid_cases.contains(&format!("name: {helper:?}")) {
+            return Err(format!("{helper} compiled instead of crossing a boundary"));
+        }
+    }
     for (name, translated, committed) in [
         ("lex_scalars", translate_function(LEX, "lex_scalars")?, include_str!("generated.rs")),
         ("parse_repository", translate_function(INVENTORY, "parse_repository")?, include_str!("generated_inventory.rs")),
@@ -797,6 +830,31 @@ fn compare(paths: &[String]) -> Result<(), String> {
     if !effectful_refusals.is_empty() || !effectful_hybrid.contains("rt.module_call(RuntimeOp::TimeNow") {
         return Err(format!("hybrid translation refused a gated module call: {effectful_refusals:?}"));
     }
+    // Every adopted module handle type crosses compiled parameters and results, and a handle
+    // method, net.wait_any and its record result are admitted.
+    let handle_source = "\
+pure pass_root(root: FsRoot) -> FsRoot { root }
+pure pass_connection(conn: TcpConnection) -> TcpConnection { conn }
+pure pass_socket(sock: UdpSocket) -> UdpSocket { sock }
+pure pass_listener(listener: TcpListener) -> TcpListener { listener }
+proc close_listener(listener: TcpListener) [net, error] -> Result[Int, Error] {
+  let _ = listener.close()?
+  Ok(1)
+}
+proc wait_any(sock: UdpSocket, conn: TcpConnection) [net, error] -> Result[Int, Error] {
+  let ready = net.wait_any(udp: [sock], tls_readable: [conn])?
+  Ok(ready.udp_readable.len() + ready.readable.len())
+}
+";
+    let (handle_code, handle_refusals) = translate_roots_with("handles-admitted.xsh", handle_source, |name| {
+        name.starts_with("pass_") || name == "close_listener" || name == "wait_any"
+    }, true)?;
+    if !handle_refusals.is_empty()
+        || !handle_code.contains("rt.module_call(RuntimeOp::NetSocketClose")
+        || !handle_code.contains("rt.module_call(RuntimeOp::NetWaitAny")
+    {
+        return Err(format!("typed module handles were not admitted: {handle_refusals:?}"));
+    }
     let captured = Program::load("captured-hybrid.xsh", "var counter = 0\nproc captured() [] -> Int { counter }\nproc caller() [] -> Int { captured() }\n")?.read()?;
     let captured_roots: Vec<usize> = captured.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
     let admitted = translate::translate_hybrid(&captured, &translate::reachable(&captured, &captured_roots))?;
@@ -856,6 +914,38 @@ fn compare(paths: &[String]) -> Result<(), String> {
     check(program.native(items_sum, image, &[V::int(0)]).map_err(shown_error)?, 2, "a compiled read after an interpreted list push")?;
     check(program.native(items_add, image, &[V::int(7)]).map_err(shown_error)?, 3, "a second compiled list capture push")?;
     check(program.interpret("probe_capture_items_sum", vec![V::int(0)]).map_err(shown_error)?, 3, "an interpreted read after a compiled list push")?;
+    // Module handles cross compiled and interpreted boundaries: the compiled case reads and
+    // writes through the same FsRoot as its interpreted callees, and both engines agree.
+    let handle_boundary = native(generated_cases_hybrid::NATIVE, "case_hybrid_handle_boundary");
+    let expected = {
+        let fixture = handle_fixture(program).map_err(shown_error)?;
+        let outcome = program.interpret(handle_boundary.name, vec![fixture, V::int(2), V::str("ab")]);
+        program.shown(&outcome)
+    };
+    let actual = {
+        let fixture = handle_fixture(program).map_err(shown_error)?;
+        let outcome = program.native(handle_boundary, image, &[fixture, V::int(2), V::str("ab")]);
+        program.shown(&outcome)
+    };
+    if expected != actual {
+        return Err(format!("the handle boundary differs: interpreter {expected:?}, compiled {actual:?}"));
+    }
+    if expected.0 { return Err(format!("the handle boundary case failed: {}", expected.1)); }
+    // A value of another type passed to a handle parameter is rejected by the existing
+    // boundary validation before the interpreted callee runs.
+    match program.native(handle_boundary, image, &[V::int(0), V::int(1), V::str("ab")]) {
+        Err(error) if error.kind == "type-error" && error.message.contains("lowered call expected FsRoot") => {}
+        Ok(_) => return Err("a forged value crossed the handle boundary".into()),
+        Err(error) => return Err(format!("a forged handle was not rejected at the boundary: {error:?}")),
+    }
+    // A handle another evaluator opened is rejected by the evaluator's ownership check.
+    let mut foreign = Program::load("foreign-handle.xsh", "proc handle_fixture() [fs, error] -> Result[FsRoot, Error] { fs.tempdir() }")?;
+    let foreign_fixture = handle_fixture(&mut foreign).map_err(shown_error)?;
+    let outcome = program.native(handle_boundary, image, &[foreign_fixture, V::int(1), V::str("ab")]);
+    let (failed, shown) = program.shown(&outcome);
+    if !failed || !shown.contains("root handle is not active") {
+        return Err(format!("a foreign handle was not rejected at the boundary: {shown}"));
+    }
     let indirect = Program::load("indirect-hybrid.xsh", "pure target(n: Int) -> Int { n }\npure caller(n: Int) -> Int { let f: pure(n: Int) -> Int = target; f(n) }\n")?.read()?;
     let indirect_roots: Vec<usize> = indirect.iter().filter(|function| function.name == "caller").map(|function| function.index).collect();
     let indirect_refused = translate::translate_hybrid(&indirect, &translate::reachable(&indirect, &indirect_roots))?;
