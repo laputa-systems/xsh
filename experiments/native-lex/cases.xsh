@@ -2138,3 +2138,20 @@ proc probe_capture_row_store(n: Int) -> Int { captured_row.count = n; captured_r
 proc probe_capture_items_add(n: Int) -> Int { captured_items += [n]; captured_items.len() }
 
 proc probe_capture_items_sum(n: Int) -> Int { captured_items.len() + n }
+
+# The differential probes are called by `compare` and `compare-cases`; this test
+# keeps them reachable from the module and pins their interpreted results.
+test test_captured_top_level_state_round_trips {
+  captured_state = 0
+  assert captured_add(2) == 2
+  assert probe_capture_read(1) == 3
+  assert probe_capture_write(5) == 5
+  assert probe_capture_step(2) == 7
+  assert probe_capture_roundtrip(3) == 3
+  captured_row = {count: 0}
+  captured_items = []
+  assert probe_capture_row_read(1) == 1
+  assert probe_capture_row_store(4) == 4
+  assert probe_capture_items_add(7) == 1
+  assert probe_capture_items_sum(1) == 2
+}
