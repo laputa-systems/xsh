@@ -67,6 +67,9 @@ pub(crate) mod loader;
 /// Tooling-only allocation counters used by the `xsht` statistics commands.
 pub mod mem_track;
 pub(crate) mod modules;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "native-lex"))]
+#[doc(hidden)]
+pub mod native_executable_cache;
 pub(crate) mod prepared_cache;
 pub mod process;
 pub(crate) mod project;
