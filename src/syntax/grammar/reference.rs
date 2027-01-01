@@ -112,6 +112,7 @@ pub fn render_item(item: &Item, nested: bool) -> String {
         },
         Item::WordStart => "&word_argument".to_string(),
         Item::NotContextScope => "!context_scope_form".to_string(),
+        Item::OptionBoundary(expected) => format!("option_boundary({expected})"),
         Item::Rule(name) => (*name).to_string(),
         Item::Seq(items) if items.is_empty() => "()".to_string(),
         Item::Seq(items) if items.len() == 1 => render_item(&items[0], nested),
@@ -150,6 +151,7 @@ pub fn render_item(item: &Item, nested: bool) -> String {
         Item::Not(sequences) => format!("!{}", render_lookahead(sequences)),
         Item::Peek(sequences) => format!("&{}", render_lookahead(sequences)),
         Item::Group(inner) => format!("group({})", render_item(inner, false)),
+        Item::RunOption(inner) => format!("run_option({})", render_item(inner, false)),
         Item::Line(inner) => format!("line({})", render_item(inner, false)),
     }
 }

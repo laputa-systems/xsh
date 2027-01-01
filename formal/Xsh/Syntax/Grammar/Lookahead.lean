@@ -33,7 +33,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust lookahead text that implements this module. -/
 def transcribedRustDigest : String :=
-  "6f72cd4b643bda11d2cf107357fb15aa9f4db82bd1bf6bd8569a28a34d201054"
+  "010f5ad856052aaddee55c61839343f856e7118f6d1350f71cf9c314b22efba5"
 
 variable (operators : List BinaryOperator)
 

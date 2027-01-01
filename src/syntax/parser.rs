@@ -1137,6 +1137,7 @@ impl<'a> Parser<'a> {
             tag, keyword: self.peek_keyword(offset), text: &self.source[span.start()..span.end()],
             glued: self.index + offset > 0 && self.start_at(self.index + offset) == self.end_at(self.index + offset - 1),
             next_glued: self.end_at(self.index + offset) == self.start_at(self.index + offset + 1),
+            next_line_break: matches!(self.peek_tag(offset + 1), Some(TokenTag::Newline | TokenTag::Comment)),
         })
     }
 

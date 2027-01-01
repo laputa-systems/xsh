@@ -1905,7 +1905,8 @@ def «unary» : Rule where
       .seq [
         .rule "primary",
         .star (
-          .rule "postfix")
+          .rule "postfix"),
+        .not [[⟨.tag .newline, false⟩, ⟨.tag .dot, false⟩, ⟨.member, false⟩]]
       ]
     ]
 
@@ -1917,6 +1918,31 @@ def «postfix» : Rule where
       .seq [
         .term ⟨.tag .dot, false⟩,
         .rule "member_access"
+      ],
+      .seq [
+        .term ⟨.tag .newline, false⟩,
+        .term ⟨.tag .dot, false⟩,
+        .alt [
+          .seq [
+            .alt [
+              .term ⟨.word "require", false⟩,
+              .term ⟨.word "require_exact", false⟩,
+              .term ⟨.word "require_stripped", false⟩
+            ],
+            .term ⟨.tag .lParen, false⟩,
+            .star (
+              .term ⟨.tag .newline, false⟩),
+            .opt (
+              .rule "type_expr"),
+            .star (
+              .term ⟨.tag .newline, false⟩),
+            .term ⟨.tag .rParen, false⟩
+          ],
+          .seq [
+            .not [[⟨.word "require", false⟩, ⟨.tag .lParen, false⟩], [⟨.word "require_exact", false⟩, ⟨.tag .lParen, false⟩], [⟨.word "require_stripped", false⟩, ⟨.tag .lParen, false⟩]],
+            .term ⟨.member, false⟩
+          ]
+        ]
       ],
       .seq [
         .term ⟨.tag .question, false⟩,
@@ -1935,6 +1961,7 @@ def «postfix» : Rule where
         .term ⟨.tag .rBracket, false⟩
       ],
       .seq [
+        .optionBoundary false,
         .term ⟨.tag .lParen, false⟩,
         .rule "call_arguments",
         .term ⟨.tag .rParen, false⟩
@@ -2567,7 +2594,8 @@ def «operand» : Rule where
             .term ⟨.tag .bang, false⟩,
             .term ⟨.tag .minus, false⟩
           ],
-          .rule "unary"
+          .rule "unary",
+          .not [[⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .newline, false⟩, ⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .lBracket, false⟩], [⟨.tag .lParen, false⟩]]
         ],
         .seq [
           .rule "primary",
@@ -2587,10 +2615,39 @@ def «operand» : Rule where
                 .rule "call_arguments",
                 .term ⟨.tag .rParen, false⟩
               ]
-            ])
+            ]),
+          .alt [
+            .seq [
+              .term ⟨.tag .newline, false⟩,
+              .term ⟨.tag .dot, false⟩,
+              .term ⟨.member, false⟩,
+              .star (
+                .alt [
+                  .seq [
+                    .term ⟨.tag .dot, false⟩,
+                    .term ⟨.member, false⟩
+                  ],
+                  .seq [
+                    .term ⟨.tag .lBracket, false⟩,
+                    .rule "index",
+                    .term ⟨.tag .rBracket, false⟩
+                  ],
+                  .seq [
+                    .optionBoundary false,
+                    .term ⟨.tag .lParen, false⟩,
+                    .rule "call_arguments",
+                    .term ⟨.tag .rParen, false⟩
+                  ]
+                ]),
+              .alt [
+                .not [[⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .newline, false⟩, ⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .lBracket, false⟩], [⟨.tag .lParen, false⟩]],
+                .optionBoundary true
+              ]
+            ],
+            .not [[⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .newline, false⟩, ⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .lBracket, false⟩], [⟨.tag .lParen, false⟩]]
+          ]
         ]
-      ],
-      .not [[⟨.tag .dot, false⟩, ⟨.member, false⟩], [⟨.tag .lBracket, false⟩], [⟨.tag .lParen, false⟩]]
+      ]
     ]
 
 def «context_scope» : Rule where
@@ -4469,7 +4526,7 @@ def «run_option_value» : Rule where
   section_ := .commands
   name := "run_option_value"
   body :=
-    .alt [
+    .runOption (.alt [
       .rule "codec_schema_argument",
       .term ⟨.tag .int, false⟩,
       .term ⟨.tag .duration, false⟩,
@@ -4492,7 +4549,7 @@ def «run_option_value» : Rule where
           .rule "glued_postfix"),
         .not [[⟨.tag .dot, true⟩, ⟨.member, false⟩], [⟨.tag .question, true⟩, ⟨.tag .dot, true⟩, ⟨.member, false⟩], [⟨.tag .lBracket, true⟩], [⟨.tag .question, true⟩, ⟨.tag .lBracket, true⟩], [⟨.tag .lParen, true⟩], [⟨.tag .question, true⟩]]
       ]
-    ]
+    ])
 
 def «run_argument» : Rule where
   section_ := .commands

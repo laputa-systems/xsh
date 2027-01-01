@@ -439,6 +439,8 @@ fn item_text(item: &Item, depth: usize, out: &mut String) {
         }
         Item::Line(inner) => unary("line", inner, out),
         Item::Group(inner) => unary("group", inner, out),
+        Item::RunOption(inner) => unary("runOption", inner, out),
+        Item::OptionBoundary(expected) => { let _ = write!(out, "{indent}.optionBoundary {expected}"); }
     }
 }
 
@@ -1042,7 +1044,7 @@ mod tests {
 
         /// Hand-written sources for the lexer decisions that the
         /// repository rarely or never makes.
-        pub const EDGES: [&str; 55] = [
+        pub const EDGES: [&str; 89] = [
             "",
             "\"unterminated",
             "\"a\\",
@@ -1098,6 +1100,40 @@ mod tests {
             "let value = f (1, 2)\n",
             "f (1, 2)\n",
             "f .\n",
+            "let value = run.text echo x{\n  .name\n",
+            "let value = (run.text echo x{\n  .name)\n",
+            "let value = (run.text echo{\n  .name)\n",
+            "let value = (run.text echo x{\n# comment\n\n  .name)\n",
+            "let value = try run.text echo x{\n  .name\n",
+            "let value = (try run.text echo x{\n  .name)\n",
+            "let value = spawn run.text echo x{\n  .name\n",
+            "let value = (spawn run.text echo x{\n  .name)\n",
+            "let value = wait run.text echo x{\n  .name\n",
+            "let value = (wait run.text echo x{\n  .name)\n",
+            "let value = (run.text echo x{\n  .require(Str))\n",
+            "let value = (run.text echo x{\n  .require(1))\n",
+            "let value = try run.text echo x{\n  .require(1)\n",
+            "let value = run.text echo x{\n  .require(1)\n",
+            "let value = (run.text echo x{\n  .name(, 1))\n",
+            "let value = ({a: 1}\n  .a)\n",
+            "let value = (run.text echo x{\n .require())\n",
+            "let value = (run.text echo x{\n .require_exact(1))\n",
+            "let value = (run.text echo x{\n .require_stripped(1))\n",
+            "let value = (wait run.text echo x{\n .name (1))\n",
+            "let value = (wait run.text echo x{\n .name [0])\n",
+            "let value = (wait run.text echo x{\n .name .field)\n",
+            "let value = (wait run.text echo x{\n .name (\n 1))\n",
+            "let value = (wait run.text echo x{\n .name(,1))\n",
+            "let value = (wait run.text echo x{\n .name[)\n",
+            "run --timeout=wait run.text echo x{\n  .name (\n  1\n) true\n",
+            "run --timeout=wait run.text echo x{\n  .name (\n  1\n)\n",
+            "run --timeout=wait run.text echo x{\n  .name (\n  printf ready\n)\n",
+            "run --timeout=wait run.text echo x{\n  .name(\n  1\n) true\n",
+            "run --timeout=wait run.text echo x{\n  .name (1) true\n",
+            "run --timeout=wait run.text echo x{\n  .name ( # comment\n  1\n) true\n",
+            "run --cpumax=wait run.text echo x{\n  .name (\n  1\n) true\n",
+            "run --accept=wait run.text echo x{\n  .name (\n  1\n) true\n",
+            "run --timeout=spawn (wait run.text echo x{\n .name (\n 1\n)) true\n",
         ];
 
         /// Hand-written sources for how the parser reads quoted literals:
@@ -1332,7 +1368,7 @@ mod tests {
                     }
                     let _ = write!(line, "[{},{},", tag_index(token.tag), keyword_index(token.keyword));
                     string(&mut line, token.text);
-                    let _ = write!(line, ",{},{}]", token.glued, token.next_glued);
+                    let _ = write!(line, ",{},{},{}]", token.glued, token.next_glued, token.next_line_break);
                 }
                 line.push(']');
             } else {

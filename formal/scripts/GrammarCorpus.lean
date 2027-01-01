@@ -25,6 +25,8 @@ private def usage :=
 private def fuel : Nat := 1000000000
 
 private def decodeToken (json : Json) : Except String Tok := do
+  let fields ← json.getArr?
+  if fields.size != 6 then throw s!"grammar token requires 6 fields, got {fields.size}"
   let tag ← json.getArrVal? 0 >>= (·.getNat?)
   let keyword ← json.getArrVal? 1 >>= (·.getInt?)
   let text ← json.getArrVal? 2 >>= (·.getStr?)
@@ -35,7 +37,8 @@ private def decodeToken (json : Json) : Except String Tok := do
     match Keyword.all[keyword.toNat]? with
     | some keyword => pure (some keyword)
     | none => throw s!"unknown keyword {keyword}"
-  return { tag, keyword, text, glued, nextGlued }
+  let nextLineBreak ← json.getArrVal? 5 >>= (·.getBool?)
+  return { tag, keyword, text, glued, nextGlued, nextLineBreak }
 
 private def decodeLine (line : String) : Except String (String × Bool × List Tok × String) := do
   let json ← Json.parse line
@@ -49,35 +52,38 @@ private def decodeLine (line : String) : Except String (String × Bool × List T
 private def bit (value : Bool) : Char := if value then '1' else '0'
 
 /-- The `Lookahead.lean` answers at the start of `ts`, in the corpus's
-six-character form. -/
+eight-character form. -/
 private def lookaheadRecord (ts : List Tok) : List Char :=
   [bit (nameStatementMatches binaryOperators .expression ts),
    bit (nameStatementMatches binaryOperators .command ts),
    bit (nameStatementMatches binaryOperators .procCommand ts),
    bit (argumentStartsChain ts true),
    bit (argumentStartsChain ts false),
-   match contextScopeSuffix binaryOperators ts with
-   | none => 'n'
-   | some value => bit value]
+   (match contextScopeSuffix binaryOperators ts with
+    | none => 'n'
+    | some value => bit value),
+   bit (runOptionGroupedBoundary (false, false) ts.head?),
+   bit (runOptionGroupedBoundary (false, true) ts.head?)]
 
 private def lookaheadNames : List String :=
   ["nameStatement expression", "nameStatement command", "nameStatement procCommand",
-   "argumentStartsChain attached", "argumentStartsChain spaced", "contextScopeSuffix"]
+   "argumentStartsChain attached", "argumentStartsChain spaced", "contextScopeSuffix",
+   "runOptionGroupedBoundary ordinary", "runOptionGroupedBoundary run-option"]
 
 /-- The first position and lookahead where Lean and the recorded Rust answer
 differ. -/
 private def lookaheadDifference (tokens : List Tok) (recorded : List Char) : Option String := Id.run do
-  if recorded.length != 6 * tokens.length then
+  if recorded.length != 8 * tokens.length then
     return some s!"{recorded.length} lookahead answers for {tokens.length} tokens"
   let mut rest := tokens
   let mut answers := recorded
   for position in [0:tokens.length] do
     let lean := lookaheadRecord rest
-    let rust := answers.take 6
+    let rust := answers.take 8
     for (name, l, r) in lookaheadNames.zip (lean.zip rust) do
       if l != r then return some s!"token {position}, {name}: Rust {r}, Lean {l}"
     rest := rest.drop 1
-    answers := answers.drop 6
+    answers := answers.drop 8
   return none
 
 private def check (path : String) (limit : Option Nat) : IO UInt32 := do

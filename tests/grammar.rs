@@ -61,11 +61,11 @@ fn rule_references(item: &Item, out: &mut Vec<&'static str>) {
         Item::Seq(items) | Item::Alt(items) => {
             items.iter().for_each(|item| rule_references(item, out))
         }
-        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => {
             rule_references(inner, out)
         }
         Item::List { item, .. } => rule_references(item, out),
-        Item::Term(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+        Item::Term(_) | Item::Not(_) | Item::Peek(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => {}
     }
 }
 
@@ -77,11 +77,11 @@ fn words(item: &Item, out: &mut Vec<&'static str>) {
             terms.extend(sequences.iter().flatten().copied())
         }
         Item::Seq(items) | Item::Alt(items) => items.iter().for_each(|item| words(item, out)),
-        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => {
             words(inner, out)
         }
         Item::List { item, .. } => words(item, out),
-        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => {}
     }
     out.extend(terms.into_iter().filter_map(|term| match term.class {
         Class::Word(word) => Some(word),
@@ -153,11 +153,11 @@ fn spelled_terms(item: &Item, out: &mut Vec<&'static str>) {
         Item::Term(term) => terms.push(*term),
         Item::Not(sequences) | Item::Peek(sequences) => terms.extend(sequences.iter().flatten().copied()),
         Item::Seq(items) | Item::Alt(items) => items.iter().for_each(|item| spelled_terms(item, out)),
-        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) => {
+        Item::Opt(inner) | Item::Star(inner) | Item::Plus(inner) | Item::Line(inner) | Item::Group(inner) | Item::RunOption(inner) => {
             spelled_terms(inner, out)
         }
         Item::List { item, .. } => spelled_terms(item, out),
-        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope => {}
+        Item::Rule(_) | Item::NameStatement(_) | Item::WordStart | Item::NotContextScope | Item::OptionBoundary(_) => {}
     }
     out.extend(terms.into_iter().filter_map(|term| match term.class {
         Class::Word(word) => Some(word),
@@ -491,6 +491,40 @@ const MEMBER_NEWLINE_REGRESSIONS: &[(&str, &str, bool)] = &[
     ("loose-call", "let value = f (1, 2)\n", true),
     ("loose-command-call", "f (1, 2)\n", false),
     ("malformed-dot", "f .\n", false),
+    ("direct-tail", "let value = run.text echo x{\n  .name\n", true),
+    ("grouped-tail", "let value = (run.text echo x{\n  .name)\n", true),
+    ("grouped-target", "let value = (run.text echo{\n  .name)\n", true),
+    ("grouped-comment", "let value = (run.text echo x{\n# comment\n\n  .name)\n", true),
+    ("try-run", "let value = try run.text echo x{\n  .name\n", true),
+    ("grouped-try-run", "let value = (try run.text echo x{\n  .name)\n", true),
+    ("spawn-run", "let value = spawn run.text echo x{\n  .name\n", true),
+    ("grouped-spawn-run", "let value = (spawn run.text echo x{\n  .name)\n", true),
+    ("wait-run-operand", "let value = wait run.text echo x{\n  .name\n", true),
+    ("grouped-wait-run", "let value = (wait run.text echo x{\n  .name)\n", true),
+    ("grouped-valid-require-type", "let value = (run.text echo x{\n  .require(Str))\n", true),
+    ("grouped-malformed-require-type", "let value = (run.text echo x{\n  .require(1))\n", false),
+    ("try-malformed-require-type", "let value = try run.text echo x{\n  .require(1)\n", false),
+    ("direct-require-item", "let value = run.text echo x{\n  .require(1)\n", true),
+    ("grouped-malformed-call", "let value = (run.text echo x{\n  .name(, 1))\n", false),
+    ("grouped-closed-brace-receiver", "let value = ({a: 1}\n  .a)\n", true),
+    ("require-empty", "let value = (run.text echo x{\n .require())\n", true),
+    ("require-exact-malformed", "let value = (run.text echo x{\n .require_exact(1))\n", false),
+    ("require-stripped-malformed", "let value = (run.text echo x{\n .require_stripped(1))\n", false),
+    ("wait-loose-call", "let value = (wait run.text echo x{\n .name (1))\n", true),
+    ("wait-index", "let value = (wait run.text echo x{\n .name [0])\n", true),
+    ("wait-dot", "let value = (wait run.text echo x{\n .name .field)\n", true),
+    ("wait-multiline-call", "let value = (wait run.text echo x{\n .name (\n 1))\n", true),
+    ("wait-malformed-call", "let value = (wait run.text echo x{\n .name(,1))\n", false),
+    ("wait-malformed-index", "let value = (wait run.text echo x{\n .name[)\n", false),
+    ("opt-timeout-loose-tail", "run --timeout=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
+    ("opt-timeout-loose", "run --timeout=wait run.text echo x{\n  .name (\n  1\n)\n", true),
+    ("opt-timeout-loose-printf", "run --timeout=wait run.text echo x{\n  .name (\n  printf ready\n)\n", true),
+    ("opt-timeout-tight-tail", "run --timeout=wait run.text echo x{\n  .name(\n  1\n) true\n", true),
+    ("opt-timeout-no-newline-tail", "run --timeout=wait run.text echo x{\n  .name (1) true\n", true),
+    ("opt-timeout-comment-tail", "run --timeout=wait run.text echo x{\n  .name ( # comment\n  1\n) true\n", false),
+    ("opt-cpumax-loose-tail", "run --cpumax=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
+    ("opt-accept-loose-tail", "run --accept=wait run.text echo x{\n  .name (\n  1\n) true\n", false),
+    ("opt-timeout-spawn-wait", "run --timeout=spawn (wait run.text echo x{\n .name (\n 1\n)) true\n", false),
 ];
 
 #[test]
@@ -1743,7 +1777,7 @@ fn an_error_facet_before_a_range_is_not_a_qualified_facet() {
 }
 
 /// One JSON line of the Lean corpus: the grammar tokens of a part and whether
-/// the parser accepts it. Tokens are `[tag, keyword, text, glued, next_glued]`
+/// the parser accepts it. Tokens are `[tag, keyword, text, glued, next_glued, next_line_break]`
 /// with tags and keywords as positions in `TokenTag::ALL` and `Keyword::ALL`
 /// (`-1` for no keyword).
 fn lean_corpus_line(
@@ -1780,7 +1814,7 @@ fn lean_corpus_line(
             .map_or(-1, |keyword| Keyword::ALL.iter().position(|k| *k == keyword).expect("listed keyword") as i64);
         let _ = write!(line, "[{tag},{keyword},");
         string(&mut line, token.text);
-        let _ = write!(line, ",{},{}]", token.glued, token.next_glued);
+        let _ = write!(line, ",{},{},{}]", token.glued, token.next_glued, token.next_line_break);
     }
     line.push_str("],\"lookaheads\":\"");
     line.push_str(&lookahead_record(tokens));
@@ -1788,17 +1822,19 @@ fn lean_corpus_line(
     line
 }
 
-/// The Rust lookaheads at every position of `tokens`, six characters each:
+/// The Rust lookaheads at every position of `tokens`, eight characters each:
 /// `name_statement_matches` for the expression, command and proc-command
 /// forms, `argument_starts_chain` attached and spaced (`0` or `1`), and
-/// `context_scope_suffix_lookahead` (`n` for none, else `0` or `1`).
+/// `context_scope_suffix_lookahead` (`n` for none, else `0` or `1`), and
+/// `run_option_grouped_boundary` in ordinary and run-option context.
 /// `formal/scripts/GrammarCorpus.lean` checks each against `Lookahead.lean`.
 fn lookahead_record(tokens: &[xsh::frontend::syntax::grammar::GrammarToken<'_>]) -> String {
     use xsh::frontend::syntax::grammar::{
         NameStatementForm, argument_starts_chain, context_scope_suffix_lookahead, name_statement_matches,
+        run_option_grouped_boundary,
     };
     let bit = |value: bool| if value { '1' } else { '0' };
-    let mut out = String::with_capacity(tokens.len() * 6);
+    let mut out = String::with_capacity(tokens.len() * 8);
     for position in 0..tokens.len() {
         let peek = |offset: usize| tokens.get(position + offset).copied();
         for form in [NameStatementForm::Expression, NameStatementForm::Command, NameStatementForm::ProcCommand] {
@@ -1807,6 +1843,8 @@ fn lookahead_record(tokens: &[xsh::frontend::syntax::grammar::GrammarToken<'_>])
         out.push(bit(argument_starts_chain(peek, true)));
         out.push(bit(argument_starts_chain(peek, false)));
         out.push(context_scope_suffix_lookahead(peek).map_or('n', bit));
+        out.push(bit(run_option_grouped_boundary(false, peek(0))));
+        out.push(bit(run_option_grouped_boundary(true, peek(0))));
     }
     out
 }
