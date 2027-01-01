@@ -77,14 +77,14 @@ impl RecordShorthandIndex {
         Self { rows: program.arena.source_rows() }
     }
 
-    fn records_in(&self, view: &CheckBundleView<'_>) -> Vec<ExprId> {
+    fn append_records_in(&self, view: &CheckBundleView<'_>, ids: &mut Vec<ExprId>) {
         if view.all_sources {
-            return self.rows.all_shorthand_record_ids().collect();
+            ids.extend(self.rows.all_shorthand_record_ids());
+        } else {
+            for &source in &view.source_ids {
+                ids.extend(self.rows.shorthand_record_ids(source));
+            }
         }
-        view.source_ids
-            .iter()
-            .flat_map(|&source| self.rows.shorthand_record_ids(source))
-            .collect()
     }
 }
 
@@ -132,7 +132,7 @@ impl ReturnInferenceIndex {
         let statements = view.stmt_ids();
         let mut references = Vec::new();
         let mut reference_exprs = expressions;
-        reference_exprs.extend(records.records_in(view));
+        records.append_records_in(view, &mut reference_exprs);
         reference_exprs.sort_unstable();
         reference_exprs.dedup();
         for id in reference_exprs {
@@ -1334,11 +1334,9 @@ mod shorthand_index_tests {
     fn whole_arena_references(view: &CheckBundleView<'_>) -> Vec<(Span, Name, Option<ExprId>)> {
         let program = view.program;
         let mut references = Vec::new();
-        let mut reference_exprs = view.expr_ids();
-        reference_exprs.extend(program.arena.source_rows().record_expr_ids());
-        reference_exprs.sort_unstable();
-        reference_exprs.dedup();
-        for id in reference_exprs {
+        // Independent oracle: scan every raw expression row, including
+        // records whose shorthand field source differs from the expression's.
+        for id in (0..program.arena.expr_tags.len()).map(ExprId::from_index) {
             let expr = program.arena.expr(id);
             if view.contains_source(expr.span.source_id)
                 && let ArenaExprKind::Ident(name) = expr.kind
@@ -1356,9 +1354,11 @@ mod shorthand_index_tests {
                 }
             }
         }
-        for statement_id in view.stmt_ids() {
+        for statement_id in (0..program.arena.stmt_tags.len()).map(StmtId::from_index) {
             let stmt = program.arena.stmt(statement_id);
-            if let ArenaStmtKind::TailBareIdent(name) = stmt.kind {
+            if view.contains_source(stmt.span.source_id)
+                && let ArenaStmtKind::TailBareIdent(name) = stmt.kind
+            {
                 references.push((stmt.span, name, None));
             }
         }
@@ -1384,6 +1384,12 @@ export const plain = {value: 1}
 "),
             (3, "export pure shared(q: Int) { {q} }
 "),
+            // Another chunk of the entry's source arrives after other
+            // sources, so selected source rows are not contiguous.
+            (0, "let late = 2
+let another = {late}
+late
+"),
         ];
         let parsed = texts
             .iter()
@@ -1393,10 +1399,12 @@ export const plain = {value: 1}
                 parsed
             })
             .collect::<Vec<_>>();
-        for (name, parsed) in [("first", &parsed[1]), ("second", &parsed[2]), ("third", &parsed[3])] {
+        for (name, parsed) in [("first", &parsed[1]), ("second", &parsed[2])] {
             let symbol = builder.symbol_owner().intern(name);
             builder.push_arena_module(name.to_string(), symbol, parsed.source_id(), parsed.statements);
         }
+        let symbol = builder.symbol_owner().intern("third");
+        builder.push_internal_arena_module("third".to_string(), symbol, parsed[3].source_id(), parsed[3].statements);
         let program = builder.finish_with_statements(parsed[0].statements);
         let _symbol_owner = program.symbol_owner().enter();
         let index = RecordShorthandIndex::build(&program);
@@ -1407,7 +1415,23 @@ export const plain = {value: 1}
         for module in &program.modules {
             views.push(CheckBundleView::for_module_owner(&program, module, None, module.source_id));
         }
+        let entry_with_internal = CheckBundleView::for_root(
+            &program, parsed[0].statements, None, Some(SourceId::new(0)),
+        );
+        assert!(entry_with_internal.contains_source(SourceId::new(0)));
+        assert!(entry_with_internal.contains_source(SourceId::new(3)));
+        assert!(!entry_with_internal.contains_source(SourceId::new(1)));
+        assert!(!entry_with_internal.contains_source(SourceId::new(2)));
+        views.push(entry_with_internal);
         for view in &views {
+            let expected_exprs = (0..program.arena.expr_tags.len()).map(ExprId::from_index)
+                .filter(|&id| view.contains_source(program.arena.expr_span(id).source_id))
+                .collect::<Vec<_>>();
+            let expected_stmts = (0..program.arena.stmt_tags.len()).map(StmtId::from_index)
+                .filter(|&id| view.contains_source(program.arena.stmt_span(id).source_id))
+                .collect::<Vec<_>>();
+            assert_eq!(view.expr_ids(), expected_exprs);
+            assert_eq!(view.stmt_ids(), expected_stmts);
             let expected = whole_arena_references(view);
             assert!(!expected.is_empty());
             assert_eq!(
@@ -1419,7 +1443,12 @@ export const plain = {value: 1}
         let shorthand_sources = views
             .iter()
             .skip(2)
-            .map(|view| index.records_in(view).len())
+            .take(program.modules.len())
+            .map(|view| {
+                let mut ids = Vec::new();
+                index.append_records_in(view, &mut ids);
+                ids.len()
+            })
             .collect::<Vec<_>>();
         assert_eq!(shorthand_sources, vec![2, 1, 1], "each module reads only its own records");
     }
