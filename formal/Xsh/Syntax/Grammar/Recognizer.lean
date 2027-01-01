@@ -38,7 +38,7 @@ structure Input (G : Grammar) (ts : List Tok) where
   rule_eq : ∀ name, rule name = G.rule? name
   length_eq : length = ts.length
 
-abbrev Memo := HashMap (String × Bool × Nat) (List Nat)
+abbrev Memo := HashMap (String × ReadMode × Nat) (List Nat)
 
 /-- Adds the ends in `b` that are not already in `a`. -/
 def addEnds (a b : List Nat) : List Nat :=
@@ -63,21 +63,21 @@ variable {G : Grammar} {ops : List BinaryOperator} {ts : List Tok}
 variable (G ops) (I : Input G ts)
 
 mutual
-def parse : Nat → Bool → Item → Nat → Memo → List Nat × Memo
+def parse : Nat → ReadMode → Item → Nat → Memo → List Nat × Memo
   | 0, _, _, _, memo => ([], memo)
   | fuel + 1, g, item, i, memo =>
     match item with
     | .term term =>
       (match I.tok i with
-       | some tok => if (term.inMode g).matches tok then [i + 1] else []
+       | some tok => if (term.inMode g.1).matches tok then [i + 1] else []
        | none => [], memo)
     | .nameStatement form => (if nameStatementMatches ops form (I.tail i) then [i] else [], memo)
     | .wordStart => (if argumentStartsChain (I.tail i) true then [] else [i], memo)
     | .notContextScope => (if (contextScopeSuffix ops (I.tail i)).isNone then [i] else [], memo)
     | .not sequences =>
-      (if sequences.all (fun s => !beginsWith g s (I.tail i)) then [i] else [], memo)
+      (if sequences.all (fun s => !beginsWith g.1 s (I.tail i)) then [i] else [], memo)
     | .peek sequences =>
-      (if sequences.any (fun s => beginsWith g s (I.tail i)) || i == I.length then [i] else [],
+      (if sequences.any (fun s => beginsWith g.1 s (I.tail i)) || i == I.length then [i] else [],
         memo)
     | .rule name =>
       match memo[(name, g, i)]? with
@@ -101,16 +101,19 @@ def parse : Nat → Bool → Item → Nat → Memo → List Nat × Memo
     | .line item =>
       let r := parse fuel g item i memo
       (r.1.filter fun j => ((I.tail i).take (j - i)).all (·.tag != .newline), r.2)
-    | .group item => parse fuel true item i memo
+    | .group item => parse fuel (true, g.2) item i memo
+    | .runOption item => parse fuel (g.1, true) item i memo
+    | .optionBoundary expected =>
+      (if runOptionGroupedBoundary g (I.tok i) == expected then [i] else [], memo)
 
-def parseSeq : Nat → Bool → List Item → Nat → Memo → List Nat × Memo
+def parseSeq : Nat → ReadMode → List Item → Nat → Memo → List Nat × Memo
   | 0, _, _, _, memo => ([], memo)
   | _ + 1, _, [], i, memo => ([i], memo)
   | fuel + 1, g, item :: items, i, memo =>
     let r := parse fuel g item i memo
     parseSeqFrom fuel g items r.1 r.2
 
-def parseSeqFrom : Nat → Bool → List Item → List Nat → Memo → List Nat × Memo
+def parseSeqFrom : Nat → ReadMode → List Item → List Nat → Memo → List Nat × Memo
   | 0, _, _, _, memo => ([], memo)
   | _ + 1, _, _, [], memo => ([], memo)
   | fuel + 1, g, items, k :: ks, memo =>
@@ -118,7 +121,7 @@ def parseSeqFrom : Nat → Bool → List Item → List Nat → Memo → List Nat
     let s := parseSeqFrom fuel g items ks r.2
     (addEnds r.1 s.1, s.2)
 
-def parseAlt : Nat → Bool → List Item → Nat → Memo → List Nat × Memo
+def parseAlt : Nat → ReadMode → List Item → Nat → Memo → List Nat × Memo
   | 0, _, _, _, memo => ([], memo)
   | _ + 1, _, [], _, memo => ([], memo)
   | fuel + 1, g, item :: items, i, memo =>
@@ -126,14 +129,14 @@ def parseAlt : Nat → Bool → List Item → Nat → Memo → List Nat × Memo
     let s := parseAlt fuel g items i r.2
     (addEnds r.1 s.1, s.2)
 
-def parseStar : Nat → Bool → Item → Nat → Memo → List Nat × Memo
+def parseStar : Nat → ReadMode → Item → Nat → Memo → List Nat × Memo
   | 0, _, _, _, memo => ([], memo)
   | fuel + 1, g, item, i, memo =>
     let r := parse fuel g item i memo
     let s := parseStarFrom fuel g item (r.1.filter (· > i)) r.2
     (addEnds [i] s.1, s.2)
 
-def parseStarFrom : Nat → Bool → Item → List Nat → Memo → List Nat × Memo
+def parseStarFrom : Nat → ReadMode → Item → List Nat → Memo → List Nat × Memo
   | 0, _, _, _, memo => ([], memo)
   | _ + 1, _, _, [], memo => ([], memo)
   | fuel + 1, g, item, k :: ks, memo =>
@@ -316,8 +319,21 @@ theorem soundAt_succ {fuel : Nat} (ih : SoundAt ops I fuel) : SoundAt ops I (fue
       exact .line (hd e he) (by rw [lineSpan, ← I.tail_eq]; exact hline)
     | group item =>
       simp only [parse]
-      obtain ⟨hs, hd⟩ := ih.parse true item i memo hm
+      obtain ⟨hs, hd⟩ := ih.parse (true, g.2) item i memo hm
       exact ⟨hs, fun e he => .group (hd e he)⟩
+    | runOption item =>
+      simp only [parse]
+      obtain ⟨hs, hd⟩ := ih.parse (g.1, true) item i memo hm
+      exact ⟨hs, fun e he => .runOption (hd e he)⟩
+    | optionBoundary expected =>
+      simp only [parse]
+      refine ⟨hm, ?_⟩
+      intro e he
+      split at he
+      · rename_i h
+        simp at he; subst he
+        exact .optionBoundary (by rw [← I.tok_eq]; simpa using h)
+      · simp at he
   seq := by
     intro g items i memo hm
     cases items with
@@ -395,7 +411,7 @@ theorem parse_sound {fuel g item i memo e} (hm : MemoSound G ops ts memo)
 
 /-- Whether the start rule derives the whole input with this fuel. -/
 def recognize (fuel : Nat) : Bool :=
-  (parse G ops I fuel false (.rule G.start) 0 ∅).1.contains I.length
+  (parse G ops I fuel (false, false) (.rule G.start) 0 ∅).1.contains I.length
 
 /-- An accepted input is a sentence. -/
 theorem recognize_sound {fuel} (h : recognize ops I fuel = true) : Sentence G ops ts := by

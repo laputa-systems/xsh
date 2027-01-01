@@ -55,12 +55,15 @@ private def decodeDiagnostic (json : Json) : Except String (String × Nat × Nat
   return (code, ← nat json 1, ← nat json 2)
 
 private def decodeTok (json : Json) : Except String Tok := do
+  let fields ← json.getArr?
+  if fields.size != 6 then throw s!"grammar token requires 6 fields, got {fields.size}"
   let tag ← tagOf (← nat json 0)
   let keyword ← keywordOf (← json.getArrVal? 1 >>= (·.getInt?))
   let text ← json.getArrVal? 2 >>= (·.getStr?)
   let glued ← json.getArrVal? 3 >>= (·.getBool?)
   let nextGlued ← json.getArrVal? 4 >>= (·.getBool?)
-  return { tag, keyword, text, glued, nextGlued }
+  let nextLineBreak ← json.getArrVal? 5 >>= (·.getBool?)
+  return { tag, keyword, text, glued, nextGlued, nextLineBreak }
 
 private def utf8 (text : String) : List UInt8 := text.toUTF8.toList
 

@@ -383,6 +383,7 @@ fn name_statement_text(form: NameStatementForm) -> &'static str {
         NameStatementForm::Expression => ".expression",
         NameStatementForm::Command => ".command",
         NameStatementForm::ProcCommand => ".procCommand",
+        NameStatementForm::Context => ".context",
     }
 }
 
@@ -439,6 +440,8 @@ fn item_text(item: &Item, depth: usize, out: &mut String) {
         }
         Item::Line(inner) => unary("line", inner, out),
         Item::Group(inner) => unary("group", inner, out),
+        Item::RunOption(inner) => unary("runOption", inner, out),
+        Item::OptionBoundary(expected) => { let _ = write!(out, "{indent}.optionBoundary {expected}"); }
     }
 }
 
@@ -1042,7 +1045,7 @@ mod tests {
 
         /// Hand-written sources for the lexer decisions that the
         /// repository rarely or never makes.
-        pub const EDGES: [&str; 41] = [
+        pub const EDGES: [&str; 108] = [
             "",
             "\"unterminated",
             "\"a\\",
@@ -1084,6 +1087,73 @@ mod tests {
             "a-b-c a- -a",
             "x\n# c\n\n  |> f\n.y\n. 1\nand z\nnot in w\n- v",
             "\"\"\"\"\"\"\" \"\"\"a\"\"\"\"",
+            "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message",
+            "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message\n",
+            "error FirstError = Invalid\nerror SecondError = Invalid\n\npure check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n}\n\nprint check_failure(\"invalid input\").message\n",
+            "echo {\n.Invalid(message)\n",
+            "echo literal\n.Invalid(message)\n",
+            "echo literal\n# comment\n\n.Invalid(message)\n",
+            "pure check_failure(message: Str) -> FirstError {\n# comment\n\n.Invalid(message)\n}\n",
+            "let value = f()\n  .name\n",
+            "let value = f()\n# comment\n\n  .name\n",
+            "let value = f().name\n",
+            "f(1, 2)\n",
+            "let value = f (1, 2)\n",
+            "f (1, 2)\n",
+            "f .\n",
+            "let value = run.text echo x{\n  .name\n",
+            "let value = (run.text echo x{\n  .name)\n",
+            "let value = (run.text echo{\n  .name)\n",
+            "let value = (run.text echo x{\n# comment\n\n  .name)\n",
+            "let value = try run.text echo x{\n  .name\n",
+            "let value = (try run.text echo x{\n  .name)\n",
+            "let value = spawn run.text echo x{\n  .name\n",
+            "let value = (spawn run.text echo x{\n  .name)\n",
+            "let value = wait run.text echo x{\n  .name\n",
+            "let value = (wait run.text echo x{\n  .name)\n",
+            "let value = (run.text echo x{\n  .require(Str))\n",
+            "let value = (run.text echo x{\n  .require(1))\n",
+            "let value = try run.text echo x{\n  .require(1)\n",
+            "let value = run.text echo x{\n  .require(1)\n",
+            "let value = (run.text echo x{\n  .name(, 1))\n",
+            "let value = ({a: 1}\n  .a)\n",
+            "let value = (run.text echo x{\n .require())\n",
+            "let value = (run.text echo x{\n .require_exact(1))\n",
+            "let value = (run.text echo x{\n .require_stripped(1))\n",
+            "let value = (wait run.text echo x{\n .name (1))\n",
+            "let value = (wait run.text echo x{\n .name [0])\n",
+            "let value = (wait run.text echo x{\n .name .field)\n",
+            "let value = (wait run.text echo x{\n .name (\n 1))\n",
+            "let value = (wait run.text echo x{\n .name(,1))\n",
+            "let value = (wait run.text echo x{\n .name[)\n",
+            "run --timeout=wait run.text echo x{\n  .name (\n  1\n) true\n",
+            "run --timeout=wait run.text echo x{\n  .name (\n  1\n)\n",
+            "run --timeout=wait run.text echo x{\n  .name (\n  printf ready\n)\n",
+            "run --timeout=wait run.text echo x{\n  .name(\n  1\n) true\n",
+            "run --timeout=wait run.text echo x{\n  .name (1) true\n",
+            "run --timeout=wait run.text echo x{\n  .name ( # comment\n  1\n) true\n",
+            "run --cpumax=wait run.text echo x{\n  .name (\n  1\n) true\n",
+            "run --accept=wait run.text echo x{\n  .name (\n  1\n) true\n",
+            "run --timeout=spawn (wait run.text echo x{\n .name (\n 1\n)) true\n",
+            "- - ! try { } < x * - { | x |\n}? and ctx ( ) < ( ) and ( ) < y and value |> enumerate\n. type |> batch\n. c? { ; | value | } as pure ( ) -> value . a ? / { [ ( ) <= c ] : Thing for { } in c > ( ) } == env ( ( ) > c ) { ; | Thing , | } not in retry backoff 2m .. 5s within 1h { | a | } % with Thing = y\n{\n} / ctx items { enum y { items } } as Stream [ proc ( ) -> a ] [ proc ( ) -> items , proc ( ) -> a ] ? not in\n- ctx a > ( ) { | x\n| } * ! wait ! y as Stream [ pure ( ) -> items ] [ items ? ] ? & true not in [ ] and ( a or ( ) ) <=\n! - { Thing : a < ( ) for value in ( ) >= b } as pure ( ) -> Set [ c ] ? as proc ( ) -> proc ( ) [ ] -> a %\n{ } unless within c . items { ; | a | } . require_stripped ( ) % [ ] <=\nx? as Set [ a ? ] ?\n",
+            "ctx a\n.c {}\n",
+            "ctx a\n.c? {}\n",
+            "ctx a # c\n.c? {}\n",
+            "ctx a .c? {}\n",
+            "ctx (a\n .c?) {}\n",
+            "ctx a\n .c?\n",
+            "let value = ctx a\n.c? {}\n",
+            "let value = ctx a .c? {}\n",
+            "- ctx a |> enumerate\n.c? {}\n",
+            "ctx (a)\n .c {}\n",
+            "ctx (a # comment\n .c) {}\n",
+            "ctx a(\n b) {}\n",
+            "let value = ctx a(\n b)\n {}\n",
+            "ctx a\n {}\n",
+            "ctx a # comment\n {}\n",
+            "let value = ctx a\n {}\n",
+            "ctx a\n + b {}\n",
+            "ctx (a\n + b) {}\n",
         ];
 
         /// Hand-written sources for how the parser reads quoted literals:
@@ -1318,7 +1388,7 @@ mod tests {
                     }
                     let _ = write!(line, "[{},{},", tag_index(token.tag), keyword_index(token.keyword));
                     string(&mut line, token.text);
-                    let _ = write!(line, ",{},{}]", token.glued, token.next_glued);
+                    let _ = write!(line, ",{},{},{}]", token.glued, token.next_glued, token.next_line_break);
                 }
                 line.push(']');
             } else {
