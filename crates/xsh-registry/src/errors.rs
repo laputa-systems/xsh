@@ -177,6 +177,7 @@ pub fn builtin_error_families() -> Vec<ErrorFamily> {
         archive_error_family(),
         ssh_error_family(),
         sqlite_error_family(),
+        hv_error_family(),
     ]
 }
 
@@ -476,6 +477,36 @@ pub fn ssh_error_family() -> ErrorFamily {
         variants: SSH_ERROR_VARIANTS,
     }
 }
+
+/// The failures of the `darwin` module. `Denied` means Hypervisor.framework
+/// refused access, which on macOS means the executable lacks the
+/// `com.apple.security.hypervisor` entitlement or the host refused to create
+/// a VM. `Unsupported` means the host or platform lacks the capability, such
+/// as the module off Apple Silicon or a missing GIC. `Invalid` is a rejected
+/// argument or state, and `Busy` a resource another holder keeps, such as the
+/// process's one VM. `Host` carries the failing host return code in `code`:
+/// a Hypervisor.framework `hv_return_t` or, for a host call such as opening a
+/// descriptor, its errno.
+pub fn hv_error_family() -> ErrorFamily {
+    ErrorFamily {
+        name: "HvError",
+        fields: vec![
+            ErrorField { name: "message", ty: Type::Str },
+            ErrorField { name: "operation", ty: Type::Str },
+            ErrorField { name: "code", ty: Type::Optional(Box::new(Type::Int)) },
+        ],
+        variants: HV_ERROR_VARIANTS,
+    }
+}
+
+pub const HV_ERROR_VARIANTS: &[ErrorVariant] = &[
+    ErrorVariant { name: "Denied", facets: &[ErrorFacet::PermissionDenied] },
+    ErrorVariant { name: "Unsupported", facets: &[] },
+    ErrorVariant { name: "Invalid", facets: &[ErrorFacet::InvalidData] },
+    ErrorVariant { name: "Busy", facets: &[] },
+    ErrorVariant { name: "Closed", facets: &[] },
+    ErrorVariant { name: "Host", facets: &[ErrorFacet::HostIo] },
+];
 
 pub fn sqlite_error_family() -> ErrorFamily {
     ErrorFamily {

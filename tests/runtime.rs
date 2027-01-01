@@ -16,6 +16,8 @@ mod collections;
 mod common;
 #[path = "runtime/coverage.rs"]
 mod coverage;
+#[path = "runtime/darwin_hv.rs"]
+mod darwin_hv;
 #[path = "runtime/linux.rs"]
 mod linux;
 #[path = "runtime/modules.rs"]

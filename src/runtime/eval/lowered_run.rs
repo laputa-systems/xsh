@@ -78,6 +78,7 @@ mod module_net_socket;
 pub(crate) use module_net_socket::Http2Socket;
 mod module_process;
 mod module_ssh;
+mod module_darwin;
 mod module_sqlite;
 #[cfg(feature = "native-tests")]
 mod module_test;
@@ -8401,6 +8402,38 @@ impl Evaluator {
             callable; RuntimeOp::SshInfo if values.len() == 1 => return self.eval_lowered_ssh_info_values(values, span),
             callable; RuntimeOp::SshCertainty if values.len() == 1 => return self.eval_lowered_ssh_certainty_values(values, span),
             callable; RuntimeOp::SshClose | RuntimeOp::SshCloseIfOpen if values.len() == 1 => return self.eval_lowered_ssh_close_values(op, values, span),
+            callable; RuntimeOp::DarwinHvVmCreate
+                | RuntimeOp::DarwinHvVmDestroy
+                | RuntimeOp::DarwinHvMaxVcpuCount
+                | RuntimeOp::DarwinHvPageSize
+                | RuntimeOp::DarwinHvVmMap
+                | RuntimeOp::DarwinHvVmUnmap
+                | RuntimeOp::DarwinHvVcpuCreate
+                | RuntimeOp::DarwinHvVcpuDestroy
+                | RuntimeOp::DarwinHvResume
+                | RuntimeOp::DarwinHvExited
+                | RuntimeOp::DarwinHvTakeExit
+                | RuntimeOp::DarwinHvStop
+                | RuntimeOp::DarwinHvGetReg
+                | RuntimeOp::DarwinHvSetReg
+                | RuntimeOp::DarwinHvGetSysReg
+                | RuntimeOp::DarwinHvSetSysReg
+                | RuntimeOp::DarwinHvGetSimdReg
+                | RuntimeOp::DarwinHvSetSimdReg
+                | RuntimeOp::DarwinHvRegisters
+                | RuntimeOp::DarwinHvSysRegisters
+                | RuntimeOp::DarwinHvSimdRegisters
+                | RuntimeOp::DarwinHvSetPendingInterrupt
+                | RuntimeOp::DarwinHvGetVtimerMask
+                | RuntimeOp::DarwinHvSetVtimerMask
+                | RuntimeOp::DarwinHvGetVtimerOffset
+                | RuntimeOp::DarwinHvSetVtimerOffset
+                | RuntimeOp::DarwinHvGetExecTime
+                | RuntimeOp::DarwinHvGicConfig
+                | RuntimeOp::DarwinHvGicCreate
+                | RuntimeOp::DarwinHvGicDestroy
+                | RuntimeOp::DarwinHvSetSpi
+                | RuntimeOp::DarwinHvSetIrq => return self.eval_lowered_darwin_hv(op, values, span),
             callable; RuntimeOp::SqliteOpen | RuntimeOp::SqliteMemory => return self.eval_lowered_sqlite_open(op, values, span),
             callable; RuntimeOp::SqliteExecute | RuntimeOp::SqliteQuery | RuntimeOp::SqliteBegin | RuntimeOp::SqliteCommit | RuntimeOp::SqliteRollback | RuntimeOp::SqliteInTransaction | RuntimeOp::SqliteClose | RuntimeOp::SqliteCloseIfOpen => return self.eval_lowered_sqlite_call(op, values, span),
             callable; RuntimeOp::NetRequest if values.len() == 1 => return self.eval_lowered_net_request_values(values, span),
