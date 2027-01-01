@@ -7,7 +7,7 @@
   },
   "title": "Avoid the BTreeMap<Name, Type> iteration in the runtime's Map[Str, Type] path (87 ms on voxl)",
   "priority": "P3",
-  "state": "open",
+  "state": "closed",
   "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: `voxl-bundles` spends 134 ms (11.1%) in XSH sema/syntax/symbol work, of which `BTreeMap<Name, Type>::iter::next` is 87 ms — a `Map[Str, Type]` iteration inside the runtime — plus `Type::has_unsigned_constraint` 16 ms and `compare_with_dynamic` 8 ms.",
   "recommendation": "Remove the BTreeMap iteration from this hot path: keep record/nominal field tables as a Vec sorted by Name (lookup by binary search, iteration in order) or cache the iterated result, and cache `has_unsigned_constraint` with the type id. Behaviour must not change.",
   "done_when": [
@@ -18,5 +18,10 @@
     "src/runtime/eval",
     "src/modules",
     "docs/measurements"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "c1693771a082dffdd1f1646102ad9de80ba584fb",
+    "verified": "On sentry macOS arm64 (verification profile, XTS fdd00a72, interleaved pairs, load 5-16), the ticket's 87 ms BTreeMap<Name, Type> iteration is the pre-XSH-752-residual runtime parameter walk: base c7b600606 answers parameter checks from the semantic pool (d3f81532f), and master warm voxl samples show no BTreeMap<Name, Type> iterator. The remaining record field-table walks are in full verification (XSH_PREPARED_CACHE_VERIFY=1): record flags and materialized-Type caches cut receipt phases.full on `src/xts.xsh -- --help` from 285.68 -> 251.03 ms median (-12.1%; 8 pairs; other pairs -12% to -15%), wall 333.01 -> 301.48 ms; voxl-bundles four-step row phases.full 276.63 -> 234.05 ms (-15.4%), row wall 2,037.21 -> 1,920.38 ms (-5.7%); trusted warm row neutral (1,018.38 -> 1,030.81 ms). Sample self time: has_unsigned_constraint 81 -> 0 samples, contains_typed_callable 5 -> 0, Type::PartialEq 60 -> 24, BTreeMap<Name, Type> occurrences 283 -> 119. Outputs byte-identical (voxl artifacts and --help stdout match the XSH-774 baseline). Tests: cargo dev gate 16 selected cases passed (native-formal/tests/scripts rerun 97 passed after a load timeout); lib sema:: 1060, indexed::full 1550, runtime::eval 2204; integration sema 68; xsht test prepared-cache 36 passed 2 skipped; native-lex compare/compare-cases 0 differ. Recorded in docs/measurements/XSH-776.md."
+  }
 }
