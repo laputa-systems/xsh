@@ -77,6 +77,7 @@ enum Observation {
     Absent,
     File {
         device: u64, inode: u64, mode: u32, size: u64,
+        accessed: i64, accessed_ns: i64,
         modified: i64, modified_ns: i64, changed: i64, changed_ns: i64,
     },
 }
@@ -95,6 +96,7 @@ impl Observation {
         match fs::symlink_metadata(path) {
             Ok(m) if m.is_file() => Some(Self::File {
                 device: m.dev(), inode: m.ino(), mode: m.mode(), size: m.len(),
+                accessed: m.atime(), accessed_ns: m.atime_nsec(),
                 modified: m.mtime(), modified_ns: m.mtime_nsec(), changed: m.ctime(), changed_ns: m.ctime_nsec(),
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self::Absent),
@@ -119,6 +121,7 @@ struct Entry {
 struct Index {
     schema: u32,
     revision: String,
+    checkout: String,
     project: String,
     filters: Vec<String>,
     runner: String,
@@ -162,7 +165,9 @@ fn runner() -> Result<String, String> {
 fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Result<Index, String> {
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let project = relative(&repo.root, &cwd).ok_or("unsupported project path")?;
+    let checkout = sha256_reader(repo.root.as_os_str().as_encoded_bytes()).map_err(|error| error.to_string())?;
     let mut tests = Vec::with_capacity(cases.len());
+    let mut resolved = BTreeMap::<&str, String>::new();
     for case in cases {
         let inputs = match case {
             TestCase::Native(native) => &native.inputs,
@@ -171,12 +176,18 @@ fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Resu
         }.as_ref().ok_or("missing discovery evidence")?;
         let mut sources = BTreeSet::new();
         for source in std::iter::once(case.file()).chain(inputs.imports.iter().map(String::as_str)) {
+            if let Some(name) = resolved.get(source) {
+                sources.insert(name.clone());
+                continue;
+            }
             let path = cwd.join(source);
             let normalized = lexical_normalize(&path);
             if source.contains('\u{fffd}') || path.canonicalize().ok().as_deref() != Some(&normalized) {
                 return Err(format!("unresolved or aliased source for {}", case.id()));
             }
-            sources.insert(relative(&repo.root, &normalized).ok_or("non-project source")?);
+            let name = relative(&repo.root, &normalized).ok_or("non-project source")?;
+            resolved.insert(source, name.clone());
+            sources.insert(name);
         }
         tests.push(Entry {
             id: case.id().to_owned(),
@@ -185,7 +196,7 @@ fn inventory(repo: &Checkout, cases: &[TestCase], options: &TestOptions) -> Resu
             always: inputs.opaque.or(inputs.filesystem.then_some("unobserved filesystem")).map(String::from),
         });
     }
-    Ok(Index { schema: 2, revision: repo.revision.clone(), project, filters: options.filters.clone(), runner: runner()?,
+    Ok(Index { schema: 3, revision: repo.revision.clone(), checkout, project, filters: options.filters.clone(), runner: runner()?,
         force_frames: options.force_frames, tests })
 }
 
@@ -221,7 +232,7 @@ impl Index {
         let (checksum, body) = bytes.split_once('\n').ok_or("malformed impact index")?;
         if checksum != digest(body)? { return Err("impact index checksum mismatch".into()); }
         let index: Self = deser_json::from_str(body).map_err(|_| "invalid impact data")?;
-        if index.schema != 2 { return Err("unsupported impact index".into()); }
+        if index.schema != 3 { return Err("unsupported impact index".into()); }
         Ok(index)
     }
 }
@@ -244,7 +255,8 @@ fn select(path: &Path, cases: &[TestCase], options: &TestOptions) -> Result<(BTr
     let saved = Index::load(path)?;
     let repo = checkout::current()?;
     let current = inventory(&repo, cases, options)?;
-    if saved.project != current.project || saved.runner != current.runner || saved.force_frames != current.force_frames {
+    if saved.checkout != current.checkout || saved.project != current.project
+        || saved.runner != current.runner || saved.force_frames != current.force_frames {
         return Err("runner or project changed".into());
     }
     if saved.filters != current.filters || saved.tests.len() != current.tests.len() {

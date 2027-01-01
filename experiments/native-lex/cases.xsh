@@ -2517,3 +2517,138 @@ test test_plain_return_propagation {
     }
   }
 }
+
+# --- calls and comprehensions inside operands ------------------------------
+
+type OperandRecord = {value: Int, label: Str}
+
+pure operand_record(n: Int, text: Str) -> OperandRecord {
+  {value: n + text.byte_len(), label: text}
+}
+
+pure operand_text(n: Int, text: Str) -> Str {
+  if n == 0 { text.lower() } else { text + f"!{n}" }
+}
+
+pure operand_list(n: Int, text: Str) -> List[Int] {
+  [n, text.byte_len(), n * 2]
+}
+
+# A call in an index operand, a call as an indexed base, a call in a field
+# operand and a call as a method receiver.
+pure case_operand_call(n: Int, text: Str) -> List[Int] {
+  let list = operand_list(n, text)
+  let indexed = list[operand_list(0, text)[0] + text.byte_len() % 3]
+  let from_call = operand_list(n, text)[1]
+  let record = operand_record(n, text)
+  let field = operand_record(n, text).value
+  [indexed, from_call, record.value, field]
+}
+
+# A call receiver of a method, a call argument, and a list with a spliced
+# comprehension as a join receiver.
+pure case_operand_method(n: Int, text: Str) -> List[Str] {
+  let parts = [text, @[piece for piece in ["a", "b"] if piece != text]]
+  let joined = parts.join(".")
+  let lowered = operand_text(n, text).lower()
+  let split = operand_text(n, text).split(",").join("|")
+  let cut = operand_text(n, text).byte_slice(0, text.byte_len())
+  [lowered, joined, split, cut]
+}
+
+# --- Set operations ---------------------------------------------------------
+
+pure case_set_ops(n: Int, text: Str) -> List[Int] {
+  var seen: Set[Str] = set.empty()
+  seen = seen.add(text)
+  seen = seen.add("shared")
+  seen = seen.add("shared")
+  let trimmed = seen.remove("shared")
+  let values = trimmed.to_list()
+  let _ = n
+  [
+    seen.len(),
+    trimmed.len(),
+    if text in seen { 1 } else { 0 },
+    if "shared" in seen { 1 } else { 0 },
+    if "shared" in trimmed { 1 } else { 0 },
+    if text not in trimmed { 1 } else { 0 },
+    if seen.is_empty() { 1 } else { 0 },
+    if trimmed.is_empty() { 1 } else { 0 },
+    values.len(),
+  ]
+}
+
+pure case_set_binary(n: Int, text: Str) -> List[Int] {
+  let left: Set[Int] = set.from([n, 1, 2])
+  let right: Set[Int] = set.from([2, 3, text.byte_len()])
+  let union = left | right
+  let inter = left & right
+  let diff = left - right
+  [
+    union.len(),
+    inter.len(),
+    diff.len(),
+    if n in union { 1 } else { 0 },
+    if n in diff { 1 } else { 0 },
+  ]
+}
+
+# A refused callee returns a Set through a hybrid boundary.
+pure hybrid_set_leaf(k: Int, text: Str) -> Set[Str] {
+  let extra = text.lines().len()
+  set.from([text, f"{k}", f"{extra}"])
+}
+
+pure case_hybrid_set(n: Int, text: Str) -> List[Int] {
+  let values = hybrid_set_leaf(n, text)
+  let added = values.add("x")
+  [values.len(), added.len(), if text in added { 1 } else { 0 }]
+}
+
+# --- match alternations and enum error payloads -----------------------------
+
+pure case_alternation_match(n: Int, text: Str) -> Int {
+  let size: Size = if n < 0 { Empty } else if n == 0 { Short } else { Long }
+  match size {
+    Empty | Short => text.byte_len()
+    Long => n
+  }
+}
+
+enum OutcomeError { Unsupported, Other }
+
+pure outcome_fetch(n: Int) -> Result[Int, OutcomeError] {
+  return Err(Unsupported) when n < 0
+  Ok(n + 1)
+}
+
+pure outcome_relay(n: Int) -> Result[Int, OutcomeError] {
+  Ok(outcome_fetch(n)? + 2)
+}
+
+pure case_enum_error(n: Int, text: Str) -> Result[List[Int], OutcomeError] {
+  let value = outcome_relay(n)?
+  Ok([value, text.byte_len()])
+}
+
+test test_operand_and_set_admission {
+  assert case_operand_call(1, "ab") == [2, 2, 3, 3]
+  assert case_operand_method(1, "ab") == ["ab!1", "ab.a.b", "ab!1", "ab"]
+  assert case_set_ops(1, "x") == [2, 1, 1, 1, 0, 0, 0, 0, 1]
+  assert case_set_binary(1, "ab") == [3, 1, 1, 1, 1]
+  assert case_hybrid_set(1, "ab") == [2, 3, 1]
+  assert case_alternation_match(-1, "ab") == 2
+  assert case_alternation_match(0, "ab") == 2
+  assert case_alternation_match(7, "ab") == 7
+  match case_enum_error(-1, "ab") {
+    Ok(_) => assert false
+    Err(.Unsupported) => {}
+    Err(.Other) => assert false
+  }
+  if let Ok(values) = case_enum_error(2, "ab") {
+    assert values == [5, 2]
+  } else {
+    assert false
+  }
+}

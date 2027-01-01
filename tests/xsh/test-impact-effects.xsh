@@ -2,11 +2,17 @@ type Captured = {status: Status, stdout: Str, stderr: Str}
 type Impact = {selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str]}
 enum Effect { Environment, Subprocess, Glob, Ignored, Symlink }
 
-proc invoke(ctx: TestContext, root: Path, args: List[Str], value: Str) -> Result[Captured] {
+proc invoke(ctx: TestContext, root: Path, args: List[Str], value: Str, posix: Str? = null) -> Result[Captured] {
   let tool = fp"{ctx.xsh_bin.parent()}/xsht"
   let out = fp"{root}/.work/stdout"
   let err = fp"{root}/.work/stderr"
-  let command = process.command_argv(tool, [tool, "test", @args], cwd: root, env: {XSH_IMPACT_TOKEN: value}, stdout: out, stderr: err)
+  let path = env.get_or("PATH", "/usr/bin:/bin")?
+  let environment: Record = if let setting = posix {
+    {PATH: path, HOME: f"{root}/.work", TMPDIR: f"{root}/.work", XSH_IMPACT_TOKEN: value, POSIXLY_CORRECT: setting}
+  } else {
+    {PATH: path, HOME: f"{root}/.work", TMPDIR: f"{root}/.work", XSH_IMPACT_TOKEN: value}
+  }
+  let command = process.command_argv(tool, [tool, "test", @args], cwd: root, env_clear: true, env: environment, stdout: out, stderr: err)
   let status = process.run(command)?
   Ok({status, stdout: out.read_text()?, stderr: err.read_text()?})
 }
@@ -132,4 +138,46 @@ test test_metadata_change_while_omitted { |ctx|
   assert result.status.exited_with(2), result.stdout + result.stderr
   assert "workspace changed" in result.stderr, result.stderr
   assert !fp"{root}/.work/report".exists()?
+}
+
+proc cli_gnu_environment_change(ctx: TestContext, posix: Str, shadow: Bool) {
+  let root = project(ctx, "test alpha { let parsed = cli.parse([\"a\", \"-v\"], {gnu: {prog: \"demo\"}, verbose: {form: \"-v --verbose\", default: false}, paths: {form: \"...FILE\"}})?; assert parsed.verbose and parsed.paths == [\"a\"] }\n")?
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  let extra = if shadow { ["--shadow"] } else { [] }
+  let output = invoke(ctx, root, ["--affected", ".work/index", "--impact-json", ".work/report", @extra], "original", posix)?
+  let report = json.read(fp"{root}/.work/report")?.require(Impact)?
+  assert output.status.exited_with(1), output.stdout + output.stderr
+  assert "tests/a.xsh::alpha" in report.selected_ids
+  assert "tests/a.xsh::alpha" not in report.omitted_ids
+  assert report.missed_failures == []
+}
+
+test test_cli_gnu_environment_affected { |ctx| cli_gnu_environment_change(ctx, "1", false) }
+test test_cli_gnu_environment_shadow { |ctx| cli_gnu_environment_change(ctx, "1", true) }
+test test_cli_gnu_empty_environment_affected { |ctx| cli_gnu_environment_change(ctx, "", false) }
+test test_cli_gnu_empty_environment_shadow { |ctx| cli_gnu_environment_change(ctx, "", true) }
+
+test test_file_read_cannot_mask_filesystem_state { |ctx|
+  let root = project(ctx, r"""
+test capacity [fs, error] {
+  let path = p"data/tracked.txt"
+  assert fs.filesystem_stats(path)?.blocks_1k > 0
+}
+test mask [fs, error] {
+  assert p"data/tracked.txt".read_text()? == "tracked\n"
+  assert fs.umask()? >= 0
+}
+test ordinary [fs, error] {
+  assert p"data/tracked.txt".read_text()? == "tracked\n"
+}
+""")?
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  let args = ["--affected", ".work/index", "--impact-json", ".work/report"]
+  for extra in [[], ["--shadow"]] {
+    let output = invoke(ctx, root, [@args, @extra], "original")?
+    assert output.status.exited_with(0), output.stdout + output.stderr
+    let report = json.read(fp"{root}/.work/report")?.require(Impact)?
+    assert report.selected_ids == ["tests/a.xsh::capacity", "tests/a.xsh::mask", "tests/b.xsh::beta"]
+    assert report.omitted_ids == ["tests/a.xsh::ordinary"] and report.missed_failures == []
+  }
 }

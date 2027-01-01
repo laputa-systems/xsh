@@ -7,7 +7,7 @@
   },
   "title": "Compile the recursive parser/emitter frames, not only leaf helpers (boundary cost per call)",
   "priority": "P3",
-  "state": "open",
+  "state": "closed",
   "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: compiled XTS functions are only 3.8 ms/row (0.3%) — native-lex compiles leaf helpers (`scan`, `punct_at`, `word_at`, `expect`, `name_token`, `operator_text`, `literal_type`, `locate`, `identifier`, `exact_word`, `spelled`, `trivia_follows`, `async_function_follows`, `current_scopes`; 68 dispatch lines on project, 566 on voxl) while the recursive parser/emitter frames stay interpreted: `expression` 324 ms, `function_statement` 75, `parse_as` 53, `scanner.scan` 210 ms, `emit_lines`. Every call from an interpreted frame to a compiled leaf crosses a validated boundary.",
   "recommendation": "Admit the recursive parser frames into hybrid compilation — bottom-up: `scanner.scan` then `expression`/`parse_as`/`function_statement` — by compiling mutually recursive functions with direct native-to-native calls, or by inlining the boundary for the hot leaves; measure dispatch-line/boundary counts per row before and after.",
   "done_when": [
@@ -18,5 +18,10 @@
     "experiments/native-lex",
     "src/runtime/eval/lowered_run",
     "docs/measurements"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "a443430d38e57ae4a817112f6ae7315ea464533b",
+    "verified": "PR #1948 (head a443430d38e5, branch perf/xsh-777-residual-frames) on macOS arm64 (sentry), 2027-01-01. Cause: after #1944 parse_as was refused for `a call inside an operand` and emit_lines for the Set value type (plus match alternations and enum error payloads). Fix in experiments/native-lex: a call, comprehension or pipeline inside a runtime call's operand is bound to a local before the runtime borrow; Ty::Set with set.empty/set.from, len/is_empty/add/remove/to_list/to_set, membership and | & -; Pattern::Alternation arms that bind nothing; enum error payloads in Result with the interpreter's traceback; map comprehension key/value slots stay owned and a slice binds calling bounds. XTS tree 1e3b1e69: package --hybrid compiles 1758 of 1846 functions (was 1658), parse_as and emit_lines compiled, 88 refusals remain outside the parser/emitter frames. Per-row profile of `emit tests/project` (verification profile): boundary sites hit 109 -> 9, boundary calls 192 -> 11 (native 183 -> 10, interpreted 9 -> 1, the last being parser.legacy_function refused for ExprRecordUpdate); compiled entries 445 -> 478, all calls 454 -> 479. Timing (4 alternating rounds vs a master 41dd0d1fa binary): emit median 0.305 -> 0.30 s, --help 0.31 -> 0.295, check 0.325 -> 0.325, solid neutral; outputs byte-identical (emit SHA-256 6f799699..., --help c5758493..., check silent exit 0 on both). Differential: compare-cases 4284 inputs / 746 fail / 0 differ, --hybrid 4788 / 843 / 0, compare 4346 / 793 / 0; cargo test --locked --features native-lex --lib native_lex 19 passed; xsht lint cases.xsh clean."
+  }
 }

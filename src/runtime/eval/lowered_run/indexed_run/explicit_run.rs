@@ -2471,6 +2471,21 @@ fn context_boundaries(work: &[FrameWork]) -> usize {
         .count()
 }
 
+// The value-binding frame paths differ only in executable ownership and in
+// when their verified target is resolved. Keep their shared machine setup in
+// one executor while preserving the ordinary call's post-binding lookup.
+enum ValueFrameEntry<'p> {
+    Root {
+        program: &'p Arc<FullProgram>,
+        invocation: PreparedInvocationBindings,
+    },
+    #[cfg(feature = "native-lex")]
+    Boundary {
+        program: &'p FullProgram,
+        index: usize,
+    },
+}
+
 impl Evaluator {
     pub(super) fn enter_frame_machine(&self, span: Span) -> Result<FrameMachineGuard, RuntimeError> {
         if self.frame_machine_depth.fetch_add(1, Ordering::Relaxed) >= MAX_FRAME_MACHINE_DEPTH {
@@ -2503,14 +2518,40 @@ impl Evaluator {
         }
         let _machine = self.enter_frame_machine(call_span)?;
         let _symbols = program.symbol_owner().enter();
+        self.run_indexed_value_frames(
+            ValueFrameEntry::Root { program, invocation }, function, kind, values, call_span,
+        )
+    }
+
+    fn run_indexed_value_frames<'p>(
+        &mut self,
+        entry: ValueFrameEntry<'p>,
+        function: LoweredFunctionKey,
+        kind: CallableKind,
+        values: Vec<LoweredValue>,
+        call_span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let (program, owner, boundary_index, invocation) = match entry {
+            ValueFrameEntry::Root { program, invocation } =>
+                (program.as_ref(), ProgramOwner::Root(program), None, Some(invocation)),
+            #[cfg(feature = "native-lex")]
+            ValueFrameEntry::Boundary { program, index } =>
+                (program, ProgramOwner::Borrowed(program), Some(index), None),
+        };
         let mut frames = ExplicitFrames::new(self, program);
         frames.push_call(function, kind, values, call_span, None)?;
-        let view = program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
-            .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?;
+        let index = match boundary_index {
+            Some(index) => index,
+            None => program.function_view(function, kind).map_err(|error| indexed_error(error, call_span))?
+                .ok_or_else(|| RuntimeError::new("indexed-ir", "call target is absent").with_span(call_span))?
+                .index(),
+        };
         let frame = frames.calls.last_mut().expect("a prepared call creates its frame");
-        frame.execution = FullExecution::for_function(ProgramOwner::Root(program), view.index())
+        frame.execution = FullExecution::for_function(owner, index)
             .map_err(|error| indexed_error(error, call_span))?;
-        frame.applications = invocation;
+        if let Some(invocation) = invocation {
+            frame.applications = invocation;
+        }
         frames.run()
     }
 
@@ -2536,12 +2577,9 @@ impl Evaluator {
         if view.callable_kind().map_err(|error| indexed_error(error, call_span))? != kind {
             return Err(RuntimeError::new("native-boundary", "call target kind disagrees with its executable owner").with_span(call_span));
         }
-        let mut frames = ExplicitFrames::new(self, program);
-        frames.push_call(function, kind, values, call_span, None)?;
-        let frame = frames.calls.last_mut().expect("a prepared call creates its frame");
-        frame.execution = FullExecution::for_function(ProgramOwner::Borrowed(program), view.index())
-            .map_err(|error| indexed_error(error, call_span))?;
-        frames.run()
+        self.run_indexed_value_frames(
+            ValueFrameEntry::Boundary { program, index: view.index() }, function, kind, values, call_span,
+        )
     }
 
     pub(super) fn eval_indexed_with_frame_slots(
@@ -17243,6 +17281,7 @@ proc queued() -> Str {
                     };
                     assert!(evaluator.call_stack.is_empty(), "forced={forced}, boundary={boundary}: {body}");
                     assert_eq!(evaluator.scope_ids.len(), 1, "forced={forced}, boundary={boundary}: {body}");
+                    assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0, "forced={forced}, boundary={boundary}: {body}");
                     format!("{result:?}\n{:?}", evaluator.pending_traceback)
                 };
                 let ordinary = run(false, false);
@@ -17252,6 +17291,38 @@ proc queued() -> Str {
                     assert_eq!(ordinary, run(false, true), "borrowed boundary: {body}");
                     assert_eq!(ordinary, run(true, true), "forced borrowed boundary: {body}");
                 }
+            }
+            #[cfg(feature = "native-lex")]
+            {
+                // Both entries must report a missing argument before any
+                // execution-owner assignment, and release the machine guard.
+                let (program, source_id) = full_program("proc target(n: Int) -> Int { n }\n");
+                let key = program.symbol_owner().with_current(|| {
+                    LoweredFunctionKey::Name(Name::intern("target"))
+                });
+                let kind = CallableKind::Proc;
+                let index = program.symbol_owner().with_current(|| {
+                    program.function_view(key, kind).unwrap().unwrap().index()
+                });
+                let span = Span::new(source_id, 0, 0);
+                let run = |boundary| {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.shared_sources()).clone());
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    let result = if boundary {
+                        evaluator.eval_indexed_boundary(&program, index, Vec::new(), span)
+                    } else {
+                        evaluator.eval_indexed_with_invocation(
+                            &program, key, kind, Vec::new(),
+                            PreparedInvocationBindings::default(), span,
+                        )
+                    };
+                    assert!(result.is_err(), "missing required argument must fail");
+                    assert!(evaluator.call_stack.is_empty());
+                    assert_eq!(evaluator.scope_ids.len(), 1);
+                    assert_eq!(evaluator.frame_machine_depth.load(Ordering::Relaxed), 0);
+                    format!("{result:?}\n{:?}", evaluator.pending_traceback)
+                };
+                assert_eq!(run(false), run(true));
             }
         });
     }
