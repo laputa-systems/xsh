@@ -435,6 +435,91 @@ impl VerifiedProgram {
     pub(in crate::runtime::eval) fn into_program(self) -> FullProgram {
         self.0
     }
+
+    /// Test-only characterization of all retained instruction and driver rows.
+    /// The deliberately tiny literal subset is not an execution authorization:
+    /// source observation, runtime identity and real dispatch parity are separate.
+    #[cfg(all(test, feature = "native-lex"))]
+    pub(in crate::runtime::eval) fn characterize_static_reuse(&self) -> crate::runtime::eval::prepared_image::StaticReuseCharacterization {
+        use super::{FullDriverTag as D, FullTag as T, FullValueTag as V, RuntimeOp as O};
+        use crate::runtime::eval::prepared_image::StaticReuseCharacterization;
+        let program = self.program();
+        let store = &program.store;
+        let mut report = StaticReuseCharacterization::default();
+        report.retained_functions = store.functions.len();
+        if report.retained_functions != 0 {
+            report.refusals.insert("function-inventory");
+        }
+        if program.dynamic_identities.is_some() || !store.links.is_empty() {
+            report.refusals.insert("external-or-dynamic-linkage");
+        }
+        if !store.registered_calls.is_empty() || !store.prepared_module_call_plans.is_empty()
+            || !store.checked_call_targets.is_empty()
+        {
+            report.refusals.insert("call-plan");
+        }
+        for op in store.runtime_ops.iter().copied()
+            .chain(store.registered_calls.values().map(|plan| plan.signature.op))
+        {
+            report.runtime_operations.insert(format!("{op:?}"));
+            // No registered runtime operation is admitted to the initial
+            // literal subset. Preserve more specific reasons for known
+            // code-loading and executable/operand identity routes.
+            report.refusals.insert("runtime-operation");
+            match op {
+                O::ModuleLoad | O::TestRunScript | O::TestRunXsh | O::TestRunXshtTrace => {
+                    report.refusals.insert("runtime-source-loading");
+                }
+                O::AppletCurrentExe | O::AppletTestHost | O::AppletCurrentEuid
+                | O::ProcessScriptPath | O::ProcessCurrentPid | O::ProcessArgvWords
+                | O::ModulePath | O::CliApplet => {
+                    report.refusals.insert("runtime-identity");
+                }
+                _ => {}
+            }
+        }
+        for &tag in &store.tags {
+            *report.instruction_tags.entry(tag.name()).or_default() += 1;
+            match tag {
+                T::ExprNull | T::ExprUnit | T::ExprInt | T::ExprUInt | T::ExprFloat
+                | T::ExprDuration | T::ExprBool | T::ExprStr | T::IntInt | T::BoolBool
+                | T::StmtPrint => {}
+                T::ExprExternalCall | T::ExprDynamicCall | T::ExprTypedCall
+                | T::ExprFunctionRef | T::ExprCall | T::ExprDirectPureCall | T::ExprSelfCall => {
+                    report.refusals.insert("callable-instruction");
+                }
+                T::ExprRunCapture | T::ExprRunPipeline | T::ExprSpawnRun | T::ExprSpawnCommand
+                | T::ExprWait | T::ExprProcessCommandArgv | T::StmtRun => {
+                    report.refusals.insert("process-instruction");
+                }
+                _ => { report.refusals.insert("unsupported-instruction"); }
+            }
+        }
+        for step in &store.driver_steps {
+            *report.driver_tags.entry(format!("{:?}", step.tag)).or_default() += 1;
+            match step.tag {
+                D::Skip | D::Stmt | D::Expr | D::Discard => {}
+                D::Use => { report.refusals.insert("module-driver"); }
+                _ => { report.refusals.insert("unsupported-driver"); }
+            }
+        }
+        if store.driver_programs.len() != 1 {
+            report.refusals.insert("driver-program-inventory");
+        }
+        for &tag in &store.values {
+            *report.value_tags.entry(format!("{tag:?}")).or_default() += 1;
+            if !matches!(tag, V::Null | V::Unit | V::Int | V::Float | V::Duration | V::Bool | V::Str) {
+                report.refusals.insert("unsupported-value");
+            }
+        }
+        if !store.patterns.is_empty() || !store.stages.is_empty()
+            || !store.prepared_constants.is_empty() || !store.prepared_regexes.is_empty()
+            || !store.prepared_schemas.is_empty() || store.resource_transfers.iter().any(|&mark| mark)
+        {
+            report.refusals.insert("auxiliary-store");
+        }
+        report
+    }
 }
 
 fn refuse_proof(detail: impl std::fmt::Display) -> IrVerifyError {
