@@ -141,6 +141,88 @@ pub(crate) enum CheckerPhase {
 pub(crate) struct CheckerPhaseDetail {
     wall: [Option<u128>; 5],
     cpu: [Option<u128>; 5],
+    pub(crate) module_detail: Option<ModulePhaseDetail>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModulePhase { RecordSetup, SolveInclusive, Finalize }
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModuleProbePhase { Setup, Body }
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ModuleProbeDetail {
+    wall: [Option<u128>; 2],
+    cpu: [Option<u128>; 2],
+    pub(crate) passes: usize,
+}
+
+impl ModuleProbeDetail {
+    pub(crate) fn slot(&mut self, phase: ModuleProbePhase) -> PhaseDurationSlot<'_> {
+        let index = phase as usize;
+        PhaseDurationSlot { wall_ns: &mut self.wall[index], cpu_ns: &mut self.cpu[index], traffic: None }
+    }
+}
+
+/// Aggregated completed intervals, with no module names or source paths.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ModulePhaseDetail {
+    wall: [Option<u128>; 3],
+    cpu: [Option<u128>; 3],
+    pub(crate) probes: ModuleProbeDetail,
+    pub(crate) visits: usize,
+    pub(crate) checked: usize,
+    pub(crate) finalized: usize,
+}
+
+impl ModulePhaseDetail {
+    pub(crate) fn slot(&mut self, phase: ModulePhase) -> PhaseDurationSlot<'_> {
+        let index = phase as usize;
+        PhaseDurationSlot { wall_ns: &mut self.wall[index], cpu_ns: &mut self.cpu[index], traffic: None }
+    }
+}
+
+#[cfg(any(test, feature = "native-lex"))]
+#[derive(deser::Serialize)]
+#[cfg_attr(test, derive(deser::Deserialize))]
+struct ModulePhaseClockReport {
+    module_check_inclusive: u128,
+    module_record_setup: u128,
+    module_solve_inclusive: u128,
+    module_finalize: u128,
+    module_orchestration_other: u128,
+    probe_setup_aggregate: u128,
+    probe_body_aggregate: u128,
+    fixedpoint_other: u128,
+}
+
+#[cfg(any(test, feature = "native-lex"))]
+impl ModulePhaseClockReport {
+    fn complete(outer: u128, phases: [Option<u128>; 3], probes: [Option<u128>; 2]) -> Option<Self> {
+        let [setup, solve, finalize] = phases;
+        let [probe_setup, probe_body] = probes;
+        let (setup, solve, finalize) = (setup?, solve?, finalize?);
+        let (probe_setup, probe_body) = (probe_setup?, probe_body?);
+        let sums = setup.checked_add(solve)?.checked_add(finalize)?;
+        Some(Self {
+            module_check_inclusive: outer,
+            module_record_setup: setup,
+            module_solve_inclusive: solve,
+            module_finalize: finalize,
+            module_orchestration_other: outer.checked_sub(sums)?,
+            probe_setup_aggregate: probe_setup,
+            probe_body_aggregate: probe_body,
+            fixedpoint_other: solve.checked_sub(probe_setup.checked_add(probe_body)?)?,
+        })
+    }
+}
+
+#[cfg(any(test, feature = "native-lex"))]
+impl ModulePhaseDetail {
+    fn complete_counts(&self) -> bool {
+        self.checked > 0 && self.checked <= self.visits && self.finalized == self.checked
+            && self.probes.passes >= self.checked
+    }
 }
 
 #[cfg(any(test, feature = "native-lex"))]
@@ -196,6 +278,45 @@ struct CheckerPhaseReport {
     process_cpu_ns: CheckerPhaseClockReport,
 }
 
+#[cfg(feature = "native-lex")]
+#[derive(deser::Serialize)]
+#[cfg_attr(test, derive(deser::Deserialize))]
+struct CheckerModulePhaseReport {
+    format: String,
+    checker: CheckerPhaseReport,
+    module_visits: usize,
+    module_checked: usize,
+    module_cache_hits: usize,
+    module_finalized: usize,
+    probe_passes: usize,
+    monotonic_wall_ns: ModulePhaseClockReport,
+    process_cpu_ns: ModulePhaseClockReport,
+}
+
+#[cfg(all(test, feature = "native-lex"))]
+pub(crate) fn assert_checker_module_phase_report(bytes: &[u8], hashes: [&str; 4], identity: Option<&str>) {
+    let record: CheckerModulePhaseReport = deser_json::from_str(std::str::from_utf8(bytes).expect("UTF-8")).expect("typed module receipt");
+    let canonical = deser_json::to_string(&record).expect("canonical module receipt") + "\n";
+    assert_eq!(canonical.as_bytes(), bytes);
+    assert_eq!(record.format, "xsh-native-checker-module-phases/1");
+    let checker = deser_json::to_string(&record.checker).expect("embedded checker receipt") + "\n";
+    assert_checker_phase_report(checker.as_bytes(), hashes, identity);
+    assert!(record.module_checked > 0 && record.module_checked <= record.module_visits);
+    assert_eq!(record.module_cache_hits, record.module_visits - record.module_checked);
+    assert_eq!(record.module_finalized, record.module_checked);
+    assert!(record.probe_passes >= record.module_checked);
+    for (clock, outer) in [
+        (record.monotonic_wall_ns, record.checker.monotonic_wall_ns.module_check_aggregate),
+        (record.process_cpu_ns, record.checker.process_cpu_ns.module_check_aggregate),
+    ] {
+        assert_eq!(clock.module_check_inclusive, outer);
+        assert_eq!([clock.module_record_setup, clock.module_solve_inclusive, clock.module_finalize, clock.module_orchestration_other]
+            .into_iter().try_fold(0u128, u128::checked_add), Some(outer));
+        assert_eq!([clock.probe_setup_aggregate, clock.probe_body_aggregate, clock.fixedpoint_other]
+            .into_iter().try_fold(0u128, u128::checked_add), Some(clock.module_solve_inclusive));
+    }
+}
+
 #[cfg(all(test, feature = "native-lex"))]
 pub(crate) fn assert_checker_phase_report(bytes: &[u8], hashes: [&str; 4], identity: Option<&str>) {
     let record: CheckerPhaseReport = deser_json::from_str(std::str::from_utf8(bytes).expect("UTF-8")).expect("typed checker receipt");
@@ -231,7 +352,27 @@ impl RuntimePhaseTimes {
             process_cpu_ns: CheckerPhaseClockReport::complete(self.cpu_time_ns.check_solve_fact_build_exclusive, detail.cpu)
                 .ok_or("checker CPU phase observation is incomplete or inconsistent")?,
         };
-        let mut bytes = deser_json::to_string(&report).map_err(|error| error.to_string())?.into_bytes();
+        let mut bytes = if let Some(module) = &detail.module_detail {
+            if !module.complete_counts() {
+                return Err("module checker observation is incomplete or has no checked module".into());
+            }
+            let module_report = CheckerModulePhaseReport {
+                format: "xsh-native-checker-module-phases/1".into(),
+                module_visits: module.visits,
+                module_checked: module.checked,
+                module_cache_hits: module.visits - module.checked,
+                module_finalized: module.finalized,
+                probe_passes: module.probes.passes,
+                monotonic_wall_ns: ModulePhaseClockReport::complete(report.monotonic_wall_ns.module_check_aggregate, module.wall, module.probes.wall)
+                    .ok_or("module wall phase observation is incomplete or inconsistent")?,
+                process_cpu_ns: ModulePhaseClockReport::complete(report.process_cpu_ns.module_check_aggregate, module.cpu, module.probes.cpu)
+                    .ok_or("module CPU phase observation is incomplete or inconsistent")?,
+                checker: report,
+            };
+            deser_json::to_string(&module_report)
+        } else {
+            deser_json::to_string(&report)
+        }.map_err(|error| error.to_string())?.into_bytes();
         bytes.push(b'\n');
         Ok(bytes)
     }
@@ -533,6 +674,34 @@ mod tests {
         changed.add_file("a.xsh", "two");
         changed.add_file("b.xsh", "é\n");
         assert_ne!(super::profile_source_bundle_sha256(&sources), super::profile_source_bundle_sha256(&changed));
+    }
+
+    #[test]
+    fn module_checker_nested_partition_requires_complete_counts_and_sums() {
+        let phases = [Some(2), Some(10), Some(3)];
+        let probes = [Some(1), Some(6)];
+        let row = super::ModulePhaseClockReport::complete(20, phases, probes).unwrap();
+        assert_eq!(row.module_orchestration_other, 5);
+        assert_eq!(row.fixedpoint_other, 3);
+        assert!(super::ModulePhaseClockReport::complete(14, phases, probes).is_none());
+        assert!(super::ModulePhaseClockReport::complete(20, phases, [Some(6), Some(6)]).is_none());
+        assert!(super::ModulePhaseClockReport::complete(20, phases, [None, Some(6)]).is_none());
+        assert!(super::ModulePhaseClockReport::complete(20, [None, Some(10), Some(3)], probes).is_none());
+        assert!(super::ModulePhaseClockReport::complete(u128::MAX, [Some(u128::MAX), Some(1), Some(0)], probes).is_none());
+        let mut detail = super::ModulePhaseDetail::default();
+        assert!(!detail.complete_counts());
+        detail.visits = 3;
+        detail.checked = 2;
+        detail.finalized = 1;
+        detail.probes.passes = 3;
+        assert!(!detail.complete_counts());
+        detail.finalized = 2;
+        assert!(detail.complete_counts());
+        detail.probes.passes = 1;
+        assert!(!detail.complete_counts());
+        detail.probes.passes = 3;
+        detail.checked = 4;
+        assert!(!detail.complete_counts());
     }
 
     #[test]
