@@ -731,11 +731,17 @@ def «test_declaration» : Rule where
       .opt (
         .seq [
           .term ⟨.tag .pipe, false⟩,
-          .seq [
-            .term ⟨.tag .ident, false⟩,
-            .opt (
-              .term ⟨.tag .comma, false⟩)
-          ],
+          .star (
+            .term ⟨.tag .newline, false⟩),
+          .term ⟨.tag .ident, false⟩,
+          .star (
+            .term ⟨.tag .newline, false⟩),
+          .opt (
+            .seq [
+              .term ⟨.tag .comma, false⟩,
+              .star (
+                .term ⟨.tag .newline, false⟩)
+            ]),
           .term ⟨.tag .pipe, false⟩
         ]),
       .rule "statements",

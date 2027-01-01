@@ -7,6 +7,7 @@ use native_profile_receipt as validate
 const TARGET = "x86_64-unknown-linux-musl"
 const PINNED_LINK_FLAGS = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
 const RATE = "500"
+const LONG_LIMIT = "268435456"
 const NO_AMBIENT_PROFILE = [
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -158,6 +159,7 @@ proc main(...argv: List[Str]) {
     stage_directory: fp"{work}/stages".display(),
     sample_rate_hz: RATE,
     input: "long",
+    input_limit: LONG_LIMIT,
   })
   let overlay: Map[Str] = {
     LC_ALL: "C",
@@ -207,7 +209,7 @@ proc main(...argv: List[Str]) {
     fail "independent package source bundle could not be observed"
   }
   validate.validate_files([report.display(), stdout.display(), stderr.display(), revision, mode,
-    translator.display(), binary.display(), fp"{package}/sources".display(), "16777216", RATE])
+    translator.display(), binary.display(), fp"{package}/sources".display(), LONG_LIMIT, RATE])
   validate.validate_stages(fp"{work}/stages")
   clean_checkout(root, revision, scratch)
   guard original_xsht == measure.sha256_file(xsht)? and original_interpreter == measure.sha256_file(interpreter)? and
@@ -244,6 +246,7 @@ proc main(...argv: List[Str]) {
     linker_sha256: linker_hash,
     stdout_sha256: measure.sha256_file(stdout)?,
     stderr_sha256: measure.sha256_file(stderr)?,
+    input_limit: LONG_LIMIT,
     sample_clock: "elapsed-wall-clock",
   })
 }

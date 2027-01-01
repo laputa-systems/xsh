@@ -129,7 +129,7 @@ def moduleCallRows : List ModuleCallRow := [
     linuxOnly := false, effects := [.process, .net] },
   { modules := ["unix"], functions := .named ["connect_stream", "listen_stream", "accept_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"],
     linuxOnly := false, effects := [.process, .net] },
-  { modules := ["process", "unix", "linux"], functions := .any, linuxOnly := false, effects := [.process] },
+  { modules := ["process", "unix", "linux", "darwin"], functions := .any, linuxOnly := false, effects := [.process] },
   { modules := ["codec"], functions := .named ["read", "read_as", "read_all", "write"], linuxOnly := false,
     effects := [.fs] },
   { modules := ["json", "yaml", "toml", "ini", "csv"], functions := .named ["read", "write"], linuxOnly := false,

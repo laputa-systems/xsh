@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-778"
+  },
+  "title": "Cut value clone/drop traffic on the interpreted-call boundary and attribute native-run RSS (~1.45 GB)",
+  "priority": "P3",
+  "state": "open",
+  "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: `voxl-bundles` runtime values are 92 ms — `LoweredValue::clone` 28 ms, `Evaluator::may_own_below` 16 ms, `lowered_record_field` 4 — plus drop glue 28 ms and alloc/memcpy 53 ms; and a native run's resident memory reaches ~1.45 GB, which is not yet attributed to its owner (prepared image arena, checked/lowered IR, or runtime values).",
+  "recommendation": "Reduce LoweredValue clone/drop traffic on the interpreted-call boundary (borrow arguments instead of cloning where the callee is compiled; share record payloads) and attribute the ~1.45 GB RSS before cutting it: record the owners and sizes in a dated measurement.",
+  "done_when": [
+    "Clone/drop self time on the voxl profile is measured lower, and the ~1.45 GB native-run RSS is attributed to named owners with sizes in docs/measurements/.",
+    "Memory-traffic tests (bytes_zero_and_concat and runtime-stats alloc bounds) still pass; compare stays 0 differ."
+  ],
+  "scope": [
+    "src/runtime/eval",
+    "src/runtime/eval/lowered_run",
+    "docs/measurements"
+  ]
+}

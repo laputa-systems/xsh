@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-771"
+  },
+  "title": "Native-lex: compile captured top-level variables (XNET adapter hot path is 0% compiled)",
+  "priority": "P2",
+  "state": "open",
+  "problem": "XNET's compiled-adapter profile (xnet PR #55, main 094bae9; adapter sha256 528876f0…, 63,421,800 B; 48/77 functions compiled, 2 boundary sites) shows 0% of the per-datagram adapter hot path compiled: all 23 loop transport procedures stay interpreted because they capture top-level variables inside closures in the loop — `counters`, `session`, `live_path`, `relay_config`, `stopping`, `idle_rounds`, `started_ns`, `underlay_sock`, `dirty`, `path_file_arg`, `euid`. native-lex refuses those captures, so the loop's work never runs natively.",
+  "recommendation": "Admit captured top-level variables (module-scope bindings) in hybrid compilation — either as hidden parameters or through the module's shared binding cells, reading the current value at each compiled entry so interpreted mutations are seen. Keep existing refusals for local mutable captures and fail closed where value semantics cannot be preserved; state the remaining refusal classes in the PR body. Measure with XNET's manifest (`native-lex package --hybrid` on the relay adapter) and cross-check with XTS's emit rows.",
+  "done_when": [
+    "`native-lex package --hybrid` on XNET's adapter (xnet main 094bae9 manifest) compiles the transport loop procedures that capture top-level variables and the per-datagram hot path compiled coverage is above 0%.",
+    "`compare-cases`, `--hybrid` and `compare` report 0 differ; a differential test that mutates a captured top-level variable from interpreted code observes compiled code read the new value.",
+    "The PR body lists every capture class still refused, with its reason."
+  ],
+  "scope": [
+    "experiments/native-lex",
+    "src/runtime/eval/lowered_run",
+    "tests"
+  ]
+}

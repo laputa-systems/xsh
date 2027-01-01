@@ -61,6 +61,28 @@ test test_owned_profile_receipt_accepts_and_refuses_exact_controls { |ctx|
   let wrong_execution = {...execution, sample_accounting: wrong_accounting}
   json.write(report_path, {...report, execution: wrong_execution})
   if let Ok(_) = receipt.validate_files(argv) { fail "inconsistent sample accounting accepted" }
+  # Exactly 10% non-direct is still inconclusive, with every count reconciled.
+  let ten_percent = {...execution, sample_accounting: {...accounting, direct_leaf_samples: 9, unattributed_samples: 1}}
+  let nine_sites = [report.sites[0], {...report.sites[1], samples: 4, exclusive_ns: 8000000}]
+  json.write(report_path, {...report, execution: ten_percent, sites: nine_sites})
+  if let Ok(_) = receipt.validate_files(argv) { fail "exactly ten percent non-direct accepted" }
+  # The same one unattributed sample is below 10% at eleven total.
+  let eleven = {...execution, samples: 11, sample_accounting: {...accounting, unattributed_samples: 1}}
+  json.write(report_path, {...report, execution: eleven})
+  receipt.validate_files(argv)
+  # The longer actual fixture has a 100-sample minimum, not a relaxed ratio.
+  var long_argv = argv
+  long_argv[8] = "268435456"
+  stdout.write("34225520640\n137304735747\n")
+  let long_sites = [{...report.sites[0], samples: 50, exclusive_ns: 100000000}, {...report.sites[1], samples: 50, exclusive_ns: 100000000}]
+  let long_execution = {...execution, samples: 100, sample_accounting: {...accounting, direct_leaf_samples: 100}}
+  json.write(report_path, {...report, execution: long_execution, sites: long_sites})
+  receipt.validate_files(long_argv)
+  let short_long_sites = [long_sites[0], {...long_sites[1], samples: 49, exclusive_ns: 98000000}]
+  let short_long = {...long_execution, samples: 99, sample_accounting: {...accounting, direct_leaf_samples: 99}}
+  json.write(report_path, {...report, execution: short_long, sites: short_long_sites})
+  if let Ok(_) = receipt.validate_files(long_argv) { fail "too few long-fixture samples accepted" }
+  stdout.write("130560\n523779\n")
   json.write(report_path, report)
   binary.write("different binary")
   if let Ok(_) = receipt.validate_files(argv) { fail "stale binary identity accepted" }

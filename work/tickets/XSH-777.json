@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-777"
+  },
+  "title": "Compile the recursive parser/emitter frames, not only leaf helpers (boundary cost per call)",
+  "priority": "P3",
+  "state": "open",
+  "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: compiled XTS functions are only 3.8 ms/row (0.3%) — native-lex compiles leaf helpers (`scan`, `punct_at`, `word_at`, `expect`, `name_token`, `operator_text`, `literal_type`, `locate`, `identifier`, `exact_word`, `spelled`, `trivia_follows`, `async_function_follows`, `current_scopes`; 68 dispatch lines on project, 566 on voxl) while the recursive parser/emitter frames stay interpreted: `expression` 324 ms, `function_statement` 75, `parse_as` 53, `scanner.scan` 210 ms, `emit_lines`. Every call from an interpreted frame to a compiled leaf crosses a validated boundary.",
+  "recommendation": "Admit the recursive parser frames into hybrid compilation — bottom-up: `scanner.scan` then `expression`/`parse_as`/`function_statement` — by compiling mutually recursive functions with direct native-to-native calls, or by inlining the boundary for the hot leaves; measure dispatch-line/boundary counts per row before and after.",
+  "done_when": [
+    "The recursive parser/emitter frames compile under `native-lex package --hybrid` on XTS's tree and the per-row boundary count falls in a dated measurement.",
+    "`compare-cases`, `--hybrid` and `compare` report 0 differ; outputs byte-identical."
+  ],
+  "scope": [
+    "experiments/native-lex",
+    "src/runtime/eval/lowered_run",
+    "docs/measurements"
+  ]
+}
