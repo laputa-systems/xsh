@@ -447,6 +447,51 @@ fn take_path<'a>(bytes: &mut &'a [u8]) -> Option<&'a Path> {
     Some(Path::new(std::ffi::OsStr::from_bytes(path)))
 }
 
+// Require exact absolute path spelling without performing a filesystem lookup.
+#[cfg(feature = "native-lex")]
+pub(crate) fn entry_observation_absolute_spelling(path: &Path) -> bool {
+    if !path.is_absolute() { return false; }
+    let mut components = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => components.push(component.as_os_str()),
+            _ => return false,
+        }
+    }
+    components.as_os_str() == path.as_os_str()
+}
+
+// An intentionally narrower export scope than ordinary manifest replay.
+// Do not infer strict negative-path identity from the old manifest's merged
+// NotFound/NotADirectory rows, or byte identity of alias/copy rows. The raw
+// witness remains available to research callers; this export does not admit it.
+#[cfg(feature = "native-lex")]
+pub(crate) fn entry_manifest_observation_supported(bytes: &[u8], module_count: usize) -> bool {
+    let Some((&0, mut rows)) = bytes.get(32..).and_then(|tail| tail.split_first()) else { return false };
+    let mut found = std::collections::BTreeSet::new();
+    while let Some((&kind, tail)) = rows.split_first() {
+        rows = tail;
+        let Some(path) = take_path(&mut rows) else { return false };
+        let Some(name) = path.to_str().filter(|name| !name.is_empty()) else { return false };
+        if !found.insert(path.as_os_str()) { return false; }
+        match kind {
+            b'f' => {
+                let Some(canonical) = take_path(&mut rows) else { return false };
+                if !entry_observation_absolute_spelling(path)
+                    || path.as_os_str() != canonical.as_os_str()
+                {
+                    return false;
+                }
+            }
+            b's' if crate::stdlib::find_by_namespace(name).is_some() => {}
+            b'l' if crate::stdlib::library_by_key(name).is_some() => {}
+            // Negative import lookup, alias, library copy, unknown kind.
+            _ => return false,
+        }
+    }
+    found.len() == module_count
+}
+
 pub(crate) fn replay_manifest(sources: SourceMap, bytes: &[u8], requested: EntryScope) -> Option<(SourceMap, EntryScope)> {
     replay_sources(sources, bytes, requested, None)
 }

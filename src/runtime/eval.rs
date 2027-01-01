@@ -353,6 +353,11 @@ pub(crate) struct CompactIndexedRunPlan {
 }
 
 impl CompactIndexedRunPlan {
+    #[cfg(all(test, feature = "native-lex"))]
+    pub(crate) fn has_no_signature_cli_for_observation(&self) -> bool {
+        self.signature_cli.is_none()
+    }
+
     pub(crate) fn selected_cli_statement(&self) -> Option<Span> {
         self.signature_cli.as_ref()?.selected_statement
     }
@@ -5316,6 +5321,28 @@ impl Evaluator {
     fn include_sources(&mut self, sources: &SourceMap) {
         if sources.files().iter().any(|file| self.sources.get(file.id()).is_none()) {
             Arc::make_mut(&mut self.sources).include(sources);
+        }
+    }
+
+    #[cfg(all(test, feature = "native-lex"))]
+    pub(crate) fn assert_prepared_argument_observation(
+        &self, byte_entry: bool, expected: &[OsString], operand: &str, command: &str,
+    ) {
+        assert!(self.indexed_program.is_some(), "checked indexed program installed");
+        assert_eq!(self.script_arguments.byte_entry, byte_entry);
+        assert_eq!(self.command_name, command);
+        assert_eq!(self.script_operand.as_deref(), Some(operand));
+        assert!(self.stdout.is_empty() && self.stderr.is_empty(), "no execution output");
+        let Value::List(words) = self.script_arguments.binding.value.clone().into_value()
+            else { panic!("prepared argument binding is not a list") };
+        assert_eq!(words.len(), expected.len());
+        for (word, expected) in words.iter().zip(expected) {
+            let bytes = match word {
+                Value::Str(text) if !byte_entry => text.as_bytes(),
+                Value::Bytes(bytes) if byte_entry => bytes.as_slice(),
+                _ => panic!("prepared argument has wrong checked type"),
+            };
+            assert_eq!(bytes, expected.as_bytes());
         }
     }
 
