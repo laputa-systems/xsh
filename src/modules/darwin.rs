@@ -9,10 +9,6 @@
 //!
 //! On any other platform every entry fails with `HvError.Unsupported`.
 
-// Without Hypervisor.framework the module constructs only the Unsupported
-// failure; the other shapes serve the Apple Silicon implementation and tests.
-#![cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
-
 use crate::runtime::value::{RecordMap, RuntimeError};
 use crate::source::Span;
 use std::sync::Arc;
@@ -85,7 +81,7 @@ pub(crate) fn sys_id(name: &str) -> Option<u16> {
 }
 
 /// The `darwin.HvReg` variant name of an `hv_reg_t` value.
-#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
+#[cfg(test)]
 pub(crate) fn gpr_name(id: u32) -> Option<&'static str> {
     GPR_NAMES.get(id as usize).copied()
 }
@@ -107,22 +103,30 @@ pub(crate) fn interrupt_is_fiq(name: &str) -> Option<bool> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Denied,
     Unsupported,
     Invalid,
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Busy,
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Closed,
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Host,
 }
 
 impl Kind {
     fn variant(self) -> &'static str {
         match self {
+            #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
             Self::Denied => "Denied",
             Self::Unsupported => "Unsupported",
             Self::Invalid => "Invalid",
+            #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
             Self::Busy => "Busy",
+            #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
             Self::Closed => "Closed",
+            #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
             Self::Host => "Host",
         }
     }
@@ -146,6 +150,7 @@ impl Failure {
         Self::new(Kind::Invalid, detail)
     }
 
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     pub(crate) fn closed() -> Self {
         Self::new(Kind::Closed, "the handle was destroyed")
     }
@@ -159,9 +164,13 @@ impl Failure {
 /// The exit reason of a stopped vCPU, as `hv_take_exit` reports it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Exit {
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Canceled,
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Exception { syndrome: u64, virtual_address: u64, physical_address: u64 },
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     VtimerActivated,
+    #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     Unknown,
 }
 
@@ -186,6 +195,7 @@ pub(crate) struct GicConfig {
     pub(crate) timer_irq: u32,
 }
 
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 impl Exit {
     /// The `darwin.HvExit` variant name.
     pub(crate) fn variant(self) -> &'static str {
@@ -237,7 +247,30 @@ pub(crate) fn unsupported_platform(operation: &str) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use super::{GPR_NAMES, SIMD_NAMES, gpr_id, gpr_name, simd_id, sys_id, sys_name, sys_regs};
+    use super::{Exit, Failure, GPR_NAMES, Kind, SIMD_NAMES, gpr_id, gpr_name, simd_id, sys_id, sys_name, sys_regs};
+
+    #[test]
+    fn host_only_shapes_keep_their_script_variants() {
+        for (kind, expected) in [
+            (Kind::Denied, "Denied"),
+            (Kind::Busy, "Busy"),
+            (Kind::Closed, "Closed"),
+            (Kind::Host, "Host"),
+        ] {
+            assert_eq!(Failure::new(kind, "test").kind.variant(), expected);
+        }
+        let closed = Failure::closed();
+        assert_eq!(closed.kind.variant(), "Closed");
+        assert_eq!(closed.detail, "the handle was destroyed");
+        for (exit, expected) in [
+            (Exit::Canceled, "Canceled"),
+            (Exit::Exception { syndrome: 0, virtual_address: 0, physical_address: 0 }, "Exception"),
+            (Exit::VtimerActivated, "VtimerActivated"),
+            (Exit::Unknown, "Unknown"),
+        ] {
+            assert_eq!(exit.variant(), expected);
+        }
+    }
 
     #[test]
     fn register_tables_round_trip_their_names() {

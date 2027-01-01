@@ -120,6 +120,7 @@ fn simd_bytes(value: Option<&LoweredValue>) -> Result<[u8; 16], Failure> {
     }
 }
 
+#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
 fn exit_value(exit: Exit) -> LoweredValue {
     let enum_name = xsh_registry::enums::HV_EXIT;
     match exit {
@@ -134,6 +135,12 @@ fn exit_value(exit: Exit) -> LoweredValue {
         ),
         other => tag(enum_name, other.variant(), smallvec::smallvec![]),
     }
+}
+
+#[cfg(not(any(all(target_os = "macos", target_arch = "aarch64"), test)))]
+fn exit_value(exit: Exit) -> LoweredValue {
+    // The unsupported backend cannot successfully return a guest exit.
+    match exit {}
 }
 
 fn gic_config_value(config: GicConfig) -> LoweredValue {

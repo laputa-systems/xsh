@@ -31,7 +31,8 @@ pub(crate) fn vm_map(
     ipa: i64,
     perms: Perms,
 ) -> Result<(), Failure> {
-    unsupported!("hv_vm_map", vm: i64, mapping: &SharedMapping, offset: i64, length: i64, ipa: i64, perms: Perms)
+    let Perms { read, write, exec } = perms;
+    unsupported!("hv_vm_map", vm: i64, mapping: &SharedMapping, offset: i64, length: i64, ipa: i64, read: bool, write: bool, exec: bool)
 }
 pub(crate) fn vm_unmap(vm: i64, ipa: i64, length: i64) -> Result<(), Failure> {
     unsupported!("hv_vm_unmap", vm: i64, ipa: i64, length: i64)
@@ -83,6 +84,23 @@ pub(crate) fn set_irq(vm: i64, intid: i64, level: bool) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vm_map_preserves_the_unsupported_error_for_permissions() {
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(16).unwrap();
+        let span = crate::source::Span::new(crate::source::SourceId::new(0), 0, 0);
+        let mapping = crate::modules::fs::map_shared(&file, 16, span).unwrap();
+        for perms in [
+            Perms { read: true, write: false, exec: false },
+            Perms { read: true, write: true, exec: true },
+        ] {
+            let failure = vm_map(1, &mapping, 0, 16, 0, perms).unwrap_err();
+            assert_eq!(failure.kind, super::super::Kind::Unsupported);
+            assert_eq!(failure.detail, "hv_vm_map needs Apple Silicon macOS with Hypervisor.framework; this host has no HVF capability");
+            assert_eq!(failure.code, None);
+        }
+    }
 
     /// The fail-closed answers every host without Hypervisor.framework gets.
     #[test]

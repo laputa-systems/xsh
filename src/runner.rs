@@ -1330,6 +1330,33 @@ mod selected_entry_observation_tests {
                 &witness.manifest, witness.source_digests.len() - 1)
     }
 
+    // Pure comparison of two captured rows, not a fresh filesystem check or
+    // an executable-eligibility decision. Path equality normalizes spelling;
+    // preserve the exact strings used by each observed lookup instead.
+    fn same_loader_observation(a: &EntryManifestWitness, b: &EntryManifestWitness) -> bool {
+        let ac = &a.project_config;
+        let bc = &b.project_config;
+        a.schema == 1 && b.schema == 1
+            && a.operand.as_os_str() == b.operand.as_os_str()
+            && a.canonical.as_os_str() == b.canonical.as_os_str()
+            && a.importer.as_os_str() == b.importer.as_os_str()
+            && a.cwd.as_os_str() == b.cwd.as_os_str()
+            && a.module_search == b.module_search
+            && a.module_roots.iter().map(|path| path.as_os_str())
+                .eq(b.module_roots.iter().map(|path| path.as_os_str()))
+            && ac.cwd.as_ref().map(|path| path.as_os_str()) == bc.cwd.as_ref().map(|path| path.as_os_str())
+            && ac.cwd_error == bc.cwd_error
+            && ac.selected.as_ref().map(|path| path.as_os_str()) == bc.selected.as_ref().map(|path| path.as_os_str())
+            && ac.reached_filesystem_root == bc.reached_filesystem_root
+            && ac.resolution == bc.resolution
+            && ac.probes.iter().map(|probe| (probe.path.as_os_str(), probe.followed, probe.no_follow_after_not_found))
+                .eq(bc.probes.iter().map(|probe| (probe.path.as_os_str(), probe.followed, probe.no_follow_after_not_found)))
+            && a.manifest == b.manifest
+            && a.source_digests == b.source_digests
+            && a.absence_observations.iter().map(|event| (event.path.as_os_str(), event.kind, event.route))
+                .eq(b.absence_observations.iter().map(|event| (event.path.as_os_str(), event.kind, event.route)))
+    }
+
     fn inspect(options: &RunOptions, after_load: impl FnOnce())
         -> (Result<PreparedRun, RunAttempt>, Option<EntryManifestWitness>)
     {
@@ -1383,6 +1410,47 @@ mod selected_entry_observation_tests {
             assert_eq!(witness.source_digests.len(), 2);
             assert_eq!(witness.source_digests, crate::runtime::eval::source_digests(&sources));
         }
+
+        // EveryEntry packaging currently receives empty arguments only.
+        // Compare that exact shared loader context against actual checked
+        // SelectedEntry preparation. Each route uses its own same-load
+        // witness; the comparator itself never reopens any source.
+        fs::write(&helper, HELPER).expect("write cross-route helper");
+        fs::write(&script, "use helper\nproc main(...argv: List[Str]) {\n  assert argv.len() == 999\n  assert helper.label(\"ok\") == \"never\"\n}\n")
+            .expect("write cross-route entry");
+        let empty_options = options(Vec::new(), None);
+        let (_package, native) = super::native_program::package_with_entry_manifest(&empty_options.script)
+            .expect("EveryEntry package with captured loader");
+        let (prepared, ordinary) = inspect(&empty_options, || {});
+        let prepared = prepared.unwrap_or_else(|_| panic!("SelectedEntry preparation failed"));
+        prepared.evaluator.assert_prepared_argument_observation(
+            false, &empty_options.args, &empty_options.script, &script_command_name(&empty_options.script));
+        let mut ordinary = ordinary.expect("SelectedEntry captured loader");
+        assert!(supported_context(&ordinary) && supported_context(&native));
+        assert!(same_loader_observation(&ordinary, &native));
+        let original_operand = ordinary.operand.clone();
+        let alternative = format!("{}//main.xsh", root.display());
+        ordinary.operand = PathBuf::from(alternative);
+        assert_eq!(ordinary.operand, native.operand, "Path equality loses the spelling");
+        assert!(!same_loader_observation(&ordinary, &native));
+        ordinary.operand = original_operand;
+        assert!(same_loader_observation(&ordinary, &native));
+        ordinary.module_search = Some(OsString::from(""));
+        assert!(!same_loader_observation(&ordinary, &native), "absent and empty search differ");
+        ordinary.module_search = None;
+        let original_cwd = ordinary.cwd.clone();
+        ordinary.cwd = root.join("different-cwd");
+        assert!(!same_loader_observation(&ordinary, &native));
+        ordinary.cwd = original_cwd;
+        assert!(same_loader_observation(&ordinary, &native));
+        // Change the actual retained bytes of the next independent load.
+        // Matching names/layout alone cannot establish captured source parity.
+        fs::write(&helper, HELPER.replace("\"!\"", "\"?\"")).expect("change cross-route helper");
+        let (prepared, changed) = inspect(&empty_options, || {});
+        assert!(prepared.is_ok());
+        let changed = changed.expect("changed source witness");
+        assert_ne!(changed.source_digests, native.source_digests);
+        assert!(!same_loader_observation(&changed, &native));
 
         // The same invalid OS word is not silently converted by a checked text
         // entry, and no manifest is published for failed preparation.
@@ -1447,6 +1515,30 @@ mod selected_entry_observation_tests {
         let (prepared, witness) = inspect(&options(Vec::new(), None), || {});
         assert!(prepared.is_ok(), "ordinary project preparation still works");
         let witness = witness.expect("raw project observation");
+        let (_package, native_project) = super::native_program::package_with_entry_manifest(script.to_str().expect("script path"))
+            .expect("EveryEntry raw project observation");
+        assert!(same_loader_observation(&witness, &native_project));
+        assert!(!supported_context(&native_project), "raw agreement is not strict support");
+        let mut altered = native_project;
+        let missing_index = altered.absence_observations.iter().position(|event|
+            event.path.as_os_str() == helper.as_os_str()
+                && event.kind == crate::loader::ImportAbsenceKind::NotFound)
+            .expect("observed missing direct helper");
+        let blocked_path = blocked.join("helper.xsh");
+        let blocked_index = altered.absence_observations.iter().position(|event|
+            event.path.as_os_str() == blocked_path.as_os_str()
+                && event.kind == crate::loader::ImportAbsenceKind::NotADirectory)
+            .expect("observed non-directory helper parent");
+        assert_ne!(missing_index, blocked_index);
+        altered.absence_observations.swap(missing_index, blocked_index);
+        assert!(!same_loader_observation(&witness, &altered), "raw lookup order is distinct");
+        altered.absence_observations.swap(missing_index, blocked_index);
+        assert!(same_loader_observation(&witness, &altered));
+        let event = altered.absence_observations.iter_mut().find(|event| event.kind == crate::loader::ImportAbsenceKind::NotADirectory)
+            .expect("observed non-directory lookup");
+        event.kind = crate::loader::ImportAbsenceKind::NotFound;
+        assert_eq!(altered.manifest, witness.manifest, "legacy byte rows merge both absence kinds");
+        assert!(!same_loader_observation(&witness, &altered), "raw lookup outcome is distinct");
         assert!(witness.project_config.selected.is_some());
         assert!(!supported_context(&witness));
         let blocked_candidate = blocked.join("helper.xsh");

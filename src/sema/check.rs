@@ -2884,7 +2884,7 @@ impl Checker {
             .first()
             .map(|statement| program.arena.stmt_span(*statement).source_id);
         let docs = &program.docs;
-        let exports = statements
+        let mut exports = statements
             .iter()
             .copied()
             .filter(|statement| {
@@ -2927,19 +2927,33 @@ impl Checker {
                 DiagnosticCode::CheckOrphanDocComment,
             );
         }
+        Self::retain_undocumented_exports(&mut exports, &docs.exports);
         for export in exports {
-            if !docs
-                .exports
-                .iter()
-                .any(|(statement, _)| *statement == export)
-            {
-                self.error(
-                    program.arena.stmt_span(export),
-                    "exported declarations require preceding ## doc comments",
-                    DiagnosticCode::CheckMissingPublicDoc,
-                );
-            }
+            self.error(
+                program.arena.stmt_span(export),
+                "exported declarations require preceding ## doc comments",
+                DiagnosticCode::CheckMissingPublicDoc,
+            );
         }
+    }
+
+    // Export docs are accumulated across the bundle. Check each owner's
+    // pending IDs in one scan, retaining the original export order (and
+    // repeated IDs) for diagnostics. A singleton keeps the old direct scan.
+    fn retain_undocumented_exports(
+        exports: &mut Vec<crate::syntax::arena::StmtId>,
+        docs: &[(crate::syntax::arena::StmtId, Span)],
+    ) {
+        if exports.len() <= 1 {
+            exports.retain(|export| !docs.iter().any(|(statement, _)| statement == export));
+            return;
+        }
+        let mut pending: FxHashSet<_> = exports.iter().copied().collect();
+        for (statement, _) in docs {
+            pending.remove(statement);
+            if pending.is_empty() { break; }
+        }
+        exports.retain(|export| pending.contains(export));
     }
 
     fn callable_effects(&self) -> FxHashMap<String, CheckedEffects> {
@@ -3404,6 +3418,112 @@ fn byte_argument_main_with_statements(
     parameter.rest && parameter.default.is_none()
         && matches!(parameter_types.get(&program.arena.span(parameter.span)),
             Some(Type::List(item)) if item.as_ref() == &Type::Bytes)
+}
+
+#[cfg(test)]
+mod public_doc_membership_tests {
+    use super::{CheckOptions, Checker, Diagnostic, DiagnosticCode};
+    use crate::source::{SourceId, Span};
+    use crate::syntax::arena::{ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, StmtId};
+    use crate::syntax::parser::Parser;
+
+    fn id_sequences(alphabet: usize, depth: usize) -> Vec<Vec<StmtId>> {
+        let mut rows = vec![Vec::new()];
+        for len in 1..=depth {
+            for mut value in 0..alphabet.pow(len as u32) {
+                let mut row = Vec::with_capacity(len);
+                for _ in 0..len {
+                    row.push(StmtId::from_index(value % alphabet));
+                    value /= alphabet;
+                }
+                rows.push(row);
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn public_doc_membership_matches_ordered_literal_scan() {
+        // Every sequence including repeats, permutations, no exports, a
+        // singleton, unrelated docs, duplicate doc rows and missing docs.
+        for exports in id_sequences(3, 4) {
+            for doc_ids in id_sequences(4, 3) {
+                let docs: Vec<_> = doc_ids.into_iter().enumerate().map(|(index, id)|
+                    (id, Span::new(SourceId::new(0), index, index + 1))).collect();
+                let expected: Vec<_> = exports.iter().copied()
+                    .filter(|export| !docs.iter().any(|(statement, _)| statement == export))
+                    .collect();
+                let mut actual = exports.clone();
+                Checker::retain_undocumented_exports(&mut actual, &docs);
+                assert_eq!(actual, expected, "exports {exports:?}, docs {docs:?}");
+            }
+        }
+        // A larger reverse-order bundle has no sorted-membership assumption.
+        let mut exports = (0..128).rev().map(StmtId::from_index).collect::<Vec<_>>();
+        let docs = (0..512).step_by(2).map(|index| (StmtId::from_index(index),
+            Span::new(SourceId::new(1), index, index + 1))).collect::<Vec<_>>();
+        let expected = exports.iter().copied().filter(|export|
+            !docs.iter().any(|(statement, _)| statement == export)).collect::<Vec<_>>();
+        Checker::retain_undocumented_exports(&mut exports, &docs);
+        assert_eq!(exports, expected);
+    }
+
+    // Literal former checker, including diagnostic order and source scope.
+    fn reference(program: &ArenaProgram, range: ArenaRange) -> Vec<Diagnostic> {
+        let mut checker = Checker::new(CheckOptions::default());
+        let statements = program.arena.stmt_ids(range).collect::<Vec<_>>();
+        let source_id = statements.first().map(|statement| program.arena.stmt_span(*statement).source_id);
+        let docs = &program.docs;
+        let exports = statements.iter().copied().filter(|statement|
+            matches!(program.arena.stmt_kind(*statement), ArenaStmtKind::Export(_))).collect::<Vec<_>>();
+        let Some(first_export) = exports.first().copied() else { return checker.diagnostics };
+        if program.module_doc_for(range).is_none() {
+            checker.error(program.arena.stmt_span(first_export),
+                "exported modules require a preceding ##! module doc comment", DiagnosticCode::CheckMissingModuleDoc);
+        }
+        for doc in docs.duplicate_modules.iter().filter(|doc| Some(doc.source_id) == source_id) {
+            checker.error(*doc, "modules may declare only one ##! module doc comment", DiagnosticCode::CheckDuplicateModuleDoc);
+        }
+        for doc in docs.orphaned.iter().filter(|doc| Some(doc.source_id) == source_id) {
+            checker.error(*doc, "doc comments must immediately precede an export or appear as the module ##! doc", DiagnosticCode::CheckOrphanDocComment);
+        }
+        for export in exports {
+            if !docs.exports.iter().any(|(statement, _)| *statement == export) {
+                checker.error(program.arena.stmt_span(export), "exported declarations require preceding ## doc comments",
+                    DiagnosticCode::CheckMissingPublicDoc);
+            }
+        }
+        checker.diagnostics
+    }
+
+    #[test]
+    fn bundled_public_doc_diagnostic_order_matches_previous_checker() {
+        let mut builder = ArenaProgramBuilder::with_token_capacity(256);
+        let first = Parser::parse_source_into_arena_builder(
+            SourceId::new(1), "## Unattached doc.\n\nlet private = 0\n## Documented.\nexport let documented = 1\nexport let missing = 2\nexport let another = 3\n", &mut builder);
+        let second = Parser::parse_source_into_arena_builder(
+            SourceId::new(0), "##! Module.\n\n##! Duplicate module doc.\n\n## Documented.\nexport let documented = 1\nexport let absent = 2\n", &mut builder);
+        let empty = Parser::parse_source_into_arena_builder(
+            SourceId::new(2), "## Unattached.\n\nlet quiet = 0\n", &mut builder);
+        assert!(first.diagnostics.is_empty());
+        assert!(second.diagnostics.is_empty());
+        assert!(empty.diagnostics.is_empty());
+        let program = builder.finish_with_statements(first.statements);
+        program.symbol_owner().with_current(|| {
+            let first_actual = Checker::check_public_module_docs_for(&program, first.statements);
+            let second_actual = Checker::check_public_module_docs_for(&program, second.statements);
+            assert_eq!(first_actual, reference(&program, first.statements));
+            assert_eq!(second_actual, reference(&program, second.statements));
+            assert_eq!(Checker::check_public_module_docs_for(&program, empty.statements), reference(&program, empty.statements));
+            let first_codes: Vec<_> = first_actual.iter().map(|diagnostic| diagnostic.code).collect();
+            let second_codes: Vec<_> = second_actual.iter().map(|diagnostic| diagnostic.code).collect();
+            assert!(first_codes.contains(&Some(DiagnosticCode::CheckMissingModuleDoc)));
+            assert!(first_codes.contains(&Some(DiagnosticCode::CheckOrphanDocComment)));
+            assert_eq!(first_codes.iter().filter(|&&code| code == Some(DiagnosticCode::CheckMissingPublicDoc)).count(), 2);
+            assert!(second_codes.contains(&Some(DiagnosticCode::CheckDuplicateModuleDoc)));
+            assert_eq!(second_codes.iter().filter(|&&code| code == Some(DiagnosticCode::CheckMissingPublicDoc)).count(), 1);
+        });
+    }
 }
 
 #[cfg(test)]
