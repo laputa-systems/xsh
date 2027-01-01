@@ -137,6 +137,17 @@ enum SelectionMode {
     Shadow,
 }
 
+#[derive(Default, deser::Serialize)]
+pub(super) struct Phases {
+    pub(super) discovery_us: u64,
+    pub(super) load_us: u64,
+    pub(super) check_prepare_us: u64,
+    pub(super) check_worker_us: u64,
+    pub(super) prepare_worker_us: u64,
+    pub(super) execution_us: u64,
+    pub(super) elapsed_us: u64,
+}
+
 #[derive(deser::Serialize)]
 struct Report {
     schema: u32,
@@ -148,6 +159,8 @@ struct Report {
     selected_us: u64,
     total_us: u64,
     selection_us: u64,
+    recheck_us: u64,
+    phases: Phases,
 }
 
 fn relative(root: &Path, path: &Path) -> Option<String> {
@@ -355,6 +368,7 @@ pub(super) fn start(options: &TestOptions, cases: &mut Vec<TestCase>) -> Result<
         Ok(Some(Run(Mode::Compare(Report {
             schema: 1, mode, selected_ids, omitted_ids, missed_failures: Vec::new(), fallback,
             selected_us: 0, total_us: 0, selection_us: timer.elapsed().as_micros() as u64,
+            recheck_us: 0, phases: Phases::default(),
         }, snapshot))))
     } else {
         let repo = checkout::current()?;
@@ -405,7 +419,8 @@ impl Run {
             {
                 return Err("workspace changed during impact selection".into());
             }
-            report.selection_us += timer.elapsed().as_micros() as u64;
+            report.recheck_us = timer.elapsed().as_micros() as u64;
+            report.selection_us += report.recheck_us;
         }
         Ok(())
     }
@@ -455,7 +470,7 @@ impl Run {
         }
     }
 
-    pub(super) fn finish(self, options: &TestOptions, success: bool) -> Result<(), String> {
+    pub(super) fn finish(self, options: &TestOptions, success: bool, phases: Phases) -> Result<(), String> {
         match self.0 {
             Mode::Compare(mut report, _) => {
                 report.missed_failures.sort();
@@ -463,6 +478,7 @@ impl Run {
                     write_test_error(&format!("xsht: shadow selection missed failure {id}\n"));
                 }
                 if let Some(path) = &options.impact_json {
+                    report.phases = phases;
                     write(path, &deser_json::to_string(&report).map_err(|error| error.to_string())?)?;
                 }
             }

@@ -399,6 +399,8 @@ fn read_manifest(path: &Path, label: &str) -> Result<String, String> {
 }
 
 pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
+    let command_start = options.impact_json.as_ref().map(|_| Instant::now());
+    let mut phases = impact::Phases::default();
     if let Some(output) = native_cancellation_output() {
         return output;
     }
@@ -522,7 +524,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()
     };
-    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files) {
+    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files, command_start.map(|_| &mut phases)) {
         Ok(native) => cases.extend(native),
         Err(NativeTestDiscoveryError::Cancelled) => {
             return native_cancellation_output()
@@ -620,6 +622,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         };
     }
 
+    if let Some(start) = command_start {
+        phases.discovery_us = start.elapsed().as_micros() as u64 - phases.load_us - phases.check_prepare_us;
+    }
     let mut impact = match impact::start(&options, &mut cases) {
         Ok(run) => run,
         Err(error) => return native_cancellation_output().unwrap_or_else(|| test_input_error(error)),
@@ -719,6 +724,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         };
         !stop && interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
     };
+    let execution_start = command_start.map(|_| Instant::now());
     let run_result = if options.isolate_files {
         let results = file_isolation::run_files(cases, &options, &mut on_event);
         if let Some(error) = results.cleanup { cleanup_error.get_or_insert(error); }
@@ -726,6 +732,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         run_test_cases(cases, &run_id, &options, route_witness.as_ref(), &mut on_event)
     };
+    if let Some(start) = execution_start {
+        phases.execution_us = start.elapsed().as_micros() as u64;
+    }
     terminate_child_groups();
     if let Err(error) = run_result { lifecycle_error.get_or_insert(error); }
     if interrupted.is_none() { interrupted = native_cancellation_output(); }
@@ -805,7 +814,10 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if interrupted.is_none() && lifecycle_error.is_none() && cleanup_error.is_none()
         && let Some(run) = impact
     {
-        let result = run.finish(&options, status == 0);
+        if let Some(start) = command_start {
+            phases.elapsed_us = start.elapsed().as_micros() as u64;
+        }
+        let result = run.finish(&options, status == 0, phases);
         if let Some(output) = native_cancellation_output() {
             status = output.status;
             interrupted = Some(output);
@@ -1422,6 +1434,7 @@ fn discover_native_tests(
     selection: &NativeTestSelection<'_>,
     progress: bool,
     prepare: bool,
+    phases: Option<&mut impact::Phases>,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
     if progress {
         write_test_error("xsht: finding native test files\n");
@@ -1466,6 +1479,7 @@ fn discover_native_tests(
         write_test_error(&format!("xsht: native test files to load: {}\n", test_files.len()));
     }
 
+    let load_start = phases.as_ref().map(|_| Instant::now());
     let mut reports: Vec<Option<Vec<TestCase>>> =
         (0..test_files.len()).map(|_| None).collect();
     let mut inputs = Vec::new();
@@ -1503,6 +1517,7 @@ fn discover_native_tests(
         cancellation_requested_signal().is_some()
     })
     .map_err(|LoadCancelled| NativeTestDiscoveryError::Cancelled)?;
+    let check_start = load_start.map(|_| Instant::now());
     let session = CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
     assert_eq!(
         workspace.entries.len(),
@@ -1545,6 +1560,7 @@ fn discover_native_tests(
                         break;
                     };
                     let file_index = entry_file_indices[entry_index];
+                    let mut times = EntryTimes::default();
                     let cases = discover_native_test_entry(
                         workspace,
                         session,
@@ -1552,8 +1568,9 @@ fn discover_native_tests(
                         &files[file_index],
                         selection,
                         prepare,
+                        check_start.map(|_| &mut times),
                     );
-                    if report_tx.send((file_index, cases)).is_err() {
+                    if report_tx.send((file_index, cases, times)).is_err() {
                         break;
                     }
                 })
@@ -1584,8 +1601,16 @@ fn discover_native_tests(
     if progress {
         write_test_error(&format!("xsht: checked {total}/{total} native test files\n"));
     }
-    entry_reports.sort_unstable_by_key(|(file_index, _)| *file_index);
-    for (file_index, cases) in entry_reports {
+    if let (Some(phases), Some(load), Some(check)) = (phases, load_start, check_start) {
+        phases.load_us = check.duration_since(load).as_micros() as u64;
+        phases.check_prepare_us = check.elapsed().as_micros() as u64;
+        for (_, _, times) in &entry_reports {
+            phases.check_worker_us += times.check_us;
+            phases.prepare_worker_us += times.prepare_us;
+        }
+    }
+    entry_reports.sort_unstable_by_key(|(file_index, _, _)| *file_index);
+    for (file_index, cases, _) in entry_reports {
         reports[file_index] = Some(cases);
     }
 
@@ -1596,6 +1621,12 @@ fn discover_native_tests(
     Ok(cases)
 }
 
+#[derive(Default)]
+struct EntryTimes {
+    check_us: u64,
+    prepare_us: u64,
+}
+
 fn discover_native_test_entry(
     workspace: &xsh::frontend::load::LoadedArenaWorkspace,
     session: &CheckSession,
@@ -1603,6 +1634,7 @@ fn discover_native_test_entry(
     file: &NativeTestFile,
     selection: &NativeTestSelection<'_>,
     prepare: bool,
+    mut times: Option<&mut EntryTimes>,
 ) -> Vec<TestCase> {
     let file_name = file.path.to_string_lossy().into_owned();
     let program = workspace.program.as_ref();
@@ -1658,8 +1690,12 @@ fn discover_native_test_entry(
         return cases;
     }
 
+    let check_start = times.as_ref().map(|_| Instant::now());
     let view = session.view_for_root(statements, entry.source_id);
     let checked = session.check_view(&view, CheckOptions::for_execution());
+    if let (Some(times), Some(start)) = (times.as_mut(), check_start) {
+        times.check_us = start.elapsed().as_micros() as u64;
+    }
     if !checked.diagnostics.is_empty() {
         if test_file_matches(view.program(), statements, &file_name, selection) {
             cases.push(TestCase::Invalid {
@@ -1708,7 +1744,8 @@ fn discover_native_test_entry(
         }).collect();
     }
 
-    let prepared = match Evaluator::new_with_shared_sources(
+    let prepare_start = times.as_ref().map(|_| Instant::now());
+    let prepared = Evaluator::new_with_shared_sources(
         Vec::new(),
         Arc::clone(&workspace.sources),
     )
@@ -1721,7 +1758,11 @@ fn discover_native_test_entry(
         &view,
         entry.source_id,
         Checker::compact_declarations(program, checked),
-    ) {
+    );
+    if let (Some(times), Some(start)) = (times, prepare_start) {
+        times.prepare_us = start.elapsed().as_micros() as u64;
+    }
+    let prepared = match prepared {
         Ok(prepared) => Arc::new(prepared),
         Err(diagnostic) => {
             let message =
@@ -3416,7 +3457,7 @@ mod tests {
         let mut options = runner_options();
         options.exact_ids = vec![format!("{}::one", first.display()), format!("{}::two", first.display()), format!("{}::three", second.display())];
         let selection = super::NativeTestSelection::new(&options).unwrap();
-        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true).unwrap_or_else(|_| panic!("selected native discovery failed"));
+        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true, None).unwrap_or_else(|_| panic!("selected native discovery failed"));
         assert_eq!(cases.len(), 3);
         let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
         for case in cases {

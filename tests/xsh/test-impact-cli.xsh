@@ -3,7 +3,8 @@ enum TestEvent: Str { RunStarted = "run_started", CaseStarted = "case_started", 
 enum Terminal: Str { Passed = "passed", Failed = "failed", Skipped = "skipped", TimedOut = "timed_out", Cancelled = "cancelled", NotExecuted = "not_executed" }
 
 type Captured = {status: Status, stdout: Str, stderr: Str}
-type Impact = {schema: Int, mode: SelectionMode, selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str], fallback: Str?, selected_us: Int, total_us: Int, selection_us: Int}
+type Phases = {discovery_us: Int, load_us: Int, check_prepare_us: Int, check_worker_us: Int, prepare_worker_us: Int, execution_us: Int, elapsed_us: Int}
+type Impact = {schema: Int, mode: SelectionMode, selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str], fallback: Str?, selected_us: Int, total_us: Int, selection_us: Int, recheck_us: Int, phases: Phases}
 type Event = {event: TestEvent}
 type RunInventory = {selected: List[Str]}
 type FinishedCase = {case_id: Str, outcome: Terminal}
@@ -49,6 +50,12 @@ proc project(ctx: TestContext) -> Result[Path] {
 proc impact(root: Path) -> Result[Impact] {
   let result = json.read(fp"{root}/.work/impact.json")?.require(Impact)?
   assert result.schema == 1 and result.selected_us >= 0 and result.total_us >= 0 and result.selection_us >= 0
+  assert result.selected_us <= result.total_us
+  assert result.recheck_us >= 0 and result.recheck_us <= result.selection_us
+  let p = result.phases
+  assert p.discovery_us >= 0 and p.load_us > 0 and p.check_prepare_us > 0
+  assert p.check_worker_us > 0 and p.prepare_worker_us > 0 and p.execution_us > 0
+  assert p.elapsed_us >= p.discovery_us + p.load_us + p.check_prepare_us + result.selection_us + p.execution_us
   Ok(result)
 }
 
