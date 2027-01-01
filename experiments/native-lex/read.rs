@@ -10,7 +10,8 @@ use super::super::indexed::full::decode::{
 };
 use super::super::indexed::full::schema::{BoolView, ExprView, IntView, PatternView, StmtView};
 use super::super::{
-    FullProgram, IndexOperand, LoweredCompTarget, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp,
+    FullProgram, IndexOperand, LoweredCompTarget, LoweredReturnKind, LoweredStrPredicate, LoweredType, LoweredTypeCheck, LoweredValue,
+    RuntimeOp,
 };
 use super::At;
 use crate::map_key::MapKey;
@@ -301,6 +302,18 @@ pub enum Stmt {
 }
 
 #[derive(Clone, Debug)]
+pub struct Capture {
+    /// The slot that holds the captured binding's value.
+    pub slot: usize,
+    pub name: String,
+    /// The lowered type the translator gives the slot.
+    pub ty: Ty,
+    pub mutable: bool,
+    /// Why the translator cannot use this capture, when it cannot.
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Function {
     /// The place of the function in its program.
     pub index: usize,
@@ -309,8 +322,8 @@ pub struct Function {
     pub definition: Option<(String, usize, usize)>,
     /// The functions that the body calls, in the order in which it names them.
     pub calls: Vec<usize>,
-    /// The slots that hold values from outside the function, with their names.
-    pub captured: Vec<(usize, String)>,
+    /// The slots that hold values from outside the function.
+    pub captured: Vec<Capture>,
     pub params: Vec<Ty>,
     /// What a call that omits a parameter passes for it.
     pub defaults: Vec<Option<Expr>>,
@@ -1373,6 +1386,29 @@ pub(super) fn requirement(program: &FullProgram, index: usize, id: u32) -> Resul
     read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no requirement {id}"))
 }
 
+fn capture_ty(checked: Option<&Type>, kind: LoweredType, name: &str) -> Result<Ty, String> {
+    match kind {
+        LoweredType::Module => return Err(format!("the captured module {name}")),
+        LoweredType::Function(_) | LoweredType::SchemeCallable => return Err(format!("the captured callable {name}")),
+        LoweredType::Stream => return Err(format!("the captured stream {name}")),
+        LoweredType::Unit => return Err(format!("the captured variable {name} of Unit")),
+        _ => {}
+    }
+    if let Some(checked) = checked { return Ok(ty(checked)); }
+    Ok(match kind {
+        LoweredType::Int => Ty::Int,
+        LoweredType::Bool => Ty::Bool,
+        LoweredType::Str => Ty::Str,
+        LoweredType::Bytes => Ty::Bytes,
+        LoweredType::Path => Ty::Other("Path".into()),
+        LoweredType::Any => Ty::Any,
+        LoweredType::List => Ty::List(Box::new(Ty::Any)),
+        LoweredType::Map => Ty::Map(Box::new(Ty::Any), Box::new(Ty::Any)),
+        LoweredType::Result => Ty::Result(Box::new(Ty::Any)),
+        other => return Err(format!("the captured variable {name} of unsupported runtime type {other:?}")),
+    })
+}
+
 fn function(program: &FullProgram, index: usize) -> Read<Function> {
     let (key, kind) = program.function_identity(index)?;
     let view = program.function_view_at(index).expect("the program has a function at each index");
@@ -1381,12 +1417,26 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
         let file = program.shared_sources().get(span.source_id).map(|source| source.name().to_string()).unwrap_or_default();
         (file, span.start(), span.end())
     });
+    let checked_types = view.capture_checked_types();
+    let captured = header.captures.iter().enumerate().map(|(at, capture)| {
+        let name = capture.name.to_string();
+        let checked = checked_types.get(at).and_then(|ty| ty.as_deref());
+        let (ty, refused) = match capture_ty(checked, capture.kind, &name) {
+            Ok(ty) => (ty, None),
+            Err(reason) => (Ty::Unknown, Some(reason)),
+        };
+        let refused = refused.or_else(|| capture.runtime_identity.is_none()
+            .then(|| format!("the captured variable {name} has no lexical binding identity")));
+        let refused = refused.or_else(|| (ty == Ty::Unknown)
+            .then(|| format!("the captured variable {name} of unknown type")));
+        Capture { slot: capture.slot, name, ty, mutable: capture.mutable, refused }
+    }).collect();
     let mut read = Function {
         index,
         name: key.display_name(),
         definition,
         calls: Vec::new(),
-        captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
+        captured,
         params: Vec::new(),
         defaults: header.param_defaults.iter().enumerate().map(|(slot, default)| {
             default.as_ref().map(|value| match (constant(value), constant_ty(value)) {

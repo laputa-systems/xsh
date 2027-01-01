@@ -2109,3 +2109,49 @@ test test_hv_vcpu_handle {
     }
   }
 }
+
+# Captured top-level state: compiled code reads and writes the binding that
+# interpreted code shares at entry and around calls.
+var captured_state = 0
+
+proc captured_add(n: Int) -> Int { captured_state = captured_state + n; captured_state }
+
+proc probe_capture_read(n: Int) -> Int { captured_state + n }
+
+proc probe_capture_write(n: Int) -> Int { captured_state = n; captured_state }
+
+proc probe_capture_step(n: Int) -> Int { captured_state = captured_state + n; captured_state }
+
+proc probe_capture_roundtrip(n: Int) -> Int {
+  let before = captured_state
+  let _ = probe_capture_step(n)
+  captured_state - before
+}
+
+var captured_row = {count: 0}
+var captured_items: List[Int] = []
+
+proc probe_capture_row_read(n: Int) -> Int { captured_row.count + n }
+
+proc probe_capture_row_store(n: Int) -> Int { captured_row.count = n; captured_row.count }
+
+proc probe_capture_items_add(n: Int) -> Int { captured_items += [n]; captured_items.len() }
+
+proc probe_capture_items_sum(n: Int) -> Int { captured_items.len() + n }
+
+# The differential probes are called by `compare` and `compare-cases`; this test
+# keeps them reachable from the module and pins their interpreted results.
+test test_captured_top_level_state_round_trips {
+  captured_state = 0
+  assert captured_add(2) == 2
+  assert probe_capture_read(1) == 3
+  assert probe_capture_write(5) == 5
+  assert probe_capture_step(2) == 7
+  assert probe_capture_roundtrip(3) == 3
+  captured_row = {count: 0}
+  captured_items = []
+  assert probe_capture_row_read(1) == 1
+  assert probe_capture_row_store(4) == 4
+  assert probe_capture_items_add(7) == 1
+  assert probe_capture_items_sum(1) == 2
+}
