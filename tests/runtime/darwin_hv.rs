@@ -3,9 +3,11 @@
 //! Firecracker's arm64 board and reads back what the guest printed on the
 //! emulated ns16550a serial port.
 //!
-//! Off Apple Silicon, or when the tools or the entitlement are unavailable,
-//! the test skips: the fail-closed path and the module's own argument checks
-//! are unit tests in `src/modules/darwin`.
+//! Off Apple Silicon, when the host has no Hypervisor.framework (a
+//! virtualized CI runner such as m1-max), or when the tools or the entitlement
+//! are unavailable, the test skips: the fail-closed path and the module's own
+//! argument checks are unit tests in `src/modules/darwin`. Guests only boot
+//! where Hypervisor.framework runs on the host.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use super::common::*;
