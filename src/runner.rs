@@ -522,7 +522,7 @@ impl PhaseClockReading {
     }
 }
 
-fn observe_phase_time<T>(duration: Option<PhaseDurationSlot<'_>>, operation: impl FnOnce() -> T) -> T {
+pub(crate) fn observe_phase_time<T>(duration: Option<PhaseDurationSlot<'_>>, operation: impl FnOnce() -> T) -> T {
     observe_phase_time_with_clock(duration, PhaseClockReading::now, operation)
 }
 
@@ -900,19 +900,25 @@ fn prepare_parsed_entry(
     drop(cst);
     let arena = Arc::new(arena);
     let sources = Arc::new(sources);
+    // Move the nested ledger out while the outer slot borrows phase_times.
+    let mut checker_detail = phase_times.as_deref_mut().and_then(|times| times.checker_detail.take());
     let mut check = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot_with_traffic(
             |times| &mut times.check_solve_fact_build_exclusive,
             |allocation| &mut allocation.check_solve_fact_build_exclusive,
         )),
-        || Checker::check_arena_with_sources_options_and_type_program(
-            &arena,
-            &sources,
-            source_id,
-            CheckOptions::for_execution(),
-            Arc::clone(&arena),
-        ),
+        || match checker_detail.as_mut() {
+            Some(detail) => Checker::check_arena_with_sources_and_phase_detail(
+                &arena, &sources, source_id, CheckOptions::for_execution(), Arc::clone(&arena), detail,
+            ),
+            None => Checker::check_arena_with_sources_options_and_type_program(
+                &arena, &sources, source_id, CheckOptions::for_execution(), Arc::clone(&arena),
+            ),
+        },
     );
+    if let Some(times) = phase_times.as_deref_mut() {
+        times.checker_detail = checker_detail;
+    }
     if check
         .diagnostics
         .iter()
