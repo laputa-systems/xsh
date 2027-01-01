@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-776"
+  },
+  "title": "Avoid the BTreeMap<Name, Type> iteration in the runtime's Map[Str, Type] path (87 ms on voxl)",
+  "priority": "P3",
+  "state": "open",
+  "problem": "XTS's precompiled-warm profile at revision 2df4dca7e: `voxl-bundles` spends 134 ms (11.1%) in XSH sema/syntax/symbol work, of which `BTreeMap<Name, Type>::iter::next` is 87 ms — a `Map[Str, Type]` iteration inside the runtime — plus `Type::has_unsigned_constraint` 16 ms and `compare_with_dynamic` 8 ms.",
+  "recommendation": "Remove the BTreeMap iteration from this hot path: keep record/nominal field tables as a Vec sorted by Name (lookup by binary search, iteration in order) or cache the iterated result, and cache `has_unsigned_constraint` with the type id. Behaviour must not change.",
+  "done_when": [
+    "The BTreeMap<Name, Type> iteration self time on the voxl profile falls from 87 ms; a dated measurement is recorded.",
+    "All existing semantic/runtime tests pass and compare stays 0 differ."
+  ],
+  "scope": [
+    "src/runtime/eval",
+    "src/modules",
+    "docs/measurements"
+  ]
+}
