@@ -143,7 +143,8 @@ pub(crate) struct StreamOriginSummaries {
 impl StreamOriginSummaries {
     pub(super) fn new() -> Self { Self::default() }
 
-    pub(super) fn extend(&mut self, other: Self) {
+    #[cfg(test)]
+    fn extend(&mut self, other: Self) {
         self.declarations.extend(other.declarations);
         self.loops.extend(other.loops);
     }
@@ -2079,6 +2080,47 @@ mod tests {
                 } else { assert!(errors.is_empty(), "{source}\n{errors:?}"); }
             }
         }
+    }
+
+    #[test]
+    fn borrowed_module_origin_publication_matches_owned_last_wins() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let body = crate::source::Span::new(crate::source::SourceId::new(0), 0, 1);
+            let owners = ["old", "shared", "new"].map(|name| super::EffectDeclarationId {
+                namespace: Some(crate::symbol::Name::intern(name)), body,
+            });
+            let domain = super::ProjectionDomain::from_type(&super::Type::Stream(Box::new(super::Type::Int))).unwrap();
+            let mut first = super::StreamOriginSummaries::new();
+            let mut second = super::StreamOriginSummaries::new();
+            for (summary, owners, opaque) in [
+                (&mut first, [owners[0], owners[1]], false),
+                (&mut second, [owners[1], owners[2]], true),
+            ] {
+                for owner in owners {
+                    let returned = StreamOrigins::formal(owner, 0, opaque);
+                    summary.declarations.insert(owner, std::sync::Arc::new(super::StreamReturnSummary {
+                        returned, defaults: BTreeMap::new(), output: domain.clone(), parameters: vec![domain.clone()],
+                    }));
+                    let loop_id = super::StreamLoopId {
+                        owner: Some(owner), namespace: owner.namespace, block: crate::syntax::arena::BlockId::from_index(0), body,
+                    };
+                    summary.loops.insert(loop_id, BTreeMap::from([(super::super::BindingId::args(),
+                        if opaque { StreamOrigins::error() } else { StreamOrigins::default() })]));
+                }
+            }
+            assert_ne!(first.declarations[&owners[1]], second.declarations[&owners[1]]);
+            for initial in [super::StreamOriginSummaries::new(), first.clone()] {
+                let mut expected = initial.clone();
+                expected.extend(second.clone());
+                let mut actual = initial;
+                second.publish(&mut actual);
+                assert_eq!(actual, expected);
+                assert!(std::sync::Arc::ptr_eq(&actual.declarations[&owners[1]], &second.declarations[&owners[1]]));
+                assert!(std::sync::Arc::ptr_eq(&actual.declarations[&owners[2]], &second.declarations[&owners[2]]));
+                for (key, value) in &second.loops { assert_eq!(&actual.loops[key], value); }
+            }
+            assert_ne!(first.declarations[&owners[1]], second.declarations[&owners[1]]);
+        });
     }
 
     #[test]

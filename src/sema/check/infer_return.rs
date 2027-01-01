@@ -243,12 +243,14 @@ impl Checker {
             Some((super::FunctionDeclarationId::new(self.effect_declaration_id(program, def.body)), index))
         }).collect::<BTreeMap<_, _>>();
         let mut binding_indices = BTreeMap::new();
+        let mut pending = Vec::new();
         for (index, declaration) in declarations.iter().enumerate() {
             let target = match program.arena.stmt_kind(declaration.statement) {
                 ArenaStmtKind::Let { target, .. } | ArenaStmtKind::Const { target, .. } | ArenaStmtKind::Var { target, .. } | ArenaStmtKind::Guard { target, .. } => target,
                 _ => continue,
             };
-            let mut pending = vec![(target, declaration.span)];
+            debug_assert!(pending.is_empty());
+            pending.push((target, declaration.span));
             while let Some((target, span)) = pending.pop() {
                 match program.arena.binding_target(target).kind {
                     ArenaBindingTargetKind::Name(name) => {
@@ -262,6 +264,7 @@ impl Checker {
                 }
             }
         }
+        drop(pending);
         let reference_index = match &self.return_inference_index {
             Some(index) => index.clone(),
             None => {
@@ -1200,12 +1203,14 @@ pub(super) fn unify_return_shapes(left: &Type, right: &Type, completion: bool) -
 fn declaration_dependency_order(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, FxHashSet<usize>) {
     let mut visited = vec![false; edges.len()];
     let mut order = Vec::new();
+    let mut work = Vec::new();
     for start in 0..edges.len() {
         if visited[start] {
             continue;
         }
         visited[start] = true;
-        let mut work = vec![(start, 0)];
+        debug_assert!(work.is_empty());
+        work.push((start, 0));
         while let Some((node, next)) = work.last_mut() {
             if let Some(&child) = edges[*node].get(*next) {
                 *next += 1;
@@ -1219,6 +1224,7 @@ fn declaration_dependency_order(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, FxHas
             }
         }
     }
+    drop(work);
     let mut reverse = vec![Vec::new(); edges.len()];
     for (node, children) in edges.iter().enumerate() {
         for &child in children {
@@ -1228,13 +1234,15 @@ fn declaration_dependency_order(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, FxHas
     visited.fill(false);
     let mut cyclic = FxHashSet::default();
     let mut components = Vec::new();
+    let mut work = Vec::new();
     for &start in order.iter().rev() {
         if visited[start] {
             continue;
         }
         visited[start] = true;
         let mut members = Vec::new();
-        let mut work = vec![start];
+        debug_assert!(work.is_empty());
+        work.push(start);
         while let Some(node) = work.pop() {
             members.push(node);
             for &child in &reverse[node] {
@@ -1273,6 +1281,91 @@ pub(crate) fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn previous_declaration_dependency_order(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, FxHashSet<usize>) {
+        let mut visited = vec![false; edges.len()];
+        let mut order = Vec::new();
+        for start in 0..edges.len() {
+            if visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            let mut work = vec![(start, 0)];
+            while let Some((node, next)) = work.last_mut() {
+                if let Some(&child) = edges[*node].get(*next) {
+                    *next += 1;
+                    if !visited[child] {
+                        visited[child] = true;
+                        work.push((child, 0));
+                    }
+                } else {
+                    let (node, _) = work.pop().unwrap();
+                    order.push(node);
+                }
+            }
+        }
+        let mut reverse = vec![Vec::new(); edges.len()];
+        for (node, children) in edges.iter().enumerate() {
+            for &child in children {
+                reverse[child].push(node);
+            }
+        }
+        visited.fill(false);
+        let mut cyclic = FxHashSet::default();
+        let mut components = Vec::new();
+        for &start in order.iter().rev() {
+            if visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            let mut members = Vec::new();
+            let mut work = vec![start];
+            while let Some(node) = work.pop() {
+                members.push(node);
+                for &child in &reverse[node] {
+                    if !visited[child] {
+                        visited[child] = true;
+                        work.push(child);
+                    }
+                }
+            }
+            if members.len() > 1 || edges[start].contains(&start) {
+                cyclic.extend(members.iter().copied());
+            }
+            components.push(members);
+        }
+        components.reverse();
+        (components, cyclic)
+    }
+
+    #[test]
+    fn reused_dependency_traversal_stacks_preserve_exact_order() {
+        let cases: Vec<Vec<Vec<usize>>> = vec![
+            vec![],
+            vec![vec![]],
+            vec![vec![]; 64],
+            vec![vec![1], vec![2], vec![3], vec![]],
+            vec![vec![1, 2], vec![3], vec![3], vec![]],
+            vec![vec![0]],
+            vec![vec![1], vec![0, 2], vec![3], vec![2]],
+            vec![vec![1, 1], vec![], vec![3], vec![2], vec![], vec![5]],
+            vec![vec![2, 1, 2], vec![3, 3], vec![3], vec![]],
+        ];
+        for edges in cases {
+            assert_eq!(declaration_dependency_order(&edges),
+                previous_declaration_dependency_order(&edges), "{edges:?}");
+        }
+        // Every directed graph on three nodes, including self-edges and
+        // disconnected strongly connected components. Preserve vector order,
+        // not merely the set of declarations in each component.
+        for mask in 0usize..(1 << 9) {
+            let edges = (0..3).map(|from| (0..3)
+                .filter(|&to| mask & (1 << (from * 3 + to)) != 0)
+                .collect::<Vec<_>>()).collect::<Vec<_>>();
+            assert_eq!(declaration_dependency_order(&edges),
+                previous_declaration_dependency_order(&edges), "{edges:?}");
+        }
+    }
 
     #[test]
     fn return_inference_visibility_index_preserves_source_and_boundary() {

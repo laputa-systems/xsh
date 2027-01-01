@@ -480,29 +480,28 @@ impl Checker {
                 else { assert!(checked.output.diagnostics.iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error), "a rejected module reports a checking failure"); }
             }
             Self::extend_effect_summaries(&mut summaries, &checked.output.function_effect_facts);
-            Arc::make_mut(&mut origin_summaries).extend(checked.output.stream_origin_summaries.clone());
+            checked.output.stream_origin_summaries.publish(Arc::make_mut(&mut origin_summaries));
             if Self::publish_embedded_record(view.program, module, options) {
                 outputs.insert(module.key.clone(), checked);
             } else {
-                suppressed_resource_transfers.extend(checked.suppressed_body_transfers.clone());
+                Self::extend_suppressed_resource_transfers(&mut suppressed_resource_transfers, &checked.suppressed_body_transfers);
             }
         }
-        let publication_order = view
-            .program
-            .modules
-            .iter()
-            .filter(|module| module.internal && module.statements != view.root_statements)
-            .map(|module| module.key.clone())
-            .chain(
-                view.modules
-                    .iter()
-                    .filter(|module| !module.internal)
-                    .map(|module| module.key.clone()),
-            );
-        let outputs = publication_order
-            .filter_map(|key| outputs.remove(&key))
+        let outputs = Self::module_publication_order(view)
+            .filter_map(|key| outputs.remove(key))
             .collect();
         (signatures, summaries, outputs, suppressed_resource_transfers, origin_summaries)
+    }
+
+    fn module_publication_order<'a>(view: &'a CheckBundleView<'_>) -> impl Iterator<Item = &'a str> + 'a {
+        view.program.modules.iter()
+            .filter(move |module| module.internal && module.statements != view.root_statements)
+            .map(|module| module.key.as_str())
+            .chain(view.modules.iter().filter(|module| !module.internal).map(|module| module.key.as_str()))
+    }
+
+    fn extend_suppressed_resource_transfers(destination: &mut ResourceTransferFacts, source: &ResourceTransferFacts) {
+        destination.extend(source.iter().map(|(&site, &transferred)| (site, transferred)));
     }
 
     fn check_module_record(
@@ -3282,6 +3281,27 @@ export pure check(payload) -> Result[Int, Failure] {
     }
 
     #[test]
+    fn borrowed_suppressed_transfer_aggregation_matches_owned_last_wins() {
+        use super::super::resource::ResourceTransferSite as Site;
+        let a = Site::Return(crate::syntax::arena::StmtId::from_index(0));
+        let b = Site::Assignment(crate::syntax::arena::StmtId::from_index(1));
+        let c = Site::BlockValue(crate::syntax::arena::BlockId::from_index(0));
+        let source = ResourceTransferFacts::from_iter([(a, false), (b, true)]);
+        let original = ResourceTransferFacts::from_iter([(a, true), (c, false)]);
+        for destination in [ResourceTransferFacts::default(), original.clone()] {
+            let mut expected = destination.clone();
+            expected.extend(source.clone());
+            let mut actual = destination;
+            Checker::extend_suppressed_resource_transfers(&mut actual, &source);
+            assert_eq!(actual, expected);
+            assert!(!actual[&a]);
+            assert!(actual[&b]);
+            assert!(!source[&a]);
+        }
+        assert!(original[&a]);
+    }
+
+    #[test]
     fn cached_module_facts_match_fresh_checks_for_every_option_order() {
         let mut sources = SourceMap::new();
         let root_text = "use shared\nproc main(value: Int) {}\n";
@@ -3325,6 +3345,16 @@ export pure check(payload) -> Result[Int, Failure] {
             Some(&sources),
             Some(root_source),
         );
+        // The borrowed publication iterator must retain the complete old key
+        // sequence: program-order internal modules before reachable user modules.
+        let old_order = view.program.modules.iter()
+            .filter(|module| module.internal && module.statements != view.root_statements)
+            .map(|module| module.key.clone())
+            .chain(view.modules.iter().filter(|module| !module.internal).map(|module| module.key.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(old_order, ["embedded-probe".to_owned(), "shared".to_owned()]);
+        assert_eq!(Checker::module_publication_order(&view).collect::<Vec<_>>(),
+            old_order.iter().map(String::as_str).collect::<Vec<_>>());
         let options = [
             CheckOptions::default(),
             CheckOptions::for_execution(),
