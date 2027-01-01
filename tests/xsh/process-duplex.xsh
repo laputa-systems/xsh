@@ -227,3 +227,22 @@ test test_duplex_line_longer_than_the_pipe_is_read_whole {
   assert child.read_stdout_line(64)? == b"end"
   assert (wait child?).exited_with(0)
 }
+
+test test_duplex_echo_round_trips_do_not_pay_a_poll_sleep {
+  let script = "while IFS= read -r line; do printf '%s\\n' \"\$line\"; done"
+  for by_line in [true, false] {
+    let child = duplex_shell(script)?
+    let started = time.monotonic()?
+    for _ in range(50) {
+      assert child.write_stdin(b"ping\n")? == 5
+      if by_line {
+        assert child.read_stdout_line(64)? == b"ping"
+      } else {
+        assert child.read_stdout(5)? == b"ping\n"
+      }
+    }
+    let elapsed = time.monotonic()? - started
+    child.cancel()
+    assert elapsed < 300 * 1000 * 1000, f"50 echo round-trips took {elapsed} ns"
+  }
+}
