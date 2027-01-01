@@ -1,7 +1,7 @@
 use std::fs::File;
 #[cfg(target_os = "linux")]
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -280,6 +280,16 @@ fn assert_raw(state: &TerminalState) {
 }
 
 fn spawn(terminal: &Terminal, home: &Path, tag: &str, hangup: Hangup) -> Child {
+    spawn_with_env(terminal, home, tag, hangup, &[])
+}
+
+fn spawn_with_env(
+    terminal: &Terminal,
+    home: &Path,
+    tag: &str,
+    hangup: Hangup,
+    environment: &[(&str, &str)],
+) -> Child {
     let slave_fd = terminal.slave.as_raw_fd();
     let mut command = Command::new(crate::program::xshi());
     command
@@ -293,6 +303,9 @@ fn spawn(terminal: &Terminal, home: &Path, tag: &str, hangup: Hangup) -> Child {
         .stdin(terminal.stdio())
         .stdout(terminal.stdio())
         .stderr(terminal.stdio());
+    for (name, value) in environment {
+        command.env(name, value);
+    }
     // SAFETY: setsid and TIOCSCTTY only touch the forked child, before exec.
     unsafe {
         command.pre_exec(move || {
@@ -476,6 +489,140 @@ fn run_plan(plan: &Plan) {
             plan.seed,
             String::from_utf8_lossy(&output)
         );
+    }
+}
+
+/// The child prints its pid and readiness, then blocks. The shell's main
+/// thread receives the termination signal while the evaluator thread waits
+/// for this job; the handler's injected delay keeps termination in progress
+/// long enough for the evaluator to return to the prompt.
+const BLOCKED_CHILD: &str =
+    "/bin/sh -c 'printf \"CHILD:%s:%s:%s\\n\" $$ $PPID READY; exec /bin/sleep 60'";
+
+fn wait_for_output(
+    terminal: &mut Terminal,
+    child: &mut Child,
+    transcript: &mut Vec<u8>,
+    needle: &[u8],
+    what: &str,
+    deadline: Instant,
+) {
+    loop {
+        transcript.extend(terminal.drain());
+        if transcript.windows(needle.len()).any(|bytes| bytes == needle) {
+            return;
+        }
+        if let Some(status) = child.try_wait().expect("poll xshi") {
+            transcript.extend(terminal.drain());
+            panic!(
+                "xshi exited before {what}: {status:?}; pty output {:?}",
+                String::from_utf8_lossy(transcript)
+            );
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {what} within {EXIT_BOUND:?}; pty output {:?}",
+            String::from_utf8_lossy(transcript)
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn run_cleanup_race(signal: i32) {
+    let home = tempfile::tempdir().expect("temporary HOME");
+    let home_path = home.path().canonicalize().expect("canonical HOME");
+    let mut terminal = Terminal::new();
+    let baseline = terminal.state();
+    let plan = Plan {
+        seed: u64::MAX - 1 - u64::from(signal as u32),
+        signal,
+        after: Duration::ZERO,
+    };
+    let mut bystander = Bystander::start();
+    let mut child = spawn_with_env(
+        &terminal,
+        &home_path,
+        &tag_for(plan.seed),
+        Hangup::Default,
+        &[("XSHI_TEST_TERMINATION_EXIT_DELAY_MS", "400")],
+    );
+    let pid = child.id() as libc::pid_t;
+    let started = Instant::now();
+    assert_raw(&wait_until_raw(&mut terminal, &mut child, started));
+
+    terminal
+        .master
+        .write_all(BLOCKED_CHILD.as_bytes())
+        .and_then(|()| terminal.master.write_all(b"\r"))
+        .expect("submit the blocked foreground command");
+    let mut transcript = Vec::new();
+    wait_for_output(
+        &mut terminal,
+        &mut child,
+        &mut transcript,
+        b":READY",
+        "the foreground child to announce readiness",
+        started + EXIT_BOUND,
+    );
+
+    // SAFETY: the pid belongs to the child started above.
+    unsafe {
+        libc::kill(pid, signal);
+    }
+    let deadline = started + EXIT_BOUND;
+    let status = loop {
+        transcript.extend(terminal.drain());
+        if let Some(exit) = child.try_wait().expect("poll xshi") {
+            break exit;
+        }
+        if Instant::now() >= deadline {
+            // SAFETY: xshi is its own process-group leader from setsid.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+            let exit = child.wait().expect("reap killed xshi");
+            panic!("xshi did not exit within {EXIT_BOUND:?} ({exit:?})");
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    };
+    for _ in 0..4 {
+        let chunk = terminal.drain();
+        if chunk.is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+        } else {
+            transcript.extend(chunk);
+        }
+    }
+    let restored = terminal.state();
+    if let Err(reason) = check_outcome(&plan, &status, &baseline, &restored, &mut bystander, &home_path) {
+        panic!(
+            "after signal {signal}: {reason}; pty output {:?}",
+            String::from_utf8_lossy(&transcript)
+        );
+    }
+    let cleanup = b"\x1b[?2004l";
+    let position = transcript
+        .windows(cleanup.len())
+        .rposition(|bytes| bytes == cleanup)
+        .expect("cleanup disables bracketed paste");
+    let after_cleanup = &transcript[position + cleanup.len()..];
+    let text = String::from_utf8_lossy(after_cleanup);
+    for forbidden in [&b"\x1b[?2004h"[..], &b"\x1b]7;"[..]] {
+        assert!(
+            !after_cleanup.windows(forbidden.len()).any(|bytes| bytes == forbidden),
+            "terminal output after cleanup for signal {signal} re-entered the prompt: {text:?}"
+        );
+    }
+    assert!(
+        after_cleanup.is_empty(),
+        "terminal output after cleanup for signal {signal}: {text:?}"
+    );
+}
+
+#[test]
+fn termination_signal_does_not_reprint_the_prompt_after_cleanup() {
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        run_cleanup_race(signal);
     }
 }
 
