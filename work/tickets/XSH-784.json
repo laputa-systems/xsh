@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-784"
+  },
+  "title": "Indexed build fails on a top-level while over a Stream field read (checked field fact disagrees with its structural receiver)",
+  "priority": "P2",
+  "state": "open",
+  "problem": "A top-level `while` loop iterating a Stream obtained from a record field (xsqlite's `outcome.cursor.rows`, where a script imports xsqlite's modules) fails at compile time with `compact.indexed-build: indexed IR could not encode full_ir_verification: checked field fact disagrees with its structural receiver`. Reproduced by the XSH-780 lane on both xsh release `aefac4c6` (2026-12-25) and master `88d4690eb` (2027-01-01). The XSH-780 benchmark avoided pulling cursor rows for this reason: xsqlite compiles in `query.run_select` before returning the cursor, so a script that actually drains the cursor through `while row = ... rows.next()` could not run. Any program that iterates a Stream stored in a record field in a top-level loop hits the same indexed-build verification refusal.",
+  "recommendation": "Find where the full-IR verifier records a checked field fact for a record field of Stream type and what structural receiver the verifier compares it against in the indexed build; make the fact and the receiver agree for a Stream field read (possibly the field fact records the record type while the receiver is the stream value or a projection), or lower the Stream field read through a supported shape. Reproduce with a minimal record `type R { rows: Stream[Row] }` (or xsqlite's `QueryOutcome.cursor.rows`) iterated by a top-level `while`; a failing case belongs in `tests/xsh/` and the indexed build test set.",
+  "done_when": [
+    "A minimal script with a record holding a Stream field iterated by a top-level `while` compiles and runs under the indexed build (no `checked field fact disagrees with its structural receiver`), and the xsqlite cursor-drain pattern runs.",
+    "A regression test covers the Stream field read in a top-level loop; existing indexed/full_ir_verification tests keep passing and the interpreter path is unchanged."
+  ],
+  "scope": [
+    "src/runtime/eval/indexed",
+    "src/runtime/eval/lowered_run",
+    "src/runtime/eval/indexed/full",
+    "tests"
+  ]
+}

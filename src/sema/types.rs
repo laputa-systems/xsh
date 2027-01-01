@@ -979,7 +979,7 @@ impl Type {
             Self::Map(key, value) | Self::Result(key, value) => {
                 key.has_unsigned_constraint() || value.has_unsigned_constraint()
             }
-            Self::Record(fields) => fields.values().any(Self::has_unsigned_constraint),
+            Self::Record(fields) => fields.record_flags().unsigned_constraint,
             Self::Union(members) => members.iter().any(Self::has_unsigned_constraint),
             Self::Validated(validated) => validated.base().has_unsigned_constraint(),
             _ => false,
@@ -1329,7 +1329,7 @@ impl Type {
                 }
                 ModuleExportType::GenericCallable { .. } => false,
             }),
-            Self::Record(fields) => fields.values().any(Self::contains_recovery),
+            Self::Record(fields) => fields.record_flags().recovery,
             Self::Union(members) => members.iter().any(Self::contains_recovery),
             Self::Validated(validated) => validated.base().contains_recovery(),
             Self::Callable(callable) => {
@@ -1375,7 +1375,7 @@ impl Type {
             Self::Map(key, value) | Self::Result(key, value) => {
                 key.contains_typed_callable() || value.contains_typed_callable()
             }
-            Self::Record(fields) => fields.values().any(Self::contains_typed_callable),
+            Self::Record(fields) => fields.record_flags().typed_callable,
             Self::Union(members) => members.iter().any(Self::contains_typed_callable),
             Self::Validated(validated) => validated.base().contains_typed_callable(),
             _ => false,
@@ -1390,7 +1390,7 @@ impl Type {
             }),
             Self::List(inner) | Self::Stream(inner) | Self::Optional(inner) | Self::Set(inner) => inner.reaches_module_callable_export(),
             Self::Map(key, value) | Self::Result(key, value) => key.reaches_module_callable_export() || value.reaches_module_callable_export(),
-            Self::Record(fields) => fields.values().any(Self::reaches_module_callable_export),
+            Self::Record(fields) => fields.record_flags().module_callable_export,
             Self::Union(members) => members.iter().any(Self::reaches_module_callable_export),
             Self::Validated(validated) => validated.base().reaches_module_callable_export(),
             _ => false,
@@ -1407,7 +1407,7 @@ impl Type {
             }
             Self::Map(key, value) => key.contains_any() || value.contains_any(),
             Self::Result(ok, err) => ok.contains_any() || err.contains_any(),
-            Self::Record(fields) => fields.values().any(Self::contains_any),
+            Self::Record(fields) => fields.record_flags().any,
             Self::Union(members) => members.iter().any(Self::contains_any),
             Self::Validated(validated) => validated.base().contains_any(),
             Self::Callable(callable) => {
@@ -1501,13 +1501,32 @@ impl Type {
     }
 
     fn matches_expected_unrecorded(&self, expected: &Type) -> bool {
+        if matches!(self, Self::Unknown | Self::Invalid)
+            || matches!(expected, Self::Any | Self::Unknown | Self::Invalid)
+        {
+            return true;
+        }
+        if let (Self::Record(actual), Self::Record(expected)) = (self, expected) {
+            if Composite::as_ptr(actual) == Composite::as_ptr(expected) {
+                return true;
+            }
+            if actual.len() == expected.len() {
+                // A record with the same number of fields holds every expected
+                // field only when both tables name the same fields in order,
+                // so one pass compares the names and the field types together.
+                return actual.iter().zip(expected.iter()).all(|((actual_name, actual), (expected_name, expected))| {
+                    actual_name == expected_name && actual.matches_expected(expected)
+                });
+            }
+            return expected.iter().all(|(name, expected)| {
+                actual.get(name).is_some_and(|actual| actual.matches_expected(expected))
+            });
+        }
         if self == expected
             || matches!(
                 (self, expected),
                 (Self::Int, Self::UInt) | (Self::UInt, Self::Int)
             )
-            || matches!(self, Self::Unknown | Self::Invalid)
-            || matches!(expected, Self::Any | Self::Unknown | Self::Invalid)
         {
             return true;
         }
@@ -1552,13 +1571,6 @@ impl Type {
                 actual_ok.matches_expected(expected_ok) && actual_err.matches_expected(expected_err)
             }
             (Self::Record(_), Self::ErasedRecord) => true,
-            (Self::Record(actual_fields), Self::Record(expected_fields)) => {
-                expected_fields.iter().all(|(name, expected)| {
-                    actual_fields
-                        .get(name)
-                        .is_some_and(|actual| actual.matches_expected(expected))
-                })
-            }
             (Self::Module(_), Self::Module(expected)) if expected.is_empty() && !expected.exact => {
                 true
             }
