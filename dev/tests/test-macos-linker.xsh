@@ -1,14 +1,14 @@
 use macos_linker
 use stage as stages
 
-const darwin = "aarch64-apple-darwin"
+const darwin_triple = "aarch64-apple-darwin"
 const locked = "012dd6ffd8c2370ad9b91dfa4738f8e9910287582d2c9116637cd0be70b5f8c7"
 
 type SelectedEnvironment = {PATH: Str, XDG_CACHE_HOME: Str, XSH_DEV_LINKER: Str}
 
 type Install = {root: Path, cache: Path, tools: Path, mold: Path}
 
-pure step(root: Path, stage: Str, argv: List[Str], target = darwin) {
+pure step(root: Path, stage: Str, argv: List[Str], target = darwin_triple) {
   stages.command(stage, target, "cargo", argv, root, {})
 }
 
@@ -29,7 +29,7 @@ proc install(ctx: TestContext, name: Str) -> Result[Install, Error] {
     f"buildlib-manifest 1\nl - - mold bin/ld64.mold\nf 0755 11 {hash.sha256(mold)?.hex()} bin/mold\nend 2\n",
   )
   fp"{root}/dev/tools.lock.json".write(
-    json.encode({tools: {mold: {assets: {[darwin]: {sha256: locked}}}}})?,
+    json.encode({tools: {mold: {assets: {[darwin_triple]: {sha256: locked}}}}})?,
   )
   fp"{tools}/cc".write("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", mode: 0o755)
   Install(root:, cache:, tools:, mold:)
@@ -51,7 +51,7 @@ proc reported(ctx: TestContext, installed: Install) -> Result[Str, Error] {
     f"""
 use macos_linker
 use stage
-let spec = stage.command("build", "{darwin}", "cargo", ["cargo", "build"], p"{installed.root}", {{}})
+let spec = stage.command("build", "{darwin_triple}", "cargo", ["cargo", "build"], p"{installed.root}", {{}})
 assert macos_linker.search_path(spec)? == null
 """,
     status: 0,
@@ -66,7 +66,7 @@ test test_only_macos_debug_and_verification_steps_link_with_mold {
   let root = p"/repo"
   for argv in [
     ["cargo", "build", "-p", "xsh", "-p", "xsht"],
-    ["cargo", "build", "--locked", "--profile", "verification", "--target", darwin],
+    ["cargo", "build", "--locked", "--profile", "verification", "--target", darwin_triple],
     ["cargo", "test", "--locked", "--profile", "verification", "--lib", "--", "--release"],
   ] {
     assert macos_linker.links_with_mold(step(root, "build", argv)), argv.join(" ")
@@ -114,7 +114,7 @@ test test_mold_on_path_serves_only_when_it_is_the_locked_one { |ctx|
   elsewhere.rename(to: fp"{installed.root}/sync/other")
   fp"{installed.tools}/ld64.mold".remove()
   fp"{installed.tools}/ld64.mold".symlink(to: fp"{installed.root}/sync/other/bin/ld64.mold")
-  assert reported(ctx, installed)? == f"[build target={darwin}] linking with Apple's ld: the locked mold {locked} is not installed\n"
+  assert reported(ctx, installed)? == f"[build target={darwin_triple}] linking with Apple's ld: the locked mold {locked} is not installed\n"
 }
 
 test test_an_altered_mold_is_reported_and_not_used { |ctx|
@@ -123,7 +123,7 @@ test test_an_altered_mold_is_reported_and_not_used { |ctx|
   assert selected(installed)? != null
   installed.mold.write("altered mold")
   let actual = hash.sha256(installed.mold)?.hex()
-  assert reported(ctx, installed)? == f"[build target={darwin}] linking with Apple's ld: {installed.mold} has SHA-256 {actual}, not {recorded}\n"
+  assert reported(ctx, installed)? == f"[build target={darwin_triple}] linking with Apple's ld: {installed.mold} has SHA-256 {actual}, not {recorded}\n"
 }
 
 test test_the_linker_variable_selects_the_system_linker_or_fails { |ctx|
