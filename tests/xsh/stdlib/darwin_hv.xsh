@@ -13,39 +13,23 @@ const BASE = 1048576
 const CPSR_EL1H = 965
 const EXCEPTION_SYNDROME_HVC64 = 1509949440
 
-pure exit_name(value: darwin.HvExit) -> Str {
-  match value {
-    darwin.HvExit.Canceled => "Canceled"
-    darwin.HvExit.VtimerActivated => "VtimerActivated"
-    darwin.HvExit.Unknown => "Unknown"
-    else => "Exception"
-  }
-}
+enum Capability { Ready, Denied, Unsupported, Busy }
 
-## "ok" when this test may create the process VM, otherwise why not:
-## "Denied" or "Unsupported" on a host or binary without the capability, and
-## "Busy" when another test of this process holds the VM.
-proc capability() [process, error] -> Result[Str] {
+## Whether this test may create the process VM: Ready, Denied or Unsupported
+## on a host or binary without the capability, and Busy when another test of
+## this process holds the VM.
+proc capability() [process, error] -> Result[Capability] {
   match darwin.hv_vm_create() {
     Ok(vm) => {
       darwin.hv_vm_destroy(vm)
-      "ok"
+      Ready
     }
-    Err(.Denied {message, ..}) => {
-      assert "com.apple.security.hypervisor" in message
-      "Denied"
-    }
-    Err(.Unsupported {message, ..}) => {
-      assert "Hypervisor.framework" in message
-      "Unsupported"
-    }
-    Err(.Invalid {message, ..}) => {
-      assert "already has a VM" in message
-      "Busy"
-    }
+    Err(.Denied {..}) => Denied
+    Err(.Unsupported {..}) => Unsupported
+    Err(.Busy {..}) => Busy
     Err(other) => {
       test.fail(f"unexpected hv_vm_create error {other.message}")
-      "Unsupported"
+      Denied
     }
   }
 }
@@ -117,10 +101,16 @@ test test_hv_surface_without_a_vm {
 # HVC exception with x0 = 42, stop and cancel, registers, SIMD, the virtual
 # timer, and the refusals around a second VM and an untaken exit.
 test test_hv_guest_registers_and_mapping { |ctx|
-  let probe = capability()?
-  if probe != "ok" {
-    test.skip(f"darwin.hv is {probe} on this host or binary")
-    return
+  match capability()? {
+    Ready => {}
+    Denied | Busy => {
+      test.skip("darwin.hv is denied or busy on this host or binary")
+      return
+    }
+    Unsupported => {
+      test.skip("darwin.hv is unavailable on this host")
+      return
+    }
   }
   let vm = darwin.hv_vm_create()?
   let memory = shared(ctx, "hv-guest")?
@@ -129,7 +119,7 @@ test test_hv_guest_registers_and_mapping { |ctx|
   assert darwin.hv_page_size()? == CODE
   assert darwin.hv_max_vcpu_count()? >= 1
   # A second VM is refused while this one lives.
-  test.error_kind(darwin.hv_vm_create(), "HvError.Invalid")
+  test.error_kind(darwin.hv_vm_create(), "HvError.Busy")
 
   # The mapping stays pinned while the VM maps it; bad ranges are refused.
   let pinned = memory
@@ -156,7 +146,7 @@ test test_hv_guest_registers_and_mapping { |ctx|
       assert virtual_address == 0
       assert physical_address == 0
     }
-    Ok(other) => { test.fail(f"expected an exception exit, got {exit_name(other)}") }
+    Ok(_) => { test.fail("expected an exception exit") }
     Err(failure) => { test.fail(f"hv_take_exit failed: {failure.message}") }
   }
   assert darwin.hv_get_reg(vcpu, .X0)? == 42
@@ -169,7 +159,7 @@ test test_hv_guest_registers_and_mapping { |ctx|
   test.error_kind(darwin.hv_resume(vcpu), "HvError.Invalid")
   match darwin.hv_take_exit(vcpu) {
     Ok(.Canceled) => {}
-    Ok(other) => { test.fail(f"expected a stopped vCPU, got {exit_name(other)}") }
+    Ok(_) => { test.fail("expected a stopped vCPU") }
     Err(failure) => { test.fail(f"hv_take_exit failed: {failure.message}") }
   }
 

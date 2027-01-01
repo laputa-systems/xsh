@@ -27,6 +27,8 @@ const SERIAL_LSR = 1073750021
 const EC_HVC64 = 22
 const EC_DATA_ABORT_LOWER = 36
 const PSCI_SYSTEM_OFF = 2214592520
+const PSCI_VERSION = 2214592514
+const PSCI_VERSION_1_1 = 65537
 const XZR = 31
 
 proc write_op(memory: SharedMap, index: Int, code: Int, tag: Int, a: Int, b: Int) [fs, error] {
@@ -80,7 +82,12 @@ proc boot(vcpu: Int, exited: Int) [process, net, fs, error] -> Result[Bytes, Err
     if ec == EC_HVC64 {
       let call = darwin.hv_get_reg(vcpu, .X0)?
       break when call == PSCI_SYSTEM_OFF
-      fail f"unexpected HVC call {call}"
+      if call == PSCI_VERSION {
+        # PSCI 1.1 over hvc, as Linux KVM and firecracker-macos report.
+        darwin.hv_set_reg(vcpu, .X0, PSCI_VERSION_1_1)
+      } else {
+        fail f"unexpected HVC call {call}"
+      }
     }
     guard ec == EC_DATA_ABORT_LOWER else { fail f"unexpected exception syndrome {fault.syndrome}" }
     let access = decode_mmio(fault.syndrome, fault.physical_address)?
@@ -117,6 +124,8 @@ proc main() [process, net, fs, error] {
     }
     Err(other) => { return Err(other) }
   }
+  # Tear the VM down on any early return too; a second destroy is ignored.
+  defer { let _ = darwin.hv_vm_destroy(vm) }
   let file = fs.open_file(image)?
   let memory = fs.map_shared(file, MAPPED)?
   file.close()

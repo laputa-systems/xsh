@@ -12,13 +12,13 @@ macro_rules! unsupported {
 }
 
 pub(crate) fn page_size() -> Result<u64, Failure> { unsupported!("hv_page_size") }
-pub(crate) fn register_names(kind: RegisterKind) -> Result<&'static [&'static str], Failure> {
-    let _ = match kind {
-        RegisterKind::General => &super::GPR_NAMES,
-        RegisterKind::System => super::sys_regs::NAMES,
-        RegisterKind::Simd => &super::SIMD_NAMES,
+pub(crate) fn register_names(kind: RegisterKind) -> Result<Vec<&'static str>, Failure> {
+    let operation = match kind {
+        RegisterKind::General => "hv_registers",
+        RegisterKind::System => "hv_sys_registers",
+        RegisterKind::Simd => "hv_simd_registers",
     };
-    Err(unsupported_platform("hv_registers"))
+    Err(unsupported_platform(operation))
 }
 pub(crate) fn max_vcpu_count() -> Result<i64, Failure> { unsupported!("hv_max_vcpu_count") }
 pub(crate) fn vm_create() -> Result<i64, Failure> { unsupported!("hv_vm_create") }

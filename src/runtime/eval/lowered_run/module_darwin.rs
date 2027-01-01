@@ -283,17 +283,20 @@ impl Evaluator {
             }
             RuntimeOp::DarwinHvRegisters => finish(
                 "hv_registers",
-                darwin::register_names(darwin::RegisterKind::General).map(|names| variant_list(xsh_registry::enums::HV_REG, names)),
+                darwin::register_names(darwin::RegisterKind::General)
+                    .map(|names| variant_list(xsh_registry::enums::HV_REG, &names)),
                 span,
             ),
             RuntimeOp::DarwinHvSysRegisters => finish(
                 "hv_sys_registers",
-                darwin::register_names(darwin::RegisterKind::System).map(|names| variant_list(xsh_registry::enums::HV_SYS_REG, names)),
+                darwin::register_names(darwin::RegisterKind::System)
+                    .map(|names| variant_list(xsh_registry::enums::HV_SYS_REG, &names)),
                 span,
             ),
             RuntimeOp::DarwinHvSimdRegisters => finish(
                 "hv_simd_registers",
-                darwin::register_names(darwin::RegisterKind::Simd).map(|names| variant_list(xsh_registry::enums::HV_SIMD_REG, names)),
+                darwin::register_names(darwin::RegisterKind::Simd)
+                    .map(|names| variant_list(xsh_registry::enums::HV_SIMD_REG, &names)),
                 span,
             ),
             RuntimeOp::DarwinHvSetPendingInterrupt => {

@@ -1,13 +1,16 @@
 //! The Apple Silicon end-to-end smoke of `darwin.hv_*`: an `xsh` copy signed
-//! with the hypervisor entitlement boots xvmm's AArch64 probe guest and reads
-//! back what the guest printed on the emulated PL011.
+//! with the hypervisor entitlement boots xvmm's AArch64 probe guest on
+//! Firecracker's arm64 board and reads back what the guest printed on the
+//! emulated ns16550a serial port.
 //!
 //! Off Apple Silicon, or when the tools or the entitlement are unavailable,
 //! the test skips: the fail-closed path and the module's own argument checks
 //! are unit tests in `src/modules/darwin`.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use super::common::*;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
@@ -17,13 +20,21 @@ const ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// its 64-byte header, its `image_size` field filled with the real size) and
 /// padded to fifteen pages, the size `tests/fixtures/runtime/darwin-hv-probe.xsh`
 /// maps at 0x80200000 on Firecracker's arm64 board.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const MAPPED: usize = 245_760;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const IMAGE_SIZE: usize = 229_408;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const IMAGE_SIZE_FIELD_AT: usize = 16;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const IMAGE_FLAGS_AT: usize = 24;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const ARM64_MAGIC_AT: usize = 0x38;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const TEXT_SECTION: &str = ".text";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const MAGIC_AT: usize = 32_768;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const MAGIC: &[u8] = b"XVMM-PROBE-ARM64";
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -47,6 +58,7 @@ fn assemble_probe(directory: &Path) -> Option<Vec<u8>> {
 }
 
 /// The `.text` bytes of an ELF64 little-endian relocatable.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn extract_text(data: &[u8]) -> Option<Vec<u8>> {
     let word = |at: usize, width: usize| -> Option<u64> {
         let bytes = data.get(at..at + width)?;

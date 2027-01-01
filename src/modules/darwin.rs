@@ -110,6 +110,7 @@ pub(crate) enum Kind {
     Denied,
     Unsupported,
     Invalid,
+    Busy,
     Closed,
     Host,
 }
@@ -120,6 +121,7 @@ impl Kind {
             Self::Denied => "Denied",
             Self::Unsupported => "Unsupported",
             Self::Invalid => "Invalid",
+            Self::Busy => "Busy",
             Self::Closed => "Closed",
             Self::Host => "Host",
         }
@@ -144,8 +146,8 @@ impl Failure {
         Self::new(Kind::Invalid, detail)
     }
 
-    pub(crate) fn closed(operation: &str) -> Self {
-        Self::new(Kind::Closed, format!("{operation}: the handle was destroyed"))
+    pub(crate) fn closed() -> Self {
+        Self::new(Kind::Closed, "the handle was destroyed")
     }
 
     pub(crate) fn unsupported(detail: impl Into<String>) -> Self {
@@ -204,7 +206,8 @@ impl GicConfig {
     }
 }
 
-/// Builds the structured `HvError` a failed operation reports.
+/// Builds the structured `HvError` a failed operation reports. The operation
+/// text is added once here, as the message prefix and the `operation` field.
 pub(crate) fn failure(operation: &str, failure: Failure, span: Span) -> RuntimeError {
     let variant = failure.kind.variant();
     let message = format!("darwin.{operation}: {}", failure.detail);
