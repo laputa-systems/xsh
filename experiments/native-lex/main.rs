@@ -258,8 +258,16 @@ fn translate_function(path: &str, function: &str) -> Result<String, String> {
 }
 
 /// Writes what the executable of a program is built from: its image, its sources and its compiled functions.
-fn package(script: &str, directory: &str, hybrid: bool) -> Result<(), String> {
-    let package = xsh::native_program::package(script)?;
+fn package(script: &str, directory: &str, hybrid: bool, checker_phases: bool) -> Result<(), String> {
+    let (package, checker_receipt) = if checker_phases {
+        if std::fs::read_dir(directory).map_err(|error| format!("{directory}: {error}"))?.next().is_some() {
+            return Err(format!("{directory}: checker phase observation requires an empty package directory"));
+        }
+        let (package, receipt) = xsh::native_program::package_with_checker_phases(script)?;
+        (package, Some(receipt))
+    } else {
+        (xsh::native_program::package(script)?, None)
+    };
     let every: Vec<usize> = (0..package.functions.len()).collect();
     let translation = if hybrid {
         translate::translate_hybrid(&package.functions, &every)?
@@ -286,6 +294,14 @@ fn package(script: &str, directory: &str, hybrid: bool) -> Result<(), String> {
     for (name, bytes) in [("image", &package.image[..]), ("proof", &package.proof), ("sources", &package.sources), ("compiled.rs", code.as_bytes())] {
         let path = std::path::Path::new(directory).join(name);
         std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    if let Some(receipt) = checker_receipt {
+        use std::io::Write;
+        let path = std::path::Path::new(directory).join("checker-phases.json");
+        let receipt = receipt.receipt(code.as_bytes())?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        file.write_all(&receipt).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())
 }
@@ -850,14 +866,14 @@ fn run(arguments: &[String]) -> Result<(), String> {
             print!("{}", translate_function(module, function)?);
             Ok(())
         }
-        [command, rest @ ..] if command == "package" => {
+        [command, rest @ ..] if command == "package" || command == "package-checker-phases" => {
             let (hybrid, rest) = match rest {
                 [flag, tail @ ..] if flag == "--hybrid" => (true, tail),
                 _ => (false, rest),
             };
             match rest {
-                [script, directory] => package(script, directory, hybrid),
-                _ => Err("usage: native-lex package [--hybrid] SCRIPT DIRECTORY".into()),
+                [script, directory] => package(script, directory, hybrid, command == "package-checker-phases"),
+                _ => Err(format!("usage: native-lex {command} [--hybrid] SCRIPT DIRECTORY")),
             }
         }
         [command, script, rest @ ..] if command == "coverage" => {
@@ -925,7 +941,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
         }
         _ => Err("usage: native-lex run ENGINE COUNT FILE.. | compare FILE.. | compare-cases [--hybrid] MODULE \
             | translate MODULE FUNCTION | translate-cases [--hybrid] MODULE | package [--hybrid] SCRIPT DIRECTORY \
-            | coverage SCRIPT --profile FILE [--top N] [--json]".into()),
+            | package-checker-phases [--hybrid] SCRIPT DIRECTORY | coverage SCRIPT --profile FILE [--top N] [--json]".into()),
     }
 }
 

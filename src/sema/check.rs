@@ -2346,6 +2346,25 @@ impl Checker {
         )
     }
 
+    /// Observed preparation follows the same selected bundle and checker
+    /// as the ordinary source-loaded path, without rechecking the input.
+    pub(crate) fn check_arena_with_sources_and_phase_detail(
+        program: &crate::syntax::arena::ArenaProgram,
+        sources: &SourceMap,
+        entry_source_id: SourceId,
+        options: CheckOptions,
+        type_program: Arc<crate::syntax::arena::ArenaProgram>,
+        detail: &mut crate::runtime_stats::CheckerPhaseDetail,
+    ) -> CheckOutput {
+        let source = sources.get(entry_source_id)
+            .expect("entry source id must exist in the source map").text();
+        let view = CheckBundleView::new(program, Some(sources), Some(entry_source_id));
+        Self::check_bundle_for_publication_observed(
+            &view, source, options, type_program, view.sources,
+            &mut ModuleRecordCache::default(), None, None, Some(detail),
+        )
+    }
+
     fn check_arena_with_options_and_type_program_and_sources(
         program: &crate::syntax::arena::ArenaProgram,
         source: &str,

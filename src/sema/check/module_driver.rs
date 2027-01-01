@@ -204,12 +204,30 @@ impl Checker {
         type_program: Arc<ArenaProgram>,
         sources: Option<&SourceMap>,
         records: &mut ModuleRecordCache,
-        mut imports: Option<&mut Vec<super::module_record::CompactImport>>,
+        imports: Option<&mut Vec<super::module_record::CompactImport>>,
         loader_args_domain: Option<ArgsDomain>,
     ) -> CheckOutput {
+        Self::check_bundle_for_publication_observed(view, source, options, type_program, sources, records, imports, loader_args_domain, None)
+    }
+
+    pub(super) fn check_bundle_for_publication_observed(
+        view: &CheckBundleView<'_>,
+        source: &str,
+        options: CheckOptions,
+        type_program: Arc<ArenaProgram>,
+        sources: Option<&SourceMap>,
+        records: &mut ModuleRecordCache,
+        mut imports: Option<&mut Vec<super::module_record::CompactImport>>,
+        loader_args_domain: Option<ArgsDomain>,
+        mut detail: Option<&mut crate::runtime_stats::CheckerPhaseDetail>,
+    ) -> CheckOutput {
+        use crate::runtime_stats::CheckerPhase;
+        use crate::runner::observe_phase_time;
         let program = view.program;
         program.symbol_owner().with_current(|| {
-            let args_domain = loader_args_domain.or_else(|| records.checked_entry_domain(view)).unwrap_or_else(|| {
+            let args_domain = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::ArgsDomain)),
+                || loader_args_domain.or_else(|| records.checked_entry_domain(view)).unwrap_or_else(|| {
                 if !Self::entry_declares_main(view) {
                     return ArgsDomain::Str;
                 }
@@ -232,26 +250,34 @@ impl Checker {
                 } else {
                     ArgsDomain::Str
                 }
-            });
-            let active_records = records.get_or_prepare(view, args_domain);
+            }));
+            let active_records = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::ModuleRecords)),
+                || records.get_or_prepare(view, args_domain),
+            );
             let (
                 module_signatures,
                 summaries,
                 module_outputs,
                 suppressed_resource_transfers,
                 origin_summaries,
-            ) = Self::check_modules(
-                view,
-                &active_records,
-                options,
-                type_program.clone(),
-                sources,
-                source,
-                args_domain,
+            ) = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::ModuleCheck)),
+                || Self::check_modules(
+                    view,
+                    &active_records,
+                    options,
+                    type_program.clone(),
+                    sources,
+                    source,
+                    args_domain,
+                ),
             );
 
             let byte_script_arguments = args_domain == ArgsDomain::Bytes;
-            let checked_entry = active_records.root().check_once(active_records.trace(), || {
+            let checked_entry = observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::EntryCheck)),
+                || active_records.root().check_once(active_records.trace(), || {
                 #[cfg(test)]
                 ENTRY_CHECKS.with(|checks| checks.set(checks.get() + 1));
                 let record_options = CheckOptions {
@@ -305,7 +331,10 @@ impl Checker {
                     suppressed_body_transfers: ResourceTransferFacts::default(),
                     body_fact_rows: std::sync::OnceLock::new(),
                 }
-            });
+            }));
+            observe_phase_time(
+                detail.as_deref_mut().map(|detail| detail.slot(CheckerPhase::OutputPublication)),
+                || {
             let mut output = checked_entry.output.clone();
             let has_constant_declarations = output
                 .resolved_bindings
@@ -394,6 +423,8 @@ impl Checker {
                 note_missing_imports(&mut output.diagnostics, sources);
             }
             output
+                },
+            )
         })
     }
 
