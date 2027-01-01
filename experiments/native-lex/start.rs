@@ -8,6 +8,7 @@ use super::{
     finish_run_attempt, read_error_output, script_command_name, text_bytes, try_prepare_program_observed_with_manifest,
 };
 pub use super::EntryManifestWitness;
+pub use crate::loader::{ImportAbsenceKind, ImportAbsenceObservation, ImportAbsenceRoute};
 pub use crate::project::{ProjectConfigDiscovery, ProjectConfigProbe, ProjectConfigProbeKind, ProjectConfigResolution};
 use crate::runtime::eval::{ImageProof, ProofPolicy, source_digests};
 use crate::runtime::eval::native_lex::{Native, Runtime, read};
@@ -523,7 +524,10 @@ mod tests {
         std::fs::create_dir(&lib).expect("create lib");
         let winner = lib.join("capture_helper.xsh");
         std::fs::rename(&helper, &winner).expect("move helper to project root");
-        std::fs::write(root.join(crate::project::PROJECT_CONFIG_FILE_NAME), "module_path = lib\n").expect("config");
+        let blocked = root.join("blocked");
+        std::fs::write(&blocked, "not a directory").expect("blocked module root");
+        let blocked_candidate = blocked.join("capture_helper.xsh");
+        std::fs::write(root.join(crate::project::PROJECT_CONFIG_FILE_NAME), "module_path = blocked\n  lib\n").expect("config");
         let mut witness = None;
         package_for_with_manifest(script.to_str().expect("path"), None, Some(&mut witness)).expect("package");
         let witness = witness.expect("entry witness");
@@ -531,6 +535,31 @@ mod tests {
         let replay = || crate::prepared_cache::replay_manifest(entry(), &witness.manifest, crate::loader::EntryScope::Complete);
         let (sources, _) = replay().expect("original search path");
         assert_eq!(witness.source_digests, source_digests(&sources));
+        let own_events = |witness: &EntryManifestWitness| witness.absence_observations.iter()
+            .filter(|event| event.path.as_os_str() == helper.as_os_str() || event.path.as_os_str() == blocked_candidate.as_os_str())
+            .map(|event| (event.path.clone(), event.kind, event.route))
+            .collect::<Vec<_>>();
+        assert_eq!(own_events(&witness), [
+            (helper.clone(), ImportAbsenceKind::NotFound, ImportAbsenceRoute::UserLookup),
+            (blocked_candidate.clone(), ImportAbsenceKind::NotADirectory, ImportAbsenceRoute::UserLookup),
+        ]);
+        // Change only the absence class, without creating the candidate. The
+        // original witness is immutable and the legacy replay still merges
+        // these classes; a new raw observation distinguishes the new lookup.
+        std::fs::remove_file(&blocked).expect("remove blocking file");
+        std::fs::create_dir(&blocked).expect("make absent candidate parent directory");
+        assert!(replay().is_some());
+        let mut again = None;
+        package_for_with_manifest(script.to_str().expect("path"), None, Some(&mut again)).expect("package after absence changed");
+        let again = again.expect("new entry witness");
+        assert_eq!(again.manifest, witness.manifest);
+        assert_eq!(again.source_digests, witness.source_digests);
+        assert_eq!(own_events(&again), [
+            (helper.clone(), ImportAbsenceKind::NotFound, ImportAbsenceRoute::UserLookup),
+            (blocked_candidate.clone(), ImportAbsenceKind::NotFound, ImportAbsenceRoute::UserLookup),
+        ]);
+        assert_eq!(own_events(&witness)[1].1, ImportAbsenceKind::NotADirectory);
+        assert!(!crate::prepared_cache::entry_manifest_observation_supported(&witness.manifest, witness.source_digests.len() - 1));
         // Even identical bytes at a previously absent earlier path invalidate
         // resolution; source digests alone cannot establish this.
         std::fs::copy(&winner, &helper).expect("create shadow");
