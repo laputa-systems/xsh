@@ -368,3 +368,79 @@ jobs:
             .work/native-program/evidence/
           if-no-files-found: error
           retention-days: 7
+
+  native-profile:
+    # This opt-in job is independent of native-program and native-ratchets.
+    # A source-built profile smoke never replaces those qualification scopes.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, '<!-- xsh-native-profile-qualification -->') &&
+      (github.event.action != 'edited' ||
+       (github.event.changes.body != null &&
+        !contains(github.event.changes.body.from, '<!-- xsh-native-profile-qualification -->')))
+    name: Build and qualify native profile (Linux x86-64 musl)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    concurrency:
+      group: native-profile-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    env:
+      XSH_CI_TARGET: x86_64-unknown-linux-musl
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check out the exact base bootstrap inputs
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .work/native-profile-base
+          sparse-checkout: dev/bootstrap
+          persist-credentials: false
+
+      - name: Verify the exact tested source and toolchain pins
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: .work/native-profile-base/dev/bootstrap/xsh-run x86_64-unknown-linux-musl .work/native-profile-base/dev/bootstrap/xsh-runtime.lock dev/ci_native_profile_host.xsh -- verify
+
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+        with:
+          target: x86_64-unknown-linux-musl
+
+      - name: Build and qualify the actual native and hybrid profiler
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          XSH_SOURCE_REVISION: ${{ github.sha }}
+        run: .work/native-profile-base/dev/bootstrap/xsh-run x86_64-unknown-linux-musl .work/native-profile-base/dev/bootstrap/xsh-runtime.lock dev/ci_native_profile_host.xsh -- qualify
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-profile-qualification-${{ github.sha }}
+          path: |
+            .work/native-profile/identity.txt
+            .work/native-profile/container.stdout
+            .work/native-profile/container.stderr
+            .work/native-profile/image-pull.stdout
+            .work/native-profile/image-pull.stderr
+            .work/native-profile/evidence/
+          if-no-files-found: error
+          retention-days: 7
+
