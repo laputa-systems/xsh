@@ -336,6 +336,7 @@ pure expected_regeneration_stderr(file: Str) -> Bytes {
     "case_hybrid_hv_vcpu: not covered: ExprModuleCall[darwin.hv_exited]: its effects [process] are admitted only in hybrid translation",
     "case_hybrid_handle_boundary: not covered: ExprModuleCall[FsRoot.read_bytes]: its effects [fs] are admitted only in hybrid translation",
     "case_hybrid_handle_optional: not covered: ExprModuleCall[FsRoot.write]: its effects [fs] are admitted only in hybrid translation",
+    "case_hybrid_set: not covered: a call to hybrid_set_leaf, which is not covered",
   ].join("\n") + "\n")
 }
 
