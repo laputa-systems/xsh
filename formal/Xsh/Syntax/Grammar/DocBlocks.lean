@@ -39,7 +39,7 @@ namespace Xsh.Syntax.Grammar
 
 /-- The BLAKE3 digest of the Rust text that implements this module. -/
 def docBlocksRustDigest : String :=
-  "a44716b40e5d503645bdb6af558efea286e8031ae85207d39c92083ee656a745"
+  "ab32469313f63f5ff49409d71cacf56ddcf98ff88fc26b908c8396f413d9d969"
 
 /-! ## Blocks -/
 
