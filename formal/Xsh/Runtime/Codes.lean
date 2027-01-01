@@ -355,6 +355,7 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "Denied", facets := [.permissionDenied] },
       { name := "Unsupported", facets := [] },
       { name := "Invalid", facets := [.invalidData] },
+      { name := "Busy", facets := [] },
       { name := "Closed", facets := [] },
       { name := "Host", facets := [.hostIo] }] }]
 
