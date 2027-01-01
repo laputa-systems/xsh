@@ -26,6 +26,7 @@ const ISOLATE = [
   "XSH_COVERAGE_COUNTED_V1_DIR",
   "XSH_INTERNAL_TEST_FORCE_FRAMES",
   "XSH_NATIVE_TEST_DISPATCH",
+  "XSH_OWN_RSS_OBSERVATION",
 ]
 
 type Kit = {dir: Path, manifest: Str, envelope: Str, revision: Str, translator: Str, require_proof: Bool}
@@ -388,6 +389,48 @@ proc checked_invocation(ctx: Context, program: Program, argv: List[Str], observe
   result(program, output.status, output.stdout, output.stderr, observe)
 }
 
+# Observe the same owned native inventory executable once, after its existing
+# semantic witness passed. This diagnostic never enters a timed arm.
+proc observe_inventory_rss(ctx: Context, program: Program, input: Path, admitted: Exit) [fs, process, time, error] {
+  guard let artifact = program.artifact else { fail "own RSS observation needs the actual native executable" }
+  let executable_sha = measure.sha256_file(artifact)?
+  let argv = command(program, [input.display()])
+  let out = fp"{ctx.work}/inventory-own-rss.stdout.txt"
+  let err = fp"{ctx.work}/inventory-own-rss.stderr"
+  let receipt = fp"{ctx.work}/inventory-own-rss.json"
+  guard !out.exists(follow_symlinks: false) and !err.exists(follow_symlinks: false) and !receipt.exists(follow_symlinks: false) else {
+    fail "own RSS observation evidence already exists"
+  }
+  let env: Map[Bytes] = {LC_ALL: b"C", XSH_PREPARED_CACHE: b"off", XSH_NATIVE_TEST_DISPATCH: b"1", XSH_OWN_RSS_OBSERVATION: b"1"}
+  let plan = process.command_argv(argv[0], argv, cwd: ctx.work, env:, env_clear: true, stdin: p"/dev/null", stdout: out, stderr: err, timeout: 180s)
+  let handle = spawn plan?
+  guard let done = process.wait_timeout([handle], 180s)? else { fail "own RSS observation did not complete" }
+  let status = done.status.shell_code()?
+  let stdout = out.read_bytes()?
+  let stderr = err.read_bytes()?
+  let text = stderr as Str
+  let lines = text.split("\n")
+  guard lines.len() >= 2 and lines[-1] == "" and (lines |> where .starts_with("xsh-own-rss-observation ") |> count()) == 1 else {
+    fail "own RSS observation requires exactly one complete final marker"
+  }
+  let marker = lines[-2]
+  let prefix = f"xsh-own-rss-observation version=1 pid={handle.pid} source=linux-proc-self-status-vmhwm point=after-program-return peak_rss_bytes="
+  guard marker.starts_with(prefix) else { fail "own RSS marker identity differs from the owned child" }
+  let peak_text = marker[prefix.byte_len()..]
+  guard rx"^[0-9]+$".matches(peak_text) else { fail "own RSS observation unavailable or malformed" }
+  let peak = peak_text as Int
+  guard peak > 0 else { fail "own RSS observation is not positive" }
+  let without_marker = bytes.from_text(text[..text.byte_len() - marker.byte_len() - 1])
+  let observed = result(program, status, stdout, without_marker, true)?
+  parity("inventory own RSS opt-in", admitted, observed)
+  guard observed.dispatch == admitted.dispatch and executable_sha == measure.sha256_file(artifact)? else {
+    fail "own RSS observation changed native dispatch or executable identity"
+  }
+  measure.write_json(receipt, {version: 1, pid: handle.pid, source: "linux-proc-self-status-vmhwm", point: "after-program-return",
+    peak_rss_bytes: peak, status, argv, executable_sha256: executable_sha, stdout_sha256: stdout.sha256().hex(),
+    stderr_sha256: stderr.sha256().hex(), semantic_stderr_sha256: observed.stderr.sha256().hex(), dispatch: observed.dispatch})
+}
+
 proc inventory(ctx: Context) [fs, process, env, time, error, io] {
   guard ctx.inventory != "" else { fail "correctness needs the verified frozen Stuff inventory" }
   let valid_input = fp"{ctx.inventory}".resolve()?
@@ -405,6 +448,7 @@ proc inventory(ctx: Context) [fs, process, env, time, error, io] {
   guard positive.status == 0 and !positive.stdout.is_empty() and saw(admitted.dispatch, "parse_repository") else {
     fail "inventory did not produce the expected native result"
   }
+  observe_inventory_rss(ctx, native, valid_input, admitted)
   let invalid_json = fp"{ctx.work}/inventory-invalid-json"
   let invalid_shape = fp"{ctx.work}/inventory-invalid-shape"
   invalid_json.write("{")
