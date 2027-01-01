@@ -476,6 +476,44 @@ fn assert_parser_and_grammar_agree(source: &str, accepted: bool) {
     assert_eq!(recognized.is_ok(), accepted, "{source:?}: {recognized:?}");
 }
 
+const MEMBER_NEWLINE_REGRESSIONS: &[(&str, &str, bool)] = &[
+    ("seed999-no-final-lf", "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message", true),
+    ("seed999-final-lf", "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message\n", true),
+    ("original", "error FirstError = Invalid\nerror SecondError = Invalid\n\npure check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n}\n\nprint check_failure(\"invalid input\").message\n", true),
+    ("command-brace", "echo {\n.Invalid(message)\n", true),
+    ("command-word", "echo literal\n.Invalid(message)\n", true),
+    ("command-comment", "echo literal\n# comment\n\n.Invalid(message)\n", true),
+    ("block-member", "pure check_failure(message: Str) -> FirstError {\n# comment\n\n.Invalid(message)\n}\n", true),
+    ("expression-member", "let value = f()\n  .name\n", true),
+    ("expression-member-comment", "let value = f()\n# comment\n\n  .name\n", true),
+    ("same-line-member", "let value = f().name\n", true),
+    ("tight-call", "f(1, 2)\n", true),
+    ("loose-call", "let value = f (1, 2)\n", true),
+    ("loose-command-call", "f (1, 2)\n", false),
+    ("malformed-dot", "f .\n", false),
+];
+
+#[test]
+fn command_statement_separators_and_expression_member_newlines_agree() {
+    let recognizer = Recognizer::new(grammar());
+    let mut failures = Vec::new();
+    for &(name, source, expected) in MEMBER_NEWLINE_REGRESSIONS {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        let parser = parsed.diagnostics.is_empty();
+        let recognition = lex_grammar_tokens(source)
+            .map(|tokens| recognizer.recognize(&tokens));
+        let grammar = recognition.as_ref().is_some_and(Result::is_ok);
+        eprintln!(
+            "member-newline {name}: expected={expected} parser={parser} grammar={grammar} parser_diagnostics={:?} recognition={recognition:?}",
+            parsed.diagnostics,
+        );
+        if parser != expected || grammar != expected || recognition.is_none() {
+            failures.push(name);
+        }
+    }
+    assert!(failures.is_empty(), "member newline failures: {failures:?}");
+}
+
 #[test]
 fn quoted_record_labels_are_only_for_keys_that_are_not_identifiers() {
     for source in [
@@ -1826,6 +1864,13 @@ fn write_lean_grammar_corpus() {
             let tokens = lex_grammar_tokens(source).expect("parameter comment case lexes");
             lines.push(lean_corpus_line(&format!("parameter-comments:{accepted}:{index}"), &tokens, accepted));
         }
+    }
+    // Preserve the parser's actual verdict for the independent Lean corpus.
+    // Do not skip a source because the generated Rust grammar disagrees.
+    for &(name, source, _) in MEMBER_NEWLINE_REGRESSIONS {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        let tokens = lex_grammar_tokens(source).expect("member newline regression lexes");
+        lines.push(lean_corpus_line(&format!("member-newline:{name}"), &tokens, parsed.diagnostics.is_empty()));
     }
     let out = root.join(".work/grammar-corpus.jsonl");
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();

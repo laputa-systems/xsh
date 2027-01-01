@@ -1042,7 +1042,7 @@ mod tests {
 
         /// Hand-written sources for the lexer decisions that the
         /// repository rarely or never makes.
-        pub const EDGES: [&str; 41] = [
+        pub const EDGES: [&str; 55] = [
             "",
             "\"unterminated",
             "\"a\\",
@@ -1084,6 +1084,20 @@ mod tests {
             "a-b-c a- -a",
             "x\n# c\n\n  |> f\n.y\n. 1\nand z\nnot in w\n- v",
             "\"\"\"\"\"\"\" \"\"\"a\"\"\"\"",
+            "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message",
+            "error FirstError = Invalid\nerror SecondError = Invalid\n\nInvalid check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n\nprint check_failure(\"invalid input\").message\n",
+            "error FirstError = Invalid\nerror SecondError = Invalid\n\npure check_failure(message: Str) -> FirstError {\n  .Invalid(message)\n}\n\nprint check_failure(\"invalid input\").message\n",
+            "echo {\n.Invalid(message)\n",
+            "echo literal\n.Invalid(message)\n",
+            "echo literal\n# comment\n\n.Invalid(message)\n",
+            "pure check_failure(message: Str) -> FirstError {\n# comment\n\n.Invalid(message)\n}\n",
+            "let value = f()\n  .name\n",
+            "let value = f()\n# comment\n\n  .name\n",
+            "let value = f().name\n",
+            "f(1, 2)\n",
+            "let value = f (1, 2)\n",
+            "f (1, 2)\n",
+            "f .\n",
         ];
 
         /// Hand-written sources for how the parser reads quoted literals:
