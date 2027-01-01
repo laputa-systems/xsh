@@ -48,6 +48,47 @@ pub enum Ty {
     Other(String),
 }
 
+/// Whether a leaf `Other` type is a module handle: an fd or identity-carrying capability.
+fn module_handle(name: &str) -> bool {
+    matches!(name,
+        "FsRoot" | "FsLock" | "FsFile" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket"
+        | "HttpStream" | "Http2Connection" | "ProcessHandle" | "NetJob" | "SshSession" | "SharedMap")
+}
+
+/// Whether a handle type has a defined lowered ABI for parameters, results and boundaries.
+fn adopted_handle(name: &str) -> bool {
+    matches!(name, "FsRoot" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket")
+}
+
+/// Whether a leaf `Other` type is an opaque value with a lowered ABI across compiled code.
+fn opaque_value(name: &str) -> bool { name == "Path" || adopted_handle(name) }
+
+fn missing_leaf<'a>(ty: &'a Ty, missing: &dyn Fn(&str) -> bool) -> Option<&'a str> {
+    match ty {
+        Ty::Other(name) if missing(name) => Some(name.as_str()),
+        Ty::List(item) | Ty::Optional(item) | Ty::Result(item) => missing_leaf(item, missing),
+        Ty::Map(key, value) => missing_leaf(key, missing).or_else(|| missing_leaf(value, missing)),
+        Ty::Record(fields) => fields.iter().find_map(|(_, field)| missing_leaf(field, missing)),
+        Ty::Union(members) => members.iter().find_map(|member| missing_leaf(member, missing)),
+        _ => None,
+    }
+}
+
+impl Ty {
+    /// The first leaf type whose lowered runtime value has no ABI across a compiled boundary.
+    pub fn missing_abi(&self) -> Option<&str> { missing_leaf(self, &|name| !opaque_value(name)) }
+
+    /// Whether every leaf value type has a lowered ABI across a compiled boundary.
+    pub fn value_abi(&self) -> bool { self.missing_abi().is_none() }
+
+    /// The first handle type without a defined lowered ABI, if any. Handles are the
+    /// fd/identity-carrying records that compiled code must not forge or pass without
+    /// the evaluator's own ownership check.
+    pub fn missing_handle_abi(&self) -> Option<&str> {
+        missing_leaf(self, &|name| module_handle(name) && !adopted_handle(name))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Expr {
     Null,
@@ -149,6 +190,8 @@ pub enum Expr {
 pub struct ModuleCallParam {
     pub ty: Ty,
     pub defaulted: bool,
+    /// Why an argument for this parameter cannot be lowered, when it cannot.
+    pub unsupported: Option<String>,
 }
 
 /// One native overload of a module call operation, as the registry declares it.
@@ -159,7 +202,8 @@ pub struct ModuleCallSig {
     pub returns: Ty,
     pub pure: bool,
     pub effects: Vec<Effect>,
-    /// Why this overload cannot be lowered, when its parameter or result type is outside the translator's values.
+    /// Why this overload cannot be lowered, when a required parameter or its result type is
+    /// outside the translator's values. A defaulted parameter only refuses an argument supplied for it.
     pub unsupported: Option<String>,
 }
 
@@ -342,6 +386,7 @@ pub(super) struct Facts {
     pub name: String,
     pub arity: usize,
     pub rest: Option<usize>,
+    pub params: Vec<Ty>,
     pub returns: Returns,
     pub effects: Option<Vec<Effect>>,
 }
@@ -352,6 +397,7 @@ impl Function {
             name: self.name.clone(),
             arity: self.params.len(),
             rest: self.rest,
+            params: self.params.clone(),
             returns: self.returns.clone(),
             effects: self.effects.clone(),
         }
@@ -375,6 +421,7 @@ pub(super) fn facts(program: &FullProgram, index: usize) -> Result<Facts, String
         name: key.display_name(),
         arity: header.params.len(),
         rest: header.param_rest.iter().position(|rest| *rest),
+        params: Vec::new(),
         returns: Returns::Other("a stream".into()),
         effects: None,
     };
@@ -387,6 +434,10 @@ pub(super) fn facts(program: &FullProgram, index: usize) -> Result<Facts, String
     };
     facts.arity = signature.params.len();
     facts.rest = signature.params.iter().position(|param| param.rest);
+    facts.params = signature.params.iter().map(|param| match param.rest {
+        true => Ty::Other("rest parameter".into()),
+        false => ty(&param.ty),
+    }).collect();
     facts.effects = signature.effects.concrete().ok().flatten();
     facts.returns = match (header.return_kind, ty(&signature.return_ty)) {
         (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
@@ -427,6 +478,7 @@ fn ty(ty: &Type) -> Ty {
         Type::ErrorFamily(name) => Ty::Error(name.to_string()),
         Type::ErrorVariant { family, .. } => Ty::Error(family.to_string()),
         Type::Regex => Ty::Regex,
+        Type::Validated(validated) => self::ty(validated.base()),
         other => Ty::Other(format!("{other:?}")),
     }
 }
@@ -461,20 +513,17 @@ fn unsupported_module_type(ty: &Type) -> Option<String> {
         Type::Command => Some("Command".into()),
         Type::ProcessHandle => Some("ProcessHandle".into()),
         Type::NetJob => Some("NetJob".into()),
-        Type::FsRoot => Some("FsRoot".into()),
+        Type::FsRoot | Type::TcpListener | Type::TcpConnection | Type::UdpSocket => None,
         Type::FsLock => Some("FsLock".into()),
         Type::FsFile => Some("FsFile".into()),
         Type::SharedMap => Some("SharedMap".into()),
         Type::SshSession => Some("SshSession".into()),
         Type::SqliteDb => Some("SqliteDb".into()),
-        Type::TcpListener => Some("TcpListener".into()),
-        Type::TcpConnection => Some("TcpConnection".into()),
-        Type::UdpSocket => Some("UdpSocket".into()),
         Type::HttpStream => Some("HttpStream".into()),
         Type::Http2Connection => Some("Http2Connection".into()),
         Type::Status => Some("Status".into()),
         Type::Union(_) => Some("Union".into()),
-        Type::Validated(_) => Some("a validated type".into()),
+        Type::Validated(validated) => unsupported_module_type(validated.base()),
         Type::ErasedRecord => Some("ErasedRecord".into()),
         Type::Module(_) | Type::DynamicModule => Some("a module".into()),
         Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_) => Some("a callable".into()),
@@ -499,21 +548,31 @@ fn module_call_label(op: RuntimeOp) -> String {
     format!("{op:?}")
 }
 
+/// Why a native module call cannot carry an argument for the parameter, if it cannot.
+fn unsupported_module_param(ty: &Type) -> Option<String> {
+    if matches!(ty, Type::Unit) {
+        Some("a parameter of Unit".to_string())
+    } else {
+        unsupported_module_type(ty).map(|kind| format!("a parameter of {kind}"))
+    }
+}
+
 fn module_call_candidates(op: RuntimeOp) -> Vec<ModuleCallSig> {
     let label = module_call_label(op);
     crate::modules::signature::native_static_operation_signatures(op)
         .filter(|sig| sig.binding == crate::modules::signature::ImplBinding::Native)
         .map(|sig| {
-            let unknown = sig.params.iter().find_map(|param| {
-                if matches!(param.ty, Type::Unit) {
-                    Some("a parameter of Unit".to_string())
-                } else {
-                    unsupported_module_type(&param.ty).map(|kind| format!("a parameter of {kind}"))
-                }
-            }).or_else(|| unsupported_module_type(&sig.return_ty).map(|kind| format!("a result of {kind}")));
+            // A defaulted parameter that the call omits never crosses from compiled code.
+            let unknown = sig.params.iter().filter(|param| !param.defaulted)
+                .find_map(|param| unsupported_module_param(&param.ty))
+                .or_else(|| unsupported_module_type(&sig.return_ty).map(|kind| format!("a result of {kind}")));
             ModuleCallSig {
                 label: label.clone(),
-                params: sig.params.iter().map(|param| ModuleCallParam { ty: module_ty(&param.ty), defaulted: param.defaulted }).collect(),
+                params: sig.params.iter().map(|param| ModuleCallParam {
+                    ty: module_ty(&param.ty),
+                    defaulted: param.defaulted,
+                    unsupported: unsupported_module_param(&param.ty),
+                }).collect(),
                 returns: module_ty(&sig.return_ty),
                 pure: sig.pure,
                 effects: sig.effects.to_vec(),

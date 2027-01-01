@@ -2360,6 +2360,11 @@ let mut s2: V = rt.capture_value(227, 2)?;
 return Ok(rt.add((s2).borrow().list_int_count(), s0, At(0, 82258, 82282))?);
 }
 
+fn xsh_230_handle_root_identity(rt: &mut Runtime<'_>, image: &Image, s0: R<'_>) -> Result<V, Exit> {
+let _profile_frame = rt.profile_frame(230);
+return Ok(s0.to_owned());
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| { let call_site = rt.entry_call_site(); xsh_0_case_copies(rt, image, call_site, args.at(0).int(), args.at(1).text()) }, boundaries: &[] },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
@@ -2550,4 +2555,5 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 225, name: "probe_capture_row_store", depth: 1, fallible: false, run: |rt, image, args| xsh_225_probe_capture_row_store(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
     Native { index: 226, name: "probe_capture_items_add", depth: 1, fallible: false, run: |rt, image, args| xsh_226_probe_capture_items_add(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
     Native { index: 227, name: "probe_capture_items_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_227_probe_capture_items_sum(rt, image, args.at(0).int()).map(V::int), boundaries: &[] },
+    Native { index: 230, name: "handle_root_identity", depth: 1, fallible: false, run: |rt, image, args| xsh_230_handle_root_identity(rt, image, args.at(0)), boundaries: &[] },
 ];

@@ -7,7 +7,7 @@
   },
   "title": "wait_children drops a terminal cancellation that lands as the last stage finishes",
   "priority": "P3",
-  "state": "open",
+  "state": "closed",
   "problem": "src/runtime/process.rs wait_children checks `if remaining == 0 { break; }` before `check_cancellation(group, children, &mut cancellation, policy)`. If a SIGTERM/SIGINT is recorded only after the last pipeline stage has finished (or while the handler is delayed under load), the loop exits with `cancellation == None`, the pipeline returns Ok, main returns Ok, and only the outer defer runs - so the cleanup order is wrong and a cancellation error is lost. macos27's F4-52 lane (campaign/preflight/F4-52-integration-timing-residuals.md §5) saw this under a signal storm on 26.04 (seed 15): `cleanup order [\"outer\"] is not a prefix of [\"outer-err\", \"outer\"]`, exit status 3, markers [\"outer\"], elapsed 1.555-2.108 s, signaled_at ~1.045 s, stderr `signal TERM escalated cleanup after TERM`; and `signal_storm_scope_outcome_is_decided_once_before_cleanup`: `TERM before cleanup: exit 0, markers [\"outer\"]` (INT variant too, elapsed 243-250 ms). Companion observation (Darling): the guest signal handler cannot record SIGTERM until sigexc_handler's darlingserver RPC returns, delaying the flag past the last stage exit. Rates: lib_integration_storm isolated 30/30 both runners; lib_integration_full x10 24.04 5/10, 26.04 6/10 clean - storm only.",
   "recommendation": "Evaluate `check_cancellation(group, children, &mut cancellation, policy)` once before breaking on `remaining == 0` in wait_children (or check it after advance_pipeline returns zero remaining), so a terminal cancellation recorded as the last stage finishes still wins and is reported as canceled with the normal cleanup order. Keep the existing reap_overdue handling and the timeout check ordering. Verify with the storm scenario from F4-52 §5 (`signal_storm_scope_outcome_is_decided_once_before_cleanup` / lib_integration_full) and the existing process cancellation tests.",
   "done_when": [
@@ -16,5 +16,10 @@
   ],
   "scope": [
     "src/runtime/process.rs"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "9b84e403427bc8863eda254e06049bdc9a3ceeec",
+    "verified": "PR #1933 (head 9b84e403427b, branch fix/xsh-782-wait-children-order) on macOS arm64 (sentry), 2027-01-01. Cause: wait_children broke on remaining == 0 before check_cancellation, so a SIGTERM/SIGINT recorded as the last pipeline stage finished was dropped and the pipeline returned Ok (F4-52 seed 15: cleanup order outer only instead of outer-err then outer). Fix: check cancellation and reap_overdue handling before the remaining == 0 break; timeout still checked before cancellation only while stages remain; process_group_finished called once on normal and reap-overdue paths. New unit test wait_children_observes_a_cancellation_recorded_as_the_last_stage_finishes fails on the old ordering and passes with the fix. Tests: cargo test --locked -p xsh --lib process 74 passed; xsht test tests/xsh/stdlib/process.xsh 51 passed; tests/xsh/process-duplex.xsh 14 passed; tests/xsh/process-failure-ownership.xsh 4 passed 1 skipped (Linux-only pid recycling). F4-52 storm rerun not available on this macOS host; self-kill scope_outcome is a separate handler-latency case."
+  }
 }
