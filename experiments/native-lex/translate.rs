@@ -15,6 +15,8 @@ fn refuse<T>(construct: impl Into<String>) -> Emit<T> { Err(construct.into()) }
 struct Emitted {
     code: String,
     boundaries: Vec<Boundary>,
+    /// The fallbacks of its guarded recursive calls, admitted when the guard first falls back.
+    fallbacks: Vec<Boundary>,
 }
 
 fn effect_names(effects: &[Effect]) -> String {
@@ -688,6 +690,8 @@ struct Translator<'f> {
     allowed_effects: Option<u8>,
     /// The boundary calls this function makes, in the order they were emitted.
     boundaries: Vec<Boundary>,
+    /// The recursive fallback boundaries this function makes, in the order they were emitted.
+    fallbacks: Vec<Boundary>,
     /// The next name for an intermediate value of a nested store.
     temps: usize,
     /// How many generated block closures (defer blocks, try blocks) enclose the current code.
@@ -3251,18 +3255,19 @@ impl Translator<'_> {
     /// A direct call to an interpreted function through a verified boundary.
     fn call_boundary(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
         let why = format!("a call to {}, which is not covered", self.functions[function].name);
-        self.boundary_call(function, args, span, &why)
+        self.boundary_call(function, args, span, &why, false)
     }
 
     /// The interpreted call a recursive direct call falls back to when compiled recursion has
     /// used its stack budget.
     fn recursive_boundary(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
         let why = format!("a recursive call to {} without an interpreted boundary", self.functions[function].name);
-        self.boundary_call(function, args, span, &why)
+        self.boundary_call(function, args, span, &why, true)
     }
 
-    /// A call to an interpreted function through a verified boundary, refused with `why`.
-    fn boundary_call(&mut self, function: usize, args: &[Expr], span: At, why: &str) -> Emit {
+    /// A call to an interpreted function through a verified boundary, refused with `why`. A
+    /// fallback boundary is admitted the first time it is used, not when the program loads.
+    fn boundary_call(&mut self, function: usize, args: &[Expr], span: At, why: &str, fallback: bool) -> Emit {
         let callee = &self.functions[function];
         let name = callee.name.clone();
         if let Some(slot) = callee.rest {
@@ -3323,8 +3328,8 @@ impl Translator<'_> {
             };
             let _ = write!(code, "let a{index} = {value}; ");
         }
-        let slot = self.boundaries.len();
-        self.boundaries.push(Boundary { target: function, arity: params.len(), returns: shape, effects: allowed });
+        let own = self.function.index;
+        let boundary = Boundary { target: function, arity: params.len(), returns: shape, effects: allowed };
         let names = (0..params.len()).map(|index| format!("a{index}")).collect::<Vec<_>>().join(", ");
         let conversion = match shape {
             BoundaryReturn::Unit => ".map(|_| ())",
@@ -3335,13 +3340,18 @@ impl Translator<'_> {
                 _ => "",
             },
         };
-        let own = self.function.index;
         let sync = self.sync_captures();
         let sync = if sync.is_empty() { sync } else { format!("{sync} ") };
-        Ok(format!(
-            "{code}rt.enter_call({function}); let result = rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {}); {sync}result{conversion} }}",
-            at(span),
-        ))
+        let call = if fallback {
+            let slot = self.fallbacks.len();
+            self.fallbacks.push(boundary);
+            format!("rt.call_interpreted_deferred({own}, FALLBACKS_{own}[{slot}], vec![{names}], {})", at(span))
+        } else {
+            let slot = self.boundaries.len();
+            self.boundaries.push(boundary);
+            format!("rt.call_interpreted(BOUNDARIES_{own}[{slot}], vec![{names}], {})", at(span))
+        };
+        Ok(format!("{code}rt.enter_call({function}); let result = {call}; {sync}result{conversion} }}"))
     }
 
     /// The Exit that returning an Err stands for.
@@ -4179,7 +4189,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
     let needs_call_site = call_sites.get(function.index).copied().unwrap_or(false);
     let mut translator = Translator {
         functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), lengths: lengths.clone(),
-        int_lists: int_lists.clone(), call_sites, tables, covered, recursive, hybrid, allowed_effects, boundaries: Vec::new(), temps: 0,
+        int_lists: int_lists.clone(), call_sites, tables, covered, recursive, hybrid, allowed_effects, boundaries: Vec::new(), fallbacks: Vec::new(), temps: 0,
         closures: 0, loops: 0, hoisted: Vec::new(), used_captures,
     };
     while translator.infer(&function.body)? {}
@@ -4334,17 +4344,11 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables, co
         _ => "unreachable!(\"a body without a value\")\n",
     };
     let call_site_param = if needs_call_site { ", call_site: CallSite" } else { "" };
-    // Only a function that can recur into itself needs the compiled stack budget's frame count.
-    let native_frame = if recursive.is_some_and(|recursive| recursive.get(function.index).copied().unwrap_or(false)) {
-        "let _native_frame = rt.enter_native();\n"
-    } else {
-        ""
-    };
     let code = format!(
-        "\nfn {}(rt: &mut Runtime<'_>, image: &Image{call_site_param}{params}) -> Result<{}, Exit> {{\nlet _profile_frame = rt.profile_frame({});\n{native_frame}{body}{end}}}\n",
+        "\nfn {}(rt: &mut Runtime<'_>, image: &Image{call_site_param}{params}) -> Result<{}, Exit> {{\nlet _profile_frame = rt.profile_frame({});\n{body}{end}}}\n",
         symbol(function), rust_type(returned, false), function.index,
     );
-    Ok(Emitted { code, boundaries: translator.boundaries })
+    Ok(Emitted { code, boundaries: translator.boundaries, fallbacks: translator.fallbacks })
 }
 
 /// The functions that the roots call, directly or not, and the roots.
@@ -4422,6 +4426,8 @@ pub struct Translation {
     pub required: Vec<(usize, Vec<String>)>,
     /// The boundary calls of each covered function, in emission order.
     pub boundaries: Vec<(usize, Vec<Boundary>)>,
+    /// The recursive fallback boundaries of each covered function, in emission order.
+    pub fallbacks: Vec<(usize, Vec<Boundary>)>,
 }
 
 /// Translates the functions at the given indexes. Those they call have to be among them.
@@ -4553,6 +4559,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
     let mut refusals = Vec::new();
     let mut required = Vec::new();
     let mut boundaries = Vec::new();
+    let mut fallbacks = Vec::new();
     for index in wanted {
         let own = &functions[*index];
         if !covered_flags[*index] {
@@ -4575,7 +4582,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         }
         covered += 1;
         let depth = depth_of(*index, functions, &covered_flags, &recursive, &mut depths);
-        let Emitted { code: body, boundaries: function_boundaries } =
+        let Emitted { code: body, boundaries: function_boundaries, fallbacks: function_fallbacks } =
             function(functions, own, &mut tables, Some(&covered_flags), Some(&recursive), hybrid, Some(call_sites))?;
         code.push_str(&body);
         let boundary_list = if function_boundaries.is_empty() {
@@ -4597,6 +4604,26 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
             let _ = writeln!(boundary_consts, "const BOUNDARIES_{index}: &[Boundary] = &[\n{list}];\n");
             boundaries.push((*index, function_boundaries));
             format!("BOUNDARIES_{index}")
+        };
+        let fallback_list = if function_fallbacks.is_empty() {
+            "&[]".to_string()
+        } else {
+            let mut list = String::new();
+            for boundary in &function_fallbacks {
+                let returns = match boundary.returns {
+                    BoundaryReturn::Plain => "BoundaryReturn::Plain",
+                    BoundaryReturn::Result => "BoundaryReturn::Result",
+                    BoundaryReturn::Unit => "BoundaryReturn::Unit",
+                };
+                let _ = writeln!(
+                    list,
+                    "    Boundary {{ target: {}, arity: {}, returns: {returns}, effects: {} }},",
+                    boundary.target, boundary.arity, boundary.effects,
+                );
+            }
+            let _ = writeln!(boundary_consts, "const FALLBACKS_{index}: &[Boundary] = &[\n{list}];\n");
+            fallbacks.push((*index, function_fallbacks));
+            format!("FALLBACKS_{index}")
         };
         let handed = handed(own);
         let defaulted: Vec<usize> = (0..own.params.len()).filter(|slot| computed_default(own, *slot, &mut tables)).collect();
@@ -4621,7 +4648,7 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         };
         let _ = writeln!(
             entries,
-            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: {run}, boundaries: {boundary_list} }},",
+            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: {run}, boundaries: {boundary_list}, fallbacks: {fallback_list} }},",
             own.name, matches!(own.returns, Returns::Result(_)),
         );
     }
@@ -4657,5 +4684,6 @@ fn translate_with(functions: &[Function], wanted: &[usize], hybrid: bool) -> Emi
         refusals,
         required,
         boundaries,
+        fallbacks,
     })
 }

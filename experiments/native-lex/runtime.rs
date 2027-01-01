@@ -58,14 +58,39 @@ const NATIVE_STACK_BUDGET: usize = 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct NativeStack {
-    /// How many compiled frames are open on this thread.
+    /// How many compiled runs are open on this thread.
     open: usize,
-    /// The stack address of the outermost open compiled frame, captured when `open` was 0.
+    /// The stack address of the outermost open compiled run, captured when `open` was 0.
     base: usize,
 }
 
 thread_local! {
     static NATIVE_STACK: Cell<NativeStack> = const { Cell::new(NativeStack { open: 0, base: 0 }) };
+}
+
+/// Anchors this thread's compiled stack budget at the calling frame and returns the anchor.
+///
+/// A compiled run keeps the anchor in its `Runtime`; only entering compiled code from
+/// interpreted code touches the thread-local state, not every compiled call.
+#[inline]
+fn open_native_stack() -> usize {
+    NATIVE_STACK.with(|stack| {
+        let mut state = stack.get();
+        if state.open == 0 { state.base = stack_probe(); }
+        state.open += 1;
+        stack.set(state);
+        state.base
+    })
+}
+
+#[inline]
+fn close_native_stack() {
+    NATIVE_STACK.with(|stack| {
+        let mut state = stack.get();
+        state.open -= 1;
+        if state.open == 0 { state.base = 0; }
+        stack.set(state);
+    });
 }
 
 /// The address of a local of the calling frame, close to the current stack depth.
@@ -82,20 +107,6 @@ pub fn native_stack_exhausted() -> bool {
         if state.open == 0 { return false; }
         state.base.checked_sub(stack_probe()).unwrap_or(0) >= NATIVE_STACK_BUDGET
     })
-}
-
-/// Keeps a compiled frame counted as open on this thread while it runs.
-pub struct NativeFrame { _private: () }
-
-impl Drop for NativeFrame {
-    fn drop(&mut self) {
-        NATIVE_STACK.with(|stack| {
-            let mut state = stack.get();
-            state.open -= 1;
-            if state.open == 0 { state.base = 0; }
-            stack.set(state);
-        });
-    }
 }
 
 /// The shape of the value a boundary call expects from its interpreted callee.
@@ -347,6 +358,9 @@ pub struct Native<I> {
     pub run: fn(&mut Runtime<'_>, &I, Args<'_>) -> Result<V, Exit>,
     /// The interpreted callees this function may call through a verified boundary.
     pub boundaries: &'static [Boundary],
+    /// The interpreted fallbacks of guarded recursive calls. They are verified against the
+    /// program when the guard first falls back, not when the program is loaded.
+    pub fallbacks: &'static [Boundary],
 }
 
 /// The checked arguments of a call.
@@ -488,6 +502,7 @@ impl Entry {
             Ok(_) if runtime.caught.get() && !runtime.effectful.get() => return Ran::Handled,
             Ok(value) => return Ran::Returned(if self.fallible { V::ok(value).0 } else { value.0 }),
         };
+        drop(runtime);
         if let Some((span, path)) = raised.path {
             let mut frames = evaluator.call_stack.clone();
             frames.extend(path.into_iter().rev());
@@ -800,6 +815,12 @@ pub struct Runtime<'e> {
     checkpoint: u8,
     /// The traceback path of a deferred action's failure that became primary.
     defer_path: Option<(Span, Vec<TracebackFrame>)>,
+    /// The stack address this compiled run anchored its recursion budget at.
+    native_base: usize,
+}
+
+impl Drop for Runtime<'_> {
+    fn drop(&mut self) { close_native_stack(); }
 }
 
 impl<'e> Runtime<'e> {
@@ -807,32 +828,15 @@ impl<'e> Runtime<'e> {
         let witness = program.native.get().is_some_and(|table| table.1);
         Self {
             evaluator, program, caught: Cell::new(false), effectful: Cell::new(false), call_span: None, witness,
-            checkpoint: 0, defer_path: None,
+            checkpoint: 0, defer_path: None, native_base: open_native_stack(),
         }
-    }
-
-    /// Counts the compiled frame that is starting, remembering where the outermost compiled
-    /// frame of the thread sits, so recursive direct calls can stay within the stack budget.
-    #[inline]
-    pub fn enter_native(&self) -> NativeFrame {
-        NATIVE_STACK.with(|stack| {
-            let mut state = stack.get();
-            if state.open == 0 { state.base = stack_probe(); }
-            state.open += 1;
-            stack.set(state);
-        });
-        NativeFrame { _private: () }
     }
 
     /// Whether a recursive direct call still fits in the compiled stack budget. When it does
     /// not, the call falls back to the interpreted implementation.
     #[inline]
     pub fn native_room(&self) -> bool {
-        NATIVE_STACK.with(|stack| {
-            let state = stack.get();
-            if state.open == 0 { return true; }
-            state.base.checked_sub(stack_probe()).unwrap_or(0) < NATIVE_STACK_BUDGET
-        })
+        self.native_base.checked_sub(stack_probe()).unwrap_or(0) < NATIVE_STACK_BUDGET
     }
 
     /// Records that a compiled function entered the function at an index.
@@ -911,6 +915,16 @@ impl<'e> Runtime<'e> {
         INTERPRETED_BOUNDARY_NS.fetch_add(ns, Ordering::Relaxed);
         native_profile::record_boundary("interpreted", boundary.target as u32, at.0, at.1, at.2, ns);
         result
+    }
+
+    /// Calls an interpreted function through a recursive fallback boundary the program did not
+    /// admit at install, admitting it first: the guard falls back only after compiled recursion
+    /// has spent the stack budget, so this path is cold.
+    pub fn call_interpreted_deferred(&mut self, caller: usize, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
+        if let Err(error) = verify_deferred_boundary(self.program, caller, &boundary) {
+            return Err(Exit::fault(RuntimeError::new("native-boundary", error).with_span(at.span())));
+        }
+        self.call_interpreted(boundary, args, at)
     }
 
     fn call_interpreted_inner(&mut self, boundary: Boundary, args: Vec<V>, at: At) -> Result<V, Exit> {
@@ -2705,7 +2719,8 @@ impl Evaluator {
 ///
 /// A boundary is admitted only when its target exists in the function table, takes the declared
 /// number of fixed arguments, has the declared return shape, and requires only effects the
-/// boundary declares within the caller's own effect contract.
+/// boundary declares within the caller's own effect contract. Recursive fallbacks are not
+/// admitted here: `call_interpreted_deferred` admits one when the guard first falls back.
 pub fn verify_boundaries(functions: &[read::Function], groups: &[(usize, &[Boundary])]) -> Result<(), String> {
     let mut cache: BTreeMap<usize, read::Facts> = BTreeMap::new();
     for (caller, boundaries) in groups {
@@ -2796,6 +2811,14 @@ fn verify_boundary(caller: usize, caller_facts: &read::Facts, boundary: &Boundar
         ));
     }
     Ok(())
+}
+
+/// Admits a recursive fallback boundary for the compiled function at `caller` against the
+/// program's verified functions.
+fn verify_deferred_boundary(program: &FullProgram, caller: usize, boundary: &Boundary) -> Result<(), String> {
+    let caller_facts = read::facts(program, caller)?;
+    let target_facts = read::facts(program, boundary.target)?;
+    verify_boundary(caller, &caller_facts, boundary, &target_facts)
 }
 
 /// What stops a running program from outside.
@@ -3108,7 +3131,7 @@ mod boundary_tests {
         let index = index_of(&program.program, caller);
         let name: &'static str = Box::leak(caller.to_string().into_boxed_str());
         let boundaries: &'static [Boundary] = Box::leak(vec![boundary].into_boxed_slice());
-        let natives: &'static [Native<()>] = Box::leak(vec![Native { index, name, depth, fallible, run, boundaries }].into_boxed_slice());
+        let natives: &'static [Native<()>] = Box::leak(vec![Native { index, name, depth, fallible, run, boundaries, fallbacks: &[] }].into_boxed_slice());
         program.evaluator.install_native(natives, constants)
     }
 
@@ -3275,7 +3298,6 @@ pure caller(row: Row) -> Int { callee(row) }
         static FALLBACKS: AtomicU64 = AtomicU64::new(0);
         let source = "pure deep(n: Int) -> Int { if n < 1 { 0 } else { deep(n - 1) + 1 } }\n";
         fn bounded(rt: &mut Runtime<'_>, _: &(), args: Args<'_>) -> Result<V, Exit> {
-            let _frame = rt.enter_native();
             let n = args.at(0).int();
             if n < 1 { return Ok(V::int(0)); }
             let next = rt.sub(n, 1, At(0, 0, 0))?;
@@ -3284,8 +3306,9 @@ pure caller(row: Row) -> Int { callee(row) }
                 bounded(rt, &(), Args(&slots))?
             } else {
                 FALLBACKS.fetch_add(1, Ordering::Relaxed);
-                let boundary = Boundary { target: runtime_index(rt, "deep"), arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
-                rt.call_interpreted(boundary, vec![V::int(next)], At(0, 0, 0))?
+                let target = runtime_index(rt, "deep");
+                let boundary = Boundary { target, arity: 1, returns: BoundaryReturn::Plain, effects: 0 };
+                rt.call_interpreted_deferred(target, boundary, vec![V::int(next)], At(0, 0, 0))?
             };
             Ok(V::int(value.borrow().int() + 1))
         }
@@ -3314,7 +3337,7 @@ pure caller(n: Int) -> Int { deep(n) }
             }
         };
         program.evaluator.call_stack.resize(MAX_CALL_DEPTH - 1, marker);
-        let native = Native { index: index_of(&program.program, "caller"), name: "caller", depth: 2, fallible: false, run: run_deep, boundaries: &[] };
+        let native = Native { index: index_of(&program.program, "caller"), name: "caller", depth: 2, fallible: false, run: run_deep, boundaries: &[], fallbacks: &[] };
         let error = program.native(&native, &(), &[V::int(2)]).unwrap_err();
         assert_eq!(error.kind, "stack-overflow", "{error:?}");
         assert!(error.message.contains("more than") && error.message.contains("deep"), "{}", error.message);
@@ -3534,7 +3557,7 @@ proc fails(n: Int) [error] -> Result[List[Int]] {
         assert!(failed, "{shown}");
         // The direct compiled boundary reports the same fatal error, not a Result value.
         let index = index_of(&program.program, "mid");
-        let native = Native { index, name: "mid", depth: 2, fallible: false, run: run_mid, boundaries: &[] };
+        let native = Native { index, name: "mid", depth: 2, fallible: false, run: run_mid, boundaries: &[], fallbacks: &[] };
         let direct = program.native(&native, &(), &[V::int(2)]).expect_err("direct plain failure");
         assert_eq!(error_key(&direct), "validation: bad None", "{direct:?}");
         assert!(direct.propagated, "{direct:?}");
