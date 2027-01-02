@@ -477,6 +477,9 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       "project::tests::a_relative_entry_keeps_a_project_config_relative_to_the_working_directory",
       "project::tests::an_entry_without_a_config_has_no_project_roots",
       "project::tests::a_malformed_config_is_an_error_not_an_empty_module_path",
+      "project::tests::selected_config_read_observation_preserves_nearest_prefix_and_root_order",
+      "project::tests::selected_config_read_refuses_aliases_and_mixed_read_samples",
+      "project::tests::selected_config_observation_refuses_oversize_and_preserves_read_failures",
     ])
     qualify_manifest_units(root, work, scratch, revision, "runner::native_program::static_reuse_characterization_tests", "static-reuse-characterization-unit", [
       "runner::native_program::static_reuse_characterization_tests::literal_screen_does_not_change_ordinary_package_or_execution",
