@@ -1,5 +1,5 @@
 type Captured = {status: Status, stdout: Str, stderr: Str}
-type Impact = {selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str]}
+type Impact = {selected_ids: List[Str], omitted_ids: List[Str], missed_failures: List[Str], fallback: Str?}
 enum Effect { Environment, Subprocess, Glob, Ignored, Symlink }
 
 proc invoke(ctx: TestContext, root: Path, args: List[Str], value: Str, posix: Str? = null) -> Result[Captured] {
@@ -130,6 +130,37 @@ proc changed_permissions(ctx: TestContext, mode: Int, shadow: Bool) {
 
 test test_affected_hidden_executable_bit { |ctx| changed_permissions(ctx, 0o744, false) }
 test test_shadow_hidden_read_bits { |ctx| changed_permissions(ctx, 0o600, true) }
+
+test test_input_changed_during_recording_stays_selected { |ctx|
+  let root = project(ctx, "test alpha { |_| assert true }\n")?
+  fp"{root}/tests/a.xsh".write(r"""
+test alpha [fs, error] {
+  let first = fs.stat(p"data/tracked.txt")?.mode.bit_and(0o777)
+  while fs.stat(p"data/tracked.txt")?.mode.bit_and(0o777) == 0o644 { }
+  assert first == 0o644
+}
+""")
+  fp"{root}/tests/b.xsh".write(r"""
+test beta [fs, process, error] {
+  run sleep 0.5
+  p"data/tracked.txt".chmod(0o600)
+}
+""")
+  git(root, ["config", "core.fileMode", "false"])
+  git(root, ["add", "tests"])
+  git(root, ["commit", "-qm", "racing input"])
+  let recorded = invoke(ctx, root, ["--jobs", "2", "--timeout", "10s", "--record-impact", ".work/index"], "original")?
+  assert recorded.status.exited_with(0), recorded.stdout + recorded.stderr
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert true }\n")
+  for extra in [[], ["--shadow"]] {
+    let result = invoke(ctx, root, ["--jobs", "2", "--affected", ".work/index", "--impact-json", ".work/report", @extra], "original")?
+    assert result.status.exited_with(1), result.stdout + result.stderr
+    let report = json.read(fp"{root}/.work/report")?.require(Impact)?
+    assert report.fallback == null
+    assert "tests/a.xsh::alpha" in report.selected_ids
+    assert "tests/a.xsh::alpha" not in report.omitted_ids and report.missed_failures == []
+  }
+}
 
 test test_metadata_change_while_omitted { |ctx|
   let root = permission_fixture(ctx)?

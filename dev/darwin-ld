@@ -1,0 +1,61 @@
+#!/bin/sh
+# Links macOS programs for rustc: with the pinned mold when buildlib or usr has installed it, and
+# otherwise with the lld that ships with Rust, which rustc puts on PATH. Mold is twice as fast.
+# XSH_DEV_LINKER=lld always takes lld; distribution builds set it. This is a shell script because
+# rustc needs a linker before an xsh exists.
+set -eu
+
+# lld ignores -stack_size, and xsh runs scripts on a main thread whose stack it sizes that way.
+# This writes the size into LC_MAIN and then the page's new hash into the ad-hoc signature.
+link_lld() {
+    out= stack= previous=
+    for argument; do
+        case $previous in
+            -o) out=$argument ;;
+            -stack_size) stack=$argument ;;
+        esac
+        previous=$argument
+    done
+    [ -n "$stack" ] || exec rust-lld -flavor darwin "$@"
+    rust-lld -flavor darwin "$@"
+    # shellcheck disable=SC2046
+    set -- $(od -An -v -tu4 -N 65536 "$out" | awk '
+        { for (i = 1; i <= NF; i++) word[n++] = $i }
+        END {
+            at = 8
+            for (i = 0; i < word[4]; i++) {
+                if (word[at] == 2147483688) main = at * 4 + 16
+                if (word[at] == 29) signature = word[at + 2]
+                at += word[at + 1] / 4
+            }
+            print main + 0, signature + 0
+        }')
+    field=$1 signature=$2
+    [ "$field" -gt 0 ] && [ "$signature" -gt 0 ] || { echo "darwin-ld: $out has no LC_MAIN or signature" >&2; exit 1; }
+    directory=$((signature + $(be32 $((signature + 16)))))
+    [ "$(be32 "$directory")" -eq $((0xfade0c02)) ] || { echo "darwin-ld: $out has no code directory" >&2; exit 1; }
+    page=$((field / 4096))
+    printf '%016x' $((stack)) | fold -w 2 | tail -r | xxd -r -p | put $((field))
+    dd if="$out" bs=4096 skip=$page count=1 2>/dev/null | shasum -a 256 | cut -c 1-64 | xxd -r -p |
+        put $((directory + $(be32 $((directory + 16))) + page * 32))
+}
+be32() { echo $((0x$(od -An -tx1 -j "$1" -N 4 "$out" | tr -d ' \n'))); }
+put() { dd of="$out" bs=1 seek="$1" conv=notrunc 2>/dev/null; }
+
+# rustc names the lld flavor for the target but not for build scripts.
+[ "${1-}" != -flavor ] || shift 2
+digest=012dd6ffd8c2370ad9b91dfa4738f8e9910287582d2c9116637cd0be70b5f8c7
+case ${XSH_DEV_LINKER-} in
+    lld) link_lld "$@"; exit ;;
+    '') ;;
+    *) printf 'darwin-ld: XSH_DEV_LINKER is %s; set lld or leave it unset\n' "$XSH_DEV_LINKER" >&2; exit 1 ;;
+esac
+mold=${XDG_CACHE_HOME:-${HOME-}/.cache}/laputa-tools/mold/$digest/bin/ld64.mold
+if [ ! -x "$mold" ]; then
+    found=$(readlink -f "$(command -v ld64.mold)" 2>/dev/null) || found=
+    case $found in
+        */"$digest"/bin/*) mold=${found%/*}/ld64.mold ;;
+        *) link_lld "$@"; exit ;;
+    esac
+fi
+exec "$mold" --threads=4 -w "$@"
