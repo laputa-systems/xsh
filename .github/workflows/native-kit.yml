@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/native-kit.yml'
       - 'experiments/native-kit/**'
+      - 'dev/build_native_ratchets.xsh'
   workflow_call:
     inputs:
       revision:
@@ -17,6 +18,9 @@ on:
       artifact:
         description: Immutable Actions transport name, not a published release
         value: ${{ jobs.producer.outputs.artifact }}
+      ratchets:
+        description: Actions artifact with the native ratchets and their receipt
+        value: ${{ jobs.producer.outputs.ratchets }}
       archive_sha256:
         value: ${{ jobs.producer.outputs.archive_sha256 }}
       archive_size:
@@ -58,6 +62,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       artifact: ${{ steps.artifact-name.outputs.name }}
+      ratchets: native-ratchets-${{ github.run_id }}-${{ github.run_attempt }}
       archive_sha256: ${{ steps.produce.outputs.archive_sha256 }}
       archive_size: ${{ steps.produce.outputs.archive_size }}
       manifest_sha256: ${{ steps.produce.outputs.manifest_sha256 }}
@@ -100,6 +105,16 @@ jobs:
           path: ${{ env.KIT_HOST }}/handoff
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7
+      # The release publishes this program so that no one has to build the kit to run it.
+      - name: Compile the structural ratchets with the kit and compare them with the interpreter
+        run: source/dev/bootstrap/xsh-run x86_64-unknown-linux-musl source/dev/bootstrap/xsh-runtime.lock source/experiments/native-kit/distribution.xsh -- ratchets
+      - name: Upload the native ratchets
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-ratchets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.KIT_HOST }}/programs
+          if-no-files-found: error
           retention-days: 7
       - name: Preserve producer receipts
         if: always()

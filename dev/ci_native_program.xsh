@@ -3,6 +3,7 @@
 ##! `self-test` never calls the native builder. `correctness` requires the verified inventory input.
 ##! `measure` requires the same qualified build tree and matched verification interpreter.
 ##! `measure-kit` qualifies inventory and ratchets with an installed revision-bound kit, then measures build+run.
+##! `built-ratchets` qualifies a ratchets program that was already built, which `--program` names.
 ##! Example: xsh dev/ci_native_program.xsh -- correctness --work "$work" --interpreter "$xsh" --inventory "$input"
 
 use performance.measure
@@ -881,10 +882,14 @@ proc ratchet_trial(ctx: Context, plain: Program, native: Program, tree: Path, na
   print f"{name}: {original.status}"
 }
 
-proc ratchets(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
+proc ratchets(ctx: Context, self_test: Bool, built: Path? = null) [fs, process, env, time, error, io] {
   let script = fp"{ctx.repo}/{RATCHETS}"
   let plain = Program(xsh: ctx.interpreter, script:, artifact: null)
-  let native = build_program(ctx, script, "ratchets-program", self_test)?
+  let native = if let artifact = built {
+    Program(xsh: ctx.interpreter, script:, artifact:)
+  } else {
+    build_program(ctx, script, "ratchets-program", self_test)?
+  }
   if !self_test {
     ratchet_trial(ctx, plain, native, ctx.repo, "ratchets-real", 0, "", false)
   }
@@ -1748,7 +1753,7 @@ export pure check_kit_receipt_control() -> Result[Unit, Error] {
 
 proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   let options = cli.parse(args, {
-    action: {positional: true, form: "self-test|correctness|measure|measure-kit"},
+    action: {positional: true, form: "self-test|correctness|built-ratchets|measure|measure-kit"},
     repo: {form: "--repo PATH", default: "."},
     work: {form: "--work PATH"},
     interpreter: {form: "--interpreter PATH"},
@@ -1756,6 +1761,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     inventory: {form: "--inventory PATH", default: ""},
     xts: {form: "--xts PATH", default: ""},
     scope: {form: "--scope all|inventory|interruptions|scanner|width|ratchets", default: "all"},
+    program: {form: "--program PATH", default: ""},
     rounds: {form: "--rounds N", default: 3},
     kit_dir: {form: "--kit-dir PATH", default: ""},
     kit_manifest: {form: "--kit-manifest SHA256", default: ""},
@@ -1788,6 +1794,8 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     fail "qualification requires an empty, private work directory"
   }
   if options.action in ["measure", "measure-kit"] { benchmark(ctx, options.rounds); return }
+  guard options.program != "" == (options.action == "built-ratchets") else { fail "--program names the program of built-ratchets" }
+  if options.action == "built-ratchets" { ratchets(ctx, false, built: fp"{options.program}".resolve()?); return }
   guard options.action in ["self-test", "correctness"] else { fail "unknown qualification mode" }
   let self_test = options.action == "self-test"
   let scope = options.scope
