@@ -179,6 +179,57 @@ The following platform issues had separate dispositions at the checkpoint.
 
 XSH-632 is a missing Linux capability, not a defect. Laputa's service manager needs it.
 
+### Everyday commands and the interactive shell: handoff
+
+Stopped by the owner on 2026-12-27. Commands in `core/` and the shell were run beside the usual
+Linux tools and bash, and what differed was repaired with a test. #1704
+is merged; the rest waits on branches. "Read" below means that another agent session read the change and
+found no fault. The owner has not reviewed it. **A merge to master publishes a release by itself** once Test passes.
+
+Merge in this order. Each branch holds the one above it.
+
+| Branch | Head | What it holds | State |
+| --- | --- | --- | --- |
+| `claude/xsh-shell-enter`, draft #1740 | `73a84098991a5751c6556fa055666f8fb6e704b7` | Four sets of everyday commands, resizing the terminal, long lines, tmux, a terminal that goes away | Read. Lint and Test passed on this head (Test run 52148210402). It still merged cleanly with master `885fe93aa1` on December 27, but that merge itself has not been tested |
+| `claude/xsh-shell-words` | `d882b23e55fcae88386690c854c8cac6a20d9662` | Quoting and word splitting, as bash has them | Read. Tested on one machine, not by GitHub |
+| `claude/xsh-shell-ends` | `37ac021e3f902573f0ba46297b3fc5cc2707ac7c` | `denv` where `sh` is dash; a race when a signal ends the shell | Read. Tested on one machine, not by GitHub |
+| `claude/xsh-everyday-5` | `491d2a978617f186a80998819cf276c3339857ef` | Fifth set: tar, lsof, tree, curl, date, printf, pipes; seq, cut, fold, od, fmt and sort faster | Unreviewed. The full test run was before its last four commits; those ran only the tests of the commands they touch |
+
+- **#1740 takes the place of #1724, #1727, #1729, #1730, #1732 and #1733.** All their work is in it.
+  Close them when it is merged; merge none of them beside it. #1740 also corrects how
+  SHA-512 password hashes are made, which #1727 describes.
+- **Next step:** the owner decides on the merge of #1740 and with it the release. If master moved, take it in only when it conflicts. Then join the next branch with master.
+- **Laputa waits for a release** that contains #1704 (`156c51eba2`). `release-12ec751e` does not. Laputa's
+  pull request 230 goes in together with that pin.
+- **Not tested:** macOS, arm64 and real terminals on real machines. An old prompt row can still stay on
+  a nearly empty screen when the first change of size pushes a long line's first row off the screen.
+
+Two loose ends. Nothing above needs them:
+
+- `claude/xsh-grep-lines-unfinished` at `589911f504bd3f58a1b44aa628e0eaeba462a2d2`, on the fifth set. **Unfinished,
+  no command uses it, no tests.** For 200,000 short lines grep takes 1 to 5 seconds, sed 3 to 9 and awk
+  8 to 17. One native search for whole lines took under 0.1 seconds for the same lines. The commit
+  message says what is left.
+- `claude/owner-exit-glibc` at `c034d5490ab31a3e37e4706f418f9213b36a8571`, on an older master: the test helper
+  `owner_exit.rs` compiles with glibc too. Not run by GitHub.
+
+Open choices for the owner, nothing built for any of them:
+
+1. **`grep -P`.** It is refused on purpose today. The existing regex engine takes most patterns that
+   people type. `\K`, `\Q…\E`, `\h`, `\R`, `\g{1}` and a few others need a rewrite inside grep, and
+   `\v`, `\<` and `\>` would be read wrongly without one. `\p{L}`, atomic groups, conditionals and
+   recursion would be refused with a plain message. No new dependency, about one commit, core only.
+2. **tar over files that exist.** GNU tar replaces them, ours stops with "destination exists", which the
+   help and a test state on purpose. Keep it, or do as GNU tar does? `--delete` and `--transform` are
+   missing too.
+3. **A root job in Test.** 162 script tests are skipped by GitHub for want of root: 120 ask for private
+   namespaces (`dev/util-linux/check.xsh`, which no workflow starts) and 42 need only user 0, among them
+   chroot, setpriv and `process_credentials.xsh`. Proposal: one more job with `HOST_UID=0` and
+   `HOST_GID=0`, only the files that hold those tests, one at a time, without CAP_SYS_TIME, and failing when a listed
+   test is still skipped for want of root. Four of them were run on one machine as root and pass there.
+4. **Links for 134 commands on Laputa's Workstation.** They can't be started by name there. The branch is
+   in Laputa, `claude/workstation-commands`; its roadmap has the details.
+
 ### Delivery and engineering priorities
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
