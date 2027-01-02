@@ -3,7 +3,7 @@
   "version": 2,
   "ref": {
     "repo": "laputa-systems/xsh",
-    "id": "XSH-798"
+    "id": "XSH-803"
   },
   "title": "An empty list literal passed to linux.run_confined passes check but fails to run",
   "priority": "P2",
