@@ -21,7 +21,7 @@ use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags};
 use rustix::io::Errno;
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, Label};
 use xsh::execution::evaluator::{
-    Evaluator, NativeTestRunKind, NativeTestRunRequest, PreparedTestProgram, TestCancellation,
+    Evaluator, ImpactPaths, NativeTestRunKind, NativeTestRunRequest, PreparedTestProgram, TestCancellation,
     NATIVE_TEST_FORCE_FRAMES_ENV,
 };
 use xsh::execution::script::{XSH_COVERAGE_COUNTED_V1_DIR, XSH_COVERAGE_TRACE_DIR};
@@ -1208,7 +1208,7 @@ struct TestOutcome {
 }
 
 struct CoverageTrace {
-    paths: Option<BTreeSet<PathBuf>>,
+    paths: Option<ImpactPaths>,
     text: String,
     error: Option<String>,
 }

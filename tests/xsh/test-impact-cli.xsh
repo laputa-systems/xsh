@@ -91,7 +91,8 @@ test test_impact_transitive_selection_and_shadow_execute_real_cases { |ctx|
   assert result.mode == .Affected and result.fallback == null
   assert result.selected_ids == ["tests/a.xsh::alpha"]
   assert result.omitted_ids == ["tests/b.xsh::beta"]
-  assert "tests/a.xsh::alpha" in selected.stderr and "tests/b.xsh::beta" in selected.stderr
+  assert "xsht: select tests/a.xsh::alpha: source tests/leaf.xsh" in selected.stderr
+  assert "xsht: omit tests/b.xsh::beta: unchanged" in selected.stderr
   events(root, [{id: "tests/a.xsh::alpha", outcome: Failed}])
 
   let shadow = invoke(ctx, root, [@args, "--shadow"])?
@@ -112,6 +113,36 @@ test test_impact_existing_test_change_is_selected { |ctx|
   assert result.fallback == null
   assert result.selected_ids == ["tests/b.xsh::beta"] and result.omitted_ids == ["tests/a.xsh::alpha"]
   events(root, [{id: "tests/b.xsh::beta", outcome: Failed}])
+}
+
+test test_impact_detects_same_size_edit_with_restored_mtime { |ctx|
+  let root = project(ctx)?
+  let file = fp"{root}/tests/a.xsh"
+  file.write("test alpha { |_| assert true  }\n")
+  let _ = git(root, ["add", "tests/a.xsh"])?
+  let _ = git(root, ["commit", "-qm", "mtime baseline"])?
+  let _ = git(root, ["config", "core.trustctime", "false"])?
+  let _ = git(root, ["config", "core.checkstat", "minimal"])?
+  run sleep 1
+  let _ = git(root, ["update-index", "--refresh"])?
+  let recorded = invoke(ctx, root, ["--record-impact", ".work/index"])?
+  assert recorded.status.exited_with(0), recorded.stdout + recorded.stderr
+  let reference = fp"{root}/.work/reference"
+  run cp -p $file $reference
+  file.write("test alpha { |_| assert false }\n")
+  run touch -r $reference $file
+  assert git(root, ["status", "--porcelain"])? == ""
+  fp"{root}/tests/b.xsh".write("test beta { |_| assert 1 == 1 }\n")
+  let flags = ["--affected", ".work/index", "--impact-json", ".work/impact.json", "--events-jsonl", ".work/events.jsonl"]
+  let selected = invoke(ctx, root, flags)?
+  assert selected.status.exited_with(1), selected.stdout + selected.stderr
+  let result = impact(root)?
+  assert result.fallback == null and result.selected_ids == ["tests/a.xsh::alpha", "tests/b.xsh::beta"]
+  events(root, [{id: "tests/a.xsh::alpha", outcome: Failed}, {id: "tests/b.xsh::beta", outcome: Passed}])
+  let shadow = invoke(ctx, root, [@flags, "--shadow"])?
+  assert shadow.status.exited_with(1), shadow.stdout + shadow.stderr
+  assert impact(root)?.missed_failures == []
+  events(root, [{id: "tests/a.xsh::alpha", outcome: Failed}, {id: "tests/b.xsh::beta", outcome: Passed}])
 }
 
 test test_impact_moved_checkout_runs_full_suite { |ctx|

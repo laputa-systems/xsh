@@ -36,6 +36,11 @@ export const MEMORY_LIMIT_BYTES = 4294967296
 # How long a killed group has to release its output pipes and its leader.
 const CLEANUP_WAIT_NS = 5000000000
 
+# The `kill(2)` errnos that matter to group cleanup: no such process and not
+# permitted.
+const ESRCH = 3
+const EPERM = 1
+
 # The most one read takes from a pipe.
 const READ_CHUNK = 65536
 
@@ -213,6 +218,18 @@ export pure changes(before: fixtures.Snapshot, after: fixtures.Snapshot) -> Map[
   }
 
   result
+}
+
+## Why a failed `kill_group(pgid, ...)` leaves cleanup unresolved, or null when
+## the group is gone. ESRCH means no member of the group is left. Darwin can
+## also report EPERM for a group whose last member is exiting, or for an id
+## reused by another user's process; once the leader has been reaped (we hold
+## its status), the group we created is gone either way. Before the leader is
+## reaped the group may still exist, so EPERM and other errors stay unresolved.
+export pure group_cleanup_problem(errno: Int?, message: Str, leader_reaped: Bool) -> Str? {
+  return null when errno == ESRCH
+  return null when errno == EPERM and leader_reaped
+  message
 }
 
 # Python's `repr` of a list of integers.
@@ -474,8 +491,11 @@ export proc invoke(
   var problem = null
   match process.kill_group(child.pid, "KILL") {
     Ok(_) => {}
-    # ESRCH: nothing of the group is left.
-    Err(failure) => if (failure.errno ?? 0) != 3 { problem = failure.message }
+    Err(failure) => {
+      if let cause = group_cleanup_problem(failure.errno, failure.message, leader_reaped: exited != null) {
+        problem = cause
+      }
+    }
   }
 
   var status = null
