@@ -7,7 +7,7 @@
   },
   "title": "SharedMap has no 16-bit atomic load/store",
   "priority": "P1",
-  "state": "open",
+  "state": "closed",
   "problem": "Mandatory upstream XSH correctness deliverable (owner steering 2026-12-29T03:10Z, xvmm review c6081f19; top of the correctness queue after the current lanes). xvmm (pinned XSH runtime 3143553a3) keeps a two-byte virtqueue used index in a `SharedMap`, and updating it after a `fence(Release)` goes through the checked two-byte `write_at` copy — there is no atomic 16-bit store, and no 16-bit load either. Only 32-bit `AtomicU32` accesses exist, so a 16-bit field either cannot be updated atomically or must pad to 4 bytes and share a word with other fields. Where: `SharedMap` methods `load_u32`/`store_u32` in `crates/xsh-registry/src/signature/methods.rs`, lowering in `src/runtime/eval/lowered_run/module_fs.rs` (`FsMapLoadU32`/`FsMapStoreU32`), implementation in `src/modules/fs.rs` (`load_u32`/`store_u32`); `read_at`/`write_at` are checked copies, not atomic.",
   "recommendation": "Add `SharedMap.load_u16(offset, order) -> Result[UInt]` (Relaxed/Acquire/SeqCst; offset aligned to 2 bytes; bounds-checked within the mapping) and `SharedMap.store_u16(offset, value, order) -> Result[Unit]` (Relaxed/Release/SeqCst; value fits in 16 bits; 2-byte aligned) with the same fs-map failure semantics and `RuntimeOp` pattern as the 32-bit pair; also consider `u8` if other ring fields need it. Update the registry, eval lowering, the native translator's `SharedMap` method table, formal coverage entries for the new runtime ops, and the SPEC section for `SharedMap` atomics.",
   "done_when": [
@@ -17,5 +17,10 @@
     "crates/xsh-registry/src/signature/methods.rs",
     "src/runtime/eval/lowered_run/module_fs.rs",
     "src/modules/fs.rs"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "3e15681517c748716f1d34957bdaf78235094a92",
+    "verified": "Implementation merged in PR #1800 (3e1568151): SharedMap.load_u16/store_u16 registry signatures and docs, RuntimeOp::FsMapLoadU16/FsMapStoreU16 lowering, SharedMapping 16-bit atomics with 2-byte alignment, range, 65535 value and fs-map order checks, formal/coverage.json, SPEC and stdlib fixture/tests. Verified on f5272d9c9: cargo check --locked --offline -p xsh -p xsh-registry clean; xsht check and lint on tests/xsh/stdlib/fs.xsh clean; xsht test of the four SharedMap cases in that file passed; two-process witness printed index=48879 payload=4660; the two shared_map_u16 Rust unit tests passed in PR #1800 rust shards. xvmm main consumes load_u16(.Acquire)/store_u16(.Release) in its virtqueue ring and pins the Crabc-linked XSH release 07c42cdad carrying XSH-730; its Known limits u16 paragraph is removed."
+  }
 }
