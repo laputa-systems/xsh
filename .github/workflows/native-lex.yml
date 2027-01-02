@@ -67,14 +67,14 @@ jobs:
               .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
           } | tee .work/native-lex/identity.txt
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1
+      - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           executor: xsh
           install-musl-loader: 'false'
           tools: cpython forge
           lock: .github/tools.lock.json
 
-      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+      - uses: laputa-systems/buildlib/forge-restore@v0.17.0
         with:
           target: x86_64-unknown-linux-musl
 
@@ -206,7 +206,7 @@ jobs:
           path: .work/native-xld/xld
           persist-credentials: false
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1
+      - uses: laputa-systems/buildlib/setup@v0.17.0
         if: steps.changed.outputs.translator == 'true'
         with:
           executor: xsh
@@ -214,7 +214,7 @@ jobs:
           tools: cpython forge
           lock: .github/tools.lock.json
 
-      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+      - uses: laputa-systems/buildlib/forge-restore@v0.17.0
         if: steps.changed.outputs.translator == 'true'
         with:
           target: x86_64-unknown-linux-musl
@@ -296,14 +296,14 @@ jobs:
               .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
           } | tee .work/native-program/identity.txt
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1
+      - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           executor: xsh
           install-musl-loader: 'false'
           tools: cpython forge
           lock: .github/tools.lock.json
 
-      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+      - uses: laputa-systems/buildlib/forge-restore@v0.17.0
         with:
           target: x86_64-unknown-linux-musl
 
@@ -412,14 +412,14 @@ jobs:
           CANDIDATE: ${{ github.event.pull_request.head.sha }}
         run: .work/native-profile-base/dev/bootstrap/xsh-run x86_64-unknown-linux-musl .work/native-profile-base/dev/bootstrap/xsh-runtime.lock dev/ci_native_profile_host.xsh -- verify
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1
+      - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           executor: xsh
           install-musl-loader: 'false'
           tools: cpython forge
           lock: .github/tools.lock.json
 
-      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+      - uses: laputa-systems/buildlib/forge-restore@v0.17.0
         with:
           target: x86_64-unknown-linux-musl
 
@@ -443,4 +443,3 @@ jobs:
             .work/native-profile/evidence/
           if-no-files-found: error
           retention-days: 7
-
