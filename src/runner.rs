@@ -553,7 +553,9 @@ fn try_prepare_program(
 /// An in-memory witness of the static import resolution used by the very same
 /// load that supplied a native package. Cwd and module search are sampled on
 /// either side of that load. Project config probes record the actual discovery
-/// walk; the selected config's contents are not captured or revalidated.
+/// walk; a bounded selected-config read observation may identify the exact
+/// bytes supplying the roots. These non-atomic samples are not revalidated
+/// by the witness and never authorize reuse.
 /// The observed entry records the opened file's path identity, not a stable
 /// file handle or a snapshot of all runtime state. In particular, ordinary
 /// manifest replay without ModuleSourceReads checks alias path/inode identity

@@ -69,6 +69,48 @@ pub struct ProjectConfigDiscovery {
     pub selected: Option<PathBuf>,
     pub reached_filesystem_root: bool,
     pub resolution: Option<ProjectConfigResolution>,
+    /// Research-only bytes from the read that supplied the selected roots.
+    /// Non-atomic evidence, not a stable snapshot or reuse authority.
+    pub selected_read: Option<SelectedProjectConfigRead>,
+    selected_probe_stamp: Option<ProjectConfigFileStamp>,
+}
+
+/// Sampled regular-file identity; equality is not an immutability proof.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectConfigFileStamp {
+    pub device: u64,
+    pub inode: u64,
+    pub mode: u32,
+    pub bytes: u64,
+    pub mtime: i64,
+    pub mtime_nsec: i64,
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+}
+
+impl ProjectConfigFileStamp {
+    fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        metadata.is_file().then(|| Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            mode: metadata.mode(),
+            bytes: metadata.len(),
+            mtime: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec(),
+            ctime: metadata.ctime(),
+            ctime_nsec: metadata.ctime_nsec(),
+        })
+    }
+}
+
+/// Selected config contents and ordered roots used in the same load.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectedProjectConfigRead {
+    pub path: PathBuf,
+    pub stamp: ProjectConfigFileStamp,
+    pub blake3: [u8; 32],
+    pub module_roots: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -112,13 +154,19 @@ fn config_probe_kind(result: io::Result<fs::Metadata>) -> ProjectConfigProbeKind
     }
 }
 
-fn observe_config_candidate(path: &Path) -> ProjectConfigProbe {
-    // Path::is_file also uses followed metadata: this one result is the
-    // actual selection input, including errors ordinarily treated as false.
-    let followed = config_probe_kind(fs::metadata(path));
+fn observe_config_candidate_with_stamp(path: &Path) -> (ProjectConfigProbe, Option<ProjectConfigFileStamp>) {
+    // One followed result supplies ordinary selection and research stamp.
+    let metadata = fs::metadata(path);
+    let stamp = metadata.as_ref().ok().and_then(ProjectConfigFileStamp::from_metadata);
+    let followed = config_probe_kind(metadata);
     let no_follow_after_not_found = (followed == ProjectConfigProbeKind::NotFound)
         .then(|| config_probe_kind(fs::symlink_metadata(path)));
-    ProjectConfigProbe { path: path.to_owned(), followed, no_follow_after_not_found }
+    (ProjectConfigProbe { path: path.to_owned(), followed, no_follow_after_not_found }, stamp)
+}
+
+#[cfg(test)]
+fn observe_config_candidate(path: &Path) -> ProjectConfigProbe {
+    observe_config_candidate_with_stamp(path).0
 }
 
 fn nearest_project_config_dir_observed(file: &Path, discovery: &mut ProjectConfigDiscovery) -> Option<PathBuf> {
@@ -133,7 +181,14 @@ fn nearest_project_config_dir_observed(file: &Path, discovery: &mut ProjectConfi
             }
         }
     };
-    nearest_project_config_dir_observed_with(file, cwd, discovery, observe_config_candidate)
+    let mut selected_stamp = None;
+    let selected = nearest_project_config_dir_observed_with(file, cwd, discovery, |path| {
+        let (probe, stamp) = observe_config_candidate_with_stamp(path);
+        selected_stamp = stamp;
+        probe
+    });
+    discovery.selected_probe_stamp = selected.as_ref().and(selected_stamp);
+    selected
 }
 
 fn nearest_project_config_dir_observed_with(
@@ -162,6 +217,41 @@ impl ProjectConfigDiscovery {
     /// witness; it does not alter ordinary project discovery or execution.
     pub(crate) fn matches_capture_cwd(&self, entry: &Path, cwd: &Path) -> bool {
         entry.is_absolute() || (self.cwd_error.is_none() && self.cwd.as_deref() == Some(cwd))
+    }
+
+    /// Research evidence for the exact absolute nearest-config prefix,
+    /// dual absence before selection, and ordered roots. Never launch authority.
+    pub fn selected_config_observation(&self, entry: &Path, roots: &[PathBuf]) -> Option<&SelectedProjectConfigRead> {
+        let read = self.selected_read.as_ref()?;
+        let selected = self.selected.as_ref()?;
+        if !entry.is_absolute() || lexically_normalized(entry).as_os_str() != entry.as_os_str()
+            || self.cwd.is_some() || self.cwd_error.is_some()
+            || self.resolution != Some(ProjectConfigResolution::SelectedReturnedRoots)
+            || self.selected_probe_stamp.as_ref() != Some(&read.stamp)
+            || read.path != selected.join(PROJECT_CONFIG_FILE_NAME)
+            || roots != read.module_roots.as_slice()
+            || self.probes.is_empty() || self.probes.len() > 256
+        {
+            return None;
+        }
+        let mut ancestors = entry.parent()?.ancestors();
+        let (last, prefix) = self.probes.split_last()?;
+        for probe in prefix {
+            if probe.path != ancestors.next()?.join(PROJECT_CONFIG_FILE_NAME)
+                || probe.followed != ProjectConfigProbeKind::NotFound
+                || probe.no_follow_after_not_found != Some(ProjectConfigProbeKind::NotFound)
+            {
+                return None;
+            }
+        }
+        if ancestors.next()? != selected || last.path != read.path
+            || last.followed != ProjectConfigProbeKind::RegularFile
+            || last.no_follow_after_not_found.is_some()
+            || self.reached_filesystem_root != selected.parent().is_none()
+        {
+            return None;
+        }
+        Some(read)
     }
 }
 
@@ -198,8 +288,12 @@ pub fn read_project_config(path: &Path) -> Result<Option<RecordMap>, String> {
             ));
         }
     };
+    decode_project_config(path, &text)
+}
+
+fn decode_project_config(path: &Path, text: &str) -> Result<Option<RecordMap>, String> {
     let span = Span::new(SourceId::new(0), 0, 0);
-    match crate::modules::ini::decode(&text, span) {
+    match crate::modules::ini::decode(text, span) {
         Ok(Value::Record(fields)) => Ok(Some(fields)),
         Ok(_) => Err(format!(
             "invalid {PROJECT_CONFIG_FILE_NAME} '{}': the file must decode to a record",
@@ -211,6 +305,54 @@ pub fn read_project_config(path: &Path) -> Result<Option<RecordMap>, String> {
             error.message
         )),
     }
+}
+
+const CONFIG_OBSERVATION_MAX_BYTES: u64 = 1 << 20;
+
+fn nofollow_stamp(path: &Path) -> Option<ProjectConfigFileStamp> {
+    ProjectConfigFileStamp::from_metadata(&fs::symlink_metadata(path).ok()?)
+}
+
+fn read_project_config_observed(
+    path: &Path, selected: &ProjectConfigFileStamp,
+) -> Result<(Option<RecordMap>, Option<SelectedProjectConfigRead>), String> {
+    use std::io::Read;
+    let read = || -> io::Result<(String, Option<SelectedProjectConfigRead>)> {
+        let before_path = nofollow_stamp(path);
+        let mut file = fs::File::open(path)?;
+        let before_handle = file.metadata().ok().as_ref().and_then(ProjectConfigFileStamp::from_metadata);
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        let after_handle = file.metadata().ok().as_ref().and_then(ProjectConfigFileStamp::from_metadata);
+        let after_path = nofollow_stamp(path);
+        let evidence = selected_read_evidence(path, selected, [&before_path, &before_handle, &after_handle, &after_path], &text);
+        Ok((text, evidence))
+    };
+    let (text, evidence) = match read() {
+        Ok(result) => result,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(error) => return Err(format!("failed to read {PROJECT_CONFIG_FILE_NAME} '{}': {error}", path.display())),
+    };
+    // Decode exactly the captured bytes, never a second file read.
+    Ok((decode_project_config(path, &text)?, evidence))
+}
+
+fn selected_read_evidence(
+    path: &Path, selected: &ProjectConfigFileStamp,
+    samples: [&Option<ProjectConfigFileStamp>; 4], text: &str,
+) -> Option<SelectedProjectConfigRead> {
+    if !path.is_absolute() || lexically_normalized(path).as_os_str() != path.as_os_str()
+        || selected.bytes > CONFIG_OBSERVATION_MAX_BYTES
+        || text.len() as u64 != selected.bytes
+        || samples.iter().any(|sample| sample.as_ref() != Some(selected))
+        || fs::canonicalize(path).ok()?.as_os_str() != path.as_os_str()
+    {
+        return None;
+    }
+    Some(SelectedProjectConfigRead {
+        path: path.to_owned(), stamp: selected.clone(),
+        blake3: *blake3::hash(text.as_bytes()).as_bytes(), module_roots: Vec::new(),
+    })
 }
 
 /// The `module_path` entries of a decoded project config, as written. A
@@ -271,7 +413,7 @@ pub(crate) fn runnable_project_module_roots_observed(entry: &Path, discovery: &m
     *discovery = ProjectConfigDiscovery::default();
     let config_dir = nearest_project_config_dir_observed(entry, discovery);
     let selected = config_dir.is_some();
-    let result = runnable_project_module_roots_from_config_dir(config_dir);
+    let result = runnable_project_module_roots_from_config_dir_with_observation(config_dir, Some(&mut *discovery));
     discovery.resolution = Some(match (&result, selected) {
         (_, false) => ProjectConfigResolution::NoSelectedConfig,
         (Ok((_, Some(_))), true) => ProjectConfigResolution::SelectedUnreadable,
@@ -282,11 +424,17 @@ pub(crate) fn runnable_project_module_roots_observed(entry: &Path, discovery: &m
 }
 
 fn runnable_project_module_roots_from_config_dir(config_dir: Option<PathBuf>) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    runnable_project_module_roots_from_config_dir_with_observation(config_dir, None)
+}
+
+fn runnable_project_module_roots_from_config_dir_with_observation(
+    config_dir: Option<PathBuf>, discovery: Option<&mut ProjectConfigDiscovery>,
+) -> Result<(Vec<PathBuf>, Option<String>), String> {
     let Some(config_dir) = config_dir else {
         return Ok((Vec::new(), None));
     };
     let config_file = config_dir.join(PROJECT_CONFIG_FILE_NAME);
-    match project_module_roots_from_config_dir(Some(config_dir)) {
+    match project_module_roots_from_config_dir_with_observation(Some(config_dir), discovery) {
         Ok(roots) => Ok((roots, None)),
         Err(message) if fs::File::open(config_file).is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) => {
             Ok((Vec::new(), Some(message)))
@@ -298,16 +446,32 @@ fn runnable_project_module_roots_from_config_dir(config_dir: Option<PathBuf>) ->
 fn project_module_roots_from_config_dir(
     config_dir: Option<PathBuf>,
 ) -> Result<Vec<PathBuf>, String> {
+    project_module_roots_from_config_dir_with_observation(config_dir, None)
+}
+
+fn project_module_roots_from_config_dir_with_observation(
+    config_dir: Option<PathBuf>, discovery: Option<&mut ProjectConfigDiscovery>,
+) -> Result<Vec<PathBuf>, String> {
     let Some(config_dir) = config_dir else {
         return Ok(Vec::new());
     };
     let config_file = config_dir.join(PROJECT_CONFIG_FILE_NAME);
-    let Some(fields) = read_project_config(&config_file)? else {
-        return Ok(Vec::new());
+    let stamp = discovery.as_ref().and_then(|discovery| discovery.selected_probe_stamp.as_ref());
+    let (fields, evidence) = match stamp {
+        Some(stamp) => read_project_config_observed(&config_file, stamp)?,
+        None => (read_project_config(&config_file)?, None),
     };
+    let Some(fields) = fields else { return Ok(Vec::new()); };
     let module_path = configured_module_path(&fields)
         .map_err(|message| format!("{message} in '{}'", config_file.display()))?;
-    Ok(module_roots(&config_dir, &module_path))
+    let roots = module_roots(&config_dir, &module_path);
+    if let Some(discovery) = discovery {
+        discovery.selected_read = evidence.map(|mut evidence| {
+            evidence.module_roots = roots.clone();
+            evidence
+        });
+    }
+    Ok(roots)
 }
 
 #[cfg(test)]
@@ -436,6 +600,123 @@ mod tests {
         assert_eq!(discovery.resolution, Some(ProjectConfigResolution::SelectedError));
         assert_eq!(discovery.probes.len(), 3);
         fs::remove_dir_all(&project).expect("remove project tree");
+    }
+
+    #[test]
+    fn selected_config_read_observation_preserves_nearest_prefix_and_root_order() {
+        let project = temp_project("selected-read").canonicalize().expect("canonical project");
+        let entry = project.join("bin/tools/run.xsh");
+        let outer = project.join(PROJECT_CONFIG_FILE_NAME);
+        let text = "module_path = lib\n  another\n";
+        fs::write(&outer, text).expect("write config");
+        let mut observed = ProjectConfigDiscovery::default();
+        let (roots, unread) = runnable_project_module_roots_observed(&entry, &mut observed).expect("observed roots");
+        assert!(unread.is_none());
+        assert_eq!(roots, vec![project.join("lib"), project.join("another")]);
+        assert_eq!(runnable_project_module_roots(&entry), Ok((roots.clone(), None)));
+        let read = observed.selected_config_observation(&entry, &roots).expect("selected read");
+        assert_eq!(read.path, outer);
+        assert_eq!(read.blake3, *blake3::hash(text.as_bytes()).as_bytes());
+        assert_eq!(read.stamp.bytes, text.len() as u64);
+        let mut reversed = roots.clone();
+        reversed.reverse();
+        assert!(observed.selected_config_observation(&entry, &reversed).is_none());
+        let mut wrong_order = observed.clone();
+        wrong_order.probes.swap(0, 1);
+        assert!(wrong_order.selected_config_observation(&entry, &roots).is_none());
+        let mut fake_absence = observed.clone();
+        fake_absence.probes[0].no_follow_after_not_found = Some(ProjectConfigProbeKind::Symlink);
+        assert!(fake_absence.selected_config_observation(&entry, &roots).is_none());
+        let mut changed_stamp = observed.clone();
+        changed_stamp.selected_read.as_mut().unwrap().stamp.inode ^= 1;
+        assert!(changed_stamp.selected_config_observation(&entry, &roots).is_none());
+
+        // A fresh read really sees changed bytes, not the earlier text.
+        let replacement = "module_path = lib\n  another\ntest_roots = changed.xsh\n";
+        fs::write(&outer, replacement).expect("change config");
+        let (again, _) = runnable_project_module_roots_observed(&entry, &mut observed).expect("reload");
+        assert_eq!(again, roots);
+        assert_eq!(observed.selected_config_observation(&entry, &again).unwrap().blake3,
+            *blake3::hash(replacement.as_bytes()).as_bytes());
+
+        // A fresh discovery stops at a new nearer config.
+        let nearer = project.join("bin").join(PROJECT_CONFIG_FILE_NAME);
+        fs::write(&nearer, "module_path = nearer\n").unwrap();
+        let (shadowed, _) = runnable_project_module_roots_observed(&entry, &mut observed).expect("shadowed");
+        assert_eq!(shadowed, vec![project.join("bin/nearer")]);
+        assert_eq!(observed.probes.len(), 2);
+        assert_eq!(observed.selected_config_observation(&entry, &shadowed).unwrap().path, nearer);
+        fs::write(&nearer, "module_path lib\n").expect("malformed");
+        assert_eq!(runnable_project_module_roots_observed(&entry, &mut observed),
+            runnable_project_module_roots(&entry));
+        assert_eq!(observed.resolution, Some(ProjectConfigResolution::SelectedError));
+        assert!(observed.selected_read.is_none());
+        fs::remove_dir_all(project).expect("remove project");
+    }
+
+    #[test]
+    fn selected_config_read_refuses_aliases_and_mixed_read_samples() {
+        let project = temp_project("read-refusal").canonicalize().expect("canonical project");
+        let entry = project.join("bin/tools/run.xsh");
+        let outer = project.join(PROJECT_CONFIG_FILE_NAME);
+        let text = "module_path = lib\n";
+        fs::write(&outer, text).unwrap();
+        let stamp = nofollow_stamp(&outer).unwrap();
+        let good = Some(stamp.clone());
+        let mut changed = stamp.clone();
+        changed.inode ^= 1;
+        let changed = Some(changed);
+        assert!(selected_read_evidence(&outer, &stamp, [&good, &good, &changed, &good], text).is_none());
+        assert!(selected_read_evidence(&outer, &stamp, [&good, &good, &good, &good], "short").is_none());
+        let mut observed = ProjectConfigDiscovery::default();
+        let nearest = project.join("bin/tools").join(PROJECT_CONFIG_FILE_NAME);
+        std::os::unix::fs::symlink(&outer, &nearest).unwrap();
+        let result = runnable_project_module_roots_observed(&entry, &mut observed);
+        assert_eq!(result, runnable_project_module_roots(&entry));
+        assert!(observed.selected_read.is_none());
+        // A dangling closer link must not be promoted to a dual absence.
+        fs::remove_file(&nearest).unwrap();
+        std::os::unix::fs::symlink(project.join("missing"), &nearest).unwrap();
+        let (roots, _) = runnable_project_module_roots_observed(&entry, &mut observed).unwrap();
+        assert_eq!(roots, vec![project.join("lib")]);
+        assert!(observed.selected_read.is_some()); // selected regular file read did succeed
+        assert!(observed.selected_config_observation(&entry, &roots).is_none()); // but prefix is not qualified evidence
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn selected_config_observation_refuses_oversize_and_preserves_read_failures() {
+        let project = temp_project("read-bounds").canonicalize().expect("canonical project");
+        let entry = project.join("bin/tools/run.xsh");
+        let path = project.join(PROJECT_CONFIG_FILE_NAME);
+        // A valid module path plus a large tool-only setting: the ordinary
+        // decoder reads it, but the observation must not admit oversized text.
+        let text = format!("module_path = lib\ntest_roots = {}\n", "x".repeat(CONFIG_OBSERVATION_MAX_BYTES as usize));
+        fs::write(&path, &text).expect("large config");
+        let stamp = nofollow_stamp(&path).expect("stamp");
+        assert!(stamp.bytes > CONFIG_OBSERVATION_MAX_BYTES);
+        let sample = Some(stamp.clone());
+        assert!(selected_read_evidence(&path, &stamp, [&sample, &sample, &sample, &sample], &text).is_none());
+        let mut observed = ProjectConfigDiscovery::default();
+        let ordinary = runnable_project_module_roots(&entry);
+        assert_eq!(runnable_project_module_roots_observed(&entry, &mut observed), ordinary);
+        assert_eq!(ordinary, Ok((vec![project.join("lib")], None)));
+        assert!(observed.selected_read.is_none());
+
+        // Model the deterministic lookup/open gap: discovery found a file,
+        // but the selected file vanished before either reader opened it.
+        fs::remove_file(&path).expect("remove selected config");
+        assert!(read_project_config(&path).expect("ordinary missing read").is_none());
+        let (fields, evidence) = read_project_config_observed(&path, &stamp).expect("observed missing read");
+        assert!(fields.is_none() && evidence.is_none());
+
+        // The same gap can leave a directory in place of the selected file.
+        // Unlike permission-mode fixtures, this remains an error under root.
+        fs::create_dir(&path).expect("replace selected file with directory");
+        let ordinary = read_project_config(&path).expect_err("ordinary directory read must fail");
+        let observed = read_project_config_observed(&path, &stamp).expect_err("observed directory read must fail");
+        assert_eq!(observed, ordinary);
+        fs::remove_dir_all(project).expect("remove project");
     }
 
     #[test]

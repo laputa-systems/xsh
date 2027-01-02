@@ -660,7 +660,10 @@ mod tests {
         let mut witness = None;
         let prepared = try_prepare_program_observed_with_manifest(
             &options, None, CliLowering::EveryEntry,
-            || std::fs::write(&inner, "module_path = new\n").expect("nearer config after loading"),
+            || {
+                std::fs::write(&inner, "module_path = new\n").expect("nearer config after loading");
+                std::fs::write(&outer, "module_path = edited\n").expect("selected config after loading");
+            },
             Some(&mut witness),
         ).expect("read entry").unwrap_or_else(|attempt| {
             let output = finish_run_attempt(&options, attempt);
@@ -671,6 +674,10 @@ mod tests {
         assert_eq!(witness.module_roots, vec![root.join("old")]);
         assert_eq!(witness.project_config.selected, Some(root.to_owned()));
         assert_eq!(witness.project_config.resolution, Some(ProjectConfigResolution::SelectedReturnedRoots));
+        let selected_read = witness.project_config.selected_config_observation(&nested, &witness.module_roots)
+            .expect("same-load selected-config read witness");
+        assert_eq!(selected_read.path, outer);
+        assert_eq!(selected_read.blake3, *blake3::hash(b"module_path = old\n").as_bytes());
         assert_eq!(witness.project_config.probes, vec![
             ProjectConfigProbe { path: inner, followed: ProjectConfigProbeKind::NotFound, no_follow_after_not_found: Some(ProjectConfigProbeKind::NotFound) },
             ProjectConfigProbe { path: outer, followed: ProjectConfigProbeKind::RegularFile, no_follow_after_not_found: None },
