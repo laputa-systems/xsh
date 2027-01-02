@@ -384,11 +384,11 @@ test test_udp_bind_requires_the_net_effect { |ctx|
   )?
 }
 
-type TlsFiles = {cert_chain: Path, key: Path, ca: Path}
+type TlsFiles = {cert_chain: Path, key: Path, ca: Path, client_ca: Path}
 
 pure tls_files(repo: Path) -> TlsFiles {
   let root = fp"{repo}/core/tests/fixtures/http-tls"
-  {cert_chain: fp"{root}/leaf.pem", key: fp"{root}/leaf.key", ca: fp"{root}/ca.pem"}
+  {cert_chain: fp"{root}/leaf.pem", key: fp"{root}/leaf.key", ca: fp"{root}/ca.pem", client_ca: fp"{root}/client-ca.pem"}
 }
 
 # Reads one request, headers and the body its Content-Length announces.
@@ -604,6 +604,60 @@ pure net_variant(outcome: Result[Unit, NetError]) -> Str {
     Err(.Io {..}) => "io"
     Err(_) => "other"
   }
+}
+
+test test_tls_accept_with_client_ca_refuses_a_client_without_a_certificate { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["server", "client"] |> par-map(jobs: 2) { |role|
+    if role == "server" {
+      let server = listener.accept(timeout: 10s)?
+      net_variant(server.tls_accept(
+        cert_chain: files.cert_chain,
+        key: files.key,
+        client_ca: files.client_ca,
+        timeout: 5s,
+      ))
+    } else {
+      let client = net.connect("127.0.0.1", listener.port, timeout: 10s)?
+      match client.tls_connect("localhost", ca_certificate: files.ca, timeout: 5s) {
+        Err(.Tls {..}) => "tls",
+        # TLS 1.3 finishes the client's side first, then reports the server's refusal on the read.
+        Ok(_) => match client.recv(64, timeout: 5s) {
+          Ok(b"") => "closed",
+          Err(.Io {..}) => "io",
+          Ok(_) => "data",
+          Err(other) => net_variant(Err(other)),
+        },
+        Err(other) => net_variant(Err(other)),
+      }
+    }
+  } |> collect()
+  assert outcomes[0] == "tls", outcomes.join(",")
+  assert outcomes[1] in ["tls", "io", "closed"], outcomes.join(",")
+}
+
+test test_tls_rejects_an_unusable_client_ca { |ctx|
+  let files = tls_files(fp"{ctx.file.parent()}/../../..")
+  let dir = test.temp_dir(ctx, name: "tls-client-ca")?
+  let garbage = fp"{dir}/garbage.pem"
+  garbage.write("-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----\n")
+  let empty = fp"{dir}/empty.pem"
+  empty.write("")
+  let pair = loopback_pair()?
+  let unusable = [p"/nonexistent/client-ca.pem", files.key, garbage, empty]
+  for client_ca in unusable {
+    assert pair.server.tls_accept(
+      cert_chain: files.cert_chain,
+      key: files.key,
+      client_ca:,
+      timeout: 10s,
+    ) is Err(.TrustStore {..})
+  }
+
+  # Nothing reached the wire, so the connection is still the plain one.
+  pair.client.send(b"plain")
+  assert pair.server.recv(64, timeout: 5s)? == b"plain"
 }
 
 # Upgrades a plain connection the way STARTTLS protocols do and returns what
