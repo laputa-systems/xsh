@@ -1360,16 +1360,30 @@ pub struct ModuleLoader<'a, 'b> {
     entry_probes: Option<&'a mut EntryProbes>,
     resolution_reads: Option<&'a ModuleSourceReads>,
     validated: FxHashSet<String>,
-    search: ModuleSearch,
+    search: ModuleSearch<'a>,
 }
 
 /// Which directories an import searches after the one that holds its importer.
 #[derive(Clone, Copy)]
-enum ModuleSearch {
+enum ModuleSearch<'a> {
     /// `XSH_MODULE_PATH`, then the roots a caller gives.
     Environment,
     /// Only the roots a caller gives.
+    #[cfg(test)]
     Roots,
+    /// One root held for the complete graph load.
+    RootBound(&'a module_graph::GraphSourceRoot),
+}
+
+impl ModuleSearch<'_> {
+    fn read_source(self, path: &Path) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::RootBound(root) => root.read(path),
+            Self::Environment => fs::read(path),
+            #[cfg(test)]
+            Self::Roots => fs::read(path),
+        }
+    }
 }
 
 impl<'a, 'b> ModuleLoader<'a, 'b> {
@@ -1991,18 +2005,20 @@ fn resolve_user_module_recording(
     importer: &Path,
     path: &[Name],
     extra_roots: &[PathBuf],
-    search: ModuleSearch,
+    search: ModuleSearch<'_>,
     mut probes: Option<&mut EntryProbes>,
 ) -> Result<ObservedImportResolution, String> {
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
     if let Some(library) = crate::stdlib::imported_library(path) {
-        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, search), probes);
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, search), search, probes);
     }
     let candidates = resolve_module_path_candidates(importer, path, extra_roots, search);
     for candidate in &candidates {
-        let read = if probes.is_some() {
+        let read = if let ModuleSearch::RootBound(root) = search {
+            root.read(candidate).map(|bytes| (bytes, None))
+        } else if probes.is_some() {
             fs::File::open(candidate).and_then(|mut file| {
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes)?;
@@ -2130,10 +2146,11 @@ fn first_code_line(text: &str) -> (usize, bool) {
 fn resolve_library(
     library: &'static crate::stdlib::StdlibLibrary,
     candidates: Vec<PathBuf>,
+    search: ModuleSearch<'_>,
     mut probes: Option<&mut EntryProbes>,
 ) -> Result<ObservedImportResolution, String> {
     for candidate in candidates {
-        match fs::read(&candidate) {
+        match search.read_source(&candidate) {
             Ok(bytes) if bytes == library.source.as_bytes() => {
                 if let Some(probes) = probes.as_deref_mut() { probes.library_copies.insert(candidate, library.key); }
             }
@@ -2166,7 +2183,7 @@ fn resolve_user_module_observed(
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
     if let Some(library) = crate::stdlib::imported_library(path) {
-        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, ModuleSearch::Environment), probes);
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, ModuleSearch::Environment), ModuleSearch::Environment, probes);
     }
     let candidates = resolve_module_path_candidates(importer, path, extra_roots, ModuleSearch::Environment);
     for candidate in &candidates {
@@ -2193,7 +2210,7 @@ fn resolve_module_path_candidates(
     importer: &Path,
     path: &[Name],
     project_roots: &[PathBuf],
-    search: ModuleSearch,
+    search: ModuleSearch<'_>,
 ) -> Vec<PathBuf> {
     let mut candidates = vec![module_path_from_base(
         importer.parent().unwrap_or_else(|| Path::new(".")),
@@ -2351,7 +2368,7 @@ mod tests {
             // absent ones, without replacing the embedded source.
             let library = crate::stdlib::library_by_key("<xsh-library:fuzzy>").unwrap();
             let mut observed = EntryProbes::observing_absences();
-            let resolution = resolve_library(library, vec![missing.clone(), not_directory.clone()], Some(&mut observed)).unwrap();
+            let resolution = resolve_library(library, vec![missing.clone(), not_directory.clone()], ModuleSearch::Roots, Some(&mut observed)).unwrap();
             assert!(matches!(resolution.resolution, UserModuleResolution::Library(found) if found.key == library.key));
             let events = observed.take_absence_observations().unwrap();
             assert_eq!(events.len(), 2);

@@ -161,7 +161,32 @@ test a_link_out_of_the_root_is_refused { |ctx|
   })?
   fp"{root}/root/tool.xsh".symlink(to: p"../outside/tool")
   let report = refusal(fp"{root}/root", ["tool.xsh"])?
-  assert "module is outside the module root" in report and f"{root}/outside/beside.xsh" in report, report
+  assert "module is outside the module root" in report and f"{root}/outside/tool" in report, report
+  assert f"{root}/outside/beside.xsh" not in report and "use beside" not in report, report
+}
+
+test a_contained_entry_alias_keeps_the_importers_search { |ctx|
+  let root = project(ctx, "inside-alias", {
+    "nested/main.xsh": "use helper\n",
+    "nested/helper.xsh": module_source("", "\"inside\""),
+    "helper.xsh": module_source("", "\"root\""),
+  })?
+  fp"{root}/alias.xsh".symlink(to: p"nested/main.xsh")
+  let result = graph(root, ["alias.xsh"])?
+  assert result.entries == ["alias.xsh"]
+  assert [node.path for node in result.modules] == ["alias.xsh", "nested/helper.xsh"]
+  assert edges(result.modules[0]) == ["helper file nested/helper.xsh -"]
+}
+
+test a_transitive_link_is_refused_before_its_source_is_parsed { |ctx|
+  let root = project(ctx, "outside-import", {
+    "root/main.xsh": "use linked\n",
+    "outside/linked.xsh": "use synthetic_unseen_marker\n",
+  })?
+  fp"{root}/root/linked.xsh".symlink(to: p"../outside/linked.xsh")
+  let report = refusal(fp"{root}/root", ["main.xsh"])?
+  assert "module is outside the module root" in report and f"{root}/outside/linked.xsh" in report, report
+  assert "synthetic_unseen_marker" not in report, report
 }
 
 test arguments_name_one_root_and_plain_entries { |ctx|
