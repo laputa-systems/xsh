@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-800"
+  },
+  "title": "par-map-work-list failing-callback test flaked on native 2/3: survivors(marker)? == 0 left 3 after the program exited",
+  "priority": "P3",
+  "state": "open",
+  "problem": "`tests/xsh/par-map-work-list.xsh::test_a_failing_work_list_callback_stops_the_items_still_running` failed on the Linux native 2/3 shard in two consecutive PR runs: 2027-01-02T11:30:52Z (run 53288316472, job 165032817787, PR #1969 head 1363a3e2) and 2027-01-02T11:51:54Z (run 53289754094, job 165038830272, PR #1972 head f87ac29718). Both reported `AssertionError.Failed: assertion failed: survivors(marker)? == 0` with `left: 3` / `right: 0` (shard: 5896 passed, 1 failed). The test pipelines `[1, 0, 2].to_queue() |> par-map(jobs: 3)` where items 1 and 2 `run sleep 311.0404` and item 0 fails (`100 / 0`, exit status 3); after the program exits it counts processes whose argv contains the marker (`process.list()` in survivors) and expects none. Left 3 means three marker-matching processes (each `sleep` plus its shell wrapper) were still alive after the program had exited with status 3. The test took 20 ms, so this is not a timeout: the stop path lets the program exit while killed item processes are still visible. Both failing trees contain #1969 (xsht lazy test-file preparation), which does not touch par-map; earlier the same shard also failed once with 'survivors' in the day's flake list, so it looks load/timing dependent rather than new.",
+  "recommendation": "Confirm whether the par-map stop path kills item process groups and returns/exits before those processes are reaped: if it does not wait for the killed items' processes to disappear before the failing item's error unwinds to the program's exit, make it wait (kill_group then wait for the group to be gone, bounded) so the cleanup holds by construction. If the runtime already guarantees that, then the survivors are a process.list() sampling artifact on a loaded runner (a killed process still listed while exiting); in that case replace the immediate assertion with a bounded wait for survivors to reach 0 (like wait_for in the same file) while keeping the oracle that the program exits 3 within 10 s and that no survivor outlives the bounded wait. Do not simply loosen the count.",
+  "done_when": [
+    "The cause is known: either the par-map stop path waits for its killed item processes before the program exits, or the test polls survivors up to a bounded deadline after the program exits (while still asserting 0 survivors at the end).",
+    "`test_a_failing_work_list_callback_stops_the_items_still_running` passes repeatedly (e.g. 50 runs) on a loaded runner without failing on survivors(marker)? == 0, with the exit-status/stderr assertions unchanged."
+  ],
+  "scope": [
+    "tests/xsh",
+    "src/runtime"
+  ]
+}
