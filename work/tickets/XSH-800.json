@@ -20,7 +20,7 @@
   ],
   "resolution": "done",
   "completion": {
-    "revision": "1dc6b2fbf1224a7289d76c12fecb9b67da3b6714",
-    "verified": "The par-map stop path was not at fault. par-map-stop.xsh and par-map-work-list.xsh both used the sleep marker 311.0404 and count processes by that text, so each counted the other's processes when the runner ran both files at once. Each file now has its own markers and the assertions are unchanged. 50 of 50 runs of both files side by side passed with --jobs 8."
+    "revision": "6121badd9b0571f9009e55b6b82b8ebb3690a6da",
+    "verified": "PR #1990 (head 6121badd9b0571f9009e55b6b82b8ebb3690a6da, branch fix/xsh-800-par-map-survivors) on sentry macOS arm64. Root cause: the failing-callback work-list test and tests/xsh/par-map-stop.xsh::test_par_map_item_failure_stops_running_items both used sleep marker 311.0404; xsht runs tests from different files and up to 16 per file concurrently, so par-map-stop's failing_stage kept three sleep 311.0404 children alive for 300 ms and the work-list test's immediate survivors(marker) count saw them (left: 3) after its own program exited status 3. Running only those two tests concurrently reproduced it 8/8 with left: 3; each passed alone. Runtime analysis: WorkList::join waits for every worker, each worker calls finish_owned_resources, and run_managed_with_policy cancels and reaps its process group in wait_managed before returning, so no src/runtime change was needed. Fix (6121badd9b0571f9009e55b6b82b8ebb3690a6da): unique marker 311.0414 and wait_for_no_survivors bounded 2 s poll retaining assert == 0 with unchanged status 3 and stderr oracle. Proof: concurrent pair 20/20 passed; exact work-list test alone 40/40 passed; full par-map-stop.xsh + par-map-work-list.xsh 10/10 runs (29 passed each); all 8 par-map-*.xsh 3/3 runs (70 passed, 5 skipped each); xsht check exit 0; xsht lint 0 findings (2 prefer-wait-until notes)."
   }
 }
