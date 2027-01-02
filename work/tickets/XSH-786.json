@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-786"
+  },
+  "title": "a checked program fails at run time with ir_verification: ground field producer has no receiver contract",
+  "priority": "P2",
+  "state": "open",
+  "problem": "XSH 9dd90cb10f accepts a Stuff test module with `xsht check` and then refuses to run it: `ir_verification: ground field producer has no receiver contract` (`indexed IR could not ...`, reported at 1:1 of the module). The module is an earlier version of Stuff `xsh/repoctl/settings_test.xsh`. It built a `List[Any]` from a record with a nested record (`{type: \"required_status_checks\", ..., parameters: {strict_required_status_checks_policy: true, required_status_checks: [...]}}`) and a record spread that adds a different nested record (`{...local, parameters}`), and contained a server source string. Stuff 4b369c852 avoided the failure by decoding the fixture from JSON text, and nothing else changed about the values. The program has not been reduced: small modules with the same record shapes are rejected by the checker instead. That rejection has its own defect: for `let a = {id: 9, p: {s: true}}; let b = {id: 2, p: {n: 3}}; let l = [a, b]` the message is `expected {id: Int, p: Record}, found {id: Int, p: Record}`, two identical types.",
+  "recommendation": "Take Stuff 4b369c852 and its parent, put the record literals back in place of the decoded JSON, and reduce the module until the field producer without a receiver contract is isolated. Fix the lowering. If the language does not allow the program, reject it in the checker. Print nested record fields in a type mismatch when the short forms are equal.",
+  "done_when": [
+    "A regression test of a few lines without imports fails on 9dd90cb10f with this ir_verification message and passes on the fix.",
+    "The list-of-records mismatch names the nested fields that differ."
+  ],
+  "scope": [
+    "crates"
+  ]
+}

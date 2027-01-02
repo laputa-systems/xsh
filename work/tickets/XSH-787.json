@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-787"
+  },
+  "title": "test discovery can use 3.8 GiB in one process and take its caller's cgroup down",
+  "priority": "P2",
+  "state": "open",
+  "problem": "On 2027-01-02 the kernel killed an `xsht-test-discovery` process in a 4 GiB memory cgroup on the shared x86-64 musl host: anon-rss 3806712 kB, total-vm 5836536 kB. The cgroup was a Stuff worker that had been running for under a minute, in a checkout with 636 tracked `.xsh` files. The kill took the whole worker with it, twice. Another session of the same day reached the 4 GiB limit as well. Discovery memory should not approach the size of a small build. The exact command line was not recorded, and a run with one file filter that matches no test does not reproduce it.",
+  "recommendation": "Measure peak resident memory of `xsht test` discovery in Stuff for a file filter, a directory and no filter. Find what it keeps per module (sources, indexed IR or checked modules for every candidate) and release each module after its test names are known.",
+  "done_when": [
+    "Peak memory of discovery over Stuff's tracked modules is measured before and after, and the result is under 1 GiB or the ticket records why it cannot be.",
+    "A test or benchmark with a bound fails if discovery keeps every module's compiled form."
+  ],
+  "scope": [
+    "crates"
+  ]
+}
