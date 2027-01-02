@@ -213,6 +213,7 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
 - **Module and unit images.** Their proofs name sources through the image's module layout, as the image does, so a proof stays valid wherever the workspace loaded the modules. A hit promotes an image only after its links and interface were accepted. Links are installed by comparing contracts on every load, trusted or not. The receipt's `phases` say what ran: a trusted hit counts in `proof` and not in `full`.
 - **Entry driver.** The comparison of the script driver and the command line with the parsed entry source runs in the hit that derives the proof, before the proof is stored. It is a function of the image bytes, which hold the source's digest, so a trusted hit skips it and never parses the entry.
 - **Settings.** `XSH_PREPARED_CACHE_VERIFY` set to any non-empty value, `full` included, keeps the full verifier. `XSH_PREPARED_CACHE_ORACLE=1` compares a trusted proof with the full verifier's and round-trips a derived one, panicking on a difference.
+- **Per-function preparation.** A decoded image carries no in-process preparation tables beyond the verified rows. Function identities resolve lazily from the image's spellings without interning every function name, and materialized semantic types reuse a child type already built by another parent while charging the same materialization work and nesting limit. First calls still decode headers, scalar body plans, static call sites and leaf rows; that part stays per-process work (XSH-734).
 
 ## Open questions
 

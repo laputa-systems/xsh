@@ -2166,6 +2166,128 @@ impl SharedStringCache {
     }
 }
 
+/// On-demand identity index for a program decoded from a stored image. The
+/// builder interns a `Name` for every function while it builds the program;
+/// a decoded program holds only the image's symbol table, so it matches a
+/// queried identity against the store's spellings instead of interning every
+/// function name on the first lookup.
+#[derive(Debug, Default)]
+struct LazyIdentities {
+    index: std::sync::OnceLock<LazyIdentityIndex>,
+}
+
+impl Clone for LazyIdentities {
+    fn clone(&self) -> Self { Self::default() }
+}
+
+#[derive(Debug)]
+enum LazyIdentityIndex {
+    Ready(FxHashMap<u64, SmallVec<[u32; 2]>>),
+    /// A function row cannot be read, as in a malformed directly constructed
+    /// fixture: a lookup scans the rows and reports the error
+    /// `function_identity` gives for the first malformed one.
+    Unavailable,
+}
+
+fn identity_spelling_hash(text: &str) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write(text.as_bytes());
+    hasher.finish()
+}
+
+fn identity_slot(kind: CallableKind, owner: Option<u64>, name: u64) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write_u8(match kind { CallableKind::Pure => 0, CallableKind::Proc => 1, CallableKind::Stream => 2 });
+    match owner {
+        Some(owner) => { hasher.write_u8(1); hasher.write_u64(owner); }
+        None => hasher.write_u8(0),
+    }
+    hasher.write_u64(name);
+    hasher.finish()
+}
+
+/// The slot an identity hashes to, read from the queried names' spellings
+/// without allocating.
+fn identity_key_slot(key: LoweredFunctionKey, kind: CallableKind) -> u64 {
+    match key {
+        LoweredFunctionKey::Name(name) => identity_slot(kind, None, name.with_str(identity_spelling_hash)),
+        LoweredFunctionKey::Qualified(qualified) => {
+            let owner = qualified.namespace.with_str(identity_spelling_hash);
+            let name = qualified.member.with_str(identity_spelling_hash);
+            identity_slot(kind, Some(owner), name)
+        }
+    }
+}
+
+/// Whether the function row `index` has exactly the identity `key` and
+/// `kind`, compared against the store's strings.
+fn identity_row_matches(program: &FullProgram, index: u32, key: LoweredFunctionKey, kind: CallableKind) -> bool {
+    let index = index as usize;
+    let Some(function) = program.store.functions.get(index) else { return false };
+    let Some(metadata) = program.store.function_metadata.get(index).copied() else { return false };
+    if metadata.callable_kind != kind { return false; }
+    let Ok(name) = program.store.string(function.name) else { return false };
+    match key {
+        LoweredFunctionKey::Name(expected) => metadata.owner == IR_NONE && expected.with_str(|text| text == name),
+        LoweredFunctionKey::Qualified(expected) => {
+            if metadata.owner == IR_NONE { return false; }
+            let Ok(owner) = program.store.string(metadata.owner) else { return false };
+            expected.namespace.with_str(|text| text == owner) && expected.member.with_str(|text| text == name)
+        }
+    }
+}
+
+impl LazyIdentityIndex {
+    fn build(program: &FullProgram) -> Self {
+        let mut slots = FxHashMap::with_capacity_and_hasher(program.store.functions.len(), Default::default());
+        for (index, function) in program.store.functions.iter().enumerate() {
+            let Ok(raw) = u32::try_from(index) else { return Self::Unavailable };
+            let Some(metadata) = program.store.function_metadata.get(index).copied() else { return Self::Unavailable };
+            let Ok(name) = program.store.string(function.name) else { return Self::Unavailable };
+            let owner = if metadata.owner == IR_NONE {
+                None
+            } else {
+                match program.store.string(metadata.owner) {
+                    Ok(owner) => Some(identity_spelling_hash(owner)),
+                    Err(_) => return Self::Unavailable,
+                }
+            };
+            slots.entry(identity_slot(metadata.callable_kind, owner, identity_spelling_hash(name)))
+                .or_insert_with(SmallVec::new)
+                .push(raw);
+        }
+        Self::Ready(slots)
+    }
+}
+
+impl LazyIdentities {
+    fn lookup(&self, program: &FullProgram, key: LoweredFunctionKey, kind: CallableKind) -> Result<Option<usize>, IrVerifyError> {
+        match self.index.get_or_init(|| LazyIdentityIndex::build(program)) {
+            LazyIdentityIndex::Ready(slots) => {
+                let slot = identity_key_slot(key, kind);
+                Ok(slots.get(&slot)
+                    .and_then(|candidates| candidates.iter().copied()
+                        .find(|&index| identity_row_matches(program, index, key, kind)))
+                    .map(|index| index as usize))
+            }
+            LazyIdentityIndex::Unavailable => program.scan_function_identity(key, kind),
+        }
+    }
+
+    fn contains(&self, program: &FullProgram, key: LoweredFunctionKey, kind: CallableKind) -> bool {
+        match self.index.get_or_init(|| LazyIdentityIndex::build(program)) {
+            LazyIdentityIndex::Ready(slots) => {
+                let slot = identity_key_slot(key, kind);
+                slots.get(&slot).is_some_and(|candidates| candidates.iter().copied()
+                    .any(|index| identity_row_matches(program, index, key, kind)))
+            }
+            LazyIdentityIndex::Unavailable => program.scan_contains_identity(key, kind),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct FullProgram {
     // Boxed because rustc places a niche-bearing inline field at offset 0,
@@ -2197,11 +2319,14 @@ pub(in crate::runtime::eval) struct FullProgram {
     traceback_names: DecodedRows<crate::trace::TracebackName>,
     /// The first row of each function that runs without the scheduler.
     leaf_rows: DecodedRows<Option<u32>>,
-    /// Function identities are interned once into this program's symbol owner.
-    /// A malformed directly constructed fixture leaves this empty so the
-    /// fallback scan reports its original verification error.
+    /// Function identities the builder prepared with the program: each name
+    /// is interned once into this program's symbol owner and mapped to its
+    /// index. A decoded image leaves this empty and resolves identities
+    /// through `lazy_identities`; a malformed directly constructed fixture
+    /// leaves both unresolved so a lookup reports its verification error.
     identities:
         std::sync::OnceLock<Option<FxHashMap<(LoweredFunctionKey, CallableKind), usize>>>,
+    lazy_identities: LazyIdentities,
     links: ProgramLinks,
     /// One shared string value per string-pool entry, filled on first read so
     /// evaluating a string literal clones an `Arc` instead of allocating.
@@ -2749,6 +2874,7 @@ impl FullProgram {
             traceback_names: DecodedRows::default(),
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
+            lazy_identities: LazyIdentities::default(),
             links: ProgramLinks::default(),
             shared_strings: SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
@@ -3678,16 +3804,19 @@ impl FullProgram {
         key: LoweredFunctionKey,
         kind: CallableKind,
     ) -> bool {
-        if let Some(identities) = self
-            .identities
-            .get_or_init(|| self.resolve_identities().ok())
-        {
-            return identities.contains_key(&(key, kind));
+        if let Some(identities) = self.identities.get() {
+            return match identities.as_ref() {
+                Some(identities) => identities.contains_key(&(key, kind)),
+                None => self.scan_contains_identity(key, kind),
+            };
         }
+        self.lazy_identities.contains(self, key, kind)
+    }
+
+    fn scan_contains_identity(&self, key: LoweredFunctionKey, kind: CallableKind) -> bool {
         let _symbols = self.symbol_owner().enter();
-        (0..self.store.functions.len()).any(|function_index| {
-            self.function_identity(function_index)
-                .is_ok_and(|identity| identity == (key, kind))
+        (0..self.store.functions.len()).any(|index| {
+            self.function_identity(index).is_ok_and(|identity| identity == (key, kind))
         })
     }
 
@@ -3966,22 +4095,35 @@ impl FullProgram {
         key: LoweredFunctionKey,
         kind: CallableKind,
     ) -> Result<Option<FullFunctionView<'_>>, IrVerifyError> {
-        let identities = self
-            .identities
-            .get_or_init(|| self.resolve_identities().ok());
-        if let Some(identities) = identities.as_ref() {
+        if let Some(identities) = self.identities.get() {
+            let Some(identities) = identities.as_ref() else {
+                return Ok(self.scan_function_identity(key, kind)?.map(|index| FullFunctionView {
+                    program: self,
+                    index,
+                }));
+            };
             return Ok(identities.get(&(key, kind)).map(|index| FullFunctionView {
                 program: self,
                 index: *index,
             }));
         }
+        Ok(self.lazy_identities.lookup(self, key, kind)?.map(|index| FullFunctionView {
+            program: self,
+            index,
+        }))
+    }
+
+    /// The scan a decoded program or an unresolved fixture falls back to; it
+    /// keeps the first-match order and reports the first malformed row's error.
+    fn scan_function_identity(
+        &self,
+        key: LoweredFunctionKey,
+        kind: CallableKind,
+    ) -> Result<Option<usize>, IrVerifyError> {
         let _symbols = self.symbol_owner().enter();
         for index in 0..self.store.functions.len() {
             if self.function_identity(index)? == (key, kind) {
-                return Ok(Some(FullFunctionView {
-                    program: self,
-                    index,
-                }));
+                return Ok(Some(index));
             }
         }
         Ok(None)
@@ -6203,6 +6345,7 @@ impl FullBuilder {
             traceback_names: DecodedRows::default(),
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
+            lazy_identities: LazyIdentities::default(),
             links: ProgramLinks::default(),
             shared_strings: SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
@@ -47138,6 +47281,89 @@ print $fallthrough_text
         assert_eq!(first.slot_count, second.slot_count);
     }
 
+    /// A decoded image resolves a function identity by matching the store's
+    /// spellings against a lazily built index: the first lookup builds the
+    /// index once, later lookups allocate nothing, and repeated identities,
+    /// missing names and malformed rows answer as `function_identity`'s map
+    /// did on a built program.
+    #[test]
+    fn decoded_image_resolves_function_identities_lazily() {
+        run_with_large_stack(|| {
+            let mut source = String::from("pure entry(x: Int) -> Int { x + 1 }\n");
+            for index in 0..128 {
+                source.push_str(&format!("pure unused_{index}(x: Int) -> Int {{ x + {index} }}\n"));
+            }
+            source.push_str("let call = entry\nprint call(41)\n");
+            let built = fixture("identity-lookup.xsh", &source);
+            let sources = Arc::clone(&built.sources);
+            let digests = crate::runtime::eval::source_digests(&sources);
+            let state = super::program_image::ImageRunState {
+                signature_cli: None,
+                byte_arguments: false,
+                auto_main_required: false,
+                skip_final_main: false,
+            };
+            let bytes = super::program_image::encode_image(&built, &state).unwrap().bytes;
+            drop(built);
+            let (mut decoded, _) = super::program_image::decode_image(&bytes, Arc::clone(&sources), &digests).unwrap();
+            super::FullVerifier::verify(&decoded).unwrap();
+            let _symbols = decoded.symbol_owner().enter();
+            let key = LoweredFunctionKey::Name(Name::intern("entry"));
+            let interned = decoded.symbol_owner().dynamic_stats().0;
+            crate::mem_track::enable_tracking();
+            crate::mem_track::begin_stage();
+            let found = decoded.function_view(key, CallableKind::Pure).unwrap().expect("entry exists").index();
+            let first = crate::mem_track::end_stage();
+            assert!(first.tracking_active);
+            assert_eq!(decoded.store.string(decoded.store.functions[found].name).unwrap(), "entry");
+            assert_eq!(
+                decoded.symbol_owner().dynamic_stats().0,
+                interned,
+                "the lookup interned function names that were not already interned",
+            );
+            assert!(
+                first.alloc_count <= 4,
+                "the first identity lookup allocated {} times for {} functions",
+                first.alloc_count,
+                decoded.store.functions.len(),
+            );
+            crate::mem_track::begin_stage();
+            assert_eq!(decoded.function_view(key, CallableKind::Pure).unwrap().expect("entry is still found").index(), found);
+            let repeat = crate::mem_track::end_stage();
+            assert_eq!(repeat.alloc_count, 0, "a repeated identity lookup allocated");
+            let missing = LoweredFunctionKey::Name(Name::intern("missing_function"));
+            crate::mem_track::begin_stage();
+            assert!(decoded.function_view(missing, CallableKind::Pure).unwrap().is_none());
+            let none = crate::mem_track::end_stage();
+            assert_eq!(none.alloc_count, 0, "a missing identity lookup allocated");
+            assert!(!decoded.contains_function(missing, CallableKind::Pure));
+            assert!(decoded.contains_function(key, CallableKind::Pure));
+            let identities = decoded.function_identities().unwrap();
+            assert_eq!(identities.len(), decoded.store.functions.len());
+            for (index, (identity, kind)) in identities.into_iter().enumerate() {
+                assert_eq!(decoded.function_view(identity, kind).unwrap().expect("identity resolves").index(), index);
+            }
+
+            let unused = LoweredFunctionKey::Name(Name::intern("unused_0"));
+            let unused_index = decoded.function_view(unused, CallableKind::Pure).unwrap().expect("unused_0 exists").index();
+            let mut duplicate = decoded.clone();
+            duplicate.store.functions[unused_index].name = duplicate.store.functions[found].name;
+            assert_eq!(
+                duplicate.function_view(key, CallableKind::Pure).unwrap().expect("first match exists").index(),
+                found,
+                "a repeated identity keeps the first row",
+            );
+            assert!(duplicate.function_view(unused, CallableKind::Pure).unwrap().is_none());
+
+            let mut broken = decoded.clone();
+            broken.store.function_metadata.pop();
+            let absent = LoweredFunctionKey::Name(Name::intern("absent_function"));
+            let error = broken.function_view(absent, CallableKind::Pure).err().expect("a malformed row reports an error");
+            assert!(error.message.contains("function metadata is missing"), "{}", error.message);
+            assert!(!broken.contains_function(absent, CallableKind::Pure));
+        });
+    }
+
     #[test]
     fn verifier_rejects_unknown_function_metadata_flags() {
         let mut program = fixture("indexed-execution.xsh", INDEXED_EXECUTION);
@@ -64230,6 +64456,7 @@ let rejected = captured(stopped)
             traceback_names: DecodedRows::default(),
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
+            lazy_identities: LazyIdentities::default(),
             links: ProgramLinks::default(),
             shared_strings: SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
