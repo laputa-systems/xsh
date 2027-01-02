@@ -491,6 +491,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     qualify_manifest_units(root, work, scratch, revision, "runner::native_program::entry_observation_sidecar_tests", "entry-observation-sidecar-unit", [
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_binds_existing_package_without_another_load",
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_unqualified_context_and_resolution_rows",
+      "runner::native_program::entry_observation_sidecar_tests::fixed_stuff_observation_is_historical_and_v1_still_refuses",
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_package_or_proof_identity_mismatch",
     ])
     qualify_manifest_units(root, work, scratch, revision, "runner::selected_entry_observation_tests", "selected-entry-observation-unit", [

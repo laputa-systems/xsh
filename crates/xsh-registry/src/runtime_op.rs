@@ -954,4 +954,10 @@ pub enum RuntimeOp {
     DarwinHvGicDestroy,
     DarwinHvSetSpi,
     DarwinHvSetIrq,
+    DarwinHvGicGetDistributorReg,
+    DarwinHvGicSetDistributorReg,
+    DarwinHvGicGetRedistributorReg,
+    DarwinHvGicSetRedistributorReg,
+    DarwinHvGicGetIccReg,
+    DarwinHvGicSetIccReg,
 }
