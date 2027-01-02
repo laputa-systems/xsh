@@ -4,13 +4,14 @@
 
 use super::{
     BTreeMap, Diagnostic, DiagnosticCode, DiagnosticRenderer, FxHashSet, ImportResolution, Label, ModuleLoader,
-    ModuleSearch, Path, SourceMap, entry_import_path, fs, runtime_import_diagnostics, sort_diagnostics_by_source,
+    ModuleSearch, Path, SourceMap, entry_import_path, runtime_import_diagnostics, sort_diagnostics_by_source,
     workspace_source_name,
 };
 use crate::sema::check::{IMPORTED_CLI_MAIN, unknown_import};
 use crate::symbol::SymbolOwner;
 use crate::syntax::arena::{ArenaProgramBuilder, ArenaStmtKind};
-use std::path::Component;
+use std::io::{self, Read};
+use std::path::{Component, PathBuf};
 
 /// Every file the entries load, sorted by path.
 #[derive(Clone, Debug, Eq, PartialEq, deser::Serialize)]
@@ -57,18 +58,54 @@ pub fn resolve_module_graph(root: &Path, entries: &[String]) -> Result<ModuleGra
     SymbolOwner::new().with_current(|| resolve_below(&root, entries))
 }
 
+/// Confined source acquisition for the graph only. Canonicalization supplies a
+/// name and permits contained aliases; it is not authority to read the file.
+/// All source bytes come from a descriptor opened below the held root.
+pub(super) struct GraphSourceRoot {
+    path: PathBuf,
+    anchor: xsh_root::Root,
+}
+
+impl GraphSourceRoot {
+    fn open(root: &Path) -> io::Result<Self> {
+        Ok(Self { path: root.to_owned(), anchor: xsh_root::Root::open(root)? })
+    }
+
+    pub(super) fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let observed = path.canonicalize()?;
+        let relative = observed.strip_prefix(&self.path).map_err(|_| {
+            io::Error::new(io::ErrorKind::PermissionDenied, format!("module is outside the module root: `{}`", observed.display()))
+        })?;
+        if relative.as_os_str().is_empty() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+        let mut options = xsh_root::OpenOptions::new();
+        options.read(true).non_blocking(true);
+        let mut file = self.anchor.open_with(relative, &options)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a regular source file"));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
 fn resolve_below(root: &Path, entries: &[String]) -> Result<ModuleGraph, String> {
+    let source_root = GraphSourceRoot::open(root)
+        .map_err(|error| format!("cannot open module root `{}`: {error}\n", root.display()))?;
     let mut sources = SourceMap::new();
     let mut arena = ArenaProgramBuilder::with_token_capacity(4096);
     let mut loader = ModuleLoader::new(&mut sources, &mut arena);
-    loader.search = ModuleSearch::Roots;
+    loader.search = ModuleSearch::RootBound(&source_root);
     let mut pending = Vec::with_capacity(entries.len());
     for entry in entries {
         if !is_relative_slash_path(entry) {
             return Err(format!("entry `{entry}` is not a plain slash path below the module root\n"));
         }
         let path = root.join(entry);
-        let bytes = fs::read(&path).map_err(|error| format!("cannot read entry `{entry}`: {error}\n"))?;
+        let bytes = source_root.read(&path).map_err(|error| format!("cannot read entry `{entry}`: {error}\n"))?;
         let key = loader.load(entry_import_path(&path), bytes, vec![root.to_path_buf()]);
         pending.push((entry.clone(), key));
     }
@@ -161,6 +198,7 @@ fn is_relative_slash_path(path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::modules::api_spec;
+    use std::fs;
 
     /// The classification is the registry's: a module or library added to it is
     /// covered here with no list to edit.
@@ -180,6 +218,26 @@ mod tests {
 
         let graph = resolve_module_graph(root.path(), &["all.xsh".to_string()]).unwrap();
         assert_eq!(graph.modules, [ModuleGraphNode { path: "all.xsh".to_string(), imports: expected }]);
+    }
+
+    #[test]
+    fn graph_source_admission_precedes_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("root");
+        let outside = directory.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("inside.xsh"), b"inside sentinel").unwrap();
+        fs::write(outside.join("source.xsh"), b"outside sentinel").unwrap();
+        std::os::unix::fs::symlink("inside.xsh", root.join("inside-alias.xsh")).unwrap();
+        std::os::unix::fs::symlink("../outside/source.xsh", root.join("outside-alias.xsh")).unwrap();
+
+        let reader = GraphSourceRoot::open(&root.canonicalize().unwrap()).unwrap();
+        assert_eq!(reader.read(&root.join("inside-alias.xsh")).unwrap(), b"inside sentinel");
+        let refused = reader.read(&root.join("outside-alias.xsh")).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        assert!(refused.to_string().contains("module is outside the module root"));
+        assert!(!refused.to_string().contains("outside sentinel"));
     }
 
     #[test]
