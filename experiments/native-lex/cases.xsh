@@ -1893,7 +1893,7 @@ pure float_unpack(data: Bytes) -> Result[Float, Error] {
   bytes.unpack_float(data, 0, "binary64", "little")
 }
 
-pure case_float(n: Int, text: Str) -> Float {
+pure case_float(n: Int, _: Str) -> Float {
   let base = n.float() + 0.5
   let scaled = float_scaled(base, 2.0)
   let row = FloatRow(name: "f", weight: scaled, bias: if n > 0 { base } else { null })
@@ -1977,6 +1977,10 @@ test test_recursive_and_float_cases {
   assert weighted_name(float_weighted("ab")) == "ab"
   let row = case_hybrid_float_record(1, "ab")
   assert row.name == "ab" and row.weight == 1.5
+  let value = case_float(2, "ab")
+  assert value > 19.615 and value < 19.616
+  let near_zero = case_float(-3, "ab")
+  assert near_zero > -0.385 and near_zero < -0.384
   assert case_float_round(2, "ab") == 4
   assert case_float_round(-1, "ab") == 3
   assert case_float_bytes(1, "a") == (bytes.pack_float(0.0, "binary64", "big") ?? b"")
