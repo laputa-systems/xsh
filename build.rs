@@ -228,7 +228,9 @@ fn build_native_boundaries(root: &Path) {
     run(compiler.clone(), startup_flags);
     println!("cargo:rerun-if-changed=src/startup_stdio.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        println!("cargo:rustc-link-arg-bin=xsh=-Wl,-stack_size,0x1000000");
+        for argument in ["-stack_size", "0x1000000"] {
+            println!("cargo:rustc-link-arg-bin=xsh={argument}");
+        }
     }
     // grep, sed and awk use one POSIX regex engine with C-locale classes on every
     // host, so a pattern matches the same bytes everywhere. It is musl 1.2.5's

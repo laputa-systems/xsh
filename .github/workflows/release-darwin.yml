@@ -30,7 +30,6 @@ jobs:
       contents: read
     runs-on: ${{ github.repository == 'laputa-systems/xsh' && github.ref == 'refs/heads/master' && 'smol-macos-arm64-xcode27' || 'xcode-27' }}
     env:
-      CFLAGS_aarch64_apple_darwin: -mcpu=apple-m1
       CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: -C target-cpu=apple-m1
       XSH_SOURCE_REVISION: ${{ inputs.sha }}
     steps:
@@ -47,13 +46,14 @@ jobs:
       - name: Install Rust target
         run: rustup target add aarch64-apple-darwin
 
+      - uses: laputa-systems/buildlib/setup@v0.17.0
+        with:
+          tools: cpython zig
+          lock: .github/tools.lock.json
+
       - name: Build optimized Darwin binaries
         run: /usr/bin/time -l cargo dev dist --target aarch64-apple-darwin --docker never --ci
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1
-        with:
-          tools: cpython
-          lock: .github/tools.lock.json
       - name: Test Darwin target
         run: /usr/bin/time -l cargo dev release test-runner darwin --target aarch64-apple-darwin
 

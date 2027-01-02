@@ -79,7 +79,7 @@ jobs:
           path: buildlib
           persist-credentials: false
           sparse-checkout: src/buildlib/xsh
-      - uses: laputa-systems/buildlib/setup@v0.16.1
+      - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           executor: xsh
           install-musl-loader: 'false'
