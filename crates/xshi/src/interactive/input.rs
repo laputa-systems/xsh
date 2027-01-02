@@ -1,7 +1,9 @@
 use super::signal;
 use super::term::STDIN_FD;
 use rustix::io::Errno;
+use std::collections::VecDeque;
 use std::os::fd::{BorrowedFd, RawFd};
+use std::time::{Duration, Instant};
 
 const PASTE_LIMIT: usize = 8192;
 const READ_BUF_SIZE: usize = 4096;
@@ -110,6 +112,11 @@ pub struct InputReader {
     /// without this the reader would retry the failing read without ever
     /// blocking.
     stdin_dead: bool,
+    /// Keys that came while the terminal was asked for its cursor.
+    waiting: VecDeque<InputEvent>,
+    /// The terminal was asked for its cursor and hasn't answered yet.
+    asked: bool,
+    cursor_column: Option<u16>,
 }
 
 enum PollResult {
@@ -224,7 +231,41 @@ impl InputReader {
             seq: Seq::Ground,
             csi: Csi::EMPTY,
             stdin_dead: false,
+            waiting: VecDeque::new(),
+            asked: false,
+            cursor_column: None,
         }
+    }
+
+    /// Waits for the answer to a cursor query that was just written, and
+    /// returns the column counted from 0. Keys typed meanwhile keep their
+    /// order; Enter ends the waiting, because what follows it can be input of
+    /// the command and has to stay in the terminal.
+    pub fn read_cursor_column(&mut self, wait: Duration) -> Option<u16> {
+        let deadline = Instant::now() + wait;
+        self.asked = true;
+        self.cursor_column = None;
+        while self.cursor_column.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !self.poll_stdin(left.as_millis().min(1000) as i32) {
+                if left.is_zero() || self.stdin_dead {
+                    break;
+                }
+                continue;
+            }
+            let Some(key) = self.decode_key() else {
+                if self.stdin_dead || self.in_paste {
+                    break;
+                }
+                continue;
+            };
+            self.waiting.push_back(InputEvent::Key(key));
+            if key.key == Key::Enter || (key.mods.ctrl && matches!(key.key, Key::Char('c' | 'd'))) {
+                break;
+            }
+        }
+        self.asked = false;
+        self.cursor_column.take()
     }
 
     pub fn in_paste(&self) -> bool {
@@ -249,6 +290,9 @@ impl InputReader {
     }
 
     pub fn read_event(&mut self) -> InputEvent {
+        if let Some(event) = self.waiting.pop_front() {
+            return event;
+        }
         loop {
             while self.has_buffered() && !(self.in_paste && self.paste_limit_hit) {
                 if let Some(key) = self.decode_key() {
@@ -355,8 +399,19 @@ impl InputReader {
         }
     }
 
+    /// Whether an answer from the terminal can be told from what is typed: a
+    /// paste takes everything as text, and keys already read come first.
+    pub fn can_ask(&self) -> bool {
+        !self.in_paste && !self.has_buffered()
+    }
+
+    /// Keys came in while the terminal was asked for its cursor.
+    pub fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     pub fn has_pending_input(&self) -> bool {
-        self.has_buffered() || self.poll_stdin(0)
+        !self.waiting.is_empty() || self.has_buffered() || self.poll_stdin(0)
     }
 
     fn poll_stdin(&self, timeout_ms: i32) -> bool {
@@ -744,6 +799,10 @@ impl InputReader {
                 }
                 _ => None,
             },
+            b'R' if self.asked && params.len() == 2 => {
+                self.cursor_column = Some(params[1].clamp(1, u32::from(u16::MAX)) as u16 - 1);
+                None
+            }
             b'^' => match params.first().copied().unwrap_or(0) {
                 3 => Some(KeyEvent::with_mods(
                     Key::Delete,

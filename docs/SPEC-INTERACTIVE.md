@@ -150,7 +150,7 @@ Lines are tokenized as a POSIX-like interactive subset:
 - words with `'…'`, `"…"`, and `\` quoting; `#` starts a comment at a word
   start; an unterminated quote, trailing `\`, or trailing `|`, `&&`, `||`
   continues the line on a new prompt;
-- lists with `;`, `&&`, `||`; pipelines with `|` and `|&`;
+- lists with `;`, `&&`, `||`, output in order; pipelines with `|` and `|&`;
 - redirections `<`, `0<`, `<&-`, `0<&-`, `>`, `>>`, `2>`, `2>>`, `>&2`, `2>&1`, `&>`, `&>>`,
   applied left to right (`> f 2>&1` and `2>&1 > f` differ, as in a POSIX
   shell), relative to the session directory. `<&-` and `0<&-` close the child's
@@ -339,8 +339,8 @@ line, and the cursor is at its end; Right, End, or Ctrl-E accepts it, while
 Ctrl-Right accepts only the next word.
 
 Repainting returns to the top of the previous region and clears the larger of
-the old and new row counts, so output never stacks across resizes or wrapped
-lines. SIGWINCH reaches the read loop through a self-pipe and repaints.
+the old and new row counts, so output never stacks across wrapped lines. SIGWINCH
+repaints only the prompt; a cursor query (`CSI 6 n`) tells whether rows were cut.
 
 History search (Ctrl-R) is a pager: a `search:` header, matches below it with
 matched characters highlighted, Up/Down to move, Enter to accept into the
