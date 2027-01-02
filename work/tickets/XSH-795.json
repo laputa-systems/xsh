@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-795"
+  },
+  "title": "non-allocating would-block result for socket polls and scalar time.millis(0)",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Every empty non-blocking poll allocates Err(.Timeout): xnet's is_timeout row records 1,373,015 calls / 0.97 GB / 708 B per call (the Error, the Time.millis(0) argument record and the result record). recv_from(timeout: 0ms) / recv(want, timeout: 0ms) are the poll path in drain_wg, drain_underlay and relay_io. Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md ask 5.",
+  "recommendation": "Give non-blocking probes a non-allocating result: either `try_recv_from()` / `try_recv()` returning Result[Option[Datagram], NetError] with Ok(null) on EAGAIN, or a distinct WouldBlock error variant that is zero-size/interned; and make time.millis(0) allocate nothing (scalar/constant value or an interned Duration).",
+  "done_when": [
+    "Registry signatures and docs for the try_* poll forms (or the WouldBlock variant); tests in tests/runtime show an empty poll loop allocates zero (mem_track counting allocator) and returns Ok(null)/WouldBlock.",
+    "time.millis(0) and time.millis for integer literals allocate no record in the allocation-counting test."
+  ],
+  "scope": [
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "src/modules/time.rs",
+    "crates/xsh-registry/src/signature",
+    "tests/runtime"
+  ]
+}
