@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-799"
+  },
+  "title": "arm64 KVM pointer-carrying ops: kvm_set/get/has_device_attr and kvm_get/set_one_reg",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The guarded linux.ioctl refuses pointer-carrying KVM requests (kvm_device_attr holds a userspace addr; kvm_one_reg holds a u64 value pointer), so the arm64 KVM lane (XVM-1, xvmm) cannot set up the VGIC device or read/write the one-reg state. Needed dedicated ops: linux.kvm_set_device_attr / kvm_get_device_attr / kvm_has_device_attr (0x4018aee1/e2/e3, 24-byte kvm_device_attr; set takes addr 0 for GRP_CTRL), linux.kvm_get_one_reg / kvm_set_one_reg (0x4010aeab/ac, 16-byte kvm_one_reg), both honouring the existing while_stopped guard. Everything else already works on arm64 (XVM-1 lane 3, docs/arm64-kvm.md; CoS request 2027-01-02 10:15Z).",
+  "recommendation": "Add linux.kvm_set_device_attr, kvm_get_device_attr, kvm_has_device_attr and linux.kvm_get_one_reg, kvm_set_one_reg to src/modules/linux/kvm.rs (ioctl helpers on the vCPU/VM fd), the registry (RuntimeOp + signatures + docs) and the lowered dispatch. Take the vm/vcpu fd plus the register/attribute numbers and value (or the value out for gets), validate the sizes fail-closed, and route through while_stopped for the vCPU fd like the existing kvm ops. Coordinate exact parameter shapes and tests with xvmm (ba3d351e).",
+  "done_when": [
+    "Registry signatures/docs and lowered dispatch for the five ops; linux.kvm_set_device_attr on a vCPU that is running fails closed with the same 'vCPU is running' error as the other kvm ops.",
+    "A test (fixture/unit on arm64 or the xvmm nested probe) round-trips kvm_get_one_reg/kvm_set_one_reg for an arm64 register and sets a VGIC device attribute (GRP_CTRL) via kvm_set_device_attr; x86_64 builds and tests stay unchanged."
+  ],
+  "scope": [
+    "src/modules/linux/kvm.rs",
+    "crates/xsh-registry/src/signature",
+    "src/runtime/eval/lowered_run",
+    "tests/runtime"
+  ]
+}
