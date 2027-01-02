@@ -2501,19 +2501,43 @@ impl DenseOptInts {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(super) struct DenseBools {
+    len: usize,
+    bits: Vec<u64>,
+}
+
+impl DenseBools {
+    fn len(&self) -> usize { self.len }
+    fn get(&self, index: usize) -> Option<bool> {
+        (index < self.len).then(|| self.bits[index / 64] & (1u64 << (index % 64)) != 0)
+    }
+    fn set(&mut self, index: usize, value: bool) {
+        let mask = 1u64 << (index % 64);
+        if value { self.bits[index / 64] |= mask; } else { self.bits[index / 64] &= !mask; }
+    }
+    fn push(&mut self, value: bool) {
+        let index = self.len;
+        if self.bits.len() <= index / 64 { self.bits.push(0); }
+        self.len += 1;
+        self.set(index, value);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum DenseList {
     Ints(Arc<Vec<i64>>),
     OptInts(Arc<DenseOptInts>),
+    Bools(Arc<DenseBools>),
 }
 
 impl DenseList {
     fn len(&self) -> usize {
-        match self { Self::Ints(values) => values.len(), Self::OptInts(values) => values.len() }
+        match self { Self::Ints(values) => values.len(), Self::OptInts(values) => values.len(), Self::Bools(values) => values.len() }
     }
 
     fn has_null(&self) -> bool {
         match self {
-            Self::Ints(_) => false,
+            Self::Ints(_) | Self::Bools(_) => false,
             Self::OptInts(values) => (0..values.len()).any(|index| !values.is_present(index)),
         }
     }
@@ -2524,7 +2548,12 @@ impl DenseList {
         match self {
             Self::Ints(values) => !values.is_empty(),
             Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+            Self::Bools(_) => false,
         }
+    }
+
+    fn has_bool(&self) -> bool {
+        matches!(self, Self::Bools(values) if values.len() > 0)
     }
 
     fn get(&self, index: usize) -> Option<LoweredValue> {
@@ -2534,6 +2563,7 @@ impl DenseList {
                 if index >= values.len() { return None; }
                 Some(if values.is_present(index) { LoweredValue::Int(values.values[index]) } else { LoweredValue::Null })
             }
+            Self::Bools(values) => values.get(index).map(LoweredValue::Bool),
         }
     }
 
@@ -2542,6 +2572,18 @@ impl DenseList {
     }
 
     fn from_list_items(items: Vec<LoweredValue>) -> Result<Self, Vec<LoweredValue>> {
+        if items.iter().any(|item| matches!(item, LoweredValue::Bool(_))) {
+            if !items.iter().all(|item| matches!(item, LoweredValue::Bool(_))) {
+                return Err(items);
+            }
+            let mut bits = vec![0u64; items.len().div_ceil(64)];
+            for (index, item) in items.iter().enumerate() {
+                if matches!(item, LoweredValue::Bool(true)) {
+                    bits[index / 64] |= 1u64 << (index % 64);
+                }
+            }
+            return Ok(Self::Bools(Arc::new(DenseBools { len: items.len(), bits })));
+        }
         if items
             .iter()
             .any(|item| !matches!(item, LoweredValue::Int(_) | LoweredValue::Null))
@@ -2572,6 +2614,7 @@ impl DenseList {
         match (self, other) {
             (Self::Ints(left), Self::Ints(right)) => Arc::ptr_eq(left, right),
             (Self::OptInts(left), Self::OptInts(right)) => Arc::ptr_eq(left, right),
+            (Self::Bools(left), Self::Bools(right)) => Arc::ptr_eq(left, right),
             _ => false,
         }
     }
@@ -2580,6 +2623,7 @@ impl DenseList {
         match self {
             Self::Ints(values) => (values.len() * std::mem::size_of::<i64>()) as u64,
             Self::OptInts(values) => (values.values.len() * std::mem::size_of::<i64>() + values.present.len() * 8) as u64,
+            Self::Bools(values) => (values.bits.len() * std::mem::size_of::<u64>()) as u64,
         }
     }
 
@@ -2592,6 +2636,13 @@ impl DenseList {
                     if values.is_present(index) { present[(index - start) / 64] |= 1u64 << ((index - start) % 64); }
                 }
                 Self::OptInts(Arc::new(DenseOptInts { values: values.values[start..end].to_vec(), present }))
+            }
+            Self::Bools(values) => {
+                let mut bits = vec![0u64; (end - start).div_ceil(64)];
+                for index in start..end {
+                    if values.get(index) == Some(true) { bits[(index - start) / 64] |= 1u64 << ((index - start) % 64); }
+                }
+                Self::Bools(Arc::new(DenseBools { len: end - start, bits }))
             }
         }
     }
@@ -2632,6 +2683,10 @@ impl DenseList {
                 }
                 other => Err(other),
             },
+            Self::Bools(values) => match value {
+                LoweredValue::Bool(flag) => { Arc::make_mut(values).push(flag); Ok(()) }
+                other => Err(other),
+            },
         }
     }
 
@@ -2652,6 +2707,10 @@ impl DenseList {
                 values.set_present(index, new.is_some());
                 Ok(())
             }
+            Self::Bools(values) => match value {
+                LoweredValue::Bool(flag) => { Arc::make_mut(values).set(index, *flag); Ok(()) }
+                _ => Err(()),
+            },
         }
     }
 }
@@ -12820,6 +12879,49 @@ mod lowered_value_layout_tests {
     fn dense_lists_keep_lowered_values_at_thirty_two_bytes() {
         assert_eq!(std::mem::size_of::<LoweredValue>(), 32);
         assert!(std::mem::size_of::<DenseList>() <= std::mem::size_of::<LoweredValue>());
+    }
+
+    #[test]
+    fn dense_bools_share_their_bitmap_and_copy_only_on_mutation() {
+        let items: Vec<LoweredValue> = (0..64).map(|index| LoweredValue::Bool(index % 2 == 0)).collect();
+        let mut dense = DenseList::from_list_items(items).expect("a bool list is dense");
+        assert!(matches!(dense, DenseList::Bools(_)));
+        assert_eq!(dense.len(), 64);
+        assert_eq!(dense.retained_bytes(), 8);
+        assert!(dense.has_bool());
+        assert!(!dense.has_int());
+        assert!(!dense.has_null());
+        assert_eq!(dense.get(0), Some(LoweredValue::Bool(true)));
+        assert_eq!(dense.get(1), Some(LoweredValue::Bool(false)));
+        assert_eq!(dense.get(64), None);
+
+        let snapshot = dense.clone();
+        assert!(dense.shares_backing(&snapshot));
+        dense.assign(1, &LoweredValue::Bool(true)).unwrap();
+        assert!(!dense.shares_backing(&snapshot));
+        assert_eq!(snapshot.get(1), Some(LoweredValue::Bool(false)));
+        assert_eq!(dense.get(1), Some(LoweredValue::Bool(true)));
+
+        dense.push_scalar(LoweredValue::Bool(true)).unwrap();
+        assert_eq!(dense.len(), 65);
+        assert_eq!(dense.retained_bytes(), 16);
+        assert_eq!(dense.get(64), Some(LoweredValue::Bool(true)));
+        assert_eq!(dense.push_scalar(LoweredValue::Int(1)), Err(LoweredValue::Int(1)));
+        assert_eq!(dense.assign(0, &LoweredValue::Bool(false)), Ok(()));
+        assert_eq!(dense.assign(0, &LoweredValue::Null), Err(()));
+
+        let slice = dense.slice(1, 65);
+        assert!(matches!(slice, DenseList::Bools(_)));
+        assert_eq!(slice.len(), 64);
+        assert_eq!(slice.get(0), Some(LoweredValue::Bool(true)));
+        assert_eq!(slice.get(63), Some(LoweredValue::Bool(true)));
+        assert_eq!(slice.retained_bytes(), 8);
+
+        assert!(DenseList::from_list_items(vec![LoweredValue::Bool(true), LoweredValue::Int(1)]).is_err());
+        assert!(matches!(
+            DenseList::from_list_items(vec![LoweredValue::Bool(true); 16]).unwrap(),
+            DenseList::Bools(values) if values.len() == 16
+        ));
     }
 }
 

@@ -25675,9 +25675,13 @@ fn decode_set_payload(
     Ok(elements)
 }
 
-/// Bytes per element of a dense image list. The dense codecs carry it so a
-/// payload written at another width is refused instead of misread.
+/// Bytes per element of a dense integer image list. The dense codecs carry it
+/// so a payload written at another width is refused instead of misread.
 pub(in crate::runtime::eval) const DENSE_LIST_WIDTH_BYTES: u32 = 8;
+
+/// Bits per element of a dense bool image list, carried and validated for the
+/// same reason as the integer width.
+pub(in crate::runtime::eval) const DENSE_BOOL_WIDTH_BITS: u32 = 1;
 
 fn dense_list_length(len: usize) -> Result<u32, IrBuildError> {
     u32::try_from(len).map_err(|_| IrBuildError::format("dense_list_overflow", None, 0, 0))
@@ -25693,14 +25697,26 @@ fn dense_list_width(width: u32) -> Result<(), IrVerifyError> {
     }
 }
 
+fn dense_bool_width(width: u32) -> Result<(), IrVerifyError> {
+    if width == DENSE_BOOL_WIDTH_BITS {
+        Ok(())
+    } else {
+        Err(IrVerifyError::new(format!(
+            "dense bool list width is {width} bits where one is required"
+        )))
+    }
+}
+
 /// The payload of a dense scalar list value row: a kind word, the element
-/// width in bytes, the element count, and the elements. An optional list adds
-/// the presence bitmap word count and two words per bitmap word. A width
-/// other than eight bytes or a bitmap that does not cover the elements is
-/// refused.
+/// width, the element count, and the elements. An optional list adds the
+/// presence bitmap word count and two words per bitmap word. A bool list
+/// carries the element count and a bitmap whose word count covers it. A width
+/// other than the kind's declared width or a bitmap that does not cover the
+/// elements is refused.
 pub(in crate::runtime::eval) enum DenseListPayload {
     Ints(Arc<Vec<i64>>),
     OptInts(Arc<crate::runtime::eval::DenseOptInts>),
+    Bools(Arc<crate::runtime::eval::DenseBools>),
 }
 
 impl FullCodec for DenseListPayload {
@@ -25727,16 +25743,47 @@ impl FullCodec for DenseListPayload {
                     word.encode(builder, output)?;
                 }
             }
+            Self::Bools(values) => {
+                let values = values.as_ref();
+                output.push(2);
+                output.push(DENSE_BOOL_WIDTH_BITS);
+                output.push(dense_list_length(values.len())?);
+                output.push(dense_list_length(values.bits.len())?);
+                for word in values.bits.iter() {
+                    word.encode(builder, output)?;
+                }
+            }
         }
         Ok(())
     }
 
     fn decode(decoder: &FullDecoder<'_>, input: &mut FullCursor<'_>) -> Result<Self, IrVerifyError> {
         let kind = input.raw()?;
-        if kind != 0 && kind != 1 {
+        if kind > 2 {
             return Err(IrVerifyError::new(format!("dense list kind {kind} is not declared")));
         }
-        dense_list_width(input.raw()?)?;
+        let width = input.raw()?;
+        if kind == 2 {
+            dense_bool_width(width)?;
+            let len = input.raw()? as usize;
+            let words = input.raw()? as usize;
+            if words != len.div_ceil(64) {
+                return Err(IrVerifyError::new(format!(
+                    "dense bool list has {words} bitmap words for {len} elements"
+                )));
+            }
+            let mut bits = Vec::with_capacity(words.min(4096));
+            for _ in 0..words {
+                bits.push(u64::decode(decoder, input)?);
+            }
+            if len % 64 != 0 && bits.last().is_some_and(|word| word >> (len % 64) != 0) {
+                return Err(IrVerifyError::new(format!(
+                    "dense bool list has bits past {len} elements"
+                )));
+            }
+            return Ok(Self::Bools(Arc::new(crate::runtime::eval::DenseBools { len, bits })));
+        }
+        dense_list_width(width)?;
         let len = input.raw()? as usize;
         let mut values = Vec::with_capacity(len.min(4096));
         for _ in 0..len {
@@ -25881,8 +25928,8 @@ lowered_value_schema! {
         }
         DenseList = 20 {
             fields { value: DenseListPayload }
-            encode { Self::DenseList(value) => { let value = match value { crate::runtime::eval::DenseList::Ints(values) => DenseListPayload::Ints(Arc::clone(values)), crate::runtime::eval::DenseList::OptInts(values) => DenseListPayload::OptInts(Arc::clone(values)) }; } }
-            decode Self::DenseList(match value { DenseListPayload::Ints(values) => crate::runtime::eval::DenseList::Ints(values), DenseListPayload::OptInts(values) => crate::runtime::eval::DenseList::OptInts(values) })
+            encode { Self::DenseList(value) => { let value = match value { crate::runtime::eval::DenseList::Ints(values) => DenseListPayload::Ints(Arc::clone(values)), crate::runtime::eval::DenseList::OptInts(values) => DenseListPayload::OptInts(Arc::clone(values)), crate::runtime::eval::DenseList::Bools(values) => DenseListPayload::Bools(Arc::clone(values)) }; } }
+            decode Self::DenseList(match value { DenseListPayload::Ints(values) => crate::runtime::eval::DenseList::Ints(values), DenseListPayload::OptInts(values) => crate::runtime::eval::DenseList::OptInts(values), DenseListPayload::Bools(values) => crate::runtime::eval::DenseList::Bools(values) })
         }
     }
     aliases {
@@ -45796,6 +45843,12 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                 .expect("mixed Int and null list is dense");
             let dense_id = builder.encode_value_id(&LoweredValue::DenseList(dense.clone())).unwrap();
             assert_eq!(builder.store.values[dense_id as usize], FullValueTag::DenseList);
+            let bool_items: Vec<LoweredValue> = (0..130).map(|index| LoweredValue::Bool(index % 5 == 0)).collect();
+            let bools = crate::runtime::eval::DenseList::from_list_items(bool_items.clone())
+                .expect("bool list is dense");
+            assert_eq!(bools.retained_bytes(), 24);
+            let bools_id = builder.encode_value_id(&LoweredValue::DenseList(bools.clone())).unwrap();
+            assert_eq!(builder.store.values[bools_id as usize], FullValueTag::DenseList);
             let plain_id = builder.encode_value_id(&LoweredValue::List(expected.clone())).unwrap();
             assert_eq!(builder.store.values[plain_id as usize], FullValueTag::List);
             let decoder = stage_view_decoder(&builder.store);
@@ -45805,6 +45858,10 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[dense_id])).unwrap();
             assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(_))));
             assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &LoweredValue::DenseList(dense)));
+            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[bools_id])).unwrap();
+            assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::Bools(_))));
+            assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &LoweredValue::DenseList(bools)));
+            LoweredValue::verify(&decoder, &mut FullCursor::new(&[bools_id])).unwrap();
             let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[plain_id])).unwrap();
             assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &LoweredValue::List(expected)));
         });
@@ -45849,6 +45906,30 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
     }
 
     #[test]
+    fn dense_bool_image_values_validate_their_width_and_bitmap() {
+        run_with_large_stack(|| {
+            let mut builder = FullBuilder::new(crate::source::SourceId::new(0));
+            let wrong_width = forged_value_row(&mut builder, FullValueTag::DenseList, &[2, 8, 5, 1, 0b10101, 0]);
+            let short_bitmap = forged_value_row(&mut builder, FullValueTag::DenseList, &[2, 1, 65, 1, 0, 0]);
+            let padding = forged_value_row(&mut builder, FullValueTag::DenseList, &[2, 1, 5, 1, 1 << 5, 0]);
+            let valid = forged_value_row(&mut builder, FullValueTag::DenseList, &[2, 1, 65, 2, 0b10101, 0, 1, 0]);
+            let decoder = stage_view_decoder(&builder.store);
+            let error = LoweredValue::decode(&decoder, &mut FullCursor::new(&[wrong_width])).unwrap_err();
+            assert!(error.message.contains("dense bool list width"), "{}", error.message);
+            let error = LoweredValue::verify(&decoder, &mut FullCursor::new(&[wrong_width])).unwrap_err();
+            assert!(error.message.contains("dense bool list width"), "{}", error.message);
+            let error = LoweredValue::decode(&decoder, &mut FullCursor::new(&[short_bitmap])).unwrap_err();
+            assert!(error.message.contains("bitmap words"), "{}", error.message);
+            let error = LoweredValue::decode(&decoder, &mut FullCursor::new(&[padding])).unwrap_err();
+            assert!(error.message.contains("bits past"), "{}", error.message);
+            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[valid])).unwrap();
+            assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::Bools(values)) if values.len() == 65));
+            LoweredValue::verify(&decoder, &mut FullCursor::new(&[valid])).unwrap();
+            assert!(LoweredValue::verify(&decoder, &mut FullCursor::new(&[short_bitmap])).is_err());
+        });
+    }
+
+    #[test]
     fn dense_constant_image_values_decode_into_the_dense_buffer() {
         use crate::mem_track::{begin_stage, enable_tracking, end_stage};
         use super::program_image::{ImageCodec, ImageReader, ImageWriter};
@@ -45884,6 +45965,9 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             let integers: Vec<i64> = (0..cells as i64).collect();
             let dense_ints = LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(Arc::new(integers.clone())));
             let plain_ints = LoweredValue::SharedList(Arc::new(integers.iter().map(|value| LoweredValue::Int(*value)).collect()));
+            let bool_flags: Vec<LoweredValue> = (0..cells).map(|index| LoweredValue::Bool(index % 3 == 0)).collect();
+            let dense_bools = LoweredValue::DenseList(crate::runtime::eval::DenseList::from_list_items(bool_flags.clone()).expect("bool list is dense"));
+            let plain_bools = LoweredValue::SharedList(Arc::new(bool_flags));
             let measure = |value: &LoweredValue| {
                 let mut image = ImageWriter::default();
                 value.put(&mut image).unwrap();
@@ -45898,16 +45982,23 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             let (_plain_rows_bytes, plain_rows_traffic) = measure(&plain_rows);
             let (dense_ints_bytes, dense_ints_traffic) = measure(&dense_ints);
             let (_plain_ints_bytes, plain_ints_traffic) = measure(&plain_ints);
-            for traffic in [dense_rows_traffic, plain_rows_traffic, dense_ints_traffic, plain_ints_traffic] {
+            let (dense_bools_bytes, dense_bools_traffic) = measure(&dense_bools);
+            let (_plain_bools_bytes, plain_bools_traffic) = measure(&plain_bools);
+            for traffic in [dense_rows_traffic, plain_rows_traffic, dense_ints_traffic, plain_ints_traffic, dense_bools_traffic, plain_bools_traffic] {
                 assert!(traffic.tracking_active);
             }
             assert!(
                 dense_ints_bytes <= cells * 8 + 64,
                 "dense Int image used {dense_ints_bytes} bytes for {cells} cells",
             );
+            assert!(
+                dense_bools_bytes <= cells / 8 + 64,
+                "dense Bool image used {dense_bools_bytes} bytes for {cells} cells",
+            );
             for (label, traffic) in [
                 ("dense Int? rows", dense_rows_traffic),
                 ("dense Int list", dense_ints_traffic),
+                ("dense Bool list", dense_bools_traffic),
             ] {
                 assert!(
                     traffic.alloc_bytes < cells * 12,
@@ -45915,9 +46006,15 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                     traffic.alloc_bytes,
                 );
             }
+            assert!(
+                dense_bools_traffic.alloc_bytes < cells,
+                "dense Bool list decode allocated {} bytes for {cells} cells",
+                dense_bools_traffic.alloc_bytes,
+            );
             for (label, traffic) in [
                 ("plain Int? rows", plain_rows_traffic),
                 ("plain Int list", plain_ints_traffic),
+                ("plain Bool list", plain_bools_traffic),
             ] {
                 assert!(
                     traffic.alloc_bytes > cells * std::mem::size_of::<LoweredValue>(),
@@ -45941,6 +46038,9 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
         ));
         let value = crate::runtime::eval::lower::lower_literal_constant(&optionals, None).unwrap();
         assert!(matches!(value, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(values)) if values.len() == 20));
+        let bools = LiteralConstant::List(Arc::new((0..20).map(|index| LiteralConstant::Bool(index % 2 == 0)).collect()));
+        let value = crate::runtime::eval::lower::lower_literal_constant(&bools, None).unwrap();
+        assert!(matches!(value, LoweredValue::DenseList(crate::runtime::eval::DenseList::Bools(values)) if values.len() == 20));
         let names = LiteralConstant::List(Arc::new((0..20).map(|_| LiteralConstant::Str(Arc::from("x"))).collect()));
         let value = crate::runtime::eval::lower::lower_literal_constant(&names, None).unwrap();
         assert!(matches!(value, LoweredValue::SharedList(items) if items.len() == 20));

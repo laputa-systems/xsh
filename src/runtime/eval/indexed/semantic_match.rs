@@ -386,6 +386,11 @@ impl SemanticFit<'_> {
                         {
                             return Ok(false);
                         }
+                        if dense.has_bool()
+                            && !self.fits(ValueView::Lowered(&LoweredValue::Bool(true)), item, depth + 1)?
+                        {
+                            return Ok(false);
+                        }
                         Ok(true)
                     }
                     ValueView::Lowered(LoweredValue::SharedList(items)) => {

@@ -105,6 +105,7 @@ enum CodecInput<'a> {
     Key(MapKeyRef<'a>),
     Path(&'a crate::runtime::value::PathValue),
     Integer(i64),
+    BoolLiteral(bool),
     NullLiteral,
     EmptyObject,
     LoweredMap(&'a BTreeMap<MapKey, LoweredValue>),
@@ -199,6 +200,7 @@ fn project<'a>(value: CodecInput<'a>) -> CodecNode<'a> {
     match value {
         CodecInput::LoweredMap(value) => CodecNode::Map(CodecMap::Lowered(value)),
         CodecInput::Integer(value) => CodecNode::Int(value),
+        CodecInput::BoolLiteral(value) => CodecNode::Bool(value),
         CodecInput::NullLiteral => CodecNode::Null,
         CodecInput::EmptyObject => CodecNode::Object(CodecFields::Empty),
         CodecInput::Key(key) => CodecNode::Key(key),
@@ -399,8 +401,9 @@ impl SeqEmitter for Items<'_> {
                 *next += 1;
                 match value {
                     LoweredValue::Int(number) => CodecInput::Integer(number),
+                    LoweredValue::Bool(flag) => CodecInput::BoolLiteral(flag),
                     LoweredValue::Null => CodecInput::NullLiteral,
-                    _ => unreachable!("dense list holds Int or null"),
+                    _ => unreachable!("dense list holds Int, Bool or null"),
                 }
             }),
             CodecSequence::Set(items) => items.next().map(|v| CodecInput::Key(v.as_ref())),
@@ -454,7 +457,7 @@ fn incompatible(value: CodecInput<'_>, format: Format) -> String {
         CodecInput::Lowered(value) => ValueView::Lowered(value),
         CodecInput::Key(key) => ValueView::Key(key),
         CodecInput::Path(path) => ValueView::Path(&path.bytes),
-        CodecInput::Integer(_) | CodecInput::NullLiteral | CodecInput::EmptyObject | CodecInput::LoweredMap(_) => unreachable!("synthetic codec nodes are representable"),
+        CodecInput::Integer(_) | CodecInput::BoolLiteral(_) | CodecInput::NullLiteral | CodecInput::EmptyObject | CodecInput::LoweredMap(_) => unreachable!("synthetic codec nodes are representable"),
     };
     unsupported_type(view.type_name(), format)
 }
