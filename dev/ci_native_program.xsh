@@ -6,8 +6,8 @@
 ##! `built-ratchets` qualifies a ratchets program that was already built, which `--program` names.
 ##! Example: xsh dev/ci_native_program.xsh -- correctness --work "$work" --interpreter "$xsh" --inventory "$input"
 
-use performance.measure
 use native_stuff_input as stuff_input
+use performance.measure
 
 const FIXTURES = "dev/fixtures/native-program"
 const RATCHETS = "dev/ratchets.xsh"
@@ -396,7 +396,7 @@ proc checked_invocation(ctx: Context, program: Program, argv: List[Str], observe
 # the exact executable identity of a single structured status-3 diagnostic.
 pure stuff_result(program: Program, status: Int, stdout: Bytes, stderr: Bytes, observed: Bool, table: Map[Str]) -> Result[Exit, Error] {
   let executable = (program.artifact ?? program.xsh).display()
-  var calls: List[Str] = []
+  var calls = []
   var diagnostics = 0
   let stable = collect {
     for line in stderr.utf8()?.split("\n") {
@@ -447,8 +447,8 @@ proc stuff_observation(ctx: Context, stuff: Path, script: Path, revision: Str) [
   let raw = json.read(path)?.require(Map[Any])?
   let receipt = json.read(qualification)?.require(Map[Any])?
   guard receipt["revision"].require(Str)? == revision and receipt["stuff_revision"].require(Str)? == stuff_input.REVISION and
-    receipt["observation_sha256"].require(Str)? == measure.sha256_file(path)? and receipt["clean_checkout_before_and_after"].require(Bool)? and
-    receipt["named_test_passed"].require(Bool)? and receipt["authority"].require(Str)? == "none" and
+    receipt["observation_sha256"].require(Str)? == measure.sha256_file(path)? and receipt["clean_checkout_before_and_after"].require(Bool) and
+    receipt["named_test_passed"].require(Bool) and receipt["authority"].require(Str)? == "none" and
     raw["format"].require(Str)? == "xsh-native-stuff-path-filter-observation/1" and raw["authority"].require(Str)? == "none" and
     raw["kit_identity"].require(Str)? == "not-checked" and raw["runtime_eligibility"].require(Str)? == "not-checked" and
     raw["observed_proof_identity"].require(Str)? == f"xsh-native-embedded-v1:{revision}" and

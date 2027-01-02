@@ -2,8 +2,8 @@
 ##! The public Cargo dev alias is warmed before timing, as is the strict Forge runtime.
 ##! Correctness and timing both use the same revision-matched static interpreter and the actual Cargo alias.
 
-use performance.measure
 use native_stuff_input as stuff_input
+use performance.measure
 
 const FORGE = "/opt/forge/bin/forge"
 const TARGET = "x86_64-unknown-linux-musl"
