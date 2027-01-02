@@ -22,7 +22,7 @@ Set `BUILDLIB` to the absolute path of the [Buildlib v0.17.0 checkout](https://g
 Run its XSH installer from the consumer root to lock the Forge release.
 
 ```sh
-sh "$BUILDLIB/setup/run" tools lock forge --tag release-a64817340a324123b77c432f0c6c04350fe098a2 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock forge --tag release-8a53f9c19502ecdcd66df74bcfd7b5deb81831bf --lock .github/tools.lock.json
 ```
 
 Put every `FORGE_*` build setting in `.github/forge.env` — at least
