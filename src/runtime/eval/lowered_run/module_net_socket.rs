@@ -615,10 +615,14 @@ impl Evaluator {
             Some(_) => return Err(RuntimeError::new("type-error", "tls_accept expected net.TlsVersion").with_span(span)),
         };
         let alpn = alpn_arg(values.get(5), "tls_accept", span)?;
+        let client_ca = match values.get(6) {
+            None | Some(LoweredValue::Null) => None,
+            Some(value) => Some(self.host_path(&super::lowered_path_arg(value.clone(), "tls_accept", span)?)),
+        };
         let Some(index) = self.socket_index(values.first()) else {
             return Ok(self.unusable_socket(values.first(), "tls_accept", span));
         };
-        let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key, version, alpn) {
+        let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key, version, alpn, client_ca.as_deref()) {
             Ok(credentials) => credentials,
             Err(error) => return Ok(lowered_result_err_value(crate::modules::net::runtime_error(error, span))),
         };
