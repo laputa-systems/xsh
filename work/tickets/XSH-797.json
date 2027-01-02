@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-797"
+  },
+  "title": "low-priority net alloc: identity.name_ok (pure) 24 B/call and mono_ms 98 B/call",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Two small rows in the 07c42cdad sampler profile: identity.name_ok is `pure` and still allocates 24 B/call over 1,088,584 calls (26 MB) - likely the regex match state; mono_ms allocates 98 B/call over 238,196 calls (time.monotonic result as an allocating record). Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md ask 7.",
+  "recommendation": "Make regex matching in a pure function allocate nothing when the regex is a constant / compiled value (cache the match state or use a non-allocating matcher), and return time.monotonic / mono_ms as a scalar (e.g. Int nanoseconds/microseconds) rather than an allocating record. Profile again after the higher-priority asks to confirm these rows are the next cost.",
+  "done_when": [
+    "Regex match on a constant pattern inside a pure function allocates zero in the allocation-counting test.",
+    "time.monotonic / mono_ms allocates zero in the allocation-counting test; documented result type."
+  ],
+  "scope": [
+    "src/modules/regex",
+    "src/runtime/eval/lowered_run",
+    "src/modules/time.rs",
+    "tests/runtime"
+  ]
+}
