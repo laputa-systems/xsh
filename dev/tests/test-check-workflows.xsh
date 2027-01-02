@@ -76,6 +76,13 @@ test test_structure_errors_are_reported { |ctx|
   assert "jobs must be a non-empty mapping" in workflows.problems(tree(ctx, "workflows-jobless", jobless)?)?[0]
 }
 
+test test_a_called_workflow_has_to_exist { |ctx|
+  let called = "name: x\non: push\njobs:\n  a:\n    uses: ./.github/workflows/ci.yml\n"
+  assert workflows.problems(tree(ctx, "workflows-called", called)?)? == []
+  let absent = called.replace("ci.yml", with: "absent.yml")
+  assert workflows.problems(tree(ctx, "workflows-absent", absent)?)? == [".github/workflows/ci.yml job a: ./.github/workflows/absent.yml is not a workflow file"]
+}
+
 test test_malformed_yaml_is_one_problem_per_file { |ctx|
   for text in ["a:\n\tb: 1\n", "a: 1\na: 2\n", "a: 'open\n", "a: [1, 2\n", "a:\n  b: 1\n c: 2\n", "just text\n", ""] {
     let found = workflows.problems(tree(ctx, "workflows-malformed", text)?)?

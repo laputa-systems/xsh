@@ -3110,6 +3110,73 @@ fn lowered_record_vec_field_index(record: &[(Name, LoweredValue)], field: Name) 
     record.iter().position(|(name, _)| *name == field)
 }
 
+/// Compact records shorter than this are cheaper to scan than to index.
+const RECORD_FIELD_SEARCH_MIN_LEN: usize = 8;
+
+/// Where a [`RecordFieldLookup`] finds the fields of one compact record.
+enum RecordFieldSearch {
+    /// The fields are strictly ascending by name, so bisection finds them.
+    Ascending,
+    /// The fields hold another order and are short enough to scan.
+    Scan,
+    /// The fields hold another order and were indexed once by name.
+    Indexed(rustc_hash::FxHashMap<Name, usize>),
+}
+
+/// Finds the fields of one compact record by name for a walk that visits a
+/// type's field names in `Name` order. A record holding its fields in that
+/// order is searched by bisection and one in another order is indexed once
+/// here, so checking a wide record costs its own field count instead of a
+/// scan per type field.
+pub(in crate::runtime::eval) struct RecordFieldLookup<'a> {
+    fields: &'a [(Name, LoweredValue)],
+    search: RecordFieldSearch,
+}
+
+impl<'a> RecordFieldLookup<'a> {
+    pub(in crate::runtime::eval) fn new(fields: &'a [(Name, LoweredValue)]) -> Self {
+        let ascending = fields.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let search = if ascending {
+            RecordFieldSearch::Ascending
+        } else if fields.len() < RECORD_FIELD_SEARCH_MIN_LEN {
+            RecordFieldSearch::Scan
+        } else {
+            let mut positions = rustc_hash::FxHashMap::default();
+            positions.reserve(fields.len());
+            for (index, (name, _)) in fields.iter().enumerate() {
+                // A repeated field name keeps its first position, as a scan finds it.
+                positions.entry(*name).or_insert(index);
+            }
+            RecordFieldSearch::Indexed(positions)
+        };
+        Self { fields, search }
+    }
+
+    /// Whether the fields are strictly ascending by name.
+    pub(in crate::runtime::eval) fn is_ascending(&self) -> bool {
+        matches!(self.search, RecordFieldSearch::Ascending)
+    }
+
+    /// The first field named `name`, as `lowered_record_vec_get` finds it.
+    #[inline]
+    pub(in crate::runtime::eval) fn get(&self, name: Name) -> Option<&'a LoweredValue> {
+        let fields = self.fields;
+        match &self.search {
+            RecordFieldSearch::Ascending => fields
+                .binary_search_by_key(&name, |(held, _)| *held)
+                .ok()
+                .map(|index| &fields[index].1),
+            RecordFieldSearch::Scan => fields
+                .iter()
+                .find(|(held, _)| *held == name)
+                .map(|(_, value)| value),
+            RecordFieldSearch::Indexed(positions) => {
+                positions.get(&name).map(|&index| &fields[index].1)
+            }
+        }
+    }
+}
+
 #[inline]
 fn lowered_record_vec_get(record: &[(Name, LoweredValue)], field: Name) -> Option<&LoweredValue> {
     lowered_record_vec_field_index(record, field).map(|index| &record[index].1)

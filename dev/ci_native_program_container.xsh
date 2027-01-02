@@ -7,6 +7,8 @@ use performance.measure
 const FORGE = "/opt/forge/bin/forge"
 const TARGET = "x86_64-unknown-linux-musl"
 const XSH = "/opt/xsh/xsh"
+const REAL_STUFF_REVISION = "47be2c7c87abc2903bcb57471e8f65206eb3ee23"
+const REAL_STUFF_TEST = "runner::native_program::real_stuff_observation_qualification::actual_stuff_path_filter_package_witness"
 
 proc checked(argv: List[Str]) [process, error, io] {
   print f"+ {argv.join(" ")}"
@@ -77,7 +79,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json", "real-stuff-unit.stdout.txt", "real-stuff-unit.stderr", "real-stuff-unit.json", "real-stuff-observation.json", "real-stuff-observation-qualification.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json", "native-dense-bool-unit.stdout.txt", "native-dense-bool-unit.stderr", "native-dense-bool-unit.json", "native-dense-row-unit.stdout.txt", "native-dense-row-unit.stderr", "native-dense-row-unit.json", "native-dense-list-unit.stdout.txt", "native-dense-list-unit.stderr", "native-dense-list-unit.json", "real-stuff-unit.stdout.txt", "real-stuff-unit.stderr", "real-stuff-unit.json", "real-stuff-observation.json", "real-stuff-observation-qualification.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   publish_result_files(fp"{work}/checker-module-phases", fp"{published}/checker-module-phases")
@@ -135,11 +137,8 @@ proc qualify_manifest_units(root: Path, work: Path, scratch: Path, revision: Str
 }
 
 # Dedicated real consumer proof; no synthetic checkout and no launch.
-const REAL_STUFF_REVISION = "47be2c7c87abc2903bcb57471e8f65206eb3ee23"
-const REAL_STUFF_TEST = "runner::native_program::real_stuff_observation_qualification::actual_stuff_path_filter_package_witness"
-
 proc verify_real_stuff_checkout(stuff: Path, root: Path, scratch: Path) [fs, process, env, time, error] {
-  let git = ["git", "-c", f"safe.directory={stuff.display()}", "-C", stuff.display()]
+  let git = ["git", "-c", f"safe.directory={stuff}", "-C", stuff.display()]
   guard fs.stat(stuff, follow_symlinks: false)?.kind == "dir" and
     stuff.resolve()? == stuff and
     output([@git, "rev-parse", "--show-toplevel"], root, scratch)? == stuff.display() and
@@ -461,6 +460,19 @@ proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path, re
 }
 
 proc main(...args: List[Str]) [fs, process, env, time, error, io] {
+  if args == ["verify-real-stuff"] {
+    let root = fs.cwd()?
+    let work = fp"{root}/.work/native-program"
+    tempdir scratch at fp"{work}/host-identity-scratch" {
+      verify_real_stuff_checkout(fp"{work}/stuff", root, scratch)
+      let identity = fp"{work}/identity.txt"
+      guard fs.stat(identity, follow_symlinks: false)?.kind == "file" else { fail "missing native program identity receipt" }
+      let line = f"real_stuff_revision={REAL_STUFF_REVISION}"
+      identity.write_atomic(identity.read_text()? + line + "\n")
+      print $line
+    }
+    return
+  }
   guard args.len() == 2 and args[0] in ["correctness", "ratchets"] and args[1] == TARGET else {
     fail "expected correctness or ratchets on the pinned x86-64 musl image"
   }
@@ -572,6 +584,15 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     ])
     qualify_manifest_units(root, work, scratch, revision, "runner::selected_entry_observation_tests", "selected-entry-observation-unit", [
       "runner::selected_entry_observation_tests::ordinary_selected_entry_observes_checked_arguments_and_refuses_other_routes",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "dense_bool_reads_and_writes_preserve_native_semantics", "native-dense-bool-unit", [
+      "runtime::eval::native_lex::dense_bool_reads_and_writes_preserve_native_semantics",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "nested_row_store_copies_only_a_shared_row", "native-dense-row-unit", [
+      "runtime::eval::native_lex::nested_row_store_copies_only_a_shared_row",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "dense_list_reads_and_writes_preserve_snapshots", "native-dense-list-unit", [
+      "runtime::eval::native_lex::dense_list_reads_and_writes_preserve_snapshots",
     ])
     qualify_real_stuff_observation(root, work, scratch, revision)
     for file in [native, interpreter] { verify_static(file, root, scratch) }

@@ -18,7 +18,7 @@ Git history at `d03e90f45`.
 The [workload and oracle matrix](MATRIX.md) maps production activities to
 workloads, checks, held-out cases, and gaps. Run `xsh dev/performance/cli/matrix.xsh -- --check` to check local references.
 
-## Affected-test selection on Stuff
+## Affected-test selection
 
 Measured on 2027-01-02 with a release `xsht` on x86-64 musl, 8 jobs, over Stuff at
 `c8f13f84d` (2,033 tests, one of which was removed first because it cannot pass in a clone).
@@ -36,6 +36,20 @@ Selection missed no failure and saves no useful time there. Tests longer than 5 
 of the 258 s of test time; they start the whole fleet command line, so nearly every edit selects
 them, and the slowest ones set the wall time. Shortening those tests helps both kinds of run. Do
 not use `--affected` as a CI gate.
+
+Buildlib's module tests at `b62cdee4` (623 tests, without the two files that need a packaged
+runtime, 4 jobs) gave the same answer. A full run took 14.7 to 18.5 s and recording 18.5 s. An edit
+to `lock_text.xsh` selected 566 tests and took 22.3 s. Three more runs each changed the first `==`
+of a module to `!=`. The full run and the selected run were compared on the same broken tree:
+
+| Changed module | Tests selected | Failures, full run | Failures missed |
+| --- | ---: | ---: | ---: |
+| `lock_text.xsh` | 566 | 4 | 0 |
+| `safe_extract.xsh` | 556 | 0 | 0 |
+| `elf_file.xsh` | 559 | 17 | 0 |
+
+usr has eight native tests. They are all in one file and test one program, and the longest takes
+0.8 s. `xsht` does not run its other suites, so there is nothing to select.
 
 ## Owned containers
 

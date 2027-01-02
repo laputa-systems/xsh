@@ -215,6 +215,7 @@ pub struct R<'a>(ReadValue<'a>);
 enum ReadValue<'a> {
     Borrowed(&'a LoweredValue),
     Int(i64),
+    Bool(bool),
     Null,
 }
 
@@ -1424,13 +1425,13 @@ impl<'e> Runtime<'e> {
 
     /// A `Path` format string: an interpolated value, keeping a `Path` fragment's bytes.
     pub fn path_value(&self, path: &mut Vec<u8>, value: R<'_>, at: At) -> Result<(), Exit> {
-        let value = value.borrowed();
-        if let LoweredValue::Path(path_value) = value {
+        let value = value.value();
+        if let LoweredValue::Path(path_value) = value.as_ref() {
             path.extend_from_slice(&path_value.bytes);
             return Ok(());
         }
         let mut text = String::new();
-        ValueView::Lowered(value).push_display(&mut text, at.span()).map_err(Exit::fault)?;
+        ValueView::Lowered(value.as_ref()).push_display(&mut text, at.span()).map_err(Exit::fault)?;
         path.extend_from_slice(text.as_bytes());
         Ok(())
     }
@@ -2161,7 +2162,7 @@ impl<'a> R<'a> {
 
     /// Whether the value is the omitted argument of a parameter with a computed default.
     #[inline]
-    pub fn is_omitted(self) -> bool { matches!(self.borrowed(), LoweredValue::OmittedArgument) }
+    pub fn is_omitted(self) -> bool { matches!(self.0, ReadValue::Borrowed(LoweredValue::OmittedArgument)) }
 
     #[inline]
     fn value(self) -> std::borrow::Cow<'a, LoweredValue> {
@@ -2169,6 +2170,7 @@ impl<'a> R<'a> {
         match self.0 {
             ReadValue::Borrowed(value) => Cow::Borrowed(value),
             ReadValue::Int(value) => Cow::Owned(LoweredValue::Int(value)),
+            ReadValue::Bool(value) => Cow::Owned(LoweredValue::Bool(value)),
             ReadValue::Null => Cow::Owned(LoweredValue::Null),
         }
     }
@@ -2176,8 +2178,7 @@ impl<'a> R<'a> {
     #[inline]
     fn len(self) -> usize {
         match self.borrowed() {
-            LoweredValue::DenseList(super::DenseList::Ints(values)) => values.len(),
-            LoweredValue::DenseList(super::DenseList::OptInts(values)) => values.values.len(),
+            LoweredValue::DenseList(values) => values.len(),
             LoweredValue::Bytes(bytes) => bytes.len(),
             LoweredValue::BytesView(view) => view.as_slice().len(),
             LoweredValue::Str(text) => text.len(),
@@ -2195,8 +2196,9 @@ impl<'a> R<'a> {
             }
             LoweredValue::DenseList(items) => Some(Self(match items.get(index)? {
                 LoweredValue::Int(value) => ReadValue::Int(value),
+                LoweredValue::Bool(value) => ReadValue::Bool(value),
                 LoweredValue::Null => ReadValue::Null,
-                _ => unreachable!("dense lists hold optional integers"),
+                _ => unreachable!("dense lists hold scalars"),
             })),
             _ => self.items().get(index).map(Self::borrow),
         }
@@ -2219,7 +2221,7 @@ impl<'a> R<'a> {
     pub fn list_count(self) -> i64 {
         match self.0 {
             ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::Ints(values))) => values.len() as i64,
-            ReadValue::Borrowed(LoweredValue::DenseList(super::DenseList::OptInts(values))) => values.values.len() as i64,
+            ReadValue::Borrowed(LoweredValue::DenseList(values)) => values.len() as i64,
             ReadValue::Borrowed(LoweredValue::SharedList(items)) => items.len() as i64,
             ReadValue::Borrowed(LoweredValue::List(items)) => items.len() as i64,
             _ => self.count_slow(),
@@ -2466,9 +2468,10 @@ impl<'a> R<'a> {
 
     #[inline]
     pub fn bool(self) -> bool {
-        match self.borrowed() {
-            LoweredValue::Bool(value) => *value,
-            other => unreachable!("a checked Bool, not {}", other.type_name()),
+        match self.0 {
+            ReadValue::Bool(value) => value,
+            ReadValue::Borrowed(LoweredValue::Bool(value)) => *value,
+            _ => unreachable!("expected a Bool"),
         }
     }
 
@@ -2683,6 +2686,7 @@ fn nested_row_store_copies_only_a_shared_row() {
                 LoweredValue::List(rows) => match &rows[outer] {
                     LoweredValue::List(row) => row.as_ptr() as usize,
                     LoweredValue::SharedList(row) => row.as_ptr() as usize,
+                    LoweredValue::DenseList(super::DenseList::Bools(row)) => row.bits.as_ptr() as usize,
                     other => panic!("a checked list row, not {}", other.type_name()),
                 },
                 other => panic!("a checked list, not {}", other.type_name()),
@@ -2704,6 +2708,48 @@ fn nested_row_store_copies_only_a_shared_row() {
         runtime.list_push(&mut rows_of_maps, V::empty_map());
         runtime.list_row_map_store(&mut rows_of_maps, 0, 3, V::int(9), at).unwrap();
         assert_eq!(runtime.list_at(rows_of_maps.borrow(), 0, at).unwrap().int_entry(3).unwrap().int(), 9);
+    });
+}
+
+#[test]
+fn dense_bool_reads_and_writes_preserve_native_semantics() {
+    let mut program = Program::load("bool-lists.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let mut values = V::list((0..65).map(|index| V::bool(index % 2 == 0)).collect());
+        assert!(matches!(values.0, LoweredValue::DenseList(super::DenseList::Bools(_))));
+        let read = values.borrow();
+        assert_eq!(read.count(), 65);
+        assert_eq!(read.list_count(), 65);
+        for index in 0..65 {
+            let item = runtime.list_at(read, index, at).unwrap();
+            assert_eq!(item.bool(), index % 2 == 0);
+            assert!(!item.is_null());
+            assert!(!item.is_omitted());
+            assert!(same(item, V::bool(index % 2 == 0).borrow()));
+            assert_eq!(item.to_owned().borrow().bool(), index % 2 == 0);
+        }
+        assert!(runtime.member(read.get(1).unwrap(), read, at).unwrap());
+        assert!(runtime.from_end(read, 1, at).unwrap().bool());
+        assert!(read.get(-1).is_none());
+        assert!(read.get(65).is_none());
+        assert!(runtime.list_at(read, 65, at).is_err());
+        let mut path = Vec::new();
+        runtime.path_value(&mut path, read.get(0).unwrap(), at).unwrap();
+        let mut expected = Vec::new();
+        runtime.path_value(&mut expected, V::bool(true).borrow(), at).unwrap();
+        assert_eq!(path, expected);
+        let snapshot = values.clone();
+        runtime.list_store(&mut values, 0, V::bool(false), at).unwrap();
+        assert!(snapshot.borrow().get(0).unwrap().bool());
+        assert!(!values.borrow().get(0).unwrap().bool());
+        runtime.list_extend(&mut values, &snapshot);
+        assert_eq!(values.borrow().list_count(), 130);
+        assert!(values.borrow().get(65).unwrap().bool());
+        assert!(values.borrow().get(129).unwrap().bool());
+        runtime.list_push(&mut values, V::str("end"));
+        assert_eq!(values.borrow().get(130).unwrap().text(), "end");
+        assert_eq!(snapshot.borrow().list_count(), 65);
     });
 }
 

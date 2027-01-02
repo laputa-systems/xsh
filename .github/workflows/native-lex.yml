@@ -353,26 +353,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify the real Stuff checkout and pinned inputs
-        run: |
-          stuff="$PWD/.work/native-program/stuff"
-          revision=47be2c7c87abc2903bcb57471e8f65206eb3ee23
-          test "$(git -C "$stuff" rev-parse HEAD)" = "$revision"
-          test "$(git -C "$stuff" rev-parse --show-toplevel)" = "$stuff"
-          status="$(git -C "$stuff" status --porcelain=v1 --untracked-files=all --ignored)" || exit 1
-          test -z "$status"
-          test ! -L "$stuff/xsh/ci/path_filter.xsh"
-          test ! -L "$stuff/xsht-config.ini"
-          test ! -L "$stuff/.github/ci-changed-paths.txt"
-          test "$(git -C "$stuff" rev-parse "$revision:xsh/ci/path_filter.xsh")" = f372e11d784dd3c83f1b70132b493702dbf42ad5
-          test "$(git -C "$stuff" rev-parse "$revision:xsht-config.ini")" = 19817f05405b6091616ffb233c646dbde7a2f230
-          test "$(git -C "$stuff" rev-parse "$revision:.github/ci-changed-paths.txt")" = 0f2e19cf77d344c20f18f1889641383a6f1219e5
-          (cd "$stuff" && sha256sum --check --strict <<'SHA256'
-          1c3ccefb776bc1cfdf48624a7e849b1351028c0083f41f90e5a9eccbb72a401f  xsh/ci/path_filter.xsh
-          3b75a493f8a704636d167436289fa250a284815f6624820aaf73f28f96df2d2c  xsht-config.ini
-          8cb3f89231df299c59e6f7dd6ca671956fd534f39ca6344ca574a7bec18f83eb  .github/ci-changed-paths.txt
-          SHA256
-          )
-          printf 'real_stuff_revision=%s\n' "$revision" | tee -a .work/native-program/identity.txt
+        run: dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_native_program_container.xsh -- verify-real-stuff
 
       - name: Build and qualify the actual generated programs
         env:
