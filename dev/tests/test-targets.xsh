@@ -107,6 +107,7 @@ test test_target_flags_native_selection_and_coverage_backend_policy {
   let driver_flags = target_policy.mold_driver_rustflags(x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require()?)
   assert "-C link-arg=-Wl,--build-id=sha1" in driver_flags and "-C link-arg=-Wl,--icf=safe" in driver_flags and "link-arg=--" not in driver_flags, driver_flags
   assert darwin_env.MACOSX_DEPLOYMENT_TARGET == "27.0"
+  assert darwin_env.XSH_DEV_LINKER == "lld"
   assert "linker=rust-lld" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   assert target_policy.native_execution(x86_target, target_policy.Linux, target_policy.X86_64)
   assert ! target_policy.native_execution(x86_target, target_policy.Darwin, target_policy.X86_64)

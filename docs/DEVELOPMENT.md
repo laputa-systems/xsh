@@ -180,35 +180,34 @@ Forge on macOS arm64, and check that a Forge release build is reproducible
 across hosts. Each toolchain move needs a fork release built for the new
 nightly.
 
-## macOS linker
+## macOS builds
 
-On an Apple silicon Mac, `cargo dev build` and the test commands link debug and
-verification builds with the mold release that `dev/tools.lock.json` pins.
-`dist`, release, install and coverage steps and the release test runner link with
-Apple's `ld`, and so does a plain `cargo build`. The debug `xsh` keeps that link too,
-because Cargo builds it to start `cargo dev`. `dev/macos_linker.xsh` makes the choice
-for each step. To link with Apple's `ld` everywhere:
+A macOS build needs neither Xcode nor its command line tools. It needs Rust and, on `PATH`,
+[Zig](https://ziglang.org/download/), which compiles the C sources. Programs link against `sdk/`, which
+holds stubs of the system symbols that owned programs import. After a link fails on an undefined system
+symbol, add the symbol in buildlib and write the stubs again with its `darwin-sdk` command.
 
-```sh
-XSH_DEV_LINKER=system cargo dev build
-```
-
-The dev tool uses mold from buildlib's cache, or the `ld64.mold` on `PATH` when it
-comes from the same archive, as the one `usr` installs does. To install it without
-`usr`, run this in a checkout of buildlib 0.17.0 or newer:
+`dev/darwin-ld` is the linker. It runs the mold release that `.github/tools.lock.json` pins when
+buildlib's cache or `usr` has it, and otherwise the `lld` that ships with Rust. `dist`, install and
+release test builds always take `lld`; so does any build with `XSH_DEV_LINKER=lld`. To install the
+pinned mold without `usr`, run this in a checkout of buildlib 0.17.0 or newer:
 
 ```sh
-sh setup/run tools install mold --lock "$XSH_CHECKOUT/dev/tools.lock.json"
+sh setup/run tools install mold --lock "$XSH_CHECKOUT/.github/tools.lock.json"
 ```
 
-The pin has its own lock because buildlib 0.16.1, which CI uses, rejects a lock that
-lists mold for macOS.
+Changing the linker does not relink a program that is already up to date. Mold's warnings are off,
+because rustc hides the common ones only when Apple's `ld` gives them; its errors still stop the build.
 
-When the pinned mold is missing, or its executable does not match the digest
-recorded at installation, each step says so and links with Apple's `ld`.
-Changing the linker does not relink a program that is already up to date. Mold's
-warnings are off, because rustc hides the common ones only when Apple's `ld` gives
-them; its errors still stop the build.
+These are wall times for linking the 219 MB debug `xsht` against the stubs, in rotation, 11 times each, on
+an M1 Max at load 20 to 23 (2027-01-02, mold 3.1.0):
+
+| Linker | Median | Slowest |
+| --- | --- | --- |
+| Rust's `lld` | 2.5 s | 3.2 s |
+| Rust's `lld`, 4 threads | 3.0 s | 3.3 s |
+| Apple's `ld` | 1.8 s | 4.1 s |
+| mold, 4 threads | 1.2 s | 2.1 s |
 
 Mold runs with four threads, the fastest choice on a moderately busy host and on an
 overloaded one. These are wall times for linking the 208 MB debug `xsht` in rotation

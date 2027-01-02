@@ -4743,8 +4743,41 @@ struct CoverageCounts {
 struct CoverageShared {
     counted_trace: bool,
     #[cfg(feature = "native-tests")]
-    impact: Option<Arc<Mutex<Option<std::collections::BTreeSet<PathBuf>>>>>,
+    impact: Option<Arc<Mutex<Option<ImpactPaths>>>>,
     data: Mutex<CoverageData>,
+}
+
+/// Metadata sampled before a test operation reads a filesystem operand.
+#[cfg(feature = "native-tests")]
+#[doc(hidden)]
+#[derive(Clone, PartialEq, Eq)]
+pub enum ImpactPathState {
+    Absent,
+    File {
+        device: u64, inode: u64, mode: u32, size: u64,
+        accessed: i64, accessed_ns: i64,
+        modified: i64, modified_ns: i64, changed: i64, changed_ns: i64,
+    },
+}
+
+#[cfg(feature = "native-tests")]
+#[doc(hidden)]
+pub type ImpactPaths = BTreeMap<PathBuf, ImpactPathState>;
+
+#[cfg(feature = "native-tests")]
+impl ImpactPathState {
+    fn sample(path: &std::path::Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => Some(Self::File {
+                device: m.dev(), inode: m.ino(), mode: m.mode(), size: m.len(),
+                accessed: m.atime(), accessed_ns: m.atime_nsec(),
+                modified: m.mtime(), modified_ns: m.mtime_nsec(), changed: m.ctime(), changed_ns: m.ctime_nsec(),
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Self::Absent),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -4949,7 +4982,7 @@ pub(crate) enum TestObservation {
     None,
     Trace,
     Coverage,
-    Impact(Arc<Mutex<Option<std::collections::BTreeSet<PathBuf>>>>),
+    Impact(Arc<Mutex<Option<ImpactPaths>>>),
 }
 
 #[cfg(feature = "native-tests")]
@@ -4989,7 +5022,7 @@ impl PreparedTestProgram {
         force_frames: bool,
         env_overlay: Vec<(Vec<u8>, Vec<u8>)>,
         cancellation: TestCancellation,
-    ) -> (TestEvalOutput, Option<std::collections::BTreeSet<PathBuf>>) {
+    ) -> (TestEvalOutput, Option<ImpactPaths>) {
         let paths = Arc::new(Mutex::new(None));
         let output = self.eval_test_observed(test_name, ctx, TestObservation::Impact(Arc::clone(&paths)), force_frames, env_overlay, cancellation.clone());
         let paths = if cancellation.level() == 0 && output.output.status == 0 && output.output.diagnostics.is_empty() {
@@ -5084,7 +5117,7 @@ impl PreparedTestProgram {
                     evaluator = evaluator.with_coverage_tracing();
                     if let TestObservation::Impact(paths) = observation {
                         if let Ok(mut collected) = paths.lock() {
-                            *collected = Some(std::collections::BTreeSet::new());
+                            *collected = Some(BTreeMap::new());
                         }
                         if let Some(coverage) = &mut evaluator.coverage {
                             Arc::get_mut(&mut coverage.shared).expect("new coverage collector").impact = Some(paths);
@@ -10547,10 +10580,16 @@ impl Evaluator {
             let absolute = if path.is_absolute() { path.to_path_buf() } else { self.cwd.join(path) };
             if !absolute.is_absolute() {
                 *paths = None;
-            } else if !collected.contains(&absolute) && collected.len() >= 4096 {
+            } else if !collected.contains_key(&absolute) && collected.len() >= 4096 {
                 *paths = None;
+            } else if let Some(state) = ImpactPathState::sample(&absolute) {
+                if let Some(previous) = collected.get(&absolute) {
+                    if *previous != state { *paths = None; }
+                } else {
+                    collected.insert(absolute, state);
+                }
             } else {
-                collected.insert(absolute);
+                *paths = None;
             }
         }
         #[cfg(not(feature = "native-tests"))]

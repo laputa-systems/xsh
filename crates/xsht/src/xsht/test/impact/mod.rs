@@ -82,6 +82,17 @@ enum Observation {
     },
 }
 
+impl From<&xsh::execution::evaluator::ImpactPathState> for Observation {
+    fn from(state: &xsh::execution::evaluator::ImpactPathState) -> Self {
+        use xsh::execution::evaluator::ImpactPathState;
+        match *state {
+            ImpactPathState::Absent => Self::Absent,
+            ImpactPathState::File { device, inode, mode, size, accessed, accessed_ns, modified, modified_ns, changed, changed_ns } =>
+                Self::File { device, inode, mode, size, accessed, accessed_ns, modified, modified_ns, changed, changed_ns },
+        }
+    }
+}
+
 impl Observation {
     // Git does not track read permissions or timestamps and may ignore executable bits.
     fn filesystem(root: &Path, name: &str) -> Option<Self> {
@@ -455,15 +466,16 @@ impl Run {
                     test.always = None;
                 }
                 if test.always.is_some() { return; }
-                for path in paths {
+                for (path, sampled) in paths {
                     let Some(relative) = relative(&repo.root, path) else {
                         test.always = Some("external input".into());
                         break;
                     };
-                    let Some(state) = Observation::filesystem(&repo.root, &relative) else {
-                        test.always = Some("ambiguous filesystem dependency".into());
+                    let state = Observation::from(sampled);
+                    if Observation::filesystem(&repo.root, &relative).as_ref() != Some(&state) {
+                        test.always = Some("unstable filesystem dependency".into());
                         break;
-                    };
+                    }
                     test.observed.insert(relative, state);
                 }
             }

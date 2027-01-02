@@ -82,8 +82,8 @@ test test_fs_durability_reaches_the_requested_macos_fcntl { |ctx|
   source.write(INTERPOSER)
   let library = fp"{dir}/sync-trace.dylib"
   let err = fp"{dir}/.err"
-  let compile = [p"cc", p"-dynamiclib", p"-o", library, source]
-  run_checked(process.command_argv(p"cc", compile, dir, {}, b"", fp"{dir}/.out", err, timeout: 60s), err)
+  let compile = ["zig", "cc", "-dynamiclib", "-o", library.display(), source.display()]
+  run_checked(process.command_argv("zig", compile, dir, {}, b"", fp"{dir}/.out", err, timeout: 60s), err)
   let script = fp"{dir}/syncs.xsh"
   script.write(SYNCS)
   let trace = fp"{dir}/trace"
