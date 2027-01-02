@@ -7,7 +7,7 @@
   },
   "title": "consolidation_harness run_sample treats macOS kill_group EPERM after reaping as unresolved cleanup",
   "priority": "P3",
-  "state": "open",
+  "state": "closed",
   "problem": "dev/performance/consolidation_harness.xsh (~line 475) has the same ESRCH-only kill_group classification that XSH-785 fixed in dev/performance/frontend_run.xsh: after `process.kill_group(child.pid, \"KILL\")` it accepts only errno 3 (ESRCH) as gone and treats every other errno, including Darwin's EPERM for a group whose last member is exiting or whose id was reused after the leader was reaped, as a cleanup problem. It can fail the same way under load on macOS once the leader's status is held (`exited != null`). Found while fixing XSH-785 (#1956); not changed there because this module imports only siblings inside the container mount and needs its own test.",
   "recommendation": "Mirror the XSH-785 classification: a pure helper that accepts ESRCH as gone and accepts EPERM only when the leader has been reaped (`exited != null`, status held), still failing closed for EPERM or other errnos before reaping; use named ESRCH/EPERM constants. Either share the classification from a sibling dev/performance module this harness may import, or duplicate the small pure helper locally if the mount forbids it. Add a unit test covering ESRCH both ways, EPERM after reaping -> gone, EPERM before reaping -> unresolved, and other errnos/null.",
   "done_when": [
@@ -17,5 +17,10 @@
   "scope": [
     "dev/performance",
     "dev/tests"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "fc67a4eefdb16640fd5b28818560b3ca5c8d388e",
+    "verified": "PR #1961 (head fc67a4eefdb16640fd5b28818560b3ca5c8d388e, branch fix/xsh-788-eperm) on sentry macOS arm64. Cause: consolidation_harness.invoke treated every kill_group errno other than ESRCH as unresolved cleanup; Darwin can return EPERM after the leader was reaped. Fix: named ESRCH/EPERM constants and pure helper group_cleanup_problem(errno, message, leader_reaped) in dev/performance/consolidation_harness.xsh (local because the container mounts only dev/performance), ESRCH is gone, EPERM is gone only when the leader status is held (exited != null), and EPERM/other errors fail closed before reaping. Regression test dev/tests/test-consolidation-harness.xsh::test_group_cleanup_treats_eperm_as_gone_only_after_the_leader_is_reaped covers ESRCH both ways, EPERM after/before reaping, other errnos and null; removing the EPERM-after-reap branch fails it and restoring passes. Tests: xsht check dev/performance/consolidation_harness.xsh dev/tests/test-consolidation-harness.xsh exit 0; xsht lint on changed files has only the pre-existing unused-export run_main finding and notes (also on master), and with dev/performance/consolidation-run.xsh included gives 0 findings, 6 notes, exit 0; xsht test dev/tests/test-consolidation-harness.xsh 26 passed, 0 failed, 2 skipped (using a recent host xsh via CARGO_BIN_EXE_xsh because this worktree had no xsh build)."
+  }
 }
