@@ -261,25 +261,145 @@ pub(in crate::runtime::eval) fn put_record_override(
     fields.field_put_unsorted(name, lowered_held_record_field_value(value));
 }
 
-/// Builds `{...base, name: value, ...}` from an already sorted `RecordVec`
-/// base and its evaluated overrides in one shared allocation.
+/// The spread base a pending assignment overwrites in place: `slot = {...slot, ...}`.
+///
+/// Only a plain `Set` to an eligible local slot arms this, and the record literal
+/// the assignment evaluates takes it before it can run anything else. The slot is
+/// handed over only while this spread is its sole other holder.
+#[derive(Clone, Copy)]
+struct SpreadHandoverHint {
+    program: usize,
+    instruction: u32,
+    slot: u32,
+}
+
+thread_local! {
+    static SPREAD_HANDOVER_HINT: std::cell::Cell<Option<SpreadHandoverHint>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) struct SpreadHandoverGuard(Option<SpreadHandoverHint>);
+
+impl Drop for SpreadHandoverGuard {
+    fn drop(&mut self) {
+        let previous = self.0;
+        SPREAD_HANDOVER_HINT.with(|cell| cell.set(previous));
+    }
+}
+
+pub(super) fn arm_spread_handover(
+    execution: &FullExecution<'_>,
+    instruction: u32,
+    slot: usize,
+) -> Option<SpreadHandoverGuard> {
+    let slot = u32::try_from(slot).ok()?;
+    let hint = SpreadHandoverHint {
+        program: execution.program() as *const FullProgram as usize,
+        instruction,
+        slot,
+    };
+    let previous = SPREAD_HANDOVER_HINT.with(|cell| cell.replace(Some(hint)));
+    Some(SpreadHandoverGuard(previous))
+}
+
+fn take_spread_handover(execution: &FullExecution<'_>, instruction: u32) -> Option<usize> {
+    SPREAD_HANDOVER_HINT.with(|cell| {
+        let hint = cell.get()?;
+        if hint.instruction == instruction
+            && hint.program == execution.program() as *const FullProgram as usize
+        {
+            cell.set(None);
+            Some(hint.slot as usize)
+        } else {
+            None
+        }
+    })
+}
+
+fn record_fields_sorted(fields: &[(Name, LoweredValue)]) -> bool {
+    fields.windows(2).all(|pair| pair[0].0 <= pair[1].0)
+}
+
+/// The record literal an assignment's value builds, through value checks that
+/// only validate what the literal already produced.
+pub(super) fn record_literal_instruction(
+    execution: &FullExecution<'_>,
+    mut instruction: u32,
+) -> Option<u32> {
+    loop {
+        let (tag, payload) = execution.instruction_id(instruction).ok()?;
+        match tag {
+            FullTag::ExprRecord => return Some(instruction),
+            FullTag::ExprCheckedValue => {
+                let ExprView::CheckedValue { value, .. } =
+                    ExprView::decode(execution, tag, payload).ok()?
+                else {
+                    return None;
+                };
+                instruction = value.raw();
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Builds `{...base, name: value, ...}` from a `RecordVec` base and its evaluated
+/// overrides. A base with no other holder is updated in place, including a slot
+/// the armed assignment hands over; a shared base is copied into one new block.
 pub(super) fn finish_spread_record(
-    base: crate::runtime::eval::RecordFields,
-    mut overrides: crate::runtime::eval::RecordFieldBuffer,
+    mut base: crate::runtime::eval::RecordFields,
+    overrides: crate::runtime::eval::RecordFieldBuffer,
+    mut handover: Option<&mut LoweredValue>,
 ) -> LoweredValue {
     // Collapse duplicate override names, keeping the last value.
     let mut unique = crate::runtime::eval::RecordFieldBuffer::new();
-    for (name, value) in overrides.drain(..) {
+    for (name, value) in overrides {
         if let Some((_, slot)) = unique.iter_mut().find(|(key, _)| *key == name) {
             *slot = value;
         } else {
             unique.push((name, value));
         }
     }
+    if unique.is_empty() {
+        return lowered_record_vec_or_stats(base);
+    }
     let mut new_fields = 0;
     for (name, _) in unique.iter() {
         if !base.iter().any(|(field, _)| field == name) {
             new_fields += 1;
+        }
+    }
+    if new_fields == 0 {
+        let mut cleared = false;
+        if let Some(slot) = handover.as_deref_mut()
+            && matches!(&*slot, LoweredValue::RecordVec(fields) if Arc::ptr_eq(fields, &base))
+            && Arc::strong_count(&base) == 2
+            && Arc::weak_count(&base) == 0
+        {
+            // The assignment replaces this slot with the spread's result, so
+            // dropping the slot's reference leaves `base` uniquely owned.
+            *slot = LoweredValue::Unit;
+            cleared = true;
+        }
+        if Arc::strong_count(&base) == 1
+            && Arc::weak_count(&base) == 0
+            && let Some(fields) = Arc::get_mut(&mut base)
+        {
+            for (name, value) in unique {
+                let index = fields
+                    .iter()
+                    .position(|(field, _)| *field == name)
+                    .expect("existing override names were classified as present");
+                fields[index].1 = value;
+            }
+            if !record_fields_sorted(fields) {
+                fields.sort_unstable_by_key(|(name, _)| *name);
+            }
+            let value = lowered_record_vec_or_stats(base);
+            if cleared && let Some(slot) = handover.as_deref_mut() {
+                *slot = value.clone();
+            }
+            return value;
         }
     }
     let len = base.len() + new_fields;
@@ -372,9 +492,10 @@ pub(in crate::runtime::eval) fn finish_leading_spread(
     base: LoweredValue,
     overrides: crate::runtime::eval::RecordFieldBuffer,
     span: Option<Span>,
+    handover: Option<&mut LoweredValue>,
 ) -> Result<LoweredValue, RuntimeError> {
     let base = match base {
-        LoweredValue::RecordVec(fields) => return Ok(finish_spread_record(fields, overrides)),
+        LoweredValue::RecordVec(fields) => return Ok(finish_spread_record(fields, overrides, handover)),
         base => base,
     };
     let mut record = crate::runtime::eval::RecordFieldBuffer::new();
@@ -2172,6 +2293,7 @@ impl Evaluator {
                 ControlFlow::Continue(lowered_record_update_batch(base, replacements, span)?)
             }
             ExprViewKind::Record => {
+                let handover = take_spread_handover(execution, instruction);
                 let view = ExprView::decode(execution, tag, payload)
                     .map_err(|error| indexed_error(error, call_span))?;
                 let ExprView::Record(entries) = view else {
@@ -2202,7 +2324,12 @@ impl Evaluator {
                         };
                         put_record_override(&mut overrides, name, value);
                     }
-                    return Ok(ControlFlow::Continue(finish_leading_spread(base, overrides, Some(call_span))?));
+                    return Ok(ControlFlow::Continue(finish_leading_spread(
+                        base,
+                        overrides,
+                        Some(call_span),
+                        handover.and_then(|slot| slots.get_mut(slot)),
+                    )?));
                 }
                 let mut record = crate::runtime::eval::RecordFieldBuffer::new();
                 if entries.len() > crate::runtime::eval::RECORD_FIELD_BUFFER_INLINE {
@@ -3068,6 +3195,123 @@ pure pipeline(values: List[Int]) -> List[Int] {
             .as_bytes()
         );
         assert!(output.2.is_empty());
+    }
+
+    #[test]
+    fn spread_updates_unique_records_in_place_and_copies_shared_ones() {
+        use crate::mem_track::{begin_stage, enable_tracking, end_stage};
+
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let a = Name::intern("a");
+            let b = Name::intern("b");
+            let c = Name::intern("c");
+            let base = || LoweredValue::RecordVec(crate::runtime::eval::record_fields_from_vec(vec![
+                (a, LoweredValue::Int(1)),
+                (c, LoweredValue::Int(3)),
+            ]));
+            let override_field = || {
+                let mut fields = crate::runtime::eval::RecordFieldBuffer::new();
+                fields.push((a, LoweredValue::Int(9)));
+                fields
+            };
+            enable_tracking();
+            // Name ordering loads dynamic spellings into a thread-local cache
+            // on first use; warm it before measuring the spread itself.
+            assert!(a < c);
+
+            let LoweredValue::RecordVec(fields) = base() else { unreachable!() };
+            let pointer = fields.as_ptr();
+            begin_stage();
+            let value = finish_spread_record(fields, override_field(), None);
+            let traffic = end_stage();
+            assert!(traffic.tracking_active, "the test allocator tracks requests");
+            assert_eq!(traffic.alloc_count, 0, "a unique record spread allocates nothing: {traffic:?}");
+            let LoweredValue::RecordVec(result) = value else { panic!("spread stays a record") };
+            assert!(std::ptr::eq(result.as_ptr(), pointer), "a unique record is updated in place");
+            assert_eq!(result[0], (a, LoweredValue::Int(9)));
+            assert_eq!(result[1], (c, LoweredValue::Int(3)));
+
+            let LoweredValue::RecordVec(fields) = base() else { unreachable!() };
+            let snapshot = Arc::clone(&fields);
+            begin_stage();
+            let value = finish_spread_record(fields, override_field(), None);
+            let traffic = end_stage();
+            assert_eq!(traffic.alloc_count, 1, "a shared record spread copies into one block");
+            let LoweredValue::RecordVec(result) = value else { panic!("spread stays a record") };
+            assert_ne!(result.as_ptr(), snapshot.as_ptr());
+            assert_eq!(snapshot[0], (a, LoweredValue::Int(1)));
+            assert_eq!(result[0], (a, LoweredValue::Int(9)));
+            assert_eq!(snapshot[1], (c, LoweredValue::Int(3)));
+            assert_eq!(result[1], (c, LoweredValue::Int(3)));
+
+            let LoweredValue::RecordVec(fields) = base() else { unreachable!() };
+            let pointer = fields.as_ptr();
+            let mut slot = LoweredValue::RecordVec(Arc::clone(&fields));
+            begin_stage();
+            let value = finish_spread_record(fields, override_field(), Some(&mut slot));
+            let traffic = end_stage();
+            assert_eq!(traffic.alloc_count, 0, "a handed-over record spread allocates nothing");
+            let LoweredValue::RecordVec(result) = value else { panic!("spread stays a record") };
+            assert!(std::ptr::eq(result.as_ptr(), pointer), "the handed-over record is updated in place");
+            assert_eq!(result[0], (a, LoweredValue::Int(9)));
+            let LoweredValue::RecordVec(held) = &slot else { panic!("the slot holds the spread record") };
+            assert!(Arc::ptr_eq(held, &result), "the slot holds the updated record");
+
+            let LoweredValue::RecordVec(fields) = base() else { unreachable!() };
+            let snapshot = Arc::clone(&fields);
+            let mut slot = LoweredValue::RecordVec(Arc::clone(&fields));
+            begin_stage();
+            let value = finish_spread_record(fields, override_field(), Some(&mut slot));
+            let traffic = end_stage();
+            assert_eq!(traffic.alloc_count, 1, "a still-shared handed-over base is copied once");
+            let LoweredValue::RecordVec(result) = value else { panic!("spread stays a record") };
+            assert_eq!(snapshot[0], (a, LoweredValue::Int(1)));
+            assert_eq!(result[0], (a, LoweredValue::Int(9)));
+            assert!(matches!(&slot, LoweredValue::RecordVec(fields) if Arc::ptr_eq(fields, &snapshot)), "an unhanded slot keeps its record");
+
+            let LoweredValue::RecordVec(fields) = base() else { unreachable!() };
+            let mut added = crate::runtime::eval::RecordFieldBuffer::new();
+            added.push((b, LoweredValue::Int(2)));
+            let value = finish_spread_record(fields, added, None);
+            let LoweredValue::RecordVec(result) = value else { panic!("spread stays a record") };
+            assert_eq!(result.iter().map(|(name, _)| *name).collect::<Vec<_>>(), vec![a, b, c]);
+            assert_eq!(result[1], (b, LoweredValue::Int(2)));
+
+            let LoweredValue::RecordVec(fields) = base() else { unreachable!() };
+            let pointer = fields.as_ptr();
+            begin_stage();
+            let value = finish_spread_record(fields, crate::runtime::eval::RecordFieldBuffer::new(), None);
+            let traffic = end_stage();
+            assert_eq!(traffic.alloc_count, 0, "a spread with no overrides allocates nothing");
+            let LoweredValue::RecordVec(result) = value else { panic!("spread stays a record") };
+            assert!(std::ptr::eq(result.as_ptr(), pointer));
+        });
+    }
+
+    #[test]
+    fn record_spread_slot_reuse_keeps_aliases() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r#"
+type Ctx = {a: Int, b: Int}
+type Cur = {ctx: Ctx, n: Int}
+proc rebuild(seed: Int) -> Str {
+  var cur = Cur(ctx: Ctx(a: seed, b: 2), n: 0)
+  let aliases = [cur]
+  for i in range(4) {
+    cur = {...cur, ctx: {...cur.ctx, a: cur.ctx.a + 1}, n: i + 1}
+  }
+  let copy = {...cur, n: 99}
+  let held = cur
+  cur = {...cur, n: 100}
+  f"{aliases[0].n} {aliases[0].ctx.a} {copy.n} {held.n} {cur.n} {cur.ctx.a}"
+}
+print rebuild(1)
+"#;
+            let (status, stdout, stderr) = run_program(source);
+            assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
+            assert_eq!(stdout.as_slice(), b"0 1 99 4 100 5\n");
+            assert!(stderr.is_empty());
+        });
     }
 
     #[test]
