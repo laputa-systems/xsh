@@ -48,8 +48,8 @@ of a module to `!=`. The full run and the selected run were compared on the same
 | `safe_extract.xsh` | 556 | 0 | 0 |
 | `elf_file.xsh` | 559 | 17 | 0 |
 
-usr has eight native tests that finish in 30 ms. `xsht` does not run its other suites, so there is
-nothing to select.
+usr has eight native tests. They are all in one file and test one program, and the longest takes
+0.8 s. `xsht` does not run its other suites, so there is nothing to select.
 
 ## Owned containers
 
