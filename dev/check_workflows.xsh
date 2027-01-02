@@ -1,6 +1,6 @@
 ##! Checks the GitHub workflows: each file decodes as YAML, has a name, a
 ##! trigger and jobs, and each job has `runs-on` and steps that run or use
-##! something. Each run script may name only dev commands that `dev/main.xsh`
+##! something, or calls a workflow of this repository that exists. Each run script may name only dev commands that `dev/main.xsh`
 ##! lists in its help, Makefile targets that exist, and scripts and unittest
 ##! modules that exist, so that a rename cannot leave a workflow calling
 ##! nothing.
@@ -195,6 +195,10 @@ export proc problems(root: Path) [fs, error] -> Result[List[Str], Error] {
     for job_id in jobs.keys() {
       let where = f"{label} job {job_id}"
       let job = if let Ok(value) = (jobs.get(job_id) ?? null).require(Map[Any]) { value } else { {} }
+      if let Ok(called) = (job.get("uses") ?? null).require(Str) {
+        found += [f"{where}: {called} is not a workflow file"] unless called.starts_with(f"./{WORKFLOWS}/") and fp"{root}/{called}".exists()
+        continue
+      }
       let steps = if let Ok(list) = (job.get("steps") ?? null).require(List[Any]) { list } else { null }
       if (job.get("runs-on") ?? null) == null or steps == null {
         found += [f"{where}: needs runs-on and a steps sequence"]

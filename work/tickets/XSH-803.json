@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-803"
+  },
+  "title": "An empty list literal passed to linux.run_confined passes check but fails to run",
+  "priority": "P2",
+  "state": "open",
+  "problem": "`linux.run_confined(cmd, read: [p\"/\"], write: [])` passes `xsht check`, then the run stops before the first statement with `compact.indexed-build: indexed IR could not encode full_ir_verification: ground list producer has no item contract`. It was reproduced with the call inside a proc, on releases `086ec50a` and `05cec99b` and on two builds of master from 2027-01-01. The value `let nowhere: List[Path] = []` passed as `write: nowhere` works. Laputa's `packages/linux/confine.xsh` uses that form. Where: `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, the `ExprView::List` arm; `src/runtime/eval/indexed/full/verify_schemes.rs:6781`.",
+  "recommendation": "Record the parameter's declared item type for an empty list literal in a native call, as an annotated binding does, and keep the verifier's refusal. Add a case beside the indexed-build tests that runs the call, because `xsht check` does not reach this stage. Then look for other native functions whose list parameter accepts an empty literal.",
+  "done_when": [
+    "A program that passes `[]` for each list parameter of linux.run_confined and process.with_confinement runs.",
+    "The verifier still refuses a forged list that has no item type."
+  ],
+  "scope": [
+    "src/runtime/eval/indexed"
+  ]
+}
