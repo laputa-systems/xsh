@@ -18,11 +18,15 @@ before updating consumers that require both platforms.
 Keep the native-kit changes in dependency order. Check each current head
 against master before merging #1846, #1850, #1847, #1848 and #1856.
 Retarget #1848 from the consumer branch after #1847. Buildlib #202 and
-#203 have landed. For the first green integrated revision R, verify that
-`release-<R>` points to R. Run the native-kit producer at that tag. Check
-the independent producer outputs against the handoff, install offline with
-Buildlib, then stage and reverify the five additional release assets. Give
-XTS the exact revision and verified pins only after publication.
+#203 have landed. `release.yml` builds the kit of every release it
+publishes: it runs the producer at the release revision, checks the handoff
+against the producer's outputs, installs it offline with Buildlib, and adds
+five assets to the release. A failed kit leaves the release itself in place.
+The `descriptor.json` asset is the pin a consumer copies into its own lock.
+The same job compiles `dev/ratchets.xsh` with that kit, compares the program
+with the interpreter on the real tree and on every planted failure of
+`dev/ci_native_program.xsh`, and releases it with a receipt that names the
+digest of each source in it.
 
 A rehearsal with [producer run 52863538319](https://github.com/laputa-systems/xsh/actions/runs/52863538319)
 used the earlier PR merge revision `333d7a6558e10a5544f5d210df85a10212b95b78`.
@@ -2224,7 +2228,9 @@ below it:
 
 **Next.**
 
-1. The four constructs for `dev/ratchets.xsh check`, and the prebuilt runtime that its second condition needs.
+1. Run the released `dev/ratchets.xsh check` program in the Full gate. Its receipt pins the sources it judges for,
+   and the gate interprets the script when they differ. On one x86-64 host it took 21 s against 71 s, with the same
+   output and report.
 2. The proof beside the embedded image, so that a small input is not slower than `xsh`.
 3. The rest of XTS. It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000
    open calls, and a native stack reserved for that depth.
