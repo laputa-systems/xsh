@@ -584,7 +584,7 @@ export proc test_runner_darwin(ctx: context.Context) [fs, process, env, error, i
     search_path = f"{tools}:{search_path}"
   }
 
-  env ({PATH: search_path, TMPDIR: scratch.display(), XSH_DEV_LINKER: "system"}) {
+  env ({PATH: search_path, TMPDIR: scratch.display(), XSH_DEV_LINKER: "lld"}) {
     stages.execute(
       stages.command(
         "release-test-macos",

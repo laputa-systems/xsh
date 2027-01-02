@@ -463,8 +463,8 @@ these lessons.
   `use cli_options as options` while tests import `performance.X`.
 - **Capture with a FIFO and `poll_fds`; keep chunks in a list.** Repeated
   `bytes.concat` in the read loop is quadratic; push chunks and join once.
-- **There is no rusage for a spawned child.** `cpu_ns` and `max_rss_bytes`
-  are null; say so in the report's `resource_scope` and the commit.
+- **Read a child's rusage from its status.** `status.usage()` gives `user_ns`,
+  `system_ns` and `max_rss_bytes`, and includes the descendants it waited for.
 - **Reserved words and small spellings.** `run` is reserved, so name the
   module `harness` or the function `launch`. A `const` cannot call a
   constructor: return a list from a `pure fn`. Map literals take no `name:`
