@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-790"
+  },
+  "title": "signal_storm gated injection starts after the loop observes `registered`, so a slow progress() sample sends the signal after the script already finished",
+  "priority": "P3",
+  "state": "open",
+  "problem": "macos27 AMAC-65 (F4-65, frozen pin df05e890c; launching/macos27 issue: action-macos-27-emulated#132) found the remaining 4/20 `signal_storm_leaves_no_orphans_and_runs_cleanup_once_in_order` seed-15 failures under Darling are the test harness's gated injection landing at/after the script's natural completion, not the xsh signal-handler path. In `tests/runtime/signal_storm.rs::execute_with_signal_gate`: the first injection origin is set to `started.elapsed()` when the loop first observes `markers_dir/registered` exists (the 0.1-0.25 s-old marker), and the due check uses that origin. Each loop iteration samples `progress()` every PROGRESS_INTERVAL; on macOS/Darling `live_tagged_processes` (tests/runtime/mac_processes.rs) does `proc_listallpids` + two `proc_pidinfo` calls per live process, each an RPC to darlingserver's single-threaded queue, so one `progress()` call stalls the loop ~0.85-1.0 s under 4-thread libtest load. By the time the injection is sent (signaled_at 1.13-1.40 s), the `sleep 0.6` pipeline has finished (children gone 0-440 ms before the send) and the OK outcome is decided; only the outer defer marker runs and the test fails with exit 3.",
+  "recommendation": "Make the gated injection timing independent of the loop's sampling latency. Options: derive the injection origin from the `registered` marker's mtime (metadata().modified()) rather than from when the loop observes it; check due injections (and update the origin) before calling progress() on each iteration; and/or make live_tagged_processes cheaper on macOS/Darling (avoid O(processes) proc_pidinfo RPCs per sample, e.g. cache or sample live processes less often than the injection due check). With the origin taken from the marker's mtime, the first injection should land at the intended 280 ms after registration regardless of progress() stalls, so seed 15 should be 0/N under Darling load. Keep the oracle assertions unchanged (a delivered-but-late injection is still a harness artifact, and the gated test must observe the signal before completion).",
+  "done_when": [
+    "In `tests/runtime/signal_storm.rs::execute_with_signal_gate` a slow progress() sample cannot delay the first gated injection: the origin is derived from the registered marker's mtime (or the due check runs before sampling), and a test or the existing gated test demonstrates the injection landing before the pipeline's natural end even when progress() is artificially slowed.",
+    "`signal_storm_leaves_no_orphans_and_runs_cleanup_once_in_order` seed 15 passes repeatedly under load (e.g. 10/10 on a loaded runner or under Darling with the AMAC-65 harness), with the oracle unchanged."
+  ],
+  "scope": [
+    "tests/runtime"
+  ]
+}
