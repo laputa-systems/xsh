@@ -41,6 +41,12 @@ const OP_GIC_CREATE: &str = "hv_gic_create";
 const OP_GIC_DESTROY: &str = "hv_gic_destroy";
 const OP_SET_SPI: &str = "hv_set_spi";
 const OP_SET_IRQ: &str = "hv_set_irq";
+const OP_GIC_GET_DISTRIBUTOR_REG: &str = "hv_gic_get_distributor_reg";
+const OP_GIC_SET_DISTRIBUTOR_REG: &str = "hv_gic_set_distributor_reg";
+const OP_GIC_GET_REDISTRIBUTOR_REG: &str = "hv_gic_get_redistributor_reg";
+const OP_GIC_SET_REDISTRIBUTOR_REG: &str = "hv_gic_set_redistributor_reg";
+const OP_GIC_GET_ICC_REG: &str = "hv_gic_get_icc_reg";
+const OP_GIC_SET_ICC_REG: &str = "hv_gic_set_icc_reg";
 
 fn record<const N: usize>(fields: [(&str, LoweredValue); N]) -> LoweredValue {
     LoweredValue::Record(Arc::new(
@@ -363,6 +369,67 @@ impl Evaluator {
                 let intid = lowered_int_arg(values.get(1).cloned(), "darwin.hv_set_irq", span)?;
                 let level = lowered_bool_arg_or(values.get(2).cloned(), false, "darwin.hv_set_irq", span)?;
                 finish(OP_SET_IRQ, darwin::set_irq(vm, intid, level).map(|()| LoweredValue::Unit), span)
+            }
+            RuntimeOp::DarwinHvGicGetDistributorReg => {
+                const OP: &str = "darwin.hv_gic_get_distributor_reg";
+                let reg = lowered_int_arg(values.get(0).cloned(), OP, span)?;
+                finish(
+                    OP_GIC_GET_DISTRIBUTOR_REG,
+                    darwin::gic_get_distributor_reg(reg).map(|value| LoweredValue::Int(value as i64)),
+                    span,
+                )
+            }
+            RuntimeOp::DarwinHvGicSetDistributorReg => {
+                const OP: &str = "darwin.hv_gic_set_distributor_reg";
+                let reg = lowered_int_arg(values.get(0).cloned(), OP, span)?;
+                let value = lowered_int_arg(values.get(1).cloned(), OP, span)?;
+                finish(
+                    OP_GIC_SET_DISTRIBUTOR_REG,
+                    darwin::gic_set_distributor_reg(reg, value as u64).map(|()| LoweredValue::Unit),
+                    span,
+                )
+            }
+            RuntimeOp::DarwinHvGicGetRedistributorReg => {
+                const OP: &str = "darwin.hv_gic_get_redistributor_reg";
+                let vcpu = lowered_int_arg(values.get(0).cloned(), OP, span)?;
+                let reg = lowered_int_arg(values.get(1).cloned(), OP, span)?;
+                finish(
+                    OP_GIC_GET_REDISTRIBUTOR_REG,
+                    darwin::gic_get_redistributor_reg(vcpu, reg).map(|value| LoweredValue::Int(value as i64)),
+                    span,
+                )
+            }
+            RuntimeOp::DarwinHvGicSetRedistributorReg => {
+                const OP: &str = "darwin.hv_gic_set_redistributor_reg";
+                let vcpu = lowered_int_arg(values.get(0).cloned(), OP, span)?;
+                let reg = lowered_int_arg(values.get(1).cloned(), OP, span)?;
+                let value = lowered_int_arg(values.get(2).cloned(), OP, span)?;
+                finish(
+                    OP_GIC_SET_REDISTRIBUTOR_REG,
+                    darwin::gic_set_redistributor_reg(vcpu, reg, value as u64).map(|()| LoweredValue::Unit),
+                    span,
+                )
+            }
+            RuntimeOp::DarwinHvGicGetIccReg => {
+                const OP: &str = "darwin.hv_gic_get_icc_reg";
+                let vcpu = lowered_int_arg(values.get(0).cloned(), OP, span)?;
+                let reg = lowered_int_arg(values.get(1).cloned(), OP, span)?;
+                finish(
+                    OP_GIC_GET_ICC_REG,
+                    darwin::gic_get_icc_reg(vcpu, reg).map(|value| LoweredValue::Int(value as i64)),
+                    span,
+                )
+            }
+            RuntimeOp::DarwinHvGicSetIccReg => {
+                const OP: &str = "darwin.hv_gic_set_icc_reg";
+                let vcpu = lowered_int_arg(values.get(0).cloned(), OP, span)?;
+                let reg = lowered_int_arg(values.get(1).cloned(), OP, span)?;
+                let value = lowered_int_arg(values.get(2).cloned(), OP, span)?;
+                finish(
+                    OP_GIC_SET_ICC_REG,
+                    darwin::gic_set_icc_reg(vcpu, reg, value as u64).map(|()| LoweredValue::Unit),
+                    span,
+                )
             }
             _ => unreachable!("unexpected darwin.hv operation"),
         };
