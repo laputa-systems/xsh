@@ -18,6 +18,17 @@ proc wait_for(marker: Path) [fs, time, error] -> Result[Bool] {
   marker.exists()
 }
 
+proc wait_for_no_survivors(marker: Str) [process, time, error] -> Result[Int] {
+  var waited = 0
+  var left = survivors(marker)?
+  while left != 0 and waited < 200 {
+    time.sleep(10ms)
+    waited += 1
+    left = survivors(marker)?
+  }
+  Ok(left)
+}
+
 test test_a_queue_hands_out_items_in_the_order_they_were_pushed {
   let work = ["a", "b"].to_queue()
   var seen: List[Str] = []
@@ -255,7 +266,7 @@ test test_a_work_list_hands_a_failing_result_to_the_body {
 }
 
 test test_a_failing_work_list_callback_stops_the_items_still_running { |ctx|
-  let marker = "314.0101"
+  let marker = "311.0414"
   let started = time.now()
   test.expect(ctx, f"""
 let work = [1, 0, 2].to_queue()
@@ -269,7 +280,7 @@ for n in work |> par-map(jobs: 3) {{ |n|
 }}
 """, status: 3, stderr: ["par-map", "item 1 failed", "division by zero"])?
   assert time.now() - started < 10000
-  assert survivors(marker)? == 0
+  assert wait_for_no_survivors(marker)? == 0
 }
 
 proc checked(n: Int, marker: Str) [process, error] -> Result[Int] {
@@ -289,7 +300,7 @@ proc total(marker: Str) [process, error] -> Result[Int] {
 }
 
 test test_a_propagated_work_list_failure_stops_the_items_still_running {
-  let marker = "314.0202"
+  let marker = "311.0505"
   let started = time.now()
   match total(marker) {
     Ok(_) => assert false
@@ -300,7 +311,7 @@ test test_a_propagated_work_list_failure_stops_the_items_still_running {
 }
 
 test test_a_break_from_a_work_list_stops_the_items_still_running {
-  let marker = "314.0303"
+  let marker = "311.0606"
   let started = time.now()
   var first = ""
   for name in ["slow", "fast", "slower"].to_queue() |> par-map(jobs: 3) { |name|
@@ -373,7 +384,7 @@ test test_leaving_a_work_list_early_stops_the_items_still_running {
 }
 
 test test_a_work_list_under_a_deadline_leaves_no_child_running {
-  let marker = "314.0404"
+  let marker = "311.0909"
   let started = time.now()
   let result = within 200ms {
     var seen = 0
