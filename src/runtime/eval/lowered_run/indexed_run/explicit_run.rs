@@ -5040,6 +5040,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     .map_err(|error| indexed_error(error, span))?;
                 match view {
                     ExprView::Record(mut entries) => {
+                        let handover = super::take_spread_handover(&execution, instruction);
                         let mut peek = entries.clone();
                         let leading_spread = match peek.next() {
                             Some(Ok(RecordEntryView::Spread(_))) => peek.all(|entry| matches!(entry, Ok(RecordEntryView::Field(_, _)))),
@@ -5067,7 +5068,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                     InlineOperand::Pending => unreachable!("checked inline record field"),
                                 }
                             }
-                            return Ok(InlineOperand::Value(super::finish_leading_spread(base, overrides, Some(span))?));
+                            return Ok(InlineOperand::Value(super::finish_leading_spread(
+                                base,
+                                overrides,
+                                Some(span),
+                                handover.and_then(|slot| self.calls[index].slots.get_mut(slot)),
+                            )?));
                         }
                         let mut fields = crate::runtime::eval::RecordFieldBuffer::new();
                         if entries.len() > crate::runtime::eval::RECORD_FIELD_BUFFER_INLINE {
@@ -6719,7 +6725,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } else {
                 indexed_assignment_operand(execution, value_raw, op, value_span)?
             };
-            match self.try_eval_fast_expr(index, value_raw, value_span, 6)? {
+            let handover = (op == AssignOp::Set && !singleton)
+                .then(|| self.spread_handover_guard(index, execution, value_raw, value_span, slot))
+                .flatten();
+            let evaluated = self.try_eval_fast_expr(index, value_raw, value_span, 6)?;
+            drop(handover);
+            match evaluated {
                 InlineOperand::Value(evaluated) => {
                     self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, value_span)?;
                     return Ok(SlotStore::Stored);
@@ -6977,10 +6988,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 ImmediateRow::Assign { slot, op, value, singleton, span } => {
                     let span = span.unwrap_or(call_span);
-                    let Some(evaluated) = self.eval_immediate_operand(index, value, span)? else {
+                    let slot = slot as usize;
+                    let handover = (op == AssignOp::Set && !singleton)
+                        .then(|| self.spread_handover_guard(index, &self.calls[index].execution, value.instruction, span, slot))
+                        .flatten();
+                    let evaluated = self.eval_immediate_operand(index, value, span)?;
+                    drop(handover);
+                    let Some(evaluated) = evaluated else {
                         return Ok(BlockRun::Left);
                     };
-                    self.apply_fast_slot_assignment(index, slot as usize, op, evaluated, singleton, span)?;
+                    self.apply_fast_slot_assignment(index, slot, op, evaluated, singleton, span)?;
                 }
                 ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
                     let slot = slot as usize;
@@ -8262,6 +8279,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
         let next = self.expr_wrappers(index, instruction, span)?.wrap(instruction, span, next);
+        let _handover = match &next {
+            FrameContinuation::Assign(state)
+                if state.op == AssignOp::Set && !state.singleton && state.check.is_none()
+                    && state.root_prefix.is_none() =>
+            {
+                self.spread_handover_guard(index, &self.calls[index].execution, instruction, span, state.slot)
+            }
+            _ => None,
+        };
         let execution = self.calls[index].execution.thread_local();
         let in_place = self.expr_in_place(index, instruction);
         let (tag, payload) = indexed_value(
@@ -8413,6 +8439,28 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn slot_store_may_fail(&self, index: usize, slot: usize, span: Span) -> bool {
         Self::check_par_map_assignment(self.evaluator, &self.calls[index].execution, slot, span).is_err()
             || self.slot_outlives_context_scope(index, slot)
+    }
+
+    /// Arms the in-place spread base for an assignment of a record literal.
+    /// The hint is only set for a plain `Set` to a local slot that no root
+    /// binding, par-map capture or context scope observes outside the slot.
+    #[inline]
+    fn spread_handover_guard(
+        &self,
+        index: usize,
+        execution: &FullExecution<'_>,
+        instruction: u32,
+        span: Span,
+        slot: usize,
+    ) -> Option<super::SpreadHandoverGuard> {
+        let record = super::record_literal_instruction(execution, instruction)?;
+        if self.evaluator.indexed_root_publication_pending()
+            || self.evaluator.indexed_root_binds(&self.calls[index].slots, slot)
+            || self.slot_store_may_fail(index, slot, span)
+        {
+            return None;
+        }
+        super::arm_spread_handover(execution, record, slot)
     }
 
     fn root_write_through_blocked(&self) -> bool {
