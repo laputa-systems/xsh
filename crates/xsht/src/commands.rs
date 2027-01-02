@@ -760,7 +760,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 names: &["-j", "--jobs"],
                 arg: OptionArg::value("N"),
                 repeatable: false,
-                description: "Run N tests concurrently (default: one per CPU core capped at 32; per file half of N, 8 to 16)",
+                description: "Run N tests concurrently; cap discovery workers at N (default tests: one per CPU core capped at 32; per file half of N, 8 to 16)",
             },
             OptionSpec {
                 names: &["--timeout"],
