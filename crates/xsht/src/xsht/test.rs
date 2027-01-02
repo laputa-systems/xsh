@@ -524,7 +524,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()
     };
-    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files, !options.list && !options.list_json, command_start.map(|_| &mut phases)) {
+    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files, !options.list && !options.list_json, options.jobs, command_start.map(|_| &mut phases)) {
         Ok(native) => cases.extend(native),
         Err(NativeTestDiscoveryError::Cancelled) => {
             return native_cancellation_output()
@@ -1442,6 +1442,7 @@ fn discover_native_tests(
     progress: bool,
     prepare: bool,
     retain_prepared: bool,
+    jobs: Option<usize>,
     phases: Option<&mut impact::Phases>,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
     if progress {
@@ -1536,11 +1537,11 @@ fn discover_native_tests(
     // Loading uses one immutable workspace so roots can share module records.
     // Keep checking bounded and restore sorted file order after workers finish.
     let total = workspace.entries.len();
-    let worker_count = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .min(32)
-        .min(total);
+    let worker_count = discovery_worker_count(
+        std::thread::available_parallelism().map_or(1, usize::from),
+        total,
+        jobs,
+    );
     let next_entry = AtomicUsize::new(0);
     if progress {
         write_test_error(&format!("xsht: native test files to check: {total}\n"));
@@ -1632,6 +1633,13 @@ fn discover_native_tests(
         cases.extend(report.expect("every native test file must produce a report"));
     }
     Ok(cases)
+}
+
+// Honor explicit test concurrency during discovery too: each checker and
+// preparation worker holds transient frontend state. Preserve the existing
+// default cap and shared workspace, even when only one worker is requested.
+fn discovery_worker_count(available: usize, total: usize, jobs: Option<usize>) -> usize {
+    available.min(32).min(jobs.unwrap_or(32).max(1)).min(total)
 }
 
 #[derive(Default)]
@@ -3470,7 +3478,7 @@ mod tests {
         let mut options = runner_options();
         options.exact_ids = vec![format!("{}::one", first.display()), format!("{}::two", first.display()), format!("{}::three", second.display())];
         let selection = super::NativeTestSelection::new(&options).unwrap();
-        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true, true, None).unwrap_or_else(|_| panic!("selected native discovery failed"));
+        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true, true, None, None).unwrap_or_else(|_| panic!("selected native discovery failed"));
         assert_eq!(cases.len(), 3);
         let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
         for case in cases {
@@ -3493,10 +3501,10 @@ mod tests {
         std::fs::write(root.path().join("broken.xsh"), "test broken { this is invalid").unwrap();
         let roots = [root.path().to_owned()];
         let selection = super::NativeTestSelection::All;
-        let discover = |retain_prepared| super::discover_native_tests(
-            &roots, &super::ConfigCache::default(), &selection, false, true, retain_prepared, None,
+        let discover = |retain_prepared, jobs| super::discover_native_tests(
+            &roots, &super::ConfigCache::default(), &selection, false, true, retain_prepared, jobs, None,
         ).unwrap_or_else(|_| panic!("native discovery failed"));
-        let native = discover(true);
+        let native = discover(true, Some(1));
         let weak: Vec<_> = native.iter().filter_map(|case| match case {
             super::TestCase::Native(case) => Some(std::sync::Arc::downgrade(&case.prepared)),
             _ => None,
@@ -3505,18 +3513,36 @@ mod tests {
         assert!(weak.iter().all(|program| program.upgrade().is_some()));
         let stripped: Vec<_> = native.into_iter().map(super::TestCase::without_prepared).collect();
         assert!(weak.iter().all(|program| program.upgrade().is_none()));
-        let listed = discover(false);
-        assert_eq!(listed.len(), 4);
-        assert_eq!(stripped.len(), listed.len());
-        for (expected, actual) in stripped.iter().zip(&listed) {
-            assert_eq!(expected.id(), actual.id());
-            assert_eq!(expected.file(), actual.file());
-            match (expected, actual) {
-                (super::TestCase::Listed { .. }, super::TestCase::Listed { .. }) => {}
-                (super::TestCase::Invalid { message: a, .. }, super::TestCase::Invalid { message: b, .. }) => assert_eq!(a, b),
-                _ => panic!("listing must have the same validated identities and diagnostics"),
+        let assert_inventory = |actual: &[super::TestCase]| {
+            assert_eq!(actual.len(), 4);
+            assert_eq!(stripped.len(), actual.len());
+            for (expected, actual) in stripped.iter().zip(actual) {
+                assert_eq!(expected.id(), actual.id());
+                assert_eq!(expected.file(), actual.file());
+                match (expected, actual) {
+                    (super::TestCase::Listed { .. }, super::TestCase::Listed { .. }) => {}
+                    (super::TestCase::Invalid { message: a, .. }, super::TestCase::Invalid { message: b, .. }) => assert_eq!(a, b),
+                    _ => panic!("discovery must have the same validated identities and diagnostics"),
+                }
             }
-        }
+        };
+        let native_parallel = discover(true, Some(8));
+        assert_eq!(native_parallel.iter().filter(|case| matches!(case, super::TestCase::Native(_))).count(), 3);
+        let native_parallel: Vec<_> = native_parallel.into_iter().map(super::TestCase::without_prepared).collect();
+        assert_inventory(&native_parallel);
+        assert_inventory(&discover(false, Some(1)));
+        assert_inventory(&discover(false, Some(8)));
+    }
+
+    #[test]
+    fn discovery_worker_count_respects_explicit_jobs_and_existing_cap() {
+        assert_eq!(super::discovery_worker_count(64, 100, None), 32);
+        assert_eq!(super::discovery_worker_count(64, 100, Some(1)), 1);
+        assert_eq!(super::discovery_worker_count(64, 100, Some(8)), 8);
+        assert_eq!(super::discovery_worker_count(2, 100, Some(8)), 2);
+        assert_eq!(super::discovery_worker_count(64, 3, Some(8)), 3);
+        assert_eq!(super::discovery_worker_count(64, 0, Some(8)), 0);
+        assert_eq!(super::discovery_worker_count(64, 100, Some(64)), 32);
     }
 
     #[test]
