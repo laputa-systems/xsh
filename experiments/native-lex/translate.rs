@@ -47,12 +47,14 @@ fn refused_result(ty: &Ty) -> bool {
     unsigned(ty) || matches!(ty, Ty::Union(_)) || !ty.value_abi()
 }
 
+/// Whether the type is `Float`.
+fn is_float(ty: &Ty) -> bool { matches!(ty, Ty::Other(name) if name == "Float") }
+
 /// Whether a type is a plain cell value that can join a union of cells.
 fn cell_value(ty: &Ty) -> bool {
     match ty {
         Ty::Int | Ty::Bool | Ty::Str | Ty::Bytes | Ty::Null => true,
-        Ty::Other(name) => name == "Float",
-        _ => false,
+        ty => is_float(ty),
     }
 }
 
@@ -101,6 +103,18 @@ fn path_method_ty(name: &str, count: usize) -> Option<Ty> {
         ("components", 0) => list(Ty::Other("Path".into())),
         ("dirname" | "normalize" | "parent", 0) | ("with_ext" | "with_ext_bytes", 1) => Ty::Other("Path".into()),
         ("strip_prefix" | "relative_to", 1) => Ty::Result(Box::new(Ty::Other("Path".into()))),
+        _ => return None,
+    })
+}
+
+/// The type of a pure `Float` method.
+fn float_method_ty(name: &str, count: usize) -> Option<Ty> {
+    Some(match (name, count) {
+        ("sqrt" | "exp" | "ln" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs", 0)
+        | ("pow" | "log" | "atan2", 1) => Ty::Other("Float".into()),
+        ("floor" | "ceil" | "round", 0) => Ty::Result(Box::new(Ty::Int)),
+        ("format", 0 | 1) => Ty::Str,
+        ("format_number", 1 | 2) => Ty::Result(Box::new(Ty::Str)),
         _ => return None,
     })
 }
@@ -284,7 +298,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } | Clause::ForMap { iter, .. } => iter,
             Clause::If(condition) => condition,
         }).chain([&**key, &**value]).collect(),
-        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::EmptyMap | Expr::Slot(_)
+        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::EmptyMap | Expr::Slot(_)
         | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Capture { .. } | Expr::Refused(_) => Vec::new(),
         Expr::Variant { fields, .. } => fields.iter().collect(),
     }
@@ -494,6 +508,7 @@ fn literal_type(expr: &Expr) -> Option<Ty> {
         Expr::Null => Ty::Null,
         Expr::Unit => Ty::Unit,
         Expr::Int(_) => Ty::Int,
+        Expr::Float(_) => Ty::Other("Float".into()),
         Expr::Bool(_) => Ty::Bool,
         Expr::Str(_) => Ty::Str,
         Expr::Bytes(_) => Ty::Bytes,
@@ -532,6 +547,7 @@ fn literal(tables: &mut Tables, expr: &Expr) -> Option<String> {
         Expr::Null => Some("V::null()".into()),
         Expr::Unit => Some("V::unit()".into()),
         Expr::Int(value) => Some(format!("V::int({value}_i64)")),
+        Expr::Float(value) => Some(format!("V::float(f64::from_bits(0x{:016x}_u64))", value.to_bits())),
         Expr::Bool(value) => Some(format!("V::bool({value})")),
         Expr::Str(value) => Some(format!("V::str({value:?})")),
         Expr::Bytes(value) => Some(format!("V::bytes(&{value:?})")),
@@ -851,6 +867,7 @@ impl Translator<'_> {
             Expr::Null => Ty::Null,
             Expr::Unit => Ty::Unit,
             Expr::Int(_) => Ty::Int,
+            Expr::Float(_) => Ty::Other("Float".into()),
             Expr::Bool(_) => Ty::Bool,
             Expr::Str(_) | Expr::Format(_) => Ty::Str,
             Expr::Bytes(_) => Ty::Bytes,
@@ -893,7 +910,11 @@ impl Translator<'_> {
             Expr::EmptyMap => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
             Expr::Slot(slot) => self.slots[*slot].clone(),
             Expr::Binary { op, left, right, .. } => match op {
-                BinaryOp::Add | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => self.ty(left)?,
+                BinaryOp::Add | BinaryOp::Mul | BinaryOp::Div => self.ty(left)?,
+                BinaryOp::Rem => match self.ty(left)? {
+                    ty if is_float(&ty) => return refuse("operator Rem on Float"),
+                    ty => ty,
+                },
                 BinaryOp::Sub => match (self.ty(left)?, self.ty(right)?) {
                     (Ty::Set(left), Ty::Set(right)) => Ty::Set(Box::new(join(&left, &right)?)),
                     (left, _) => left,
@@ -971,6 +992,12 @@ impl Translator<'_> {
                         None => return refuse(format!("method {name} with {} arguments on {receiver_ty:?}", args.len())),
                     }
                 }
+                if is_float(&receiver_ty) {
+                    return match float_method_ty(name, args.len()) {
+                        Some(ty) => Ok(ty),
+                        None => refuse(format!("method {name} with {} arguments on {receiver_ty:?}", args.len())),
+                    };
+                }
                 match (receiver_ty, name.as_str(), args.len()) {
                 (Ty::Unknown, ..) => Ty::Unknown,
                 (Ty::Str, "split", 1) => list(Ty::Str),
@@ -983,6 +1010,7 @@ impl Translator<'_> {
                 (Ty::Str, "find", 1 | 2) | (Ty::Str, "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
                 (Ty::Str, "parse_int" | "parse_int_decimal", 0) => Ty::Result(Box::new(Ty::Int)),
                 (Ty::Str, "repeat", 1) => Ty::Result(Box::new(Ty::Str)),
+                (Ty::Int, "float", 0) => Ty::Other("Float".into()),
                 (Ty::Int, "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar", 1) => Ty::Int,
                 (Ty::Bytes, "len" | "byte_len", 0) => Ty::Int,
                 (Ty::Bytes, "is_empty", 0) | (Ty::Bytes, "starts_with" | "ends_with", 1) => Ty::Bool,
@@ -1470,7 +1498,7 @@ impl Translator<'_> {
             // A mutable capture is reloaded after an interpreted call or a poll, which could
             // not assign to its local while a borrow of that local is held.
             Expr::Slot(slot) => self.capture(*slot).is_none_or(|capture| !capture.mutable),
-            Expr::Str(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
+            Expr::Str(_) | Expr::Float(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => true,
             Expr::Variant { .. } => false,
             Expr::List(_) => literal(self.tables, expr).is_some(),
             Expr::Field { base, .. } if matches!(self.ty(base)?, Ty::Error(_)) => false,
@@ -1509,7 +1537,7 @@ impl Translator<'_> {
         }
         Ok(match expr {
             Expr::Str(value) if part == ".text()" => format!("{value:?}"),
-            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => {
+            Expr::Str(_) | Expr::Float(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => {
                 format!("{}.borrow(){part}", self.constant(expr).ok_or("a list that changes")?)
             }
             Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str => match part {
@@ -1801,9 +1829,9 @@ impl Translator<'_> {
         }
     }
 
-    /// A pure `Path` method call: the value it returns, or a `Result` raising its `Err`.
-    fn path_method_call(&mut self, expr: &Expr, result: bool) -> Emit<String> {
-        let Expr::Method { receiver, name, args, at: span } = expr else { return refuse("a path method of nothing") };
+    /// A pure method call on a runtime value: the value it returns, or a `Result` raising its `Err`.
+    fn method_call(&mut self, expr: &Expr, result: bool, plain: &str, failing: &str) -> Emit<String> {
+        let Expr::Method { receiver, name, args, at: span } = expr else { return refuse("a method of nothing") };
         let receiver = self.bind_r("a0", receiver)?;
         let mut code = format!("{{ {receiver}");
         let mut names = Vec::new();
@@ -1812,9 +1840,19 @@ impl Translator<'_> {
             let _ = write!(code, "let a{} = {value}; ", index + 1);
             names.push(format!("a{}", index + 1));
         }
-        let (method, unwrap) = if result { ("path_method_result", "") } else { ("path_method", "?") };
+        let (method, unwrap) = if result { (failing, "") } else { (plain, "?") };
         let _ = write!(code, "rt.{method}(a0, {name:?}, vec![{}], {}){unwrap} }}", names.join(", "), at(*span));
         Ok(code)
+    }
+
+    /// A pure `Path` method call: the value it returns, or a `Result` raising its `Err`.
+    fn path_method_call(&mut self, expr: &Expr, result: bool) -> Emit<String> {
+        self.method_call(expr, result, "path_method", "path_method_result")
+    }
+
+    /// A pure `Float` method call: the value it returns, or a `Result` raising its `Err`.
+    fn float_method_call(&mut self, expr: &Expr, result: bool) -> Emit<String> {
+        self.method_call(expr, result, "value_method", "value_method_result")
     }
 
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, span: At) -> Emit {
@@ -1898,6 +1936,9 @@ impl Translator<'_> {
             }
             if !fits(&left_ty, &right_ty) && !fits(&right_ty, &left_ty) { return refuse(format!("operator {op:?} on {left_ty:?} and {right_ty:?}")); }
             return Ok(format!("{not}same({}, {})", self.whole(left)?, self.whole(right)?));
+        }
+        if left_ty == right_ty && is_float(&left_ty) && matches!(op, BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge) {
+            return Ok(format!("({}.float() {symbol} {}.float())", self.read(left)?, self.read(right)?));
         }
         let covered = left_ty == right_ty && match op {
             BinaryOp::And | BinaryOp::Or => left_ty == Ty::Bool,
@@ -2678,7 +2719,7 @@ impl Translator<'_> {
             Expr::Slot(slot) if self.last.contains(slot) => format!("s{slot}"),
             Expr::Slot(slot) => format!("s{slot}.clone()"),
             Expr::List(items) if items.is_empty() => "V::empty_list()".into(),
-            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => match (self.constant(expr), expr) {
+            Expr::Str(_) | Expr::Float(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Path(_) | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::PreparedDefault { .. } => match (self.constant(expr), expr) {
                 (Some(constant), _) => format!("{constant}.clone()"),
                 (None, Expr::List(items)) if items.len() > 4 => {
                     let mut code = format!("{{ let mut items = Vec::with_capacity({}); ", items.len());
@@ -2777,6 +2818,14 @@ impl Translator<'_> {
                     texts.push(self.read(text)?);
                 }
                 format!("V::concat(&[{}])", texts.join(", "))
+            }
+            Expr::Binary { op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div), left, right, at: span } if is_float(&ty) => {
+                let (left_code, right_code) = (self.value(left, &Ty::Any)?, self.value(right, &Ty::Any)?);
+                if calls(left) || calls(right) {
+                    format!("{{ let left = {left_code}; let right = {right_code}; rt.value_binary(xsh::native_lex::read::BinaryOp::{op:?}, left, right, {})? }}", at(*span))
+                } else {
+                    format!("rt.value_binary(xsh::native_lex::read::BinaryOp::{op:?}, {left_code}, {right_code}, {})?", at(*span))
+                }
             }
             Expr::Binary { op: op @ (BinaryOp::Union | BinaryOp::Intersect | BinaryOp::Sub), left, right, at: span } if matches!(ty, Ty::Set(_)) => {
                 let (left_code, right_code) = (self.value(left, &Ty::Any)?, self.value(right, &Ty::Any)?);
@@ -3054,6 +3103,16 @@ impl Translator<'_> {
                     let list = self.value(receiver, &list_ty)?;
                     format!("{{ let list = {list}; rt.list_to_set(list, {})? }}", at(*span))
                 }
+                ("float", []) if self.ty(receiver)? == Ty::Int => format!("rt.int_float({})", self.value(receiver, &Ty::Int)?),
+                ("floor" | "ceil" | "round", []) | ("format_number", [_]) | ("format_number", [_, _]) if is_float(&self.ty(receiver)?) => {
+                    format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?)
+                }
+                _ if is_float(&self.ty(receiver)?) => {
+                    if matches!(float_method_ty(name, args.len()), Some(Ty::Result(_))) {
+                        return refuse(format!("a Float method {name} whose value may fail"));
+                    }
+                    self.float_method_call(expr, false)?
+                }
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { .. } | Expr::SqliteCall { .. } | Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } | Expr::Capture { .. } | Expr::ModuleCall { .. } if matches!(ty, Ty::Result(_)) => self.settled(expr, &ty)?,
@@ -3265,6 +3324,13 @@ impl Translator<'_> {
                     }
                     Expr::Method { receiver, .. } if matches!(self.ty(receiver)?, Ty::Other(known) if known == "Path") => {
                         self.path_method_call(expr, true)?
+                    }
+                    Expr::Method { receiver, name, args, .. } if is_float(&self.ty(receiver)?) => {
+                        if matches!(float_method_ty(name, args.len()), Some(Ty::Result(_))) {
+                            self.float_method_call(expr, true)?
+                        } else {
+                            return refuse(format!("the error of {name}"));
+                        }
                     }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
