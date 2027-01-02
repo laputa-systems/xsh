@@ -16,10 +16,10 @@ proc stand_in(program: Path, name: Str) {
   program.write(f"#!/bin/sh\nprintf '%s\\n' {name} \"$@\"\n", mode: 0o755)
 }
 
-proc link(installed: Install, choice = "") -> Result[List[Str], Error] {
+proc link(installed: Install, choice = "", flavor: List[Str] = []) -> Result[List[Str], Error] {
   let linker = fp"{fs.cwd()?}/dev/darwin-ld"
   env ({PATH: f"{installed.tools}:/usr/bin:/bin", XDG_CACHE_HOME: installed.cache.display(), XSH_DEV_LINKER: choice}) {
-    (run.text $linker "-o" "a b")?.lines()
+    (run.text $linker @flavor "-o" "a b")?.lines()
   }
 }
 
@@ -30,6 +30,8 @@ test test_the_linker_is_lld_unless_the_locked_mold_is_installed { |ctx|
   stand_in(fp"{installed.cache}/laputa-tools/mold/{locked}/bin/ld64.mold", "mold")
   assert link(installed)? == ["mold", "--threads=4", "-w", "-o", "a b"]
   assert link(installed, "lld")? == ["lld", "-flavor", "darwin", "-o", "a b"]
+  assert link(installed, "lld", ["-flavor", "darwin"])? == ["lld", "-flavor", "darwin", "-o", "a b"]
+  assert link(installed, flavor: ["-flavor", "darwin"])? == ["mold", "--threads=4", "-w", "-o", "a b"]
   assert link(installed, "system") is Err(_)
 }
 

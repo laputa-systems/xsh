@@ -4,6 +4,8 @@
 # XSH_DEV_LINKER=lld always takes lld; distribution builds set it. This is a shell script because
 # rustc needs a linker before an xsh exists.
 set -eu
+# rustc names the lld flavor for the target but not for build scripts.
+[ "${1-}" != -flavor ] || shift 2
 digest=012dd6ffd8c2370ad9b91dfa4738f8e9910287582d2c9116637cd0be70b5f8c7
 case ${XSH_DEV_LINKER-} in
     lld) exec rust-lld -flavor darwin "$@" ;;
