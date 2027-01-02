@@ -466,7 +466,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
     // Regex
     (
         "module.regex",
-        &["without Unicode property classes", "byte offsets", "(?m)"],
+        &["scripts and other Unicode properties are compile errors", "byte offsets", "(?m)"],
     ),
     // Linux
     (

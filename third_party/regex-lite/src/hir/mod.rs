@@ -474,6 +474,17 @@ impl Class {
                 self.ranges.push(folded);
             }
         }
+        let holds = |ch| {
+            self.predicates
+                .iter()
+                .any(|item| item.predicate.matches(ch) != item.negated)
+        };
+        if holds('a') != holds('A') {
+            self.ranges.extend([
+                ClassRange { start: 'A', end: 'Z' },
+                ClassRange { start: 'a', end: 'z' },
+            ]);
+        }
         self.canonicalize();
     }
 
@@ -655,6 +666,8 @@ pub(crate) enum Predicate {
     Digit,
     Space,
     Word,
+    /// `\p{..}`: any of these general categories.
+    Category(&'static [unicode_general_category::GeneralCategory]),
 }
 
 impl Predicate {
@@ -683,11 +696,13 @@ impl Predicate {
                             | Category::OtherNumber
                     )
             }
+            Predicate::Category(categories) => categories
+                .contains(&unicode_general_category::get_general_category(ch)),
         }
     }
 }
 
-/// One `\d`, `\s` or `\w` inside a class, or its negation.
+/// One `\d`, `\s`, `\w` or `\p{..}` inside a class, or its negation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct PredicateItem {
     pub(crate) predicate: Predicate,

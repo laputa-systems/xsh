@@ -103,8 +103,7 @@ The repository contract checks in `dev/checks` (campaign slice P2, XSH
 showed these differences from Python's `re` and `json`:
 
 - **Classes are ASCII unless the pattern says `(?u)`.** XSH regexes use
-  regex-lite: `\w`, `\d`, `\s` and `\b` match ASCII only, and `\p{...}` is
-  rejected. Python's `str` patterns are Unicode by default, so `\bfoo`
+  regex-lite: `\w`, `\d`, `\s` and `\b` match ASCII only. Python's `str` patterns are Unicode by default, so `\bfoo`
   matches in `éfoo` under XSH but not under Python. Write `(?u)` at the start
   of a pattern that needs Python's classes. `(?i)` still folds only ASCII.
 - **Look-around and backreferences work as in Python, and backtrack.** A

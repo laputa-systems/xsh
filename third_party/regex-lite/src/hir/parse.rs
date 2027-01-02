@@ -69,7 +69,7 @@ const ERR_ESCAPE_UNEXPECTED_EOF: &str =
     "saw start of escape sequence, but saw end of pattern before it finished";
 const ERR_GROUP_REFERENCE: &str = "invalid group reference";
 const ERR_UNICODE_CLASS_UNSUPPORTED: &str =
-    "Unicode character classes are not supported";
+    "expected a Unicode general category such as \\p{L} or \\p{Lu}";
 const ERR_ESCAPE_UNRECOGNIZED: &str = "unrecognized escape sequence";
 const ERR_POSIX_CLASS_UNRECOGNIZED: &str =
     "unrecognized POSIX character class";
@@ -468,9 +468,7 @@ impl<'a> Parser<'a> {
         // Put some of the more complicated routines into helpers.
         match ch {
             '0'..='9' => return self.parse_backref(),
-            'p' | 'P' => {
-                return Err(Error::new(ERR_UNICODE_CLASS_UNSUPPORTED))
-            }
+            'p' | 'P' => return self.parse_category_class(),
             'x' | 'u' | 'U' => return self.parse_hex(),
             'd' | 's' | 'w' | 'D' | 'S' | 'W' => {
                 return Ok(self.parse_perl_class());
@@ -1287,6 +1285,40 @@ impl<'a> Parser<'a> {
         Hir::class(class)
     }
 
+    /// Parse a general category class, e.g., `\p{Lu}`, `\pL` or `\P{L}`. This
+    /// assumes the parser is at the `p` or `P` and advances it to the
+    /// character immediately following the class.
+    fn parse_category_class(&self) -> Result<Hir, Error> {
+        let negated = self.char() == 'P';
+        let unsupported = || Error::new(ERR_UNICODE_CLASS_UNSUPPORTED);
+        if !self.bump() {
+            return Err(unsupported());
+        }
+        let braced = self.bump_if("{");
+        let start = self.pos();
+        if braced {
+            while !self.is_done() && self.char() != '}' {
+                self.bump();
+            }
+        } else {
+            self.bump();
+        }
+        let categories = general_categories(&self.pattern()[start..self.pos()])
+            .ok_or_else(unsupported)?;
+        if braced && !self.bump_if("}") {
+            return Err(unsupported());
+        }
+        let mut class = hir::Class::new([]);
+        class.predicates.push(hir::PredicateItem {
+            predicate: hir::Predicate::Category(categories),
+            negated,
+        });
+        if self.flags().case_insensitive {
+            class.ascii_case_fold();
+        }
+        Ok(Hir::class(class))
+    }
+
     /// A word assertion, over Unicode word characters under the `u` flag.
     fn hir_look(&self, look: hir::Look) -> Hir {
         use hir::Look::*;
@@ -1423,6 +1455,69 @@ fn into_class_item_ranges(
         }
         _ => Err(Error::new(ERR_CLASS_INVALID_ITEM)),
     }
+}
+
+/// The general categories with the given short name, or whose short name starts
+/// with the given letter.
+fn general_categories(
+    name: &str,
+) -> Option<&'static [unicode_general_category::GeneralCategory]> {
+    use unicode_general_category::GeneralCategory::*;
+
+    Some(match name {
+        "L" => &[
+            UppercaseLetter,
+            LowercaseLetter,
+            TitlecaseLetter,
+            ModifierLetter,
+            OtherLetter,
+        ],
+        "Lu" => &[UppercaseLetter],
+        "Ll" => &[LowercaseLetter],
+        "Lt" => &[TitlecaseLetter],
+        "Lm" => &[ModifierLetter],
+        "Lo" => &[OtherLetter],
+        "M" => &[NonspacingMark, SpacingMark, EnclosingMark],
+        "Mn" => &[NonspacingMark],
+        "Mc" => &[SpacingMark],
+        "Me" => &[EnclosingMark],
+        "N" => &[DecimalNumber, LetterNumber, OtherNumber],
+        "Nd" => &[DecimalNumber],
+        "Nl" => &[LetterNumber],
+        "No" => &[OtherNumber],
+        "P" => &[
+            ConnectorPunctuation,
+            DashPunctuation,
+            OpenPunctuation,
+            ClosePunctuation,
+            InitialPunctuation,
+            FinalPunctuation,
+            OtherPunctuation,
+        ],
+        "Pc" => &[ConnectorPunctuation],
+        "Pd" => &[DashPunctuation],
+        "Ps" => &[OpenPunctuation],
+        "Pe" => &[ClosePunctuation],
+        "Pi" => &[InitialPunctuation],
+        "Pf" => &[FinalPunctuation],
+        "Po" => &[OtherPunctuation],
+        "S" => &[MathSymbol, CurrencySymbol, ModifierSymbol, OtherSymbol],
+        "Sm" => &[MathSymbol],
+        "Sc" => &[CurrencySymbol],
+        "Sk" => &[ModifierSymbol],
+        "So" => &[OtherSymbol],
+        "Z" => &[SpaceSeparator, LineSeparator, ParagraphSeparator],
+        "Zs" => &[SpaceSeparator],
+        "Zl" => &[LineSeparator],
+        "Zp" => &[ParagraphSeparator],
+        "C" => &[Control, Format, Surrogate, PrivateUse, Unassigned],
+        "Cc" => &[Control],
+        "Cf" => &[Format],
+        "Cs" => &[Surrogate],
+        "Co" => &[PrivateUse],
+        "Cn" => &[Unassigned],
+        _ => return None,
+    })
 }
 
 /// Returns an iterator of character class ranges for the given named POSIX
@@ -2163,8 +2258,11 @@ bar
         assert_eq!(ERR_GROUP_REFERENCE, perr(r"(a)\0"));
         assert_eq!(ERR_GROUP_REFERENCE, perr(r"(a\1)"));
         assert_eq!(ERR_GROUP_REFERENCE, perr(r"(?P=name)(?<name>a)"));
-        assert_eq!(ERR_UNICODE_CLASS_UNSUPPORTED, perr(r"\pL"));
-        assert_eq!(ERR_UNICODE_CLASS_UNSUPPORTED, perr(r"\p{L}"));
+        for pattern in
+            [r"\p", r"\p{", r"\p{L", r"\p{}", r"\p{Greek}", r"\pX", r"[\p{L]"]
+        {
+            assert_eq!(ERR_UNICODE_CLASS_UNSUPPORTED, perr(pattern));
+        }
         assert_eq!(ERR_ESCAPE_UNRECOGNIZED, perr(r"\i"));
         assert_eq!(ERR_UNCOUNTED_REP_SUB_MISSING, perr(r"?"));
         assert_eq!(ERR_UNCOUNTED_REP_SUB_MISSING, perr(r"*"));
