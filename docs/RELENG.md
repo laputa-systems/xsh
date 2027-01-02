@@ -56,10 +56,9 @@ test and CI builds use Forge instead ([Codegen backend](DEVELOPMENT.md#codegen-b
 explicitly set on a Linux target, and the Release workflow sets
 `XSH_CODEGEN=llvm` as well.
 
-Darwin products link through the system C compiler driver without ICF: Apple's
-`ld` has no ICF option, and the pinned `rust-lld` cannot read the macOS 27 SDK
-TAPI files. Darwin `dist` products are therefore larger than an ICF-capable link
-would produce. Revisit ICF when the pinned LLVM reads the installed SDK.
+Darwin products link with the pinned `rust-lld` against the stubs in `sdk/`
+([macOS builds](DEVELOPMENT.md#macos-builds)). They do not use identical code
+folding yet, which makes them larger than they could be.
 
 ### Source revision and build info
 
