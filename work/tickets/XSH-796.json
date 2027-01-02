@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-796"
+  },
+  "title": "cheap record field updates on the hot path: counters = {...counters, f: +1} allocates per datagram",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xnet updates hot-path records with record spread: counters = {...counters, field: counters.field + 1} and session = {...session, ...} allocate a fresh record per update on every datagram. Sampler profile 07c42cdad: relay_queue_send 504 B/call (272,144 calls), handle_wg_datagram 178 B/call (272,144 calls). Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md ask 6; compare the in-place unique spread base landed in XSH-737 for slot = {...slot, ...}.",
+  "recommendation": "Support in-place field assignment on var-bound records (counters.from_wg_pkts += 1 / counters.field = value) that mutates the unique record without rebuilding it, or unboxed mutable locals for hot fields. Build on the XSH-737 unique-spread handover semantics: uniquely owned records update in place, shared ones copy once.",
+  "done_when": [
+    "Registry/language definition updated (Lean or SPEC section) for field assignment on var records, with the alias/COW rules stated.",
+    "Tests: field assignment on a unique record allocates zero (mem_track), an aliased record keeps the old value for the alias, and a per-datagram counters update in the xnet relay path drops from the 504 B/call baseline."
+  ],
+  "scope": [
+    "src/runtime/eval/lowered_run",
+    "src/runtime/eval.rs",
+    "docs/SPEC.md",
+    "tests/runtime"
+  ]
+}
