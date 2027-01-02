@@ -5,16 +5,18 @@
     "repo": "laputa-systems/xsh",
     "id": "XSH-798"
   },
-  "title": "An empty list literal passed to linux.run_confined passes check but fails to run",
+  "title": "arm64 KVM ioctl shapes and constants: VCPU_INIT, PREFERRED_TARGET, CREATE_DEVICE, GET_REG_LIST",
   "priority": "P2",
   "state": "open",
-  "problem": "`linux.run_confined(cmd, read: [p\"/\"], write: [])` passes `xsht check`, then the run stops before the first statement with `compact.indexed-build: indexed IR could not encode full_ir_verification: ground list producer has no item contract`. It was reproduced with the call inside a proc, on releases `086ec50a` and `05cec99b` and on two builds of master from 2027-01-01. The value `let nowhere: List[Path] = []` passed as `write: nowhere` works. Laputa's `packages/linux/confine.xsh` uses that form. Where: `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, the `ExprView::List` arm; `src/runtime/eval/indexed/full/verify_schemes.rs:6781`.",
-  "recommendation": "Record the parameter's declared item type for an empty list literal in a native call, as an annotated binding does, and keep the verifier's refusal. Add a case beside the indexed-build tests that runs the call, because `xsht check` does not reach this stage. Then look for other native functions whose list parameter accepts an empty literal.",
+  "problem": "xvmm's arm64 KVM lane (XVM-1) needs the arm64 KVM ioctls that the pinned runtime lacks: the guarded ioctl catalogue (src/modules/linux/net_prims/ioctl.rs CATALOGUE) and NET_CONSTANTS (crates/xsh-registry/src/records/net_sockets.rs) carry x86-only KVM request shapes. Needed: KVM_ARM_VCPU_INIT 0x4020aeae (32-byte kvm_vcpu_init, in), KVM_ARM_PREFERRED_TARGET 0x8020aeaf (32-byte kvm_vcpu_init, out), KVM_CREATE_DEVICE 0xc00caee0 (12-byte kvm_create_device, fd out), KVM_GET_REG_LIST 0xc008aeb0 (kvm_reg_list, snapshots only) and optionally KVM_ARM_VCPU_FINALIZE 0x4004aec2. Only the catalogue shape matters: the guarded ioctl passes Fixed/Counted shapes; existing ops (KVM_CREATE_VM, CREATE_VCPU, kvm_set_memory, kvm_run/take_exit/stop, KVM_IRQ_LINE, GET/SET_MP_STATE, VCPU_EVENTS, CLOCK, IRQFD) already work on arm64. Evidence: xvmm lane 3 (docs/arm64-kvm.md M1-M5, src/host/kvm_arm64.xsh, dev/xvmm-nested.xsh); CoS request 2027-01-02 10:15Z.",
+  "recommendation": "Add the arm64 KVM constants to NET_CONSTANTS and a matching Shape entry per request to the ioctl CATALOGUE: KVM_ARM_VCPU_INIT and KVM_ARM_PREFERRED_TARGET as Fixed(32), KVM_CREATE_DEVICE as Fixed(12) returning a descriptor, KVM_GET_REG_LIST as Counted { header: 8, entry: 8 } (or the shape matching sizeof(kvm_reg_list)+n*sizeof(u64)), KVM_ARM_VCPU_FINALIZE as Unsigned (4-byte arg). Keep them guarded by the existing KVM_REQUESTS (0xae) while_stopped path. Coordinate the exact shapes/tests with xvmm (ba3d351e).",
   "done_when": [
-    "A program that passes `[]` for each list parameter of linux.run_confined and process.with_confinement runs.",
-    "The verifier still refuses a forged list that has no item type."
+    "linux constants expose KVM_ARM_VCPU_INIT, KVM_ARM_PREFERRED_TARGET, KVM_CREATE_DEVICE, KVM_GET_REG_LIST and KVM_ARM_VCPU_FINALIZE with the values above, and the guarded ioctl catalogue accepts them (a request not in the catalogue still fails closed).",
+    "On an arm64 Linux host (or the xvmm nested probe) a program calls KVM_ARM_PREFERRED_TARGET, KVM_ARM_VCPU_INIT and KVM_CREATE_DEVICE (KVM_DEV_TYPE_ARM_VGIC_V3) and reads a VM/device fd; the xvmm arm64 KVM tests (src/host/kvm_arm64.xsh, dev/xvmm-nested.xsh) pass on x86_64 unchanged."
   ],
   "scope": [
-    "src/runtime/eval/indexed"
+    "crates/xsh-registry/src/records/net_sockets.rs",
+    "src/modules/linux/net_prims/ioctl.rs",
+    "tests/runtime"
   ]
 }
