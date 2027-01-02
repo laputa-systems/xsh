@@ -130,11 +130,59 @@ proc guard_block(n: Int) -> Int {
 print ${strings(300) + guard_block(16)}
 """
 
+const BOOL_VALUES = r"""var a = [i % 2 == 0 for i in range(40)]
+let b = a
+assert a == b and a.len() == 40
+a += [true]
+assert b.len() == 40 and a.len() == 41 and a[40] == true
+assert b[39] == false and a[39] == false
+a[0] = false
+assert b[0] == true and a[0] == false
+let text = json.encode(a)?
+let want = "[" + [if i == 0 { "false" } else if i < 40 { if i % 2 == 0 { "true" } else { "false" } } else { "true" } for i in range(41)].join(",") + "]"
+assert text == want
+let plain: List[Bool] = json.decode(text)?.require(List[Bool])?
+assert plain == a and a == plain
+let raw: Any = a
+assert raw.require(List[Int]) is Err(_)
+assert raw.require(List[Bool])? == a
+var c = [false for _ in range(65)]
+c[64] = true
+assert c[63] == false and c[64] == true and c.len() == 65
+let slice: List[Bool] = c[60..65]
+assert slice == [false, false, false, false, true]
+let collected: List[Bool] = collect { for i in range(32) { yield i % 3 == 0 } }
+assert collected.len() == 32 and collected[0] and !collected[1] and collected[3]
+var total = 0
+for flag in a { if flag { total += 1 } }
+assert total == 20
+let literal: List[Bool] = [true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false]
+assert literal.len() == 16 and literal[0] and !literal[1] and literal[15] == false
+var pushed = c.push(true)
+assert pushed.len() == 66 and pushed[65] == true and c.len() == 65
+var extended = literal.extend([true, false])
+assert extended.len() == 18 and extended[16] == true and extended[17] == false
+let nonempty = literal.require(NonEmpty[Bool])?
+assert nonempty.first() == true and nonempty.last() == false
+var mixed: List[Any] = [true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, 7]
+assert mixed.len() == 17 and mixed[16] == 7 and mixed[0] == true
+let choices = match literal { [head, ..tail] => tail.len(), else => -1 }
+assert choices == 15
+print ${total + b.len()}
+"""
+
 const CACHE_SCRIPT = r"""const FIXED: List[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
 const MAYBE: List[Int?] = [null, 1, null, 3, null, 5, null, 7, null, 9, null, 11, null, 13, null, 15, 17, null]
+const FLAGS: List[Bool] = [false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true, false, true]
 let built = [i for i in range(32)]
 assert built == FIXED
 assert json.decode(json.encode(built)?)?.require(List[Int])? == FIXED
+let built_flags = [i % 2 == 1 for i in range(32)]
+assert built_flags == FLAGS
+assert json.decode(json.encode(FLAGS)?)?.require(List[Bool])? == FLAGS
+var flag_copy = FLAGS
+flag_copy[0] = true
+assert FLAGS[0] == false and flag_copy[0] == true
 let opts: List[Int?] = [if i % 3 == 0 { null } else { i } for i in range(32)]
 let filled = [value ?? -1 for value in opts]
 assert filled.len() == 32 and filled[0] == -1 and filled[31] == 31
@@ -201,6 +249,13 @@ test test_dense_list_slices_negative_indices_and_nested_rows { |ctx|
   for source in [SLICES_NESTED, in_procedure(SLICES_NESTED)] {
     let output = test.expect(ctx, source, status: 0)?
     assert output.stdout == "615\n", output.stdout
+  }
+}
+
+test test_dense_list_bool_value_semantics_and_json_round_trip { |ctx|
+  for source in [BOOL_VALUES, in_procedure(BOOL_VALUES)] {
+    let output = test.expect(ctx, source, status: 0)?
+    assert output.stdout == "60\n", output.stdout
   }
 }
 
