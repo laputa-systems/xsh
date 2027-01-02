@@ -1,4 +1,5 @@
 use native_kit_release as kits
+use native_kit_release_publish as publish
 use release
 
 type Fixture = {handoff: Path, destination: Path, expected: kits.Expected, installed: kits.Installed}
@@ -186,4 +187,86 @@ test test_identical_handoffs_produce_the_same_portable_receipt { |ctx|
   let names = kits.asset_names(first.expected, TAG)?
   assert (first.destination / names.descriptor).read_text()? == (second.destination / names.descriptor).read_text()?
   assert (first.destination / names.checksums).read_text()? == (second.destination / names.checksums).read_text()?
+}
+
+
+test test_verified_stage_appends_only_kit_assets_and_refuses_existing_or_wrong_pins { |ctx|
+  let root = test.temp_dir(ctx, name: "kit-release-publisher")?
+  let f = fixture(root)?
+  let staged = prepare(f)?
+  let names = kits.asset_names(f.expected, TAG)?
+  let dist = root / "dist"
+  dist.mkdir()
+  (dist / "SHA256SUMS").write("ordinary checksums\n")
+  let wrong_expected: kits.Expected = {...f.expected, archive_sha256: f.expected.manifest_sha256}
+  assert publish.append_verified(f.destination, dist, wrong_expected, TAG, staged) is Err(_)
+  assert [item.name for item in fs.children(dist)?] == ["SHA256SUMS"]
+  let wrong_receipt: kits.Staged = {...staged, checksums_sha256: staged.descriptor_sha256}
+  assert publish.append_verified(f.destination, dist, f.expected, TAG, wrong_receipt) is Err(_)
+  assert [item.name for item in fs.children(dist)?] == ["SHA256SUMS"]
+  (dist / names.manifest).write("preserve conflicting asset")
+  assert publish.append_verified(f.destination, dist, f.expected, TAG, staged) is Err(_)
+  assert (dist / names.manifest).read_text()? == "preserve conflicting asset"
+  assert ([item.name for item in fs.children(dist)?] |> sort |> collect()) == ([names.manifest, "SHA256SUMS"] |> sort |> collect())
+  (dist / names.manifest).unlink()
+  publish.append_verified(f.destination, dist, f.expected, TAG, staged)
+  let kit_files = [names.archive, names.manifest, names.envelope, names.descriptor, names.checksums]
+  assert (dist / "SHA256SUMS").read_text()? == "ordinary checksums\n"
+  assert ([item.name for item in fs.children(dist)?] |> sort |> collect()) == (["SHA256SUMS", @kit_files] |> sort |> collect())
+  for name in kit_files {
+    assert hash.sha256(dist / name)? == hash.sha256(f.destination / name)?
+  }
+  assert publish.append_verified(f.destination, dist, f.expected, TAG, staged) is Err(_)
+}
+
+
+test test_release_cli_binds_transport_and_appends_exact_assets { |ctx|
+  for fault in ["revision", "tag", "producer", "receipt", "collision", "none"] {
+    let root = test.temp_dir(ctx, name: f"kit-release-cli-{fault}")?
+    let f = fixture(root)?
+    let staged = prepare(f)?
+    let names = kits.asset_names(f.expected, TAG)?
+    let receipt_file = root / "staging-receipt.json"
+    receipt_file.write(json.encode(staged, pretty: true)? + "\n")
+    let dist = root / "dist"
+    dist.mkdir()
+    (dist / "SHA256SUMS").write("ordinary checksums\n")
+    if fault == "collision" {
+      (dist / names.manifest).write("preserve conflicting asset")
+    }
+    let driver = fp"{fs.cwd()?}/dev/release_native_kit.xsh"
+    let original_sha = hash.sha256(receipt_file)?.hex()
+    env ({RELEASE_SHA: if fault == "revision" { "bad" } else { REVISION },
+                       RELEASE_TAG: if fault == "tag" { "release-wrong" } else { TAG },
+                       KIT_PRODUCER_REVISION: if fault == "producer" { "bad" } else { REVISION },
+                       KIT_TRANSLATOR_SHA: f.expected.identity.translator_sha256,
+                       KIT_DESCRIPTOR_SHA: f.expected.producer_descriptor_sha256,
+                       KIT_SHA: f.expected.archive_sha256, KIT_SIZE: f"{f.expected.archive_size}",
+                       KIT_MANIFEST_SHA: f.expected.manifest_sha256, KIT_ENVELOPE: f.expected.identity.toolchain_envelope,
+                       KIT_STAGE_RECEIPT_SHA: if fault == "receipt" { f.expected.archive_sha256 } else { original_sha }}) {
+      let attempt = run.capture --text ${ctx.xsh_bin} $driver -- ${f.destination} $receipt_file $dist
+      assert (dist / "SHA256SUMS").read_text()? == "ordinary checksums\n"
+      if fault == "none" {
+        assert attempt.status.ok, attempt.stderr
+        assert "verified and appended exactly five release native-kit assets" in attempt.stdout
+        let kit_files = [names.archive, names.manifest, names.envelope, names.descriptor, names.checksums]
+        assert ([item.name for item in fs.children(dist)?] |> sort |> collect()) == (["SHA256SUMS", @kit_files] |> sort |> collect())
+        for name in kit_files {
+          assert hash.sha256(dist / name)? == hash.sha256(f.destination / name)?
+          assert fs.stat(dist / name, follow_symlinks: false)?.mode.bit_and(0o7777) == 0o644
+        }
+      } else {
+        assert !attempt.status.ok, attempt.stdout
+        if fault == "collision" {
+          assert "release asset already exists" in attempt.stderr, attempt.stderr
+          assert (dist / names.manifest).read_text()? == "preserve conflicting asset"
+          assert ([item.name for item in fs.children(dist)?] |> sort |> collect()) == ([names.manifest, "SHA256SUMS"] |> sort |> collect())
+        } else {
+          let detail = if fault == "receipt" { "transported staging receipt digest mismatch" } else { "native-kit release revision mismatch" }
+          assert detail in attempt.stderr, attempt.stderr
+          assert [item.name for item in fs.children(dist)?] == ["SHA256SUMS"]
+        }
+      }
+    }
+  }
 }
