@@ -134,7 +134,7 @@ fn module_docs(module: &str) -> ApiDocs {
         "cpu" => ("CPU capability queries.", ""),
         "darwin" => (
             "Apple Silicon Hypervisor.framework virtualization: VMs, guest memory, vCPUs, registers, interrupts and the GIC.",
-            "Every entry acts on the host through Hypervisor.framework and requires the com.apple.security.hypervisor entitlement; the process effect makes those calls explicit. On any other platform, and on Intel macOS, every entry including hv_registers, hv_sys_registers and hv_simd_registers fails with HvError.Unsupported. A binary without the entitlement fails with HvError.Denied, and a second hv_vm_create while the process VM lives fails with HvError.Busy. The module owns at most one VM per process and one host thread per vCPU, because Hypervisor.framework binds a vCPU and its registers to the thread that created it: hv_vcpu_create starts that thread, hv_resume arms it without waiting, hv_exited returns a descriptor that becomes readable when the vCPU has an exit, hv_take_exit reports the exit once and clears it, and hv_stop asks every running vCPU of the VM to leave the guest, which reports Canceled. A vCPU's registers, system registers and timer state are readable and writable only while it is stopped, which is the state after hv_take_exit and before hv_resume; hv_resume refuses a vCPU whose exit has not been taken. vm, vcpu and the descriptor hv_exited returns are integers the script owns: hv_vm_destroy destroys any remaining vCPUs, hv_vcpu_destroy stops a running vCPU first, and the descriptor is closed with unix.close_fd. hv_vm_map pins the SharedMap it maps: memory.close fails with fs-map while a VM maps any of it, and hv_vm_unmap, hv_vm_destroy or closing the mapping's range release the pin. Guest addresses, host offsets and lengths are multiples of hv_page_size, a positive length cannot wrap, and two live mappings cannot share guest addresses or host pages. GIC entries report HvError.Unsupported when the host lacks the GIC v3 device; Hypervisor.framework has no destroy for it, so hv_gic_destroy releases XSH's claim and the device ends with the VM.",
+            "Every entry acts on the host through Hypervisor.framework and requires the com.apple.security.hypervisor entitlement; the process effect makes those calls explicit. On any other platform, and on Intel macOS, every entry including hv_registers, hv_sys_registers and hv_simd_registers fails with HvError.Unsupported. A binary without the entitlement fails with HvError.Denied, and a second hv_vm_create while the process VM lives fails with HvError.Busy. The module owns at most one VM per process and one host thread per vCPU, because Hypervisor.framework binds a vCPU and its registers to the thread that created it: hv_vcpu_create starts that thread, hv_resume arms it without waiting, hv_exited returns a descriptor that becomes readable when the vCPU has an exit, hv_take_exit reports the exit once and clears it, and hv_stop asks every running vCPU of the VM to leave the guest, which reports Canceled. A vCPU's registers, system registers and timer state are readable and writable only while it is stopped, which is the state after hv_take_exit and before hv_resume; hv_resume refuses a vCPU whose exit has not been taken. vm, vcpu and the descriptor hv_exited returns are integers the script owns: hv_vm_destroy destroys any remaining vCPUs, hv_vcpu_destroy stops a running vCPU first, and the descriptor is closed with unix.close_fd. hv_vm_map pins the SharedMap it maps: memory.close fails with fs-map while a VM maps any of it, and hv_vm_unmap, hv_vm_destroy or closing the mapping's range release the pin. Guest addresses, host offsets and lengths are multiples of hv_page_size, a positive length cannot wrap, and two live mappings cannot share guest addresses or host pages. GIC entries report HvError.Unsupported when the host lacks the GIC v3 device; Hypervisor.framework has no destroy for it, so hv_gic_destroy releases XSH's claim and the device ends with the VM. GIC v3 state accessors read and write distributor, redistributor and ICC registers of the created device; redistributor and ICC accesses run on the vCPU's own thread.",
         ),
         "diff" => ("Unified diff generation.", ""),
         "dns" => (
@@ -2689,6 +2689,36 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("darwin", "hv_set_irq") => Some((
             "Sets the level of an SPI interrupt line, an alias of hv_set_spi.",
             "Hypervisor.framework drives only SPI lines through the host, so intid is validated against the SPI range exactly as hv_set_spi does.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_get_distributor_reg") => Some((
+            "Reads a GIC distributor register of the VM's GIC v3 device.",
+            "reg is a GICD MMIO offset: 0..0x10000 and 4-byte aligned, with 8-byte alignment required in the 64-bit IROUTER range 0x6000..0x8000; any other offset fails with HvError.Invalid before Hypervisor.framework is called. GICD_CTLR is 0x0000 and GICD_IROUTERn is 0x6100 plus eight times (intid - 32). The VM must have a GIC created with hv_gic_create; reading an unknown register reports the framework's error, and a host without a GIC v3 device fails with HvError.Unsupported.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_set_distributor_reg") => Some((
+            "Writes a GIC distributor register of the VM's GIC v3 device.",
+            "reg follows the same 0..0x10000 offset and 4-byte or 8-byte alignment rules as hv_gic_get_distributor_reg, and value is the register's 64-bit pattern as a signed integer, so a negative value keeps its two's-complement bits. Writes to read-only or unknown registers fail with the framework's HvError.Invalid or HvError.Unsupported, which a snapshot restore may ignore; the VM must have a GIC created with hv_gic_create.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_get_redistributor_reg") => Some((
+            "Reads a GIC redistributor register of a vCPU.",
+            "vcpu is a live vCPU handle created after hv_gic_create, and reg is a byte offset into its 128 KiB redistributor frame: 0..0x20000 and 4-byte aligned; any other offset or an unknown vCPU handle fails with HvError.Invalid before Hypervisor.framework is called. The frame covers GICR_TYPER 0x0008, GICR_PIDR2 0xffe8 and the SGI_base registers 0x10080 IGROUPR0, 0x10100 ISENABLER0, 0x10180 ICENABLER0, 0x10200 ISPENDR0, 0x10280 ICPENDR0, 0x10300 ISACTIVER0, 0x10380 ICACTIVER0, 0x10400..0x1041c IPRIORITYR0-7 and 0x10c00/0x10c04 ICFGR0/1; an unknown register inside the frame reports the framework's HvError.Invalid or HvError.Unsupported. Hypervisor.framework requires the vCPU to exist with its MPIDR_EL1 affinity set (hv_set_sys_reg with .MpidrEl1), and runs the access on the vCPU's own thread; before the affinity is set the framework refuses redistributor access with HvError.Denied.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_set_redistributor_reg") => Some((
+            "Writes a GIC redistributor register of a vCPU.",
+            "vcpu and reg follow the same rules as hv_gic_get_redistributor_reg, and value is the register's 64-bit pattern as a signed integer, so a negative value keeps its two's-complement bits. Writes to read-only or unknown registers fail with the framework's HvError.Invalid or HvError.Unsupported, which a snapshot restore may ignore; the vCPU must have been created after hv_gic_create with its MPIDR_EL1 affinity set, and the access runs on its own thread.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_get_icc_reg") => Some((
+            "Reads a GIC ICC CPU-interface system register of a vCPU.",
+            "vcpu is a live vCPU handle created after hv_gic_create, and reg is an ARM ICC system register encoding: 0xc665 SRE_EL1, 0xc664 CTLR_EL1, 0xc666 IGRPEN0_EL1, 0xc667 IGRPEN1_EL1, 0xc230 PMR_EL1, 0xc643 BPR0_EL1, 0xc663 BPR1_EL1, 0xc644 AP0R0_EL1 or 0xc648 AP1R0_EL1; any other encoding or an unknown vCPU handle fails with HvError.Invalid before Hypervisor.framework is called. The vCPU must exist with the GIC, and the access runs on the vCPU's own thread.",
+            &["darwin", "hv", "virtualization"],
+        )),
+        ("darwin", "hv_gic_set_icc_reg") => Some((
+            "Writes a GIC ICC CPU-interface system register of a vCPU.",
+            "vcpu and reg follow the same rules as hv_gic_get_icc_reg, and value is the register's 64-bit pattern as a signed integer, so a negative value keeps its two's-complement bits. Writes to read-only registers such as SRE_EL1 or CTLR_EL1 may fail and surface the framework's HvError.Invalid or HvError.Unsupported, which a snapshot restore may ignore; the vCPU must exist with the GIC and the access runs on its own thread.",
             &["darwin", "hv", "virtualization"],
         )),
         _ => None,
