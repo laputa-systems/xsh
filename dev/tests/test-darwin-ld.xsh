@@ -19,7 +19,7 @@ proc stand_in(program: Path, name: Str) {
 proc link(installed: Install, choice = "") -> Result[List[Str], Error] {
   let linker = fp"{fs.cwd()?}/dev/darwin-ld"
   env ({PATH: f"{installed.tools}:/usr/bin:/bin", XDG_CACHE_HOME: installed.cache.display(), XSH_DEV_LINKER: choice}) {
-    (run.text $linker "-flavor" "darwin" "-o" "a b")?.lines()
+    (run.text $linker "-o" "a b")?.lines()
   }
 }
 
