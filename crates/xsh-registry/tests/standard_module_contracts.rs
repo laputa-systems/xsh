@@ -182,7 +182,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ),
     (
         "module.net.upload",
-        &["`User-Agent: xsh/<version>`", "redirect_limit and fail_status behave as for net.request"],
+        &["`User-Agent: xsh/<version>`", "redirect_limit, fail_status and public_only behave as for net.request"],
     ),
     ("module.net.download", &[".NAME.RANDOM.tmp", "created exclusively", "fs.temp_sibling"]),
     ("module.net.pool", &["idle_timeout must be positive"]),
