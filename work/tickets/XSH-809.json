@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-809"
+  },
+  "title": "A failed par-map callback can leave its running items alive when the script ends on Linux",
+  "priority": "P2",
+  "state": "open",
+  "problem": "On 2027-01-02 `tests/xsh/par-map-work-list.xsh::test_a_failing_work_list_callback_stops_the_items_still_running` failed in the native shard of three unrelated branches: feat/xsh-789-gic-state, fix/xsh-787-test-discovery-mem and docs/discover-port-findings (job 165041692848). The script had already exited 3 when `survivors(marker)? == 0` found 3 processes with the marker `311.0404` in their arguments. Ten runs of the file on macOS passed. It is not known whether the processes outlive the script or are only listed while they end.",
+  "recommendation": "On a loaded Linux host, run the test in a loop and record the state and parent of each survivor. If they end by themselves, have the script reap the items it stopped before it exits. If they keep sleeping, find the item that started after the stop was sent.",
+  "done_when": [
+    "The cause is recorded here, with the state of the survivors.",
+    "The test passes 200 times in a row on a loaded Linux host without a retry or a longer wait."
+  ],
+  "scope": [
+    "src/runtime/eval",
+    "tests/xsh/par-map-work-list.xsh"
+  ]
+}
