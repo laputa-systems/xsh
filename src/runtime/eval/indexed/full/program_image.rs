@@ -1739,6 +1739,19 @@ fn take_dense_width(input: &mut ImageReader<'_>) -> ImageResult<()> {
     Ok(())
 }
 
+fn put_dense_bool_width(output: &mut ImageWriter) -> ImageResult<()> {
+    output.u32(super::DENSE_BOOL_WIDTH_BITS);
+    Ok(())
+}
+
+fn take_dense_bool_width(input: &mut ImageReader<'_>) -> ImageResult<()> {
+    let width = input.u32()?;
+    if width != super::DENSE_BOOL_WIDTH_BITS {
+        return malformed(format!("dense bool list width is {width} bits where one is required"));
+    }
+    Ok(())
+}
+
 impl ImageCodec for LoweredValue {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         match self {
@@ -1810,6 +1823,12 @@ impl ImageCodec for LoweredValue {
                 values.values.put(output)?;
                 values.present.put(output)?;
             }
+            LoweredValue::DenseList(crate::runtime::eval::DenseList::Bools(values)) => {
+                output.u8(17);
+                put_dense_bool_width(output)?;
+                ImageCodec::put(&values.len, output)?;
+                values.bits.put(output)?;
+            }
             _ => return unsupported("prepared constant holds a runtime value"),
         }
         Ok(())
@@ -1851,6 +1870,23 @@ impl ImageCodec for LoweredValue {
                     crate::runtime::eval::DenseOptInts { values, present },
                 )))
             }
+            17 => {
+                take_dense_bool_width(input)?;
+                let len: usize = ImageCodec::take(input)?;
+                let bits: Vec<u64> = ImageCodec::take(input)?;
+                if bits.len() != len.div_ceil(64) {
+                    return malformed(format!(
+                        "dense bool list has {} bitmap words for {len} elements",
+                        bits.len()
+                    ));
+                }
+                if len % 64 != 0 && bits.last().is_some_and(|word| word >> (len % 64) != 0) {
+                    return malformed(format!("dense bool list has bits past {len} elements"));
+                }
+                LoweredValue::DenseList(crate::runtime::eval::DenseList::Bools(Arc::new(
+                    crate::runtime::eval::DenseBools { len, bits },
+                )))
+            }
             _ => return malformed("prepared constant tag is invalid"),
         }))
     }
@@ -1864,7 +1900,11 @@ fn dense_list_constants_round_trip_through_the_prepared_constant_codec() {
         values: (0..20).map(i64::from).collect(),
         present: vec![0b10101],
     })));
-    for (value, tag) in [(ints, 15u8), (opt, 16u8)] {
+    let bools = LoweredValue::DenseList(DenseList::Bools(Arc::new(crate::runtime::eval::DenseBools {
+        len: 70,
+        bits: vec![0b10101, 0b10],
+    })));
+    for (value, tag) in [(ints, 15u8), (opt, 16u8), (bools, 17u8)] {
         let mut output = ImageWriter::default();
         value.put(&mut output).unwrap();
         assert_eq!(output.bytes[0], tag);
@@ -1901,6 +1941,40 @@ fn dense_list_constants_refuse_a_foreign_width_or_short_presence_words() {
     let decoded = LoweredValue::take(&mut input).unwrap();
     input.finish().unwrap();
     assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(_))));
+
+    let mut wrong_bool_width = ImageWriter::default();
+    wrong_bool_width.u8(17);
+    wrong_bool_width.u32(8);
+    ImageCodec::put(&0usize, &mut wrong_bool_width).unwrap();
+    Vec::<u64>::new().put(&mut wrong_bool_width).unwrap();
+    let error = LoweredValue::take(&mut ImageReader::new(&wrong_bool_width.bytes)).unwrap_err();
+    assert!(format!("{error:?}").contains("dense bool list width"), "{error:?}");
+
+    let mut short_bool = ImageWriter::default();
+    short_bool.u8(17);
+    short_bool.u32(super::DENSE_BOOL_WIDTH_BITS);
+    ImageCodec::put(&65usize, &mut short_bool).unwrap();
+    vec![0u64; 1].put(&mut short_bool).unwrap();
+    let error = LoweredValue::take(&mut ImageReader::new(&short_bool.bytes)).unwrap_err();
+    assert!(format!("{error:?}").contains("bitmap words"), "{error:?}");
+
+    let mut padding = ImageWriter::default();
+    padding.u8(17);
+    padding.u32(super::DENSE_BOOL_WIDTH_BITS);
+    ImageCodec::put(&5usize, &mut padding).unwrap();
+    vec![1u64 << 5].put(&mut padding).unwrap();
+    let error = LoweredValue::take(&mut ImageReader::new(&padding.bytes)).unwrap_err();
+    assert!(format!("{error:?}").contains("bits past"), "{error:?}");
+
+    let mut valid_bool = ImageWriter::default();
+    valid_bool.u8(17);
+    valid_bool.u32(super::DENSE_BOOL_WIDTH_BITS);
+    ImageCodec::put(&65usize, &mut valid_bool).unwrap();
+    vec![0b10101u64, 1].put(&mut valid_bool).unwrap();
+    let mut input = ImageReader::new(&valid_bool.bytes);
+    let decoded = LoweredValue::take(&mut input).unwrap();
+    input.finish().unwrap();
+    assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::Bools(values)) if values.len() == 65));
 }
 
 impl ImageCodec for PreparedConstantOrigin<TypeId> {

@@ -819,6 +819,7 @@ pub(super) fn lowered_constant_list(items: Vec<LoweredValue>) -> LoweredValue {
 pub(super) enum LoweredListBuilder {
     Ints(Vec<i64>),
     OptInts { values: Vec<i64>, present: Vec<u64> },
+    Bools { len: usize, bits: Vec<u64> },
     Items(Vec<LoweredValue>),
 }
 
@@ -864,6 +865,13 @@ impl LoweredListBuilder {
                     }
                 }).collect());
             }
+            Self::Bools { len, bits } => {
+                let len = std::mem::take(len);
+                let bits = std::mem::take(bits);
+                *self = Self::Items((0..len).map(|index| {
+                    LoweredValue::Bool(bits.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0))
+                }).collect());
+            }
         }
     }
 
@@ -883,6 +891,9 @@ impl LoweredListBuilder {
                     values.push(0);
                     if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
                     *self = Self::OptInts { values, present };
+                }
+                LoweredValue::Bool(flag) if values.is_empty() => {
+                    *self = Self::Bools { len: 1, bits: vec![u64::from(flag)] };
                 }
                 other => {
                     let values = std::mem::take(values);
@@ -909,6 +920,18 @@ impl LoweredListBuilder {
                     self.push_held(other);
                 }
             },
+            Self::Bools { len, bits } => match value {
+                LoweredValue::Bool(flag) => {
+                    let index = *len;
+                    *len += 1;
+                    if bits.len() <= index / 64 { bits.push(0); }
+                    if flag { bits[index / 64] |= 1u64 << (index % 64); }
+                }
+                other => {
+                    self.degrade_to_items();
+                    self.push_held(other);
+                }
+            },
         }
     }
 
@@ -920,7 +943,7 @@ impl LoweredListBuilder {
     ) -> Result<(), RuntimeError> {
         if splice {
             self.degrade_to_items();
-        } else if !matches!(self, Self::Items(_)) && !matches!(value, LoweredValue::Int(_) | LoweredValue::Null) {
+        } else if !matches!(self, Self::Items(_)) && !matches!(value, LoweredValue::Int(_) | LoweredValue::Null | LoweredValue::Bool(_)) {
             self.degrade_to_items();
         }
         if let Self::Items(items) = self {
@@ -938,6 +961,9 @@ impl LoweredListBuilder {
             Self::OptInts { values, present } if values.len() >= LOWERED_SHARED_LIST_THRESHOLD => {
                 LoweredValue::DenseList(super::DenseList::OptInts(Arc::new(super::DenseOptInts { values, present })))
             }
+            Self::Bools { len, bits } if len >= LOWERED_SHARED_LIST_THRESHOLD => {
+                LoweredValue::DenseList(super::DenseList::Bools(Arc::new(super::DenseBools { len, bits })))
+            }
             Self::Ints(values) => LoweredValue::List(values.into_iter().map(LoweredValue::Int).collect()),
             Self::OptInts { values, present } => LoweredValue::List(values.into_iter().enumerate().map(|(index, number)| {
                 if present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0) {
@@ -945,6 +971,9 @@ impl LoweredListBuilder {
                 } else {
                     LoweredValue::Null
                 }
+            }).collect()),
+            Self::Bools { len, bits } => LoweredValue::List((0..len).map(|index| {
+                LoweredValue::Bool(bits.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0))
             }).collect()),
             Self::Items(items) => lowered_held_value(LoweredValue::List(items)),
         }
@@ -988,6 +1017,8 @@ mod held_value_tests {
         assert_eq!(items.len(), 16);
         let held_again = lowered_held_value(LoweredValue::DenseList(items.clone()));
         assert!(matches!(held_again, LoweredValue::DenseList(same) if same.len() == 16));
+        let bools = lowered_held_value(LoweredValue::List(vec![LoweredValue::Bool(true); 16]));
+        assert!(matches!(bools, LoweredValue::DenseList(super::super::DenseList::Bools(values)) if values.len() == 16));
         let shared = lowered_held_value(LoweredValue::List(vec![LoweredValue::Str("a".into()); 16]));
         let LoweredValue::SharedList(items) = shared else {
             panic!("a held list of sixteen non-scalar items shares its storage")
@@ -1012,8 +1043,32 @@ mod held_value_tests {
             .collect();
         let optional = lowered_constant_list(optional);
         assert!(matches!(optional, LoweredValue::DenseList(super::super::DenseList::OptInts(values)) if values.len() == 20));
+        let flags = (0..20).map(|index| LoweredValue::Bool(index % 2 == 0)).collect();
+        let flags = lowered_constant_list(flags);
+        assert!(matches!(flags, LoweredValue::DenseList(super::super::DenseList::Bools(values)) if values.len() == 20 && values.bits.len() == 1));
         let names = lowered_constant_list(vec![LoweredValue::Str("x".into()); 16]);
         assert!(matches!(names, LoweredValue::SharedList(items) if items.len() == 16));
+    }
+
+    #[test]
+    fn a_bool_list_literal_builds_a_bitmap_and_degrades_when_a_non_bool_arrives() {
+        let statement_span = Span::new(crate::source::SourceId::new(0), 0, 1);
+        let mut built = LoweredListBuilder::new();
+        for index in 0..16 {
+            built.append_held(LoweredValue::Bool(index % 2 == 0), false, statement_span).unwrap();
+        }
+        assert!(matches!(built.finish(), LoweredValue::DenseList(super::super::DenseList::Bools(values)) if values.len() == 16 && values.bits.len() == 1));
+        let mut mixed = LoweredListBuilder::with_capacity(17);
+        for index in 0..16 {
+            mixed.push_held(LoweredValue::Bool(index % 2 == 0));
+        }
+        mixed.push_held(LoweredValue::Int(7));
+        assert!(matches!(mixed.finish(), LoweredValue::SharedList(items) if items.len() == 17 && items[16] == LoweredValue::Int(7)));
+        let mut small = LoweredListBuilder::new();
+        for index in 0..15 {
+            small.push_held(LoweredValue::Bool(index % 2 == 0));
+        }
+        assert!(matches!(small.finish(), LoweredValue::List(items) if items.len() == 15));
     }
 
     #[test]
@@ -5601,7 +5656,10 @@ pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
         (LoweredValue::DenseList(dense), Type::List(item)) => {
             let int = LoweredValue::Int(0);
             let null = LoweredValue::Null;
-            (!dense.has_int() || lowered_value_fits(&int, item)) && (!dense.has_null() || lowered_value_fits(&null, item))
+            let flag = LoweredValue::Bool(true);
+            (!dense.has_int() || lowered_value_fits(&int, item))
+                && (!dense.has_null() || lowered_value_fits(&null, item))
+                && (!dense.has_bool() || lowered_value_fits(&flag, item))
         }
         (LoweredValue::List(items), Type::List(item)) => items.iter().all(|value| lowered_value_fits(value, item)),
         (LoweredValue::SharedList(items), Type::List(item)) => {
