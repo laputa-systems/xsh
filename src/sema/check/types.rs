@@ -17,6 +17,105 @@ use std::collections::BTreeSet;
 use crate::modules::api_spec;
 use xsh_registry::types::BuiltinTypeName;
 
+// Expand an otherwise indistinguishable diagnostic label, not the type's
+// ordinary Display. Refuse the whole expansion on any limit or unsupported
+// composite rather than publishing a partial label.
+fn expanded_record_mismatch_label(ty: &Type) -> Option<String> {
+    use std::fmt::{self, Write as _};
+    const MAX_DEPTH: usize = 32;
+    const MAX_NODES: usize = 256;
+    const MAX_BYTES: usize = 8192;
+
+    struct Bounded {
+        text: String,
+        nodes: usize,
+    }
+
+    impl fmt::Write for Bounded {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            if text.len() > MAX_BYTES - self.text.len() {
+                return Err(fmt::Error);
+            }
+            self.text.push_str(text);
+            Ok(())
+        }
+    }
+
+    fn render(ty: &Type, out: &mut Bounded, depth: usize) -> fmt::Result {
+        if depth > MAX_DEPTH || out.nodes >= MAX_NODES {
+            return Err(fmt::Error);
+        }
+        out.nodes += 1;
+        match ty {
+            Type::Record(fields) => {
+                out.write_str("{")?;
+                for (index, (name, field)) in fields.iter().enumerate() {
+                    if index != 0 { out.write_str(", ")?; }
+                    write!(out, "{name}: ")?;
+                    render(field, out, depth + 1)?;
+                }
+                out.write_str("}")
+            }
+            Type::List(inner) | Type::Stream(inner) | Type::Set(inner) => {
+                let prefix = match ty {
+                    Type::List(_) => "List[",
+                    Type::Stream(_) => "Stream[",
+                    _ => "Set[",
+                };
+                out.write_str(prefix)?;
+                render(inner, out, depth + 1)?;
+                out.write_str("]")
+            }
+            Type::Map(key, inner) => {
+                out.write_str("Map[")?;
+                if key.as_ref() != &Type::Str {
+                    render(key, out, depth + 1)?;
+                    out.write_str(", ")?;
+                }
+                render(inner, out, depth + 1)?;
+                out.write_str("]")
+            }
+            Type::Optional(inner) => {
+                render(inner, out, depth + 1)?;
+                out.write_str("?")
+            }
+            Type::Result(ok, err) => {
+                out.write_str("Result[")?;
+                render(ok, out, depth + 1)?;
+                out.write_str(", ")?;
+                render(err, out, depth + 1)?;
+                out.write_str("]")
+            }
+            Type::Union(members) => {
+                out.write_str("Union[")?;
+                for (index, member) in members.iter().enumerate() {
+                    if index != 0 { out.write_str(", ")?; }
+                    render(member, out, depth + 1)?;
+                }
+                out.write_str("]")
+            }
+            // These displays can recursively expand unsupported composites.
+            // Do not invoke them outside this budget.
+            Type::Callable(_) | Type::Validated(_) => Err(fmt::Error),
+            // Explicit leaf inventory: any added type must be considered here.
+            Type::BuiltinParameter(_) | Type::Inference(_) | Type::Any | Type::Unknown |
+            Type::Invalid | Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float |
+            Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree | Type::Regex |
+            Type::Path | Type::ErasedRecord | Type::Module(_) | Type::DynamicModule |
+            Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_) |
+            Type::ErrorVariant { .. } | Type::ErrorFacet(_) | Type::ProcessError | Type::Function(_) |
+            Type::Command | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock |
+            Type::FsFile | Type::SharedMap | Type::SshSession | Type::SqliteDb |
+            Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream |
+            Type::Http2Connection | Type::Unit | Type::Tag(_) | Type::SchemeCallable(_) => write!(out, "{ty}"),
+        }
+    }
+
+    let mut out = Bounded { text: String::new(), nodes: 0 };
+    render(ty, &mut out, 0).ok()?;
+    Some(out.text)
+}
+
 // The generic producer requires the entire payload to fit one error domain.
 // Ordinary assignability asks a different question of an un-narrowed union.
 pub(super) fn producer_error_domain_fits(actual: &Type, domain: &Type) -> bool {
@@ -1054,10 +1153,24 @@ impl Checker {
                 crate::sema::types::ModuleOrigin::Unknown | crate::sema::types::ModuleOrigin::JoinedStatic(_) => "module".to_string(),
             };
             (label(expected), label(actual))
-        } else if matches!((expected, actual), (Type::Record(_), Type::Record(_))) {
-            (label(expected), label(actual))
         } else {
-            (expected.to_string(), actual.to_string())
+            let (short_expected, short_actual) = if matches!((expected, actual), (Type::Record(_), Type::Record(_))) {
+                (label(expected), label(actual))
+            } else {
+                (expected.to_string(), actual.to_string())
+            };
+            if short_expected != short_actual {
+                return (short_expected, short_actual);
+            }
+            // Keep existing labels unless both bounded expansions complete
+            // and actually distinguish the types.
+            if let (Some(expected), Some(actual)) = (
+                expanded_record_mismatch_label(expected),
+                expanded_record_mismatch_label(actual),
+            ) {
+                if expected != actual { return (expected, actual); }
+            }
+            (short_expected, short_actual)
         }
     }
 
@@ -1576,6 +1689,31 @@ mod nullable_join_tests;
 mod identical_expectation_tests {
     use super::{BTreeMap, Checker, Composite, Name, Span, Type};
     use crate::sema::check::CheckOptions;
+
+    #[test]
+    fn nested_record_diagnostic_expansion_is_bounded() {
+        let parsed = crate::syntax::parser::Parser::parse_source_arena_only(crate::source::SourceId::new(0), "let value = 1\n");
+        parsed.arena.symbol_owner().with_current(|| {
+            use super::expanded_record_mismatch_label as expand;
+            let mut deep = Type::Int;
+            for _ in 0..32 { deep = Type::List(Box::new(deep)); }
+            assert!(expand(&deep).is_some());
+            assert!(expand(&Type::List(Box::new(deep))).is_none());
+
+            let record = |count: usize, name_width: usize| Type::Record(Composite::new(
+                (0..count).map(|index| (Name::intern(&format!("f{index}_{}", "x".repeat(name_width))), Type::Int)).collect::<BTreeMap<_, _>>()
+            ));
+            assert!(expand(&record(32, 8)).is_some());
+            assert!(expand(&record(256, 0)).is_none());
+            assert!(expand(&record(40, 256)).is_none());
+
+            // Both old short labels must survive when either expansion fails.
+            let left = Type::Record(Composite::new(BTreeMap::from([(Name::intern("p"), record(1, 3))])));
+            let right = Type::Record(Composite::new(BTreeMap::from([(Name::intern("p"), record(256, 0))])));
+            let checker = Checker::new(CheckOptions::default());
+            assert_eq!(checker.mismatch_labels(&left, &right), ("{p: Record}".to_owned(), "{p: Record}".to_owned()));
+        });
+    }
 
     #[test]
     fn identical_expectations_report_nothing_and_unchecked_values_still_report() {
