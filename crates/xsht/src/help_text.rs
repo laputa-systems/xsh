@@ -692,8 +692,10 @@ input check (`recheck_us`).
 including setup and cleanup. Within `phases`, `discovery_us` covers setup
 and inventory, `load_us` reads and loads modules, `check_prepare_us` spans
 parallel checking and preparation, and `execution_us` spans case execution.
-`check_worker_us` and `prepare_worker_us` sum worker durations within
-`check_prepare_us`. These sums can exceed wall time. Check the command exit
+`check_worker_us` sums checking durations within `check_prepare_us`.
+`prepare_worker_us` sums module preparations, including those performed
+lazily in execution before a file's first test. These sums can exceed wall
+time. Check the command exit
 status as well as the report. Use ignored or out-of-tree paths for the
 index and reports.
 
