@@ -5,7 +5,8 @@ use super::{
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::pem::PemObject;
 use rustls::client::Resumption;
-use rustls::{ClientConnection, Connection, ServerConfig, ServerConnection};
+use rustls::server::WebPkiClientVerifier;
+use rustls::{ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection};
 use std::net::{Shutdown, TcpStream};
 
 /// The TLS protocol version a server is limited to.
@@ -31,8 +32,17 @@ impl TlsServerCredentials {
     /// that does not match the leaf fails with `net-credentials`. `version`
     /// limits the handshake to one protocol version; without it the client
     /// chooses between TLS 1.2 and TLS 1.3. `alpn` are the application
-    /// protocols to agree on one of, most wanted first.
-    pub fn load(cert_chain: &Path, key: &Path, version: Option<TlsVersion>, alpn: Vec<Vec<u8>>) -> NetResult<Self> {
+    /// protocols to agree on one of, most wanted first. `client_ca` is a PEM
+    /// CA bundle; when given, the handshake requires a client certificate
+    /// signed by a certificate in it, and an unusable bundle fails with
+    /// `net-ca-certificate`.
+    pub fn load(
+        cert_chain: &Path,
+        key: &Path,
+        version: Option<TlsVersion>,
+        alpn: Vec<Vec<u8>>,
+        client_ca: Option<&Path>,
+    ) -> NetResult<Self> {
         graviola_cpu::require().map_err(hardware_error)?;
         let chain = CertificateDer::pem_slice_iter(&read_pem(cert_chain)?)
             .collect::<Result<Vec<_>, _>>()
@@ -42,16 +52,26 @@ impl TlsServerCredentials {
         }
         let private_key = PrivateKeyDer::from_pem_slice(&read_pem(key)?)
             .map_err(|error| credentials_error(key, error))?;
+        let client_roots = client_ca.map(load_client_roots).transpose()?;
         let versions = match version {
             Some(TlsVersion::Tls12) => &[&rustls::version::TLS12][..],
             Some(TlsVersion::Tls13) => &[&rustls::version::TLS13][..],
             None => rustls::DEFAULT_VERSIONS,
         };
-        let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        let provider = Arc::new(default_provider());
+        let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_protocol_versions(versions)
-            .map_err(|error| NetError::new("net-tls", error.to_string()))?
-            .with_no_client_auth()
-            .with_single_cert(chain, private_key)
+            .map_err(|error| NetError::new("net-tls", error.to_string()))?;
+        let builder = match client_roots {
+            Some(roots) => {
+                let verifier = WebPkiClientVerifier::builder_with_provider(roots, provider)
+                    .build()
+                    .map_err(|error| NetError::new("net-ca-certificate", error.to_string()))?;
+                builder.with_client_cert_verifier(verifier)
+            }
+            None => builder.with_no_client_auth(),
+        };
+        let mut config = builder.with_single_cert(chain, private_key)
             .map_err(|error| {
                 NetError::new(
                     "net-credentials",
@@ -122,6 +142,19 @@ pub fn client_handshake_error(error: &io::Error) -> NetError {
 
 fn read_pem(path: &Path) -> NetResult<Vec<u8>> {
     fs::read(path).map_err(|error| credentials_error(path, error))
+}
+
+fn load_client_roots(path: &Path) -> NetResult<Arc<RootCertStore>> {
+    let bytes = fs::read(path)
+        .map_err(|error| NetError::new("net-ca-certificate", format!("{}: {error}", path.display())))?;
+    let certificates = trust::parse_root_bundle(&bytes)
+        .map_err(|error| NetError::new("net-ca-certificate", format!("{}: {}", path.display(), error.message)))?;
+    let mut roots = RootCertStore::empty();
+    for certificate in certificates {
+        roots.add(certificate)
+            .map_err(|error| NetError::new("net-ca-certificate", format!("{}: {error}", path.display())))?;
+    }
+    Ok(Arc::new(roots))
 }
 
 fn credentials_error(path: &Path, error: impl std::fmt::Display) -> NetError {
@@ -324,6 +357,43 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/tests/fixtures/http-tls").join(name)
     }
 
+    fn fixture_roots() -> RootCertStore {
+        let mut roots = RootCertStore::empty();
+        for certificate in CertificateDer::pem_slice_iter(&fs::read(fixture("ca.pem")).unwrap()) {
+            roots.add(certificate.unwrap()).unwrap();
+        }
+        roots
+    }
+
+    fn client_config(client_auth: Option<(&str, &str)>) -> ClientConfig {
+        let builder = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(fixture_roots());
+        match client_auth {
+            Some((chain, key)) => {
+                let chain = CertificateDer::pem_slice_iter(&fs::read(fixture(chain)).unwrap())
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let key = PrivateKeyDer::from_pem_slice(&fs::read(fixture(key)).unwrap()).unwrap();
+                builder.with_client_auth_cert(chain, key).unwrap()
+            }
+            None => builder.with_no_client_auth(),
+        }
+    }
+
+    fn server_credentials(client_ca: Option<&str>) -> TlsServerCredentials {
+        let client_ca = client_ca.map(fixture);
+        TlsServerCredentials::load(
+            &fixture("leaf.pem"),
+            &fixture("leaf.key"),
+            None,
+            Vec::new(),
+            client_ca.as_deref(),
+        )
+        .unwrap()
+    }
+
     /// Runs `client` over an established session and returns what the server
     /// receives after the bytes `ping`, once the client is done with it.
     fn receive_after_ping(
@@ -333,24 +403,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let peer = thread::spawn(move || {
-            let mut roots = RootCertStore::empty();
-            for certificate in CertificateDer::pem_slice_iter(&fs::read(fixture("ca.pem")).unwrap()) {
-                roots.add(certificate.unwrap()).unwrap();
-            }
-            let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
             let name = ServerName::try_from("localhost").unwrap();
-            let session = ClientConnection::new(Arc::new(config), name).unwrap();
+            let session = ClientConnection::new(Arc::new(client_config(None)), name).unwrap();
             let mut stream = StreamOwned::new(session, TcpStream::connect(address).unwrap());
             stream.write_all(b"ping").unwrap();
             client(stream);
         });
         let (socket, _) = listener.accept().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let credentials = TlsServerCredentials::load(&fixture("leaf.pem"), &fixture("leaf.key"), version, Vec::new()).unwrap();
+        let credentials = TlsServerCredentials::load(&fixture("leaf.pem"), &fixture("leaf.key"), version, Vec::new(), None).unwrap();
         let mut server = credentials.accept(socket).unwrap();
         while server.handshake().unwrap() != TlsStep::Done(()) {
             thread::yield_now();
@@ -397,5 +458,96 @@ mod tests {
     fn a_socket_closed_without_ending_the_session_is_an_error() {
         let end = receive_after_ping(None, drop);
         assert_eq!(end.map_err(|error| error.kind()), Err(io::ErrorKind::UnexpectedEof));
+    }
+
+    #[test]
+    fn a_client_certificate_signed_by_the_client_ca_connects() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || -> io::Result<()> {
+            let name = ServerName::try_from("localhost").unwrap();
+            let config = client_config(Some(("client.pem", "client.key")));
+            let session = ClientConnection::new(Arc::new(config), name).unwrap();
+            let mut stream = StreamOwned::new(session, TcpStream::connect(address).unwrap());
+            stream.write_all(b"ping")?;
+            stream.conn.send_close_notify();
+            stream.flush()
+        });
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let credentials = server_credentials(Some("client-ca.pem"));
+        let mut server = credentials.accept(socket).unwrap();
+        while server.handshake().unwrap() != TlsStep::Done(()) {
+            thread::yield_now();
+        }
+        assert_eq!(server.connection.peer_certificates().map(|certificates| certificates.len()), Some(1));
+        let mut buffer = [0; 16];
+        let mut received = 0;
+        loop {
+            match server.recv(&mut buffer[received..]) {
+                Ok(TlsStep::Done(0)) => break,
+                Ok(TlsStep::Done(count)) => received += count,
+                Ok(_) => thread::yield_now(),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert_eq!(&buffer[..received], b"ping");
+        peer.join().unwrap().unwrap();
+    }
+
+    fn refused_client_handshake(client_auth: Option<(&'static str, &'static str)>, client_ca: &str) -> io::ErrorKind {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || -> io::Result<()> {
+            let name = ServerName::try_from("localhost").unwrap();
+            let session = ClientConnection::new(Arc::new(client_config(client_auth)), name).unwrap();
+            let mut stream = StreamOwned::new(session, TcpStream::connect(address).unwrap());
+            stream.write_all(b"ping")?;
+            let mut response = [0; 16];
+            let _ = stream.read(&mut response);
+            Ok(())
+        });
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let credentials = server_credentials(Some(client_ca));
+        let mut server = credentials.accept(socket).unwrap();
+        let error = loop {
+            match server.handshake() {
+                Ok(TlsStep::Done(())) => panic!("handshake completed with an unacceptable client"),
+                Ok(_) => thread::yield_now(),
+                Err(error) => break error,
+            }
+        };
+        drop(server);
+        let _ = peer.join().unwrap();
+        error.kind()
+    }
+
+    #[test]
+    fn a_client_without_a_certificate_is_refused() {
+        assert_eq!(refused_client_handshake(None, "client-ca.pem"), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_client_certificate_from_another_ca_is_refused() {
+        assert_eq!(
+            refused_client_handshake(Some(("client.pem", "client.key")), "ca.pem"),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn an_unusable_client_ca_is_a_trust_store_failure() {
+        for path in [PathBuf::from("/nonexistent/client-ca.pem"), fixture("client.key")] {
+            let error = TlsServerCredentials::load(
+                &fixture("leaf.pem"),
+                &fixture("leaf.key"),
+                None,
+                Vec::new(),
+                Some(&path),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, "net-ca-certificate", "{}", path.display());
+        }
     }
 }
