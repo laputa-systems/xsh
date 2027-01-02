@@ -6,6 +6,7 @@
 ##! `built-ratchets` qualifies a ratchets program that was already built, which `--program` names.
 ##! Example: xsh dev/ci_native_program.xsh -- correctness --work "$work" --interpreter "$xsh" --inventory "$input"
 
+use native_stuff_input as stuff_input
 use performance.measure
 
 const FIXTURES = "dev/fixtures/native-program"
@@ -54,6 +55,7 @@ type Package = {image: Str, proof: Str, sources: Str, generated: Str}
 type FrozenInput = {name: Str, sha256: Str, size: Int}
 type InputLock = {inputs: List[FrozenInput]}
 type Receipt = {stderr: Bytes, calls: List[Str]}
+type StuffCase = {name: Str, argv: List[Str], skipped: Str?, status: Int, stdout: Str, stderr: Str?, witness: List[Str]}
 
 pure command(program: Program, argv: List[Str]) -> List[Str] {
   if let artifact = program.artifact { [artifact.display(), @argv] } else { [program.xsh.display(), program.script.display(), "--", @argv] }
@@ -388,6 +390,172 @@ proc signals(ctx: Context, sources: Path, self_test: Bool) [fs, process, env, ti
 proc checked_invocation(ctx: Context, program: Program, argv: List[Str], observe: Bool, max_wait = 180s) [fs, process, env, time, error] -> Result[Exit, Error] {
   let output = invoke(ctx, program, argv, "off", observe, max_wait:)?
   result(program, output.status, output.stdout, output.stderr, observe)
+}
+
+# Remove only witnesses bound to the exact generated index/name table, and
+# the exact executable identity of a single structured status-3 diagnostic.
+pure stuff_result(program: Program, status: Int, stdout: Bytes, stderr: Bytes, observed: Bool, table: Map[Str]) -> Result[Exit, Error] {
+  let executable = (program.artifact ?? program.xsh).display()
+  var calls = []
+  var diagnostics = 0
+  let stable = collect {
+    for line in stderr.utf8()?.split("\n") {
+      if line.starts_with(DISPATCH) {
+        guard observed else { fail "unexpected dispatch in ordinary or uninstrumented execution" }
+        let fields = line.split("\t")
+        guard fields.len() == 3 and fields[0] == "xsh-native-dispatch" else { fail "malformed Stuff dispatch receipt" }
+        let index = fields[1] as Int
+        guard index >= 0 and f"{index}" == fields[1] and fields[1] in table and table[fields[1]] == fields[2] else { fail "Stuff dispatch differs from exact generated table" }
+        calls += [fields[2]]
+      } else if line.starts_with("executable: ") {
+        guard status == 3 and line == "executable: " + executable else { fail "wrong Stuff diagnostic executable identity" }
+        diagnostics += 1
+        yield "executable: <invoked program>"
+      } else {
+        yield line
+      }
+    }
+  }
+  guard diagnostics == (if status == 3 { 1 } else { 0 }) else { fail "missing or duplicate diagnostic executable identity" }
+  Exit(status:, stdout:, stderr: bytes.from_text(stable.join("\n")), dispatch: calls)
+}
+
+proc stuff_table(ctx: Context, script: Path) [fs, error] -> Result[Map[Str], Error] {
+  let packaging = package_path(ctx, script)?
+  let rows = fp"{packaging}/compiled.rs".read_lines()? |> where .trim().starts_with("Native { index: ") |> collect
+  var table: Map[Str] = {}
+  for row in rows {
+    let fields = row.trim().split(", name: \"")
+    guard fields.len() == 2 and fields[0].starts_with("Native { index: ") else { fail "invalid Stuff generated table row" }
+    let key = fields[0]["Native { index: ".byte_len()..]
+    let index = key as Int
+    let name = fields[1].split("\"")[0]
+    guard index >= 0 and f"{index}" == key and !name.is_empty() and key not in table else { fail "invalid or duplicate Stuff generated table row" }
+    table[key] = name
+  }
+  guard !table.is_empty() else { fail "Stuff generated dispatch table is empty" }
+  fp"{ctx.work}/stuff-native-table.txt".write_lines(rows)
+  table
+}
+
+proc stuff_observation(ctx: Context, stuff: Path, script: Path, revision: Str) [fs, error] -> Result[Package, Error] {
+  let path = fp"{ctx.repo}/.work/native-program/real-stuff-observation.json"
+  let qualification = fp"{ctx.repo}/.work/native-program/real-stuff-observation-qualification.json"
+  for file in [path, qualification] {
+    guard file.resolve()? == file and fs.stat(file, follow_symlinks: false)?.kind == "file" else { fail "Stuff observation receipt must be canonical regular file" }
+  }
+  let raw = json.read(path)?.require(Map[Any])?
+  let receipt = json.read(qualification)?.require(Map[Any])?
+  guard receipt["revision"].require(Str)? == revision and receipt["stuff_revision"].require(Str)? == stuff_input.REVISION and
+    receipt["observation_sha256"].require(Str)? == measure.sha256_file(path)? and receipt["clean_checkout_before_and_after"].require(Bool) and
+    receipt["named_test_passed"].require(Bool) and receipt["authority"].require(Str)? == "none" and
+    raw["format"].require(Str)? == "xsh-native-stuff-path-filter-observation/1" and raw["authority"].require(Str)? == "none" and
+    raw["kit_identity"].require(Str)? == "not-checked" and raw["runtime_eligibility"].require(Str)? == "not-checked" and
+    raw["observed_proof_identity"].require(Str)? == f"xsh-native-embedded-v1:{revision}" and
+    raw["operand"].require(Str)? == script.display() and raw["canonical"].require(Str)? == script.display() and
+    raw["importer"].require(Str)? == script.display() and raw["cwd"].require(Str)? == ctx.repo.display() and
+    raw["project_root"].require(Str)? == stuff.display() else { fail "Stuff observation does not bind exact revision and checkout" }
+  let image = raw["image_sha256"].require(Str)?
+  let proof = raw["proof_sha256"].require(Str)?
+  let sources = raw["sources_sha256"].require(Str)?
+  guard [image, proof, sources] |> all rx"^[0-9a-f]{64}$".matches(.) else { fail "invalid Stuff observed member digest" }
+  measure.write_json(fp"{ctx.work}/stuff-observed-package.json", {revision, receipt_sha256: measure.sha256_file(path)?,
+    qualification_sha256: measure.sha256_file(qualification)?, image, proof, sources, authority: "none"})
+  Package(image:, proof:, sources:, generated: "")
+}
+
+proc stuff_checked_package(ctx: Context, script: Path) [fs, error] -> Result[Package, Error] {
+  let packaging = package_path(ctx, script)?
+  guard packaging.resolve()? == packaging else { fail "noncanonical Stuff build package directory" }
+  for name in ["image", "proof", "sources", "compiled.rs"] {
+    let file = fp"{packaging}/{name}"
+    let metadata = fs.stat(file, follow_symlinks: false)?
+    guard file.resolve()? == file and metadata.kind == "file" and metadata.size > 0 else { fail "invalid Stuff build package member" }
+  }
+  package_identity(ctx, script)
+}
+
+# Exercise the actual checkout, never a copied source or synthetic wrapper.
+proc stuff_invoke(ctx: Context, stuff: Path, program: Program, row: StuffCase, label: Str, observe: Bool, table: Map[Str]) [fs, process, env, time, error] -> Result[Exit, Error] {
+  var overlay: Map[Str] = {LC_ALL: "C", XSH_PREPARED_CACHE: "off", XSH_NATIVE_TEST_DISPATCH: if observe { "1" } else { "0" }}
+  let remove = [@ISOLATE, "XSH_PREPARED_CACHE_VERIFY", "XSH_PREPARED_CACHE_ORACLE", "SKIPPED_OK"] |> where . != "XSH_NATIVE_TEST_DISPATCH" |> collect
+  if let skipped = row.skipped { overlay["SKIPPED_OK"] = skipped }
+  let unset = remove |> where { |name| !(name in overlay.keys()) } |> collect
+  let argv = command(program, row.argv)
+  let launched = measure.launch(argv, stuff, overlay, unset, 180s, ctx.work)?
+  let prefix = fp"{ctx.work}/stuff-{row.name}-{label}"
+  fp"{prefix}.stdout.txt".write(launched.stdout)
+  fp"{prefix}.stderr".write(launched.stderr)
+  let actual = stuff_result(program, launched.status, launched.stdout, launched.stderr, observe, table)?
+  fp"{prefix}.canonical.stderr".write(actual.stderr)
+  measure.write_json(fp"{prefix}.json", {argv, cwd: stuff.display(), overlay, unset, status: launched.status,
+    stdout_sha256: launched.stdout.sha256().hex(), stderr_sha256: launched.stderr.sha256().hex(), canonical_stderr_sha256: actual.stderr.sha256().hex(), dispatch: actual.dispatch})
+  actual
+}
+
+proc stuff_routes(ctx: Context, stuff: Path) [fs, process, env, time, error, io] {
+  guard !ctx.work.starts_with(stuff) and !ctx.repo.starts_with(stuff) else { fail "Stuff proof must not write into the consumer checkout" }
+  stuff_input.verify(stuff, ctx.repo, ctx.work)
+  let source = fp"{stuff}/xsh/ci/path_filter.xsh"
+  let revision = stuff_input.output(["git", "rev-parse", "HEAD"], ctx.repo, ctx.work)?
+  guard env.get("XSH_SOURCE_REVISION")? == revision and stuff == fp"{ctx.repo}/.work/native-program/stuff" else { fail "Stuff scope must use the same tested revision and checkout as observation" }
+  let expected = stuff_observation(ctx, stuff, source, revision)?
+  guard !package_path(ctx, source)?.exists(follow_symlinks: false) else { fail "Stuff qualification needs a fresh build package directory" }
+  let program = Program(xsh: ctx.interpreter, script: source, artifact: null)
+  let candidate = build_program(ctx, source, "stuff-path-filter-program", false)?
+  guard let artifact = candidate.artifact else { fail "Stuff qualification requires actual native executable" }
+  let artifact_sha = measure.sha256_file(artifact)?
+  guard artifact.resolve()? == artifact and fs.stat(artifact, follow_symlinks: false)?.kind == "file" and artifact.executable() else { fail "invalid Stuff native artifact" }
+  let interpreter_sha = measure.sha256_file(ctx.interpreter)?
+  let package = stuff_checked_package(ctx, source)?
+  guard package.image == expected.image and package.proof == expected.proof and package.sources == expected.sources else { fail "Stuff canonical package differs from the same-load observation" }
+  let table = stuff_table(ctx, source)?
+  measure.write_json(fp"{ctx.work}/stuff-built-package.json", {revision, package, artifact_sha256: artifact_sha, interpreter_sha256: interpreter_sha, route: "source-cargo-direct"})
+  let paths_table = ".github/ci-changed-paths.txt"
+  let clear = "build=false\nfleet=false\n"
+  let fleet = "build=false\nfleet=true\n"
+  let all = "build=true\nfleet=true\n"
+  let a = ["parse_job", "job_result", "problems"]
+  let p = ["report", "groups_of", "glob_matches"]
+  let rows: List[StuffCase] = [
+    {name: "aggregate-success", argv: ["aggregate", "python-free=success"], skipped: null, status: 0, stdout: "", stderr: "", witness: a},
+    {name: "aggregate-real-gate", argv: ["aggregate", "changes=success", "fleet-policy=success", "rust=skipped", "ecosystem-smoke=skipped", "mypypi-linux-native=skipped", "dynamic-musl=skipped", "pipeline-independence=skipped", "worker-runtime=skipped"], skipped: "true", status: 0, stdout: "", stderr: "", witness: a},
+    {name: "aggregate-skip-allowed", argv: ["aggregate", "python-free=skipped"], skipped: "true", status: 0, stdout: "", stderr: "", witness: a},
+    {name: "aggregate-skip-refused", argv: ["aggregate", "python-free=skipped"], skipped: "false", status: 1, stdout: "", stderr: "not ok: python-free was skipped, but the filter did not skip it\n", witness: a},
+    {name: "aggregate-failure-order", argv: ["aggregate", "rust=failure", "ecosystem-smoke=cancelled", "worker-runtime="], skipped: "true", status: 1, stdout: "", stderr: "not ok: rust failure\nnot ok: ecosystem-smoke cancelled\nnot ok: worker-runtime has no result\n", witness: a},
+    {name: "aggregate-required", argv: ["aggregate", "changes=skipped", "fleet-policy=skipped", "rust=success"], skipped: "true", status: 1, stdout: "", stderr: "not ok: changes was skipped, but the filter did not skip it\nnot ok: fleet-policy was skipped, but the filter did not skip it\n", witness: a},
+    {name: "aggregate-verbatim", argv: ["aggregate", "rust=unknown=more", "job space=failed with space", "Δ=失敗"], skipped: null, status: 1, stdout: "", stderr: "not ok: rust unknown=more\nnot ok: job space failed with space\nnot ok: Δ 失敗\n", witness: a},
+    {name: "aggregate-dash", argv: ["aggregate", "--flag=success"], skipped: null, status: 0, stdout: "", stderr: "", witness: a},
+    {name: "aggregate-malformed", argv: ["aggregate", "rust=success", "--"], skipped: null, status: 3, stdout: "", stderr: null, witness: []},
+    {name: "aggregate-empty", argv: ["aggregate", ""], skipped: null, status: 3, stdout: "", stderr: null, witness: []},
+    {name: "paths-empty", argv: ["paths", paths_table], skipped: null, status: 0, stdout: clear, stderr: "", witness: []},
+    {name: "paths-docs", argv: ["paths", paths_table, "docs/roadmap.md"], skipped: null, status: 0, stdout: clear, stderr: "", witness: p},
+    {name: "paths-fleet", argv: ["paths", paths_table, "xsh/repomod/cli.xsh"], skipped: null, status: 0, stdout: fleet, stderr: "", witness: p},
+    {name: "paths-mixed", argv: ["paths", paths_table, "docs/roadmap.md", "xsh/repomod/cli.xsh", "Cargo.lock"], skipped: null, status: 0, stdout: all, stderr: "", witness: p},
+    {name: "paths-space-unicode", argv: ["paths", paths_table, "tests/fixtures/sp ace/a b.txt", "Δ/名字"], skipped: null, status: 0, stdout: all, stderr: "", witness: p},
+    {name: "paths-literal-empty", argv: ["paths", paths_table, ""], skipped: null, status: 0, stdout: all, stderr: "", witness: p},
+  ]
+  for row in rows {
+    let ordinary = stuff_invoke(ctx, stuff, program, row, "ordinary", false, table)?
+    guard ordinary.status == row.status and ordinary.stdout == bytes.from_text(row.stdout) else { fail f"Stuff {row.name}: ordinary result differs from pinned oracle" }
+    if let stderr = row.stderr {
+      guard ordinary.stderr == bytes.from_text(stderr) else { fail f"Stuff {row.name}: ordinary stderr differs from pinned oracle" }
+    } else {
+      guard !ordinary.stderr.is_empty() else { fail f"Stuff {row.name}: ordinary failure lacked diagnostic" }
+    }
+    let native = stuff_invoke(ctx, stuff, candidate, row, "native", false, table)?
+    let observed = stuff_invoke(ctx, stuff, candidate, row, "dispatch", true, table)?
+    parity(f"Stuff {row.name} native", ordinary, native)
+    parity(f"Stuff {row.name} dispatch", ordinary, observed)
+    guard row.witness.is_empty() or (row.witness |> any { |name| saw(observed.dispatch, name) }) else {
+      fail f"Stuff {row.name}: no actual named workload helper dispatched"
+    }
+    guard measure.sha256_file(artifact)? == artifact_sha and measure.sha256_file(ctx.interpreter)? == interpreter_sha and stuff_checked_package(ctx, source)? == package else { fail "Stuff executable, interpreter or generated package changed" }
+  }
+  stuff_input.verify(stuff, ctx.repo, ctx.work)
+  measure.write_json(fp"{ctx.work}/stuff-execution-summary.json", {format: "xsh-native-stuff-execution/1", authority: "none", route: "source-cargo-direct", revision, package, interpreter_sha256: interpreter_sha,
+    stuff_revision: stuff_input.REVISION, cwd: stuff.display(), source: source.display(), artifact_sha256: artifact_sha, rows: rows.len(), passed: true})
+  print f"real Stuff ordinary/native/dispatch parity: {rows.len()} rows"
 }
 
 # Observe the same owned native inventory executable once, after its existing
@@ -1760,7 +1928,8 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     cargo: {form: "--cargo PATH", default: "cargo"},
     inventory: {form: "--inventory PATH", default: ""},
     xts: {form: "--xts PATH", default: ""},
-    scope: {form: "--scope all|inventory|interruptions|scanner|width|ratchets", default: "all"},
+    stuff: {form: "--stuff PATH", default: ""},
+    scope: {form: "--scope all|inventory|interruptions|scanner|width|ratchets|stuff", default: "all"},
     program: {form: "--program PATH", default: ""},
     rounds: {form: "--rounds N", default: 3},
     kit_dir: {form: "--kit-dir PATH", default: ""},
@@ -1793,14 +1962,22 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   guard (fs.children(ctx.work)? |> count()) == 0 and fs.stat(ctx.work)?.mode % 64 == 0 else {
     fail "qualification requires an empty, private work directory"
   }
+  guard options.stuff == "" or (options.action == "correctness" and options.scope == "stuff") else { fail "--stuff requires correctness --scope stuff" }
   if options.action in ["measure", "measure-kit"] { benchmark(ctx, options.rounds); return }
   guard options.program != "" == (options.action == "built-ratchets") else { fail "--program names the program of built-ratchets" }
   if options.action == "built-ratchets" { ratchets(ctx, false, built: fp"{options.program}".resolve()?); return }
   guard options.action in ["self-test", "correctness"] else { fail "unknown qualification mode" }
   let self_test = options.action == "self-test"
   let scope = options.scope
-  guard scope in ["all", "inventory", "interruptions", "scanner", "width", "ratchets"] else { fail "unknown correctness scope" }
+  guard scope in ["all", "inventory", "interruptions", "scanner", "width", "ratchets", "stuff"] else { fail "unknown correctness scope" }
   guard !self_test or scope == "all" else { fail "self-test exercises all interpreter controls" }
+  if scope == "stuff" {
+    guard !self_test and options.stuff != "" else { fail "Stuff execution gate requires a pinned real checkout" }
+    let stuff = fp"{options.stuff}"
+    guard stuff.resolve()? == stuff else { fail "Stuff checkout path must be absolute and canonical" }
+    stuff_routes(ctx, stuff)
+    return
+  }
   if self_test { check_budget_control(); check_kit_receipt_control() }
   if !self_test and scope in ["all", "inventory"] { inventory(ctx) }
   if scope in ["all", "interruptions"] {

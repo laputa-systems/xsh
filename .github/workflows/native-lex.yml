@@ -344,6 +344,17 @@ jobs:
           path: .work/native-program/xts
           persist-credentials: false
 
+      - name: Check out the exact Stuff path-filter consumer
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/stuff
+          ref: 47be2c7c87abc2903bcb57471e8f65206eb3ee23
+          path: .work/native-program/stuff
+          persist-credentials: false
+
+      - name: Verify the real Stuff checkout and pinned inputs
+        run: dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_native_program_container.xsh -- verify-real-stuff
+
       - name: Build and qualify the actual generated programs
         env:
           XSH_SOURCE_REVISION: ${{ github.sha }}

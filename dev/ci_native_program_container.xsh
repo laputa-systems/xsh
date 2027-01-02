@@ -2,11 +2,13 @@
 ##! The public Cargo dev alias is warmed before timing, as is the strict Forge runtime.
 ##! Correctness and timing both use the same revision-matched static interpreter and the actual Cargo alias.
 
+use native_stuff_input as stuff_input
 use performance.measure
 
 const FORGE = "/opt/forge/bin/forge"
 const TARGET = "x86_64-unknown-linux-musl"
 const XSH = "/opt/xsh/xsh"
+const REAL_STUFF_TEST = "runner::native_program::real_stuff_observation_qualification::actual_stuff_path_filter_package_witness"
 
 proc checked(argv: List[Str]) [process, error, io] {
   print f"+ {argv.join(" ")}"
@@ -77,7 +79,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json", "native-dense-bool-unit.stdout.txt", "native-dense-bool-unit.stderr", "native-dense-bool-unit.json", "native-dense-row-unit.stdout.txt", "native-dense-row-unit.stderr", "native-dense-row-unit.json", "native-dense-list-unit.stdout.txt", "native-dense-list-unit.stderr", "native-dense-list-unit.json", "real-stuff-unit.stdout.txt", "real-stuff-unit.stderr", "real-stuff-unit.json", "real-stuff-observation.json", "real-stuff-observation-qualification.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   publish_result_files(fp"{work}/checker-module-phases", fp"{published}/checker-module-phases")
@@ -100,7 +102,7 @@ export proc publish_evidence(work: Path) [fs, error] {
     "caught-hard-local-interp", "caught-hard-local-native", "caught-hard-nested-interp", "caught-hard-nested-native",
     @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
   ]
-  for scope in ["inventory", "interruptions", "scanner", "width", "ratchets", "timing"] {
+  for scope in ["inventory", "interruptions", "scanner", "width", "ratchets", "timing", "stuff"] {
     let source = fp"{work}/qualify-{scope}"
     continue unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
     let dest = fp"{published}/qualify-{scope}"
@@ -132,6 +134,57 @@ proc qualify_manifest_units(root: Path, work: Path, scratch: Path, revision: Str
     status: unit.status, expected, observed, running, summaries, passed,
     stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
   guard passed else { fail f"native-lex {unit_filter} unit gate must run and pass exactly its named tests" }
+}
+
+# Dedicated real consumer proof; no synthetic checkout and no launch.
+proc qualify_real_stuff_observation(root: Path, work: Path, scratch: Path, revision: Str) [fs, process, env, time, error] {
+  let stuff = fp"{work}/stuff"
+  let observation = fp"{work}/real-stuff-observation.json"
+  stuff_input.verify(stuff, root, scratch)
+  guard !observation.exists(follow_symlinks: false) else { fail "real Stuff witness receipt already exists" }
+  let argv = [FORGE, "test", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--lib", "--features", "native-lex", "--", "--exact", REAL_STUFF_TEST, "--ignored", "--format", "pretty", "--test-threads=1"]
+  let unit = measure.launch(argv, root, {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}, ["XSH_MODULE_PATH"], 1800s, scratch)?
+  fp"{work}/real-stuff-unit.stdout.txt".write(unit.stdout)
+  fp"{work}/real-stuff-unit.stderr".write(unit.stderr)
+  let lines = (unit.stdout as Str).lines()
+  let expected = [f"test {REAL_STUFF_TEST} ... ok"]
+  let observed = lines |> where .starts_with("test ") and !.starts_with("test result: ") |> sort |> collect
+  let running = lines |> where .starts_with("running ") and (.ends_with(" test") or .ends_with(" tests")) |> collect
+  let summaries = lines |> where .starts_with("test result: ") |> collect
+  let passed = unit.status == 0 and running == ["running 1 test"] and observed == expected and summaries.len() == 1 and
+    summaries[0].starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;")
+  measure.write_json(fp"{work}/real-stuff-unit.json", {revision, stuff_revision: stuff_input.REVISION, target: TARGET, profile: "verification", feature: "native-lex", argv,
+    status: unit.status, expected, observed, running, summaries, passed, stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
+  stuff_input.verify(stuff, root, scratch)
+  guard passed and observation.exists(follow_symlinks: false) and fs.stat(observation, follow_symlinks: false)?.kind == "file" else {
+    fail "real Stuff gate requires exactly one passing named test and its fresh observation receipt"
+  }
+  let raw = json.read(observation)?.require(Map[Any])?
+  let entry = fp"{stuff}/xsh/ci/path_filter.xsh".display()
+  let config = fp"{stuff}/xsht-config.ini".display()
+  let source = raw["source_digests"].require(List[Any])?
+  guard source.len() == 1 else { fail "real Stuff observation retained unexpected sources" }
+  let row = source[0].require(Map[Any])?
+  guard raw["format"].require(Str)? == "xsh-native-stuff-path-filter-observation/1" and
+    raw["authority"].require(Str)? == "none" and raw["kit_identity"].require(Str)? == "not-checked" and
+    raw["runtime_eligibility"].require(Str)? == "not-checked" and
+    raw["observed_proof_identity"].require(Str)? == f"xsh-native-embedded-v1:{revision}" and
+    raw["operand"].require(Str)? == entry and raw["canonical"].require(Str)? == entry and raw["importer"].require(Str)? == entry and
+    raw["cwd"].require(Str)? == root.display() and raw["project_root"].require(Str)? == stuff.display() and
+    raw["module_search"].require(Str)? == "observed-absent" and
+    raw["module_roots"].require(List[Str])? == [fp"{stuff}/xsh".display()] and
+    raw["project_config_observation"].require(Str)? == "selected same-read; two observed dual not-found; non-atomic historical evidence" and
+    raw["project_config_probes"].require(List[Str])? == [fp"{stuff}/xsh/ci/xsht-config.ini".display(), fp"{stuff}/xsh/xsht-config.ini".display(), config] and
+    raw["selected_config"].require(Str)? == config and raw["selected_config_bytes"].require(Int)? == 9527 and
+    raw["selected_config_blake3"].require(Str)? == "a428370a164bcc535f497dc5c9d0e394b8f1184973d5f17c8207be6dc9f530ba" and
+    row["name"].require(Str)? == entry and row["blake3"].require(Str)? == "1798acffce68a30d57f26ef736e6b183b1c07639072d0271e79a5b41cc47ae76" and
+    raw["manifest_hex"].require(Str)?.byte_len() == 66 else { fail "real Stuff observation identity or fixed scope differs" }
+  for name in ["manifest_sha256", "sources_sha256", "image_sha256", "proof_sha256"] {
+    guard raw[name].require(Str)?.byte_len() == 64 else { fail f"real Stuff missing {name}" }
+  }
+  measure.write_json(fp"{work}/real-stuff-observation-qualification.json", {
+    revision, stuff_revision: stuff_input.REVISION, observation_sha256: measure.sha256_file(observation)?,
+    clean_checkout_before_and_after: true, named_test_passed: true, authority: "none"})
 }
 
 type CheckerClock = {
@@ -332,7 +385,7 @@ pure expected_regeneration_stderr(file: Str) -> Bytes {
     "case_hybrid_module_io: not covered: ExprModuleCall[io.flush_stdout]: its effects [io] are admitted only in hybrid translation",
     "case_hybrid_module_process: not covered: ExprModuleCall[process.current_pid]: its effects [process] are admitted only in hybrid translation",
     "case_hybrid_computed_default: not covered: a call to hybrid_lines_with_default, which is not covered",
-    "case_hybrid_float_record: not covered: a call to float_weighted, which is not covered",
+    "case_hybrid_float_boundary: not covered: a call to hybrid_float_scale, which is not covered",
     "case_hybrid_hv_vcpu: not covered: ExprModuleCall[darwin.hv_exited]: its effects [process] are admitted only in hybrid translation",
     "case_hybrid_handle_boundary: not covered: ExprModuleCall[FsRoot.read_bytes]: its effects [fs] are admitted only in hybrid translation",
     "case_hybrid_handle_optional: not covered: ExprModuleCall[FsRoot.write]: its effects [fs] are admitted only in hybrid translation",
@@ -385,6 +438,19 @@ proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path, re
 }
 
 proc main(...args: List[Str]) [fs, process, env, time, error, io] {
+  if args == ["verify-real-stuff"] {
+    let root = fs.cwd()?
+    let work = fp"{root}/.work/native-program"
+    tempdir scratch at fp"{work}/host-identity-scratch" {
+      stuff_input.verify(fp"{work}/stuff", root, scratch)
+      let identity = fp"{work}/identity.txt"
+      guard fs.stat(identity, follow_symlinks: false)?.kind == "file" else { fail "missing native program identity receipt" }
+      let line = f"real_stuff_revision={stuff_input.REVISION}"
+      identity.write_atomic(identity.read_text()? + line + "\n")
+      print $line
+    }
+    return
+  }
   guard args.len() == 2 and args[0] in ["correctness", "ratchets"] and args[1] == TARGET else {
     fail "expected correctness or ratchets on the pinned x86-64 musl image"
   }
@@ -477,6 +543,9 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       "project::tests::a_relative_entry_keeps_a_project_config_relative_to_the_working_directory",
       "project::tests::an_entry_without_a_config_has_no_project_roots",
       "project::tests::a_malformed_config_is_an_error_not_an_empty_module_path",
+      "project::tests::selected_config_read_observation_preserves_nearest_prefix_and_root_order",
+      "project::tests::selected_config_read_refuses_aliases_and_mixed_read_samples",
+      "project::tests::selected_config_observation_refuses_oversize_and_preserves_read_failures",
     ])
     qualify_manifest_units(root, work, scratch, revision, "runner::native_program::static_reuse_characterization_tests", "static-reuse-characterization-unit", [
       "runner::native_program::static_reuse_characterization_tests::literal_screen_does_not_change_ordinary_package_or_execution",
@@ -488,11 +557,22 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     qualify_manifest_units(root, work, scratch, revision, "runner::native_program::entry_observation_sidecar_tests", "entry-observation-sidecar-unit", [
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_binds_existing_package_without_another_load",
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_unqualified_context_and_resolution_rows",
+      "runner::native_program::entry_observation_sidecar_tests::fixed_stuff_observation_is_historical_and_v1_still_refuses",
       "runner::native_program::entry_observation_sidecar_tests::entry_observation_refuses_package_or_proof_identity_mismatch",
     ])
     qualify_manifest_units(root, work, scratch, revision, "runner::selected_entry_observation_tests", "selected-entry-observation-unit", [
       "runner::selected_entry_observation_tests::ordinary_selected_entry_observes_checked_arguments_and_refuses_other_routes",
     ])
+    qualify_manifest_units(root, work, scratch, revision, "dense_bool_reads_and_writes_preserve_native_semantics", "native-dense-bool-unit", [
+      "runtime::eval::native_lex::dense_bool_reads_and_writes_preserve_native_semantics",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "nested_row_store_copies_only_a_shared_row", "native-dense-row-unit", [
+      "runtime::eval::native_lex::nested_row_store_copies_only_a_shared_row",
+    ])
+    qualify_manifest_units(root, work, scratch, revision, "dense_list_reads_and_writes_preserve_snapshots", "native-dense-list-unit", [
+      "runtime::eval::native_lex::dense_list_reads_and_writes_preserve_snapshots",
+    ])
+    qualify_real_stuff_observation(root, work, scratch, revision)
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
     guard output([interpreter.display(), "--version"], root, scratch)?.ends_with(expected) else {
@@ -540,13 +620,14 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     }
     measure.write_json(fp"{work}/runtime-identity.json", identity)
     let input = fp"{work}/real-xsh.json"
-    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "width", "ratchets"] } else { ["inventory", "interruptions", "scanner", "width"] }
+    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "width", "ratchets"] } else { ["inventory", "interruptions", "scanner", "width", "stuff"] }
     var failed = false
     for scope in scopes {
       let dest = fp"{work}/qualify-{scope}"
       private_work(dest)
       let argv = [XSH, "dev/ci_native_program.xsh", "--", "correctness", "--scope", scope, "--work", dest.display(), "--interpreter", interpreter.display(), "--cargo", cargo.display(), "--inventory", input.display(), "--xts", fp"{work}/xts".display()]
-      let command = argv.require(NonEmpty[Str])?
+      let complete = if scope == "stuff" { [@argv, "--stuff", fp"{work}/stuff".display()] } else { argv }
+      let command = complete.require(NonEmpty[Str])?
       let status = run.status @command ?
       print f"whole-program {scope}: {status.shell_code()?}"
       failed = failed or !status.ok

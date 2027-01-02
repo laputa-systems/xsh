@@ -215,6 +215,148 @@ fn encode_entry_observation(package: &Package, witness: &EntryManifestWitness) -
     deser_json::to_string(&record).map(String::into_bytes).map_err(|error| error.to_string())
 }
 
+/// Historical observation for the fixed Stuff path-filter utility only. The
+/// expected digests must be obtained independently from the intended checkout,
+/// not from an earlier sidecar. They are consistency checks, not authority.
+/// This API never enrolls, selects, or executes an artifact.
+pub fn package_with_stuff_path_filter_observation(
+    project_root: &std::path::Path, expected_cwd: &std::path::Path,
+    expected_config_blake3: [u8; 32], expected_source_blake3: [u8; 32],
+) -> Result<(Package, Vec<u8>), String> {
+    let script = project_root.join("xsh/ci/path_filter.xsh");
+    let (package, witness) = package_with_entry_manifest(&observation_path(&script)?)?;
+    let observation = encode_stuff_path_filter_observation(
+        &package, &witness, project_root, expected_cwd, expected_config_blake3, expected_source_blake3,
+    )?;
+    Ok((package, observation))
+}
+
+#[derive(Debug, deser::Serialize)]
+#[cfg_attr(test, derive(deser::Deserialize))]
+struct StuffPathFilterObservation {
+    format: String,
+    authority: String,
+    kit_identity: String,
+    runtime_eligibility: String,
+    observed_proof_identity: String,
+    operand: String,
+    canonical: String,
+    importer: String,
+    cwd: String,
+    project_root: String,
+    module_search: String,
+    module_roots: Vec<String>,
+    project_config_observation: String,
+    project_config_probes: Vec<String>,
+    selected_config: String,
+    selected_config_blake3: String,
+    selected_config_bytes: u64,
+    selected_config_device: u64,
+    selected_config_inode: u64,
+    selected_config_mode: u32,
+    selected_config_mtime: i64,
+    selected_config_mtime_nsec: i64,
+    selected_config_ctime: i64,
+    selected_config_ctime_nsec: i64,
+    manifest_hex: String,
+    manifest_sha256: String,
+    sources_sha256: String,
+    image_sha256: String,
+    proof_sha256: String,
+    source_digests: Vec<EntryObservationSource>,
+}
+
+fn encode_stuff_path_filter_observation(
+    package: &Package, witness: &EntryManifestWitness,
+    project_root: &std::path::Path, expected_cwd: &std::path::Path,
+    expected_config_blake3: [u8; 32], expected_source_blake3: [u8; 32],
+) -> Result<Vec<u8>, String> {
+    let refused = |reason: &str| format!("stuff path-filter observation refused: {reason}");
+    let script = project_root.join("xsh/ci/path_filter.xsh");
+    let expected_root = project_root.join("xsh");
+    if witness.schema != 1
+        || !crate::prepared_cache::entry_observation_absolute_spelling(project_root)
+        || !crate::prepared_cache::entry_observation_absolute_spelling(expected_cwd)
+        || witness.cwd.as_os_str() != expected_cwd.as_os_str()
+        || witness.operand.as_os_str() != script.as_os_str()
+        || witness.canonical.as_os_str() != script.as_os_str()
+        || witness.importer.as_os_str() != script.as_os_str()
+        || witness.module_search.is_some()
+        || !witness.module_roots.iter().map(|root| root.as_os_str()).eq([expected_root.as_os_str()])
+    {
+        return Err(refused("entry or preparation context outside fixed scope"));
+    }
+    let config = &witness.project_config;
+    let selected = config.selected_config_observation(&script, &witness.module_roots)
+        .ok_or_else(|| refused("missing qualified same-load selected-config observation"))?;
+    if config.selected.as_deref().map(|path| path.as_os_str()) != Some(project_root.as_os_str())
+        || !selected.module_roots.iter().map(|root| root.as_os_str()).eq([expected_root.as_os_str()])
+        || config.probes.len() != 3 || config.reached_filesystem_root
+        || selected.path.as_os_str() != project_root.join(crate::project::PROJECT_CONFIG_FILE_NAME).as_os_str()
+        || selected.blake3 != expected_config_blake3
+    {
+        return Err(refused("selected config differs from fixed checkout"));
+    }
+    // Complete scope, no module/alias/missing rows, no retained imports.
+    if witness.source_digests.len() != 1 || !witness.absence_observations.is_empty()
+        || witness.manifest.len() != 33
+        || !crate::prepared_cache::entry_manifest_observation_supported(&witness.manifest, 0)
+    {
+        return Err(refused("source closure outside fixed scope"));
+    }
+    let identity = package.proof_identity.as_deref().ok_or_else(|| refused("unrevisioned package"))?;
+    if package.proof.is_empty() || !identity.strip_prefix("xsh-native-embedded-v1:").is_some_and(|revision|
+        revision.len() == 40 && revision.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    {
+        return Err(refused("no exact observed revision proof identity"));
+    }
+    // Interpret only already loaded package bytes; no second source/config scan.
+    let restored = restore(&package.sources).ok_or_else(|| refused("invalid source bundle"))?;
+    let source = restored.files().first().ok_or_else(|| refused("missing packaged source"))?;
+    if restored.files().len() != 1
+        || source.name() != observation_path(&script)?
+        || *blake3::hash(source.text().as_bytes()).as_bytes() != expected_source_blake3
+        || witness.source_digests != source_digests(&restored)
+    {
+        return Err(refused("package and expected source closure differ"));
+    }
+    let record = StuffPathFilterObservation {
+        format: "xsh-native-stuff-path-filter-observation/1".into(),
+        authority: "none".into(),
+        kit_identity: "not-checked".into(),
+        runtime_eligibility: "not-checked".into(),
+        observed_proof_identity: identity.to_owned(),
+        operand: observation_path(&witness.operand)?,
+        canonical: observation_path(&witness.canonical)?,
+        importer: observation_path(&witness.importer)?,
+        cwd: observation_path(&witness.cwd)?,
+        project_root: observation_path(project_root)?,
+        module_search: "observed-absent".into(),
+        module_roots: witness.module_roots.iter().map(|path| observation_path(path)).collect::<Result<_, _>>()?,
+        project_config_observation: "selected same-read; two observed dual not-found; non-atomic historical evidence".into(),
+        project_config_probes: config.probes.iter().map(|probe| observation_path(&probe.path)).collect::<Result<_, _>>()?,
+        selected_config: observation_path(&selected.path)?,
+        selected_config_blake3: observation_hex(&selected.blake3),
+        selected_config_bytes: selected.stamp.bytes,
+        selected_config_device: selected.stamp.device,
+        selected_config_inode: selected.stamp.inode,
+        selected_config_mode: selected.stamp.mode,
+        selected_config_mtime: selected.stamp.mtime,
+        selected_config_mtime_nsec: selected.stamp.mtime_nsec,
+        selected_config_ctime: selected.stamp.ctime,
+        selected_config_ctime_nsec: selected.stamp.ctime_nsec,
+        manifest_hex: observation_hex(&witness.manifest),
+        manifest_sha256: observation_sha256(&witness.manifest),
+        sources_sha256: observation_sha256(&package.sources),
+        image_sha256: observation_sha256(&package.image),
+        proof_sha256: observation_sha256(&package.proof),
+        source_digests: witness.source_digests.iter().map(|(name, digest)| EntryObservationSource {
+            name: name.clone(), blake3: observation_hex(digest),
+        }).collect(),
+    };
+    deser_json::to_string(&record).map(String::into_bytes).map_err(|error| error.to_string())
+}
+
 /// Diagnostic-only same-load observation. A successful result carries the
 /// ordinary package and a separate versioned nested checker receipt.
 pub fn package_with_checker_phases(script: &str) -> Result<(Package, CheckerPhaseObservation), String> {
@@ -660,7 +802,10 @@ mod tests {
         let mut witness = None;
         let prepared = try_prepare_program_observed_with_manifest(
             &options, None, CliLowering::EveryEntry,
-            || std::fs::write(&inner, "module_path = new\n").expect("nearer config after loading"),
+            || {
+                std::fs::write(&inner, "module_path = new\n").expect("nearer config after loading");
+                std::fs::write(&outer, "module_path = edited\n").expect("selected config after loading");
+            },
             Some(&mut witness),
         ).expect("read entry").unwrap_or_else(|attempt| {
             let output = finish_run_attempt(&options, attempt);
@@ -671,6 +816,10 @@ mod tests {
         assert_eq!(witness.module_roots, vec![root.join("old")]);
         assert_eq!(witness.project_config.selected, Some(root.to_owned()));
         assert_eq!(witness.project_config.resolution, Some(ProjectConfigResolution::SelectedReturnedRoots));
+        let selected_read = witness.project_config.selected_config_observation(&nested, &witness.module_roots)
+            .expect("same-load selected-config read witness");
+        assert_eq!(selected_read.path, outer);
+        assert_eq!(selected_read.blake3, *blake3::hash(b"module_path = old\n").as_bytes());
         assert_eq!(witness.project_config.probes, vec![
             ProjectConfigProbe { path: inner, followed: ProjectConfigProbeKind::NotFound, no_follow_after_not_found: Some(ProjectConfigProbeKind::NotFound) },
             ProjectConfigProbe { path: outer, followed: ProjectConfigProbeKind::RegularFile, no_follow_after_not_found: None },
@@ -872,6 +1021,73 @@ mod static_reuse_characterization_tests {
 }
 
 #[cfg(test)]
+mod real_stuff_observation_qualification {
+    use super::*;
+
+    // Deliberately excluded from ordinary unit runs; the dedicated checked
+    // full native-program driver must explicitly run this exact ignored test.
+    #[test]
+    #[ignore = "requires the independently pinned real Stuff checkout"]
+    fn actual_stuff_path_filter_package_witness() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let root = cwd.join(".work/native-program/stuff");
+        assert_eq!(root.canonicalize().expect("real Stuff checkout").as_os_str(), root.as_os_str());
+        let path = root.join("xsh/ci/path_filter.xsh");
+        let config = root.join(crate::project::PROJECT_CONFIG_FILE_NAME);
+        let table = root.join(".github/ci-changed-paths.txt");
+        // Exact pins derived before the candidate ran, from Git object bytes.
+        let script_digest = *blake3::Hash::from_hex("1798acffce68a30d57f26ef736e6b183b1c07639072d0271e79a5b41cc47ae76").expect("source pin").as_bytes();
+        let config_digest = *blake3::Hash::from_hex("a428370a164bcc535f497dc5c9d0e394b8f1184973d5f17c8207be6dc9f530ba").expect("config pin").as_bytes();
+        let verify_checkout_files = || {
+            for (file, len, sha) in [
+                (&path, 20740, "1c3ccefb776bc1cfdf48624a7e849b1351028c0083f41f90e5a9eccbb72a401f"),
+                (&config, 9527, "3b75a493f8a704636d167436289fa250a284815f6624820aaf73f28f96df2d2c"),
+                (&table, 2646, "8cb3f89231df299c59e6f7dd6ca671956fd534f39ca6344ca574a7bec18f83eb"),
+            ] {
+                let metadata = std::fs::symlink_metadata(file).expect("tracked input metadata");
+                assert!(metadata.is_file());
+                let bytes = std::fs::read(file).expect("tracked input");
+                assert_eq!(bytes.len(), len);
+                assert_eq!(observation_sha256(&bytes), sha);
+            }
+        };
+        verify_checkout_files();
+        let revision = std::env::var("XSH_SOURCE_REVISION").expect("tested source revision");
+        let expected_identity = format!("xsh-native-embedded-v1:{revision}");
+        let (observed, sidecar) = package_with_stuff_path_filter_observation(
+            &root, &cwd, config_digest, script_digest
+        ).expect("actual same-load Stuff package witness");
+        let record: StuffPathFilterObservation =
+            deser_json::from_str(std::str::from_utf8(&sidecar).expect("JSON")).expect("record");
+        assert_eq!(record.format, "xsh-native-stuff-path-filter-observation/1");
+        assert_eq!(record.authority, "none");
+        assert_eq!(record.kit_identity, "not-checked");
+        assert_eq!(record.runtime_eligibility, "not-checked");
+        assert_eq!(record.observed_proof_identity, expected_identity);
+        assert_eq!(record.selected_config_bytes, 9527);
+        assert_eq!(record.selected_config_blake3, observation_hex(&config_digest));
+        assert_eq!(record.source_digests.len(), 1);
+        assert_eq!(record.source_digests[0].blake3, observation_hex(&script_digest));
+        assert_eq!(record.manifest_hex.len(), 66);
+        assert_eq!(record.sources_sha256, observation_sha256(&observed.sources));
+        assert_eq!(record.image_sha256, observation_sha256(&observed.image));
+        assert_eq!(record.proof_sha256, observation_sha256(&observed.proof));
+        let plain = package(path.to_str().expect("absolute entry")).expect("ordinary package");
+        assert_eq!(observed.image, plain.image);
+        assert_eq!(observed.proof, plain.proof);
+        assert_eq!(observed.proof_identity, plain.proof_identity);
+        assert_eq!(observed.sources, plain.sources);
+        assert_eq!(format!("{:?}", observed.functions), format!("{:?}", plain.functions));
+        verify_checkout_files();
+        use std::io::Write;
+        let output = cwd.join(".work/native-program/real-stuff-observation.json");
+        let mut receipt = std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(output).expect("new private observation receipt");
+        receipt.write_all(&sidecar).expect("write receipt");
+    }
+}
+
+#[cfg(test)]
 mod entry_observation_sidecar_tests {
     use super::*;
 
@@ -920,6 +1136,161 @@ mod entry_observation_sidecar_tests {
         // new cache hit or a statement that the current source still exists.
         std::fs::remove_file(witness.operand.parent().expect("parent").join("helper.xsh")).expect("remove helper");
         assert_eq!(encode_entry_observation(&package, &witness).expect("existing observation"), bytes);
+    }
+
+    #[test]
+    fn fixed_stuff_observation_is_historical_and_v1_still_refuses() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = directory.path().canonicalize().expect("canonical root");
+        let cwd = std::env::current_dir().expect("cwd");
+        let script = root.join("xsh/ci/path_filter.xsh");
+        std::fs::create_dir_all(script.parent().expect("parent")).expect("directories");
+        let config = root.join(crate::project::PROJECT_CONFIG_FILE_NAME);
+        let config_text = "module_path = xsh\n";
+        let source = "print ok\n";
+        std::fs::write(&config, config_text).expect("config");
+        std::fs::write(&script, source).expect("source");
+        let config_digest = *blake3::hash(config_text.as_bytes()).as_bytes();
+        let source_digest = *blake3::hash(source.as_bytes()).as_bytes();
+        let mut captured = None;
+        let mut package = package_for_with_manifest(
+            script.to_str().expect("path"), Some(REVISION), Some(&mut captured),
+        ).expect("package");
+        let witness = captured.expect("same-load witness");
+        let encode = |package: &Package, witness: &EntryManifestWitness| {
+            encode_stuff_path_filter_observation(package, witness, &root, &cwd, config_digest, source_digest)
+        };
+        assert!(encode_entry_observation(&package, &witness).is_err());
+        let bytes = encode(&package, &witness).expect("selected observation");
+        let record: StuffPathFilterObservation =
+            deser_json::from_str(std::str::from_utf8(&bytes).expect("JSON")).expect("record");
+        assert_eq!(record.format, "xsh-native-stuff-path-filter-observation/1");
+        assert_eq!(record.authority, "none");
+        assert_eq!(record.kit_identity, "not-checked");
+        assert_eq!(record.runtime_eligibility, "not-checked");
+        assert_eq!(record.observed_proof_identity, REVISION);
+        assert_eq!(record.selected_config_blake3, observation_hex(&config_digest));
+        assert_eq!(record.selected_config_bytes, config_text.len() as u64);
+        assert_eq!(record.project_config_probes, vec![
+            observation_path(&root.join("xsh/ci/xsht-config.ini")).unwrap(),
+            observation_path(&root.join("xsh/xsht-config.ini")).unwrap(),
+            observation_path(&config).unwrap(),
+        ]);
+        assert_eq!(record.module_roots, vec![observation_path(&root.join("xsh")).unwrap()]);
+        assert_eq!(record.source_digests.len(), 1);
+        assert_eq!(record.manifest_hex, observation_hex(&witness.manifest));
+        assert_eq!(record.manifest_sha256, observation_sha256(&witness.manifest));
+        assert_eq!(record.sources_sha256, observation_sha256(&package.sources));
+        assert_eq!(record.image_sha256, observation_sha256(&package.image));
+        assert_eq!(record.proof_sha256, observation_sha256(&package.proof));
+        assert!(encode_stuff_path_filter_observation(&package, &witness, &root, &cwd, [0; 32], source_digest).is_err());
+        assert!(encode_stuff_path_filter_observation(&package, &witness, &root, &cwd, config_digest, [0; 32]).is_err());
+        assert!(encode_stuff_path_filter_observation(&package, &witness, &root, &root, config_digest, source_digest).is_err());
+        let plain = package_for(script.to_str().expect("path"), Some(REVISION)).expect("ordinary package");
+        assert_eq!(plain.image, package.image);
+        assert_eq!(plain.proof, package.proof);
+        assert_eq!(plain.sources, package.sources);
+        assert_eq!(format!("{:?}", plain.functions), format!("{:?}", package.functions));
+
+        // A new observation refuses config drift even when module roots agree.
+        std::fs::write(&config, "module_path = xsh\n# changed\n").expect("new config");
+        let mut changed = None;
+        let newer = package_for_with_manifest(
+            script.to_str().expect("path"), Some(REVISION), Some(&mut changed),
+        ).expect("new package");
+        let mut changed = changed.expect("new witness");
+        assert!(encode(&newer, &changed).is_err());
+        // The old historical observation is not a new scan or a reuse proof.
+        assert_eq!(encode(&package, &witness).expect("historical"), bytes);
+        std::fs::write(&config, config_text).expect("restore config");
+
+        let near = root.join("xsh/ci/xsht-config.ini");
+        std::fs::write(&near, "module_path = ..\n").expect("near config");
+        let mut nearer = None;
+        let near_package = package_for_with_manifest(
+            script.to_str().expect("path"), Some(REVISION), Some(&mut nearer),
+        ).expect("nearer package");
+        assert!(encode(&near_package, &nearer.expect("near witness")).is_err());
+        std::fs::remove_file(&near).expect("remove near config");
+
+        // PathBuf equality treats these alternate root spellings as equal.
+        // Even when the caller's digest matches that exact config, refuse.
+        for alternate in ["xsh/.", "xsh//"] {
+            let alternate_text = format!("module_path = {alternate}\n");
+            std::fs::write(&config, &alternate_text).expect("alternate config");
+            let mut different = None;
+            let alternate_package = package_for_with_manifest(
+                script.to_str().expect("path"), Some(REVISION), Some(&mut different),
+            ).expect("alternate package");
+            let different = different.expect("alternate witness");
+            assert_eq!(different.module_roots.as_slice(), [root.join("xsh")]);
+            assert_ne!(different.module_roots[0].as_os_str(), root.join("xsh").as_os_str());
+            let selected = different.project_config.selected_config_observation(&script, &different.module_roots)
+                .expect("actual same-load alternate config read");
+            let alternate_digest = *blake3::hash(alternate_text.as_bytes()).as_bytes();
+            assert_eq!(selected.blake3, alternate_digest);
+            assert_ne!(selected.module_roots[0].as_os_str(), root.join("xsh").as_os_str());
+            assert!(encode_stuff_path_filter_observation(
+                &alternate_package, &different, &root, &cwd, alternate_digest, source_digest,
+            ).is_err());
+        }
+        std::fs::write(&config, config_text).expect("restore config");
+
+        // A real retained module is outside the singleton no-import closure,
+        // even with an independent digest matching the new entry's bytes.
+        let helper = script.parent().expect("parent").join("helper.xsh");
+        std::fs::write(&helper, "##! Observation helper fixture.\n## Return the label unchanged.\nexport pure label(value: Str) -> Str { return value }\n").expect("helper");
+        let imported_text = "use helper\nlet value = helper.label(\"ok\")\nprint ${value}\n";
+        std::fs::write(&script, imported_text).expect("importing entry");
+        let mut imported = None;
+        let imported_package = package_for_with_manifest(
+            script.to_str().expect("path"), Some(REVISION), Some(&mut imported),
+        ).expect("importing package");
+        let imported = imported.expect("importing witness");
+        assert_eq!(imported.source_digests.len(), 2);
+        assert!(encode_stuff_path_filter_observation(
+            &imported_package, &imported, &root, &cwd, config_digest,
+            *blake3::hash(imported_text.as_bytes()).as_bytes(),
+        ).is_err());
+        std::fs::write(&script, source).expect("restore script");
+        std::fs::remove_file(&helper).expect("remove helper");
+
+        let mut without_revision = None;
+        let unrevisioned = package_for_with_manifest(
+            script.to_str().expect("path"), None, Some(&mut without_revision),
+        ).expect("unrevisioned package");
+        assert!(encode(&unrevisioned, &without_revision.expect("unrevisioned witness")).is_err());
+        let old_identity = package.proof_identity.replace("wrong-format".into());
+        assert!(encode(&package, &witness).is_err());
+        package.proof_identity = old_identity;
+        let old_proof = std::mem::take(&mut package.proof);
+        assert!(encode(&package, &witness).is_err());
+        package.proof = old_proof;
+        assert_eq!(encode(&package, &witness).expect("restored observation"), bytes);
+
+        // Aliased entry or selected config is not admitted.
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).expect("alias");
+        let alias_script = alias.join("xsh/ci/path_filter.xsh");
+        let mut aliased = None;
+        let alias_package = package_for_with_manifest(
+            alias_script.to_str().expect("path"), Some(REVISION), Some(&mut aliased),
+        ).expect("alias package");
+        assert!(encode_stuff_path_filter_observation(
+            &alias_package, &aliased.expect("alias witness"), &alias, &cwd, config_digest, source_digest,
+        ).is_err());
+        std::fs::rename(&config, root.join("config-real")).expect("rename config");
+        std::os::unix::fs::symlink(root.join("config-real"), &config).expect("config alias");
+        let mut linked = None;
+        let linked_package = package_for_with_manifest(
+            script.to_str().expect("path"), Some(REVISION), Some(&mut linked),
+        ).expect("linked package");
+        assert!(encode(&linked_package, &linked.expect("linked witness")).is_err());
+
+        // Mixed historical evidence must fail even with the expected digest.
+        changed.project_config.selected_read.as_mut().expect("changed read").blake3 = config_digest;
+        changed.module_roots.clear();
+        assert!(encode(&newer, &changed).is_err());
     }
 
     #[test]
