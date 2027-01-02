@@ -219,7 +219,7 @@ fn module_docs(module: &str) -> ApiDocs {
         "record" => ("Record inspection helpers.", ""),
         "regex" => (
             "Regex compilation, matching, captures, and replacement.",
-            "Regex syntax is the common Rust regex surface without Unicode property classes, plus look-around (?=...), (?!...), (?<=...) and (?<!...) and backreferences \\1 and (?P=name) with CPython re behavior: a look-behind has a fixed width, and a reference to a group that did not match fails. \\d, \\s, \\w and \\b are ASCII; under the (?u) flag they mean what CPython re means for str (letters and numbers as of Unicode 16), while (?i) folds only ASCII. A pattern without look-around or backreferences searches in time linear in pattern size times text length. One with either backtracks, which can take exponential time: each search may take 1000000 steps plus 200 per byte of text, after which the call fails with a runtime error instead of answering. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
+            "Regex syntax is the common Rust regex surface, plus look-around (?=...), (?!...), (?<=...) and (?<!...) and backreferences \\1 and (?P=name) with CPython re behavior: a look-behind has a fixed width, and a reference to a group that did not match fails. \\d, \\s, \\w and \\b are ASCII; under the (?u) flag they mean what CPython re means for str (letters and numbers as of Unicode 16), while (?i) folds only ASCII. \\p{L} and \\P{L} match by general category in any of its short names, such as L, Lu, M, N, P, S or Z, with or without (?u); scripts and other Unicode properties are compile errors. A pattern without look-around or backreferences searches in time linear in pattern size times text length. One with either backtracks, which can take exponential time: each search may take 1000000 steps plus 200 per byte of text, after which the call fails with a runtime error instead of answering. Match offsets are byte offsets. ^ and $ anchor to the start and end of the whole text, so a pattern ending in $ does not match before a final line feed: trim line-oriented input with .trim() or use (?m) to anchor at line breaks.",
         ),
         "shlex" => (
             "POSIX-like shell word rendering helpers.",
@@ -3492,6 +3492,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         ("Str", "percent_decode") => Some((
             "Decodes percent escapes in URL text.",
             "Decodes one layer of %HH escapes, leaving malformed escapes literal. A literal plus becomes a space only with plus_as_space: true (form encoding). Invalid decoded UTF-8 returns an error.",
+            &["text", "encoding", "url"],
+        )),
+        ("Str", "percent_encode") => Some((
+            "Percent-escapes text for use inside a URL component.",
+            "Writes each UTF-8 byte as an uppercase %HH escape, except ASCII letters, digits, the unreserved characters - . _ ~ and every character listed in keep. A space becomes %20 and a percent sign %25, so percent_decode() returns the original text. Encode each path segment or query value on its own, before joining them.",
             &["text", "encoding", "url"],
         )),
         ("Bytes", "len") => Some((

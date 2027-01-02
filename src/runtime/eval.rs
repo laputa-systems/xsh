@@ -4213,6 +4213,7 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "base64_decode",
     "base32_decode",
     "percent_decode",
+    "percent_encode",
     "starts_with",
     "ends_with",
     "write_lines",

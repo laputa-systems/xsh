@@ -72,6 +72,17 @@ test test_percent_decode_preserves_url_and_form_semantics {
   test.error_kind("%c3".percent_decode(), "invalid-utf8")
 }
 
+test test_percent_encode_escapes_all_but_unreserved_and_kept_characters {
+  assert "".percent_encode() == ""
+  assert "aZ09-._~".percent_encode() == "aZ09-._~"
+  assert "a b+c/é🌍%2F\0".percent_encode() == "a%20b%2Bc%2F%C3%A9%F0%9F%8C%8D%252F%00"
+  assert "a/b(é)".percent_encode(keep: "/é") == "a/b%28é%29"
+  let wrapped = "prefix&=suffix"
+  assert wrapped[6..8].percent_encode() == "%26%3D"
+  let text = "x + café %q1/\n"
+  assert text.percent_encode().percent_decode()? == text
+}
+
 test test_text_replace_preserves_noops_and_applies_unicode_matches {
   let name = "café🌍"
   assert name.replace("éz", with: "") == name

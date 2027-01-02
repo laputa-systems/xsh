@@ -2723,6 +2723,13 @@ pub(super) fn lowered_str_method_value(
                 Err(message) => Ok(lowered_result_err("invalid-base32", message)),
             }
         }
+        "percent_encode" if args.len() <= 1 => {
+            let keep = match args.first() {
+                None => "",
+                Some(value) => lowered_str_arg(value, "percent_encode", span)?,
+            };
+            Ok(LoweredValue::Str(crate::modules::text::percent_encode(text_value, keep).into()))
+        }
         "percent_decode" if args.len() <= 1 => {
             let plus_as_space = match args.first() {
                 None => false,

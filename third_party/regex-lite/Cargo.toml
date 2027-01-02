@@ -2,7 +2,8 @@
 # names so compiling a regex does not call getrandom; pikevm.rs uses
 # usize::MAX in warning-deny builds and avoids restarting anchored searches.
 # It adds look-around, backreferences (backtrack.rs) and, under the `u` flag,
-# Unicode classes and word boundaries with CPython `re` meaning.
+# Unicode classes and word boundaries with CPython `re` meaning. It adds
+# general category classes such as \p{L}.
 [package]
 name = "regex-lite"
 version = "0.1.9"
