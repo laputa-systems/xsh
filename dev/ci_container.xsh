@@ -1,6 +1,6 @@
 ##! Runs a CI lint, test, or opt-in native suite inside the pinned Linux test image.
 ##!
-##! The host half starts the container with the Forge store, the Forge and
+##! The host half starts the container with the build cache, the Forge, Kache and
 ##! CPython installs and this XSH runtime mounted; the container half builds
 ##! every Cargo step with Forge and checks with that runtime. CI starts the host half through the pinned
 ##! bootstrap, so no host interpreter is needed:
@@ -45,6 +45,7 @@ const FORGE_MOUNT = "/opt/forge-install"
 const FORGE_ROOT = "/opt/forge"
 const FORGE = "/opt/forge/bin/forge"
 const BACKEND = "/opt/forge/lib/librustc_codegen_forge.so"
+const KACHE = "/opt/kache/kache"
 const CONTAINER_PYTHON = "/opt/cpython"
 const ARM64_TRIPLE = "aarch64-unknown-linux-musl"
 const X86_64_TRIPLE = "x86_64-unknown-linux-musl"
@@ -68,11 +69,15 @@ pure target_settings(target: NativeTarget) -> TargetSettings {
   }
 }
 
+## The cache that keeps what Forge compiles. Kache takes units only from the backends it is told to trust, and looks for its engine beside itself.
+export type Kache = {bin: Path, engine: Path, trusted: Str}
+
 ## What the host half needs to start the container.
 export type HostInputs = {
   root: Path,
   store: Path,
   forge: Path,
+  kache: Kache?,
   settings: List[Str],
   python: Path,
   xsh: Path,
@@ -142,6 +147,26 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
   } else {
     []
   }
+  let cache = if let found = inputs.kache {
+    [
+      "-v",
+      f"{found.bin}:{KACHE}:ro",
+      "-v",
+      f"{found.engine}:{KACHE}-engine:ro",
+      "-e",
+      f"FORGE_ARTIFACT_PROVIDER={KACHE}",
+      "-e",
+      "FORGE_STORE=/tmp/forge-store",
+      "-e",
+      "FORGE_STORE_INCREMENTAL=0",
+      "-e",
+      "KACHE_CACHE_DIR=/forge-store",
+      "-e",
+      f"KACHE_TRUSTED_BACKENDS={found.trusted}",
+    ]
+  } else {
+    ["-e", "FORGE_STORE=/forge-store"]
+  }
   let second_safe = if suite == NativeXld { f"{CONTAINER_ROOT}/.work/native-xld/xld" } else { f"{CONTAINER_ROOT}/.work/native-program/xts" }
   let program_environment = if suite in [NativeProgram, NativeRatchets, NativeXld] {
     [
@@ -187,8 +212,7 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
     f"FORGE_BACKEND={BACKEND}",
     "-e",
     "FORGE_HOME=/tmp/forge-home",
-    "-e",
-    "FORGE_STORE=/forge-store",
+    @cache,
     @[word for setting in inputs.settings for word in ["-e", setting]],
     "-e",
     "CARGO_INCREMENTAL=0",
@@ -260,7 +284,15 @@ proc tool(name: Str) [process, env, error] -> Result[Path, Error] {
   found
 }
 
-proc host_inputs() [fs, process, env, time, error] -> Result[HostInputs, Error] {
+# The native suites count the units that the Forge store returns, so they keep it.
+proc kache(suite: Suite, forge: Path) [fs, process, env, error] -> Result[Kache?, Error] {
+  return Ok(null) when suite not in [Lint, Test]
+  let backend = hash.digest_file(fp"{forge}/lib/librustc_codegen_forge.so", "blake3")?.hex()
+  # Forge compiles build scripts with LLVM.
+  Ok({bin: tool("kache")?.resolve()?, engine: tool("kache-engine")?.resolve()?, trusted: f"forge:blake3-{backend},forge:llvm"})
+}
+
+proc host_inputs(suite: Suite) [fs, process, env, time, error] -> Result[HostInputs, Error] {
   let root = fs.cwd()?
   guard let store_text = env.get("FORGE_STORE") else {
     return Err(CiContainerError.MissingVariable(name: "FORGE_STORE"))
@@ -273,10 +305,12 @@ proc host_inputs() [fs, process, env, time, error] -> Result[HostInputs, Error] 
       yield setting when setting != "" and ! setting.starts_with("#")
     }
   }
+  let forge = tool("forge")?.resolve()?.parent().parent()
   {
     root: root,
     store: store,
-    forge: tool("forge")?.resolve()?.parent().parent(),
+    forge: forge,
+    kache: kache(suite, forge)?,
     settings: settings,
     python: tool("python3")?.parent().parent(),
     xsh: applet.current_exe()?.resolve()?,
@@ -305,7 +339,7 @@ proc run_suite(arguments: List[Str]) [fs, process, env, time, error, io] {
   if suite in [NativeProgram, NativeRatchets, NativeProfile] and target != X86_64 {
     return Err(CiContainerError.UnsupportedTarget(target: target_settings(target).triple))
   }
-  run_all([host_argv(suite, host_inputs()?, target)])
+  run_all([host_argv(suite, host_inputs(suite)?, target)])
 }
 
 proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {

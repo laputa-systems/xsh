@@ -69,14 +69,14 @@ jobs:
       - if: steps.reuse.outputs.run == ''
         uses: laputa-systems/buildlib/setup@v0.17.0
         with:
-          tools: cpython forge
+          tools: cpython forge kache kache-engine
           lock: .github/tools.lock.json
 
       - id: forge
         if: steps.reuse.outputs.run == ''
         uses: laputa-systems/buildlib/forge-restore@v0.17.0
         with:
-          target: aarch64-unknown-linux-musl
+          target: aarch64-unknown-linux-musl-kache
 
       - name: Pull pinned Linux test image
         if: steps.reuse.outputs.run == ''
@@ -88,10 +88,10 @@ jobs:
         if: steps.reuse.outputs.run == ''
         run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint
 
-      # Only master saves the Forge lint cache; see the Test workflow's build job.
-      - name: Bound the Forge lint cache before saving
+      # Only master saves the lint build cache; see the Test workflow's build job.
+      - name: Bound the lint build cache before saving
         if: github.ref == 'refs/heads/master' && steps.reuse.outputs.run == '' && steps.forge.outputs.cache-hit != 'true'
-        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_forge_store.xsh
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_build_cache.xsh
 
       - if: github.ref == 'refs/heads/master' && steps.reuse.outputs.run == ''
         uses: laputa-systems/buildlib/forge-save@v0.17.0

@@ -4,6 +4,7 @@ pure inputs() -> ci.HostInputs {
   {
     root: p"/checkout",
     store: p"/runner/forge-store",
+    kache: null,
     forge: p"/runner/forge",
     settings: ["FORGE_NO_LLVM_FALLBACK=1"],
     python: p"/runner/python",

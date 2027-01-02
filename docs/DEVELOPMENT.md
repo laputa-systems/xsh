@@ -104,8 +104,8 @@ A step runs as `forge <command>` with the same arguments, and `FORGE_BACKEND`
 names the backend unless the environment already does.
 
 CI installs the `forge` release pinned in `.github/tools.lock.json` with
-[buildlib](https://github.com/laputa-systems/buildlib), keeps the Forge store
-between runs with buildlib's `forge-restore` and `forge-save` actions (only master
+[buildlib](https://github.com/laputa-systems/buildlib), lets Kache keep what Forge compiles,
+carries Kache's directory between runs with buildlib's `forge-restore` and `forge-save` actions (only master
 runs save it and the Lean build; pull requests restore master's), and sets
 the Forge options in `.github/forge.env`. That file sets
 `FORGE_NO_LLVM_FALLBACK=1`, so a crate Forge cannot compile fails the build

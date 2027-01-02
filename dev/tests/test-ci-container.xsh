@@ -8,6 +8,7 @@ pure inputs() -> ci.HostInputs {
     root: p"/checkout",
     store: p"/runner/forge-store",
     forge: p"/runner/forge",
+    kache: {bin: p"/runner/kache/bin/kache", engine: p"/runner/engine/bin/kache-engine", trusted: "forge:blake3-00,forge:llvm"},
     settings: ["FORGE_NO_LLVM_FALLBACK=1"],
     python: p"/runner/python",
     xsh: p"/runner/xsh-cache/digest",
@@ -37,18 +38,35 @@ test test_the_host_mounts_the_store_the_tools_and_this_runtime {
     "XSH_CODEGEN=forge",
     "XSH_FORGE=/opt/forge/bin/forge",
     "FORGE_BACKEND=/opt/forge/lib/librustc_codegen_forge.so",
-    "FORGE_STORE=/forge-store",
     "FORGE_NO_LLVM_FALLBACK=1",
   ] {
     assert has_pair(argv, "-e", setting), setting
   }
-  assert [word for word in argv |> where "kache" in .].is_empty()
   assert "--privileged" in argv
   for setting in ["HOST_UID=1000", "HOST_GID=1000", "XSH_CI_TEST_PART=native", "XSH_CI_SHARD=2/3", "DIST_PROFILE=verification"] {
     assert has_pair(argv, "-e", setting), setting
   }
 
   assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--test-container"]
+}
+
+test test_kache_keeps_what_forge_compiles {
+  let argv = ci.host_argv(ci.Lint, inputs(), ci.Arm64)
+  assert has_pair(argv, "-v", "/runner/kache/bin/kache:/opt/kache/kache:ro")
+  assert has_pair(argv, "-v", "/runner/engine/bin/kache-engine:/opt/kache/kache-engine:ro")
+  for setting in [
+    "FORGE_ARTIFACT_PROVIDER=/opt/kache/kache",
+    "FORGE_STORE=/tmp/forge-store",
+    "FORGE_STORE_INCREMENTAL=0",
+    "KACHE_CACHE_DIR=/forge-store",
+    "KACHE_TRUSTED_BACKENDS=forge:blake3-00,forge:llvm",
+  ] {
+    assert has_pair(argv, "-e", setting), setting
+  }
+
+  let own = ci.host_argv(ci.NativeProgram, {...inputs(), kache: null}, ci.X86_64)
+  assert has_pair(own, "-e", "FORGE_STORE=/forge-store")
+  assert [word for word in own |> where "kache" in .lower()].is_empty()
 }
 
 # Forge refuses to store a unit whose output holds the checkout path as a
@@ -184,6 +202,12 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
   fp"{install}/bin".mkdir()
   fake_tool(fp"{install}/bin/forge", "exit 0")
   fp"{bin}/forge".symlink(to: fp"{install}/bin/forge")
+  fp"{install}/lib".mkdir()
+  let backend = fp"{install}/lib/librustc_codegen_forge.so"
+  backend.write("backend\n")
+  for name in ["kache", "kache-engine"] {
+    fake_tool(fp"{bin}/{name}", "exit 0")
+  }
   fp"{root}/.github".mkdir()
   fp"{root}/.github/forge.env".write("# comment\n\nFORGE_NO_LLVM_FALLBACK=1\n")
   let python = fp"{root}/python"
@@ -211,6 +235,9 @@ test test_the_host_starts_docker_with_the_pinned_image { |ctx|
   assert has_pair(argv, "-v", f"{python}:/opt/cpython:ro")
   assert has_pair(argv, "-v", f"{root}/store:/forge-store")
   assert has_pair(argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
+  assert has_pair(argv, "-v", f"{bin}/kache:/opt/kache/kache:ro")
+  assert has_pair(argv, "-v", f"{bin}/kache-engine:/opt/kache/kache-engine:ro")
+  assert has_pair(argv, "-e", f"KACHE_TRUSTED_BACKENDS=forge:blake3-{hash.digest_file(backend, "blake3")?.hex()},forge:llvm")
   assert has_pair(argv, "-e", "XSH_CI_TEST_PART=rust")
   assert has_pair(argv, "-e", "XSH_CI_SHARD=3/4")
   assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--test-container"]

@@ -128,7 +128,7 @@ jobs:
           --require 'Check the Rust lexer and grammar against the Lean definitions'
           >>"$GITHUB_OUTPUT"
 
-  # The two builds run on separate machines, each from its own Forge store: the
+  # The two builds run on separate machines, each from its own cache: the
   # `xsh` library's own tests (the longest compile) on one, and the products and
   # every other test executable on the other, so the `xsh` library builds once
   # for all of them. The Rust shards lay their targets over one another: a unit
@@ -154,7 +154,7 @@ jobs:
           lfs: true
           persist-credentials: false
 
-      # The pull overlaps the tool install and the Forge restore.
+      # The pull overlaps the tool install and the cache restore.
       - &start-test-image-pull
         name: Start pulling the pinned Linux test image
         run: |
@@ -188,13 +188,13 @@ jobs:
 
       - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
-          tools: cpython forge
+          tools: cpython forge kache kache-engine
           lock: .github/tools.lock.json
 
       - id: forge
         uses: laputa-systems/buildlib/forge-restore@v0.17.0
         with:
-          target: aarch64-unknown-linux-musl-${{ matrix.id }}
+          target: aarch64-unknown-linux-musl-${{ matrix.id }}-kache
 
       - &wait-test-image-pull
         name: Wait for the image pull
@@ -284,9 +284,9 @@ jobs:
       # master's, while one a pull request saves serves only that pull request and
       # counts against the repository's 10 GB cache limit, where its gigabytes
       # evicted master's and left later pull requests to build cold.
-      - name: Bound the Forge store before saving
+      - name: Bound the build cache before saving
         if: github.ref == 'refs/heads/master' && steps.forge.outputs.cache-hit != 'true'
-        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_forge_store.xsh
+        run: dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_build_cache.xsh
 
       - uses: laputa-systems/buildlib/forge-save@v0.17.0
         if: github.ref == 'refs/heads/master'
@@ -365,7 +365,7 @@ jobs:
 
       - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
-          tools: cpython forge
+          tools: cpython forge kache kache-engine
           lock: .github/tools.lock.json
 
       - *wait-test-image-pull
@@ -500,13 +500,13 @@ jobs:
         with:
           executor: xsh
           install-musl-loader: 'false'
-          tools: cpython forge
+          tools: cpython forge kache kache-engine
           lock: .github/tools.lock.json
 
       - id: forge
         uses: laputa-systems/buildlib/forge-restore@v0.17.0
         with:
-          target: x86_64-unknown-linux-musl
+          target: x86_64-unknown-linux-musl-kache
 
       - name: Pull pinned Linux test image
         run: |

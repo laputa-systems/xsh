@@ -60,10 +60,15 @@ Rules that matter:
   fallback-capable run does not qualify Forge. The Buildlib-pinned tool install,
   environment and container own the compiler inputs; do not assemble a second
   local toolchain path around them.
-- The Forge restore/save cache is a temporary, scoped exception to shared
-  caching. Keep it until FKC delivers Kache shared caching that identifies Forge,
-  codegen, IR and LTO inputs. Do not share or reuse a cache across configurations
-  whose identities differ.
+- Forge compiles and Kache keeps the results. In XSH's Test and Lint builds,
+  `FORGE_ARTIFACT_PROVIDER` names the Kache executable and
+  `KACHE_TRUSTED_BACKENDS` names the exact Forge backend by its digest, so Kache
+  refuses units from any other. The restore and save actions carry Kache's
+  directory; give their `target` a `-kache` suffix, because a directory with
+  Forge's own store in it is of no use to Kache. See `dev/ci_container.xsh`.
+- The native program suites still use Forge's own store, because they count the
+  units it returns. Do not share or reuse a cache across configurations whose
+  identities differ.
 - Only `master` saves caches (a PR save counts against the repository's 10 GB cache
   budget and evicts master's); PR runs restore master's.
 - For a container build, pass `container: 'true'` on `forge-save` (and restore with
@@ -121,8 +126,8 @@ CI (for jobs that stay on cargo, i.e. do not run Forge): lock both assets from o
 kache release, select them in `setup`, and wrap the build:
 
 ```sh
-sh "$BUILDLIB/setup/run" tools lock kache --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
-sh "$BUILDLIB/setup/run" tools lock kache-engine --tag release-d7e00e2c13a2da2c6fefe840e493fe32b8521071 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock kache --tag release-ebc800d6f4a898ff58bf11a3e94a361f3390d421 --lock .github/tools.lock.json
+sh "$BUILDLIB/setup/run" tools lock kache-engine --tag release-ebc800d6f4a898ff58bf11a3e94a361f3390d421 --lock .github/tools.lock.json
 ```
 
 ```yaml
@@ -194,7 +199,7 @@ consumer gates distinct. See XSH's [RELENG](RELENG.md#c-library) and the
 | `rust-toolchain.toml` | pins `nightly-2026-11-09` |
 | `.github/tools.lock.json` | locks `forge`, `kache`, `kache-engine` and other tools |
 | `.github/forge.env` | `FORGE_NO_LLVM_FALLBACK=1` |
-| `.github/workflows/ci.yml` | `setup` with `tools: cpython forge`, `forge-restore`/`forge-save` |
+| `.github/workflows/ci.yml` | `setup` with `tools: cpython forge kache kache-engine`, `forge-restore`/`forge-save` |
 | `dev/codegen.xsh` | chooses Forge or LLVM for `cargo dev` steps; `XSH_CODEGEN`, `XSH_FORGE` |
 | `dev/libc.xsh` | Crabc vs musl selection and the Crabc environment |
 | `dev/crabc.lock` | pinned Crabc archive per Linux target |
