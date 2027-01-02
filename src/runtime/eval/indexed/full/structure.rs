@@ -2,7 +2,7 @@ use super::{
     in_place, IrVerifyError, FullStore, BLOCK_SEQUENCE_KIND_MASK, schema, BLOCK_LIST, IrData,
     FullVerifier, FullProgram, IR_NONE, IrFunctionId, driver_owner_index, BLOCK_STATEMENTS,
     BLOCK_FUNCTION_BODY, ImmediateRows, InstructionMarks, Arc, PreparedFieldSpellings,
-    FullValueTag, DENSE_LIST_WIDTH_BYTES,
+    FullValueTag, DENSE_BOOL_WIDTH_BITS, DENSE_LIST_WIDTH_BYTES,
 };
 use super::program_image::ImageKind;
 use super::wire_shape::{PayloadShape, SimplePayload, WordRole};
@@ -308,6 +308,30 @@ fn verify_dense_value(store: &FullStore, data: IrData, tag: FullValueTag) -> Res
     let start = data.lhs as usize;
     let kind = store.extra[start];
     let width = store.extra[start + 1];
+    if kind == 2 {
+        if width != DENSE_BOOL_WIDTH_BITS {
+            return Err(IrVerifyError::new(format!(
+                "dense bool list width is {width} bits where one is required"
+            )));
+        }
+        let len = store.extra[start + 2] as usize;
+        let words = store.extra[start + 3] as usize;
+        if words != len.div_ceil(64) {
+            return Err(IrVerifyError::new(format!(
+                "dense bool list has {words} bitmap words for {len} elements"
+            )));
+        }
+        if len % 64 != 0 {
+            let last = start + 4 + 2 * (words - 1);
+            let last_word = (store.extra[last] as u64) | ((store.extra[last + 1] as u64) << 32);
+            if last_word >> (len % 64) != 0 {
+                return Err(IrVerifyError::new(format!(
+                    "dense bool list has bits past {len} elements"
+                )));
+            }
+        }
+        return Ok(());
+    }
     if width != DENSE_LIST_WIDTH_BYTES {
         return Err(IrVerifyError::new(format!(
             "dense list width is {width} bytes where eight is required"
@@ -1271,5 +1295,17 @@ assert kind == "many"
         assert!(verify_dense_value(&store, opt, FullValueTag::DenseList).is_ok());
         store.extra[133] = 1;
         assert!(verify_dense_value(&store, opt, FullValueTag::DenseList).is_err());
+        let mut store = FullStore::default();
+        store.extra = vec![2, 1, 65, 2, 0b10101, 0, 1, 0];
+        let bools = IrData { lhs: 0, rhs: store.extra.len() as u32 };
+        assert!(verify_dense_value(&store, bools, FullValueTag::DenseList).is_ok());
+        store.extra[1] = 8;
+        assert!(verify_dense_value(&store, bools, FullValueTag::DenseList).is_err());
+        store.extra[1] = 1;
+        store.extra[3] = 1;
+        assert!(verify_dense_value(&store, bools, FullValueTag::DenseList).is_err());
+        store.extra = vec![2, 1, 5, 1, 1 << 5, 0];
+        let past = IrData { lhs: 0, rhs: store.extra.len() as u32 };
+        assert!(verify_dense_value(&store, past, FullValueTag::DenseList).is_err());
     }
 }

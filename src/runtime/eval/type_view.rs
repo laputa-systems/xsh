@@ -470,10 +470,13 @@ pub(super) fn value_matches_type_with_contract_paths(
             ValueView::Lowered(LoweredValue::DenseList(items)) => {
                 let int = LoweredValue::Int(0);
                 let null = LoweredValue::Null;
+                let flag = LoweredValue::Bool(true);
                 (!items.has_int()
                     || child(ValueView::Lowered(&int), item, path, SchemaComponent::Item, accepts_contract))
                     && (!items.has_null()
                         || child(ValueView::Lowered(&null), item, path, SchemaComponent::Item, accepts_contract))
+                    && (!items.has_bool()
+                        || child(ValueView::Lowered(&flag), item, path, SchemaComponent::Item, accepts_contract))
             }
             value => value.all_list(|value| child(value, item, path, SchemaComponent::Item, accepts_contract)),
         },

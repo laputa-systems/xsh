@@ -1166,6 +1166,14 @@ fn scalar_list_comprehensions_use_dense_storage() {
         "{rows} x 40 Int? rows peaked at {} bytes for {cells} cells",
         table.1
     );
+    let bools = dense_list_scalar_traffic(3, size);
+    assert_eq!(bools.2, format!("{size}\n"));
+    assert!(
+        bools.0 < size as u64 && bools.1 < size as u64,
+        "Bool comprehension allocated {} bytes and peaked at {} bytes for {size} elements",
+        bools.0,
+        bools.1
+    );
 }
 
 fn for_index_traffic(mode: usize, size: usize) -> (u64, u64, String) {

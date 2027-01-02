@@ -7,7 +7,7 @@
   },
   "title": "A dense Bool scalar list still stores a full value per element",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "`List[Bool]` elements are full lowered values (32 bytes each), so xld's per-symbol redirect, live and per-section flag lists in `resolve/gc.xsh`, `resolve/comdat.xsh`, `resolve/icf.xsh`, `layout/thunks.xsh`, `layout/merge.xsh`, `version/pattern.xsh`, `report/trace.xsh` and others spend ~100 KB where a bitmap is ~1 bit per element. `List[Float]` and `List[UInt]` are rare (1 and 0 source lines). Where: `DenseList` in `src/runtime/eval.rs` (`Ints`, `OptInts`); its constructors and readers in `src/runtime/eval/lowered_ops.rs`, `src/runtime/eval/indexed/full/program_image.rs`; evidence in `joshuarli/lab` master 3e8f7ed9 `docs/research/LAB-11-xld-dense-arrays.md` (\"Proposed follow-up (2026-12-28): dense Bool scalar lists\").",
   "recommendation": "Add `DenseList::Bools` holding a bitmap (or byte) buffer behind the same 16-element threshold, copy-on-write sharing and borrow-only reads as `Ints`/`OptInts`, with a tagged image row that validates the width and bitmap length on load.",
   "done_when": [
@@ -17,5 +17,10 @@
     "src/runtime/eval.rs",
     "src/runtime/eval/lowered_ops.rs",
     "src/runtime/eval/indexed/full/program_image.rs"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "811c776f66fbfe4f866dbf0a04db5a5178ab788c",
+    "verified": "PR #1971 (head 811c776f6, branch feat/xsh-725-bools) on macOS arm64 (sentry), 2027-01-02. Added DenseBools {len, bits: Vec<u64>} and DenseList::Bools behind the same 16-element threshold, Arc COW sharing, borrow-only reads and retained_bytes accounting as Ints/OptInts; lowered_run LoweredListBuilder::Bools builds comprehensions, literals and held lists directly; lowered_value_fits, type_view, semantic_match and json codec read bool bitmaps; indexed FullValueTag::DenseList kind 2 (width 1 bit) and prepared-constant tag 17 validate width, ceil(n/64) bitmap words and bits past len on load. Tests: cargo test --locked --offline -p xsh --lib dense 14 passed (new dense_bools_share_their_bitmap_and_copy_only_on_mutation, dense_bool_image_values_validate_their_width_and_bitmap, image/constant round trips); cargo test --locked --offline -p xsh --lib a_bool_list_literal_builds_a_bitmap_and_degrades_when_a_non_bool_arrives 1 passed; cargo test --locked --offline --profile verification -p xsh --test integration scalar_list_comprehensions_use_dense_storage 1 passed; target/debug/xsht test tests/xsh/dense-list-values.xsh 7 passed; xsht check/lint on changed .xsh clean. Measured with xsht runtime-stats over a 1,000,000-element Bool comprehension: alloc_bytes 33,567,861 -> 220,509, peak_bytes 33,560,924 -> 178,364; a 1000-element bitmap retains 128 B vs 32,000 B."
+  }
 }
