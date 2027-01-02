@@ -332,7 +332,7 @@ pure expected_regeneration_stderr(file: Str) -> Bytes {
     "case_hybrid_module_io: not covered: ExprModuleCall[io.flush_stdout]: its effects [io] are admitted only in hybrid translation",
     "case_hybrid_module_process: not covered: ExprModuleCall[process.current_pid]: its effects [process] are admitted only in hybrid translation",
     "case_hybrid_computed_default: not covered: a call to hybrid_lines_with_default, which is not covered",
-    "case_hybrid_float_record: not covered: a call to float_weighted, which is not covered",
+    "case_hybrid_float_boundary: not covered: a call to hybrid_float_scale, which is not covered",
     "case_hybrid_hv_vcpu: not covered: ExprModuleCall[darwin.hv_exited]: its effects [process] are admitted only in hybrid translation",
     "case_hybrid_handle_boundary: not covered: ExprModuleCall[FsRoot.read_bytes]: its effects [fs] are admitted only in hybrid translation",
     "case_hybrid_handle_optional: not covered: ExprModuleCall[FsRoot.write]: its effects [fs] are admitted only in hybrid translation",
