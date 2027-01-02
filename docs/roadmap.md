@@ -18,11 +18,11 @@ before updating consumers that require both platforms.
 Keep the native-kit changes in dependency order. Check each current head
 against master before merging #1846, #1850, #1847, #1848 and #1856.
 Retarget #1848 from the consumer branch after #1847. Buildlib #202 and
-#203 have landed. For the first green integrated revision R, verify that
-`release-<R>` points to R. Run the native-kit producer at that tag. Check
-the independent producer outputs against the handoff, install offline with
-Buildlib, then stage and reverify the five additional release assets. Give
-XTS the exact revision and verified pins only after publication.
+#203 have landed. `release.yml` builds the kit of every release it
+publishes: it runs the producer at the release revision, checks the handoff
+against the producer's outputs, installs it offline with Buildlib, and adds
+five assets to the release. A failed kit leaves the release itself in place.
+The `descriptor.json` asset is the pin a consumer copies into its own lock.
 
 A rehearsal with [producer run 52863538319](https://github.com/laputa-systems/xsh/actions/runs/52863538319)
 used the earlier PR merge revision `333d7a6558e10a5544f5d210df85a10212b95b78`.
