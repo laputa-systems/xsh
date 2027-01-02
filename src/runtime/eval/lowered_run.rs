@@ -5590,7 +5590,11 @@ pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
         {
             items.iter().zip(fields.values()).all(|((_, value), ty)| lowered_value_fits(value, ty))
         }
-        (LoweredValue::RecordVec(_) | LoweredValue::Record(_), Type::Record(fields)) => {
+        (LoweredValue::RecordVec(items), Type::Record(fields)) => {
+            let lookup = super::RecordFieldLookup::new(items);
+            fields.iter().all(|(name, ty)| lookup.get(*name).is_some_and(|value| lowered_value_fits(value, ty)))
+        }
+        (LoweredValue::Record(_), Type::Record(fields)) => {
             let view = ValueView::Lowered(value);
             fields.iter().all(|(name, ty)| match view.field(*name) {
                 Some(ValueView::Lowered(field)) => lowered_value_fits(field, ty),
