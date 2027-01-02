@@ -7,7 +7,7 @@
   },
   "title": "darwin.hv does not expose GIC v3 state for snapshot (distributor/redistributor/ICC register access)",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "xvmm's M-ARM snapshot work needs to save and restore GIC v3 state (distributor, redistributor, ICC CPU-interface registers, and the per-vCPU GIC state) to implement arm64 snapshot/interrupt/timer state for 34 snapshot-dependent M-ARM cases. src/modules/darwin/hv.rs binds the GIC v3 entry points (hv_gic_config_*, hv_gic_create, hv_gic_set_spi, hv_gic_get_*_size/alignment/range, hv_gic_get_intid) but exposes no state accessors: no hv_gic_get_distributor_reg / hv_gic_set_distributor_reg, no redistributor register get/set, no ICC register get/set (nor a GIC state object/iterator that yields all registers). The rest of the arm64 snapshot codec is campaign-scale and belongs to xvmm; this ticket is only the XSH primitive exposure.",
   "recommendation": "Expose GIC v3 state through darwin.hv in the style of the existing bindings in src/modules/darwin/hv.rs (lazy-resolved symbols via the GicApi table, HvError facets, gic_unavailable() without a GIC v3 device). xvmm's API list (mirror Hypervisor.hv_gic.h; ops in the `darwin` module, [process]-gated, shape like hv_get_reg): FFI hv_gic_get/set_distributor_reg(u16 reg, u64 value), hv_gic_get/set_redistributor_reg(u64 vcpu, u32 reg, u64 value), hv_gic_get/set_icc_reg(u64 vcpu, u16 reg, u64 value); XSH ops darwin.hv_gic_get/set_distributor_reg(reg[, value]), hv_gic_get/set_redistributor_reg(vcpu, reg[, value]), hv_gic_get/set_icc_reg(vcpu, reg[, value]). Fail closed in XSH: distributor reg 0..0x10000, 4-byte aligned (IROUTER 0x6000..0x8000 8-byte); redistributor frame offsets (0x10008 WAKER, 0x10080 IGROUPR0, 0x10100 ISENABLER0, 0x10180 ICENABLER0, 0x10200 ISPENDR0, 0x10280 ICPENDR0, 0x10300 ISACTIVER0, 0x10380 ICACTIVER0, 0x10400..0x1041c IPRIORITYR0-7, 0x10c00 ICFGR0, 0x10c04 ICFGR1); ICC sysregs {0xc665,0xc664,0xc666,0xc667,0xc230,0xc643,0xc663,0xc644,0xc648}; unknown vcpu -> Invalid. Framework errors surface as returned (Invalid/Unsupported; caller ignores read-only writes). Doc note: vCPU must exist and may need calling on its own thread. No hv_gic_state_* blob or enumeration op needed. Reference: firecracker-macos crates/kvm-ioctls/src/hv.rs:76-81, device.rs:73-104 at ba1c1af54d3eb563d42b1b8f1fb438ad8497f7fd (no Rust VMM dependency). Tests: tests/runtime/darwin_hv.rs, tests/xsh/stdlib/darwin_hv.xsh round-trip + unsupported facet.",
   "done_when": [
@@ -20,5 +20,10 @@
     "crates/xsh-registry/src",
     "tests/runtime",
     "tests/xsh"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "263cc188d02ea919a994c5bd9c3cc3efd544ac6c",
+    "verified": "PR #1972 (fix commit 263cc188d, head b73678667): six darwin.hv_gic_* ops and FFI (hv_gic_get/set_distributor_reg, hv_gic_get/set_redistributor_reg, hv_gic_get/set_icc_reg via the lazy GicApi table; vCPU-thread accesses), fail-closed validation before the framework (distributor 0..0x10000 4-byte, IROUTER 0x6000..0x8000 8-byte; redistributor frame 0..0x20000 4-byte; ICC nine-register list; unknown vCPU Invalid; framework errors surfaced as returned). Sentry (macOS 27.3.1 arm64, GIC v3): cargo check -p xsh -p xsht -p xsh-registry ok; cargo test -p xsh --lib modules::darwin 12 passed; integration runtime::darwin_hv verification profile 2 passed (signed fixture prints gic-ok: GICD_CTLR, GICD_IROUTER32 0x6100, GICR_ISENABLER0, ICC PMR_EL1); xsht test tests/xsh/stdlib/darwin_hv.xsh signed 2 passed (unsigned 1 passed 1 skipped); xsht check/lint clean; standard-api-surface regenerated (650 functions); formal check-inventory ok; docs generate no diff. Finding: hv_gic_get_redistributor_reg returns HV_DENIED 0xfae94007 until the vCPU MPIDR_EL1 affinity is set (hv_set_sys_reg .MpidrEl1). Open: xvmm confirmation of the arm64 snapshot codec against the ops."
+  }
 }
