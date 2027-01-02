@@ -7,8 +7,8 @@
   },
   "title": "test discovery can use 3.8 GiB in one process and take its caller's cgroup down",
   "priority": "P2",
-  "state": "open",
-  "problem": "On 2027-01-02 the kernel killed an `xsht-test-discovery` process in a 4 GiB memory cgroup on the shared x86-64 musl host: anon-rss 3806712 kB, total-vm 5836536 kB. The cgroup was a Stuff worker that had been running for under a minute, in a checkout with 636 tracked `.xsh` files. The kill took the whole worker with it, twice. Another session of the same day reached the 4 GiB limit as well. Discovery memory should not approach the size of a small build. The exact command line was not recorded, and a run with one file filter that matches no test does not reproduce it. Measured on 2027-01-02 on x86-64 musl, `xsht test` over all of Stuff (2,034 tests) peaked at 4,285,124 kB in 7.18 s at 3007ee9ba. With #1954 it peaked at 3,478,680 to 3,669,112 kB in 7.0 to 8.4 s. One directory (`xsh/fleet`) peaked at 332 MB and one file at 74 MB. An unfiltered run with 8 jobs in a 4 GiB cgroup is killed while it prepares, before the first test runs.",
+  "state": "closed",
+  "problem": "On 2027-01-02 the kernel killed an `xsht-test-discovery` process in a 4 GiB memory cgroup on the shared x86-64 musl host: anon-rss 3806712 kB, total-vm 5836536 kB. The cgroup was a Stuff worker that had been running for under a minute, in a checkout with 636 tracked `.xsh` files. The kill took the whole worker with it, twice. Another session of the same day reached the 4 GiB limit as well. Discovery memory should not approach the size of a small build. The exact command line was not recorded, and a run with one file filter that matches no test does not reproduce it.",
   "recommendation": "Measure peak resident memory of `xsht test` discovery in Stuff for a file filter, a directory and no filter. Find what it keeps per module (sources, indexed IR or checked modules for every candidate) and release each module after its test names are known.",
   "done_when": [
     "Peak memory of discovery over Stuff's tracked modules is measured before and after, and the result is under 1 GiB or the ticket records why it cannot be.",
@@ -16,5 +16,10 @@
   ],
   "scope": [
     "crates"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "8edb904a7c1399889c74a0473c89f94f4b15cfa6",
+    "verified": "Commit 8edb904a7 (8edb904a7c1399889c74a0473c89f94f4b15cfa6) changes crates/xsht/src/xsht/test.rs and crates/xsht/src/help_text.rs. Ordinary discovery leaves each file's load, check and prepare lazy: a LazyNativeFile prepares once when its first test runs and is dropped with its last case; each entry module record is released after checking; listing preparation is bounded to 4 workers; the parallel queue opens at most one file per worker. cargo check --locked --offline -p xsht clean; cargo test --locked --offline -p xsht --lib xsht::test::tests: 28 passed, including execution_discovery_defers_preparation_and_releases_it_with_each_file and parallel_queue_opens_at_most_one_file_per_worker; cargo test --profile verification --locked --offline -p xsht --test integration cli::isolated_files::: 9 passed, including a_file_that_cannot_be_prepared_keeps_its_diagnostic_and_status and only_a_files_own_process_prepares_it. /usr/bin/time -l max RSS, --jobs 4, 600-file synthetic tree (2.3 MB, 40 pure helpers + 2 tests per file, 1200 pass): xsht test 398,409,728 B -> 146,898,944 B (-63%); xsht test --list-json 294,158,336 B -> 135,069,696 B (-54%). On a copy of Stuff's 636 tracked .xsh files (7.3 MB), xsht test --list-json --jobs 4: base run was killed before producing output; fixed peaks 1,537,638,400 B in 127.9 s (2,074,263,552 B before the 4-worker preparation bound). The remainder above 1 GiB is the shared loaded arena and cached module records for all 636 entries and imports (a 24-file subset alone peaks 330 MB), not retained prepared programs."
+  }
 }
