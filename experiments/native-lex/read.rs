@@ -97,6 +97,7 @@ pub enum Expr {
     Null,
     Unit,
     Int(i64),
+    Float(f64),
     Bool(bool),
     Str(String),
     Bytes(Vec<u8>),
@@ -475,6 +476,7 @@ fn ty(ty: &Type) -> Ty {
         Type::Unit => Ty::Unit,
         Type::Int => Ty::Int,
         Type::UInt => Ty::UInt,
+        Type::Float => Ty::Other("Float".into()),
         Type::Bool => Ty::Bool,
         Type::Str => Ty::Str,
         Type::Bytes => Ty::Bytes,
@@ -518,10 +520,9 @@ fn unsupported_module_type(ty: &Type) -> Option<String> {
         Type::Map(key, value) => unsupported_module_type(key).or_else(|| unsupported_module_type(value)),
         Type::Result(ok, _) => unsupported_module_type(ok),
         Type::Record(fields) => fields.iter().find_map(|(_, field)| unsupported_module_type(field)),
-        Type::Any | Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Str | Type::Bytes | Type::Digest
+        Type::Any | Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Str | Type::Bytes | Type::Digest
         | Type::Duration | Type::Regex | Type::Path | Type::Error | Type::ErrorFamily(_) | Type::ErrorVariant { .. }
         | Type::ErrorFacet(_) | Type::ProcessError | Type::Unit | Type::Tag(_) => None,
-        Type::Float => Some("Float".into()),
         Type::Stream(_) => Some("Stream".into()),
         Type::Set(_) => Some("Set".into()),
         Type::FsTree => Some("FsTree".into()),
@@ -622,6 +623,7 @@ fn constant(value: &LoweredValue) -> Expr {
     match value {
         LoweredValue::Null => Expr::Null,
         LoweredValue::Int(value) => Expr::Int(*value),
+        LoweredValue::Float(value) => Expr::Float(value.0),
         LoweredValue::Bool(value) => Expr::Bool(*value),
         LoweredValue::Str(value) => Expr::Str(value.to_string()),
         LoweredValue::List(items) => Expr::List(items.iter().map(constant).collect()),
@@ -652,6 +654,7 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
     Some(match value {
         LoweredValue::Null => Ty::Null,
         LoweredValue::Int(_) => Ty::Int,
+        LoweredValue::Float(_) => Ty::Other("Float".into()),
         LoweredValue::Bool(_) => Ty::Bool,
         LoweredValue::Str(_) => Ty::Str,
         LoweredValue::Bytes(_) => Ty::Bytes,
@@ -757,6 +760,7 @@ impl Reader<'_, '_> {
             ExprView::Null => Expr::Null,
             ExprView::Unit => Expr::Unit,
             ExprView::Int(value) => Expr::Int(value),
+            ExprView::Float(value) => Expr::Float(value.0),
             ExprView::Bool(value) => Expr::Bool(value),
             ExprView::Str(value) => Expr::Str(value.to_string()),
             ExprView::Bytes(value) => Expr::Bytes(value.to_vec()),

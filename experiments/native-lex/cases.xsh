@@ -1842,9 +1842,10 @@ pure case_record_let(n: Int, text: Str) -> Int {
   begin + at + name.byte_len()
 }
 
-# A Float literal refuses compilation of the helper, so it stays interpreted and its record
-# with a Float field crosses the boundary into compiled code and back out through a result.
+# Float values: literals, parameters, results, arithmetic, comparisons, methods and records.
 type Weighted = {name: Str, weight: Float}
+
+type FloatRow = {name: Str, weight: Float, bias: Float?}
 
 pure float_weighted(text: Str) -> Weighted {
   Weighted(text, 1.5)
@@ -1858,6 +1859,69 @@ pure case_hybrid_float_record(_: Int, text: Str) -> Weighted {
   let row = float_weighted(text)
   let name = weighted_name(row)
   Weighted(name, row.weight)
+}
+
+pure float_scaled(value: Float, by: Float) -> Float {
+  value * by + 0.25
+}
+
+pure float_math(a: Float) -> Float {
+  (a.abs() + a.sqrt()).pow(2.0) / 3.0
+}
+
+pure float_compare(a: Float, b: Float) -> Bool {
+  a < b or (a <= b * 2.0 and a != b)
+}
+
+pure float_pair(values: List[Float]) -> List[Float] {
+  [values[0] * 2.0, values[1] - 0.5]
+}
+
+pure float_row_total(row: FloatRow) -> Float {
+  row.weight + (row.bias ?? 0.25)
+}
+
+pure float_round(a: Float) -> Result[Int, Error] {
+  a.round()
+}
+
+pure float_pack(a: Float) -> Result[Bytes, Error] {
+  bytes.pack_float(a, "binary64", "little")
+}
+
+pure float_unpack(data: Bytes) -> Result[Float, Error] {
+  bytes.unpack_float(data, 0, "binary64", "little")
+}
+
+pure case_float(n: Int, text: Str) -> Float {
+  let base = n.float() + 0.5
+  let scaled = float_scaled(base, 2.0)
+  let row = FloatRow(name: "f", weight: scaled, bias: if n > 0 { base } else { null })
+  let pair = float_pair([row.weight, float_math(base.abs() + 1.0)])
+  let total = float_row_total(FloatRow(name: "g", weight: pair[0], bias: pair[1]))
+  if float_compare(base, total) { total } else { total * -1.0 }
+}
+
+pure case_float_round(n: Int, text: Str) -> Int {
+  let value = n.float() * 0.5 + 1.25
+  (float_round(value) ?? -99) + text.byte_len()
+}
+
+pure case_float_bytes(n: Int, text: Str) -> Bytes {
+  let packed = float_pack(n.float() * 0.5 - 1.5) ?? b"none"
+  let unpacked = float_unpack(packed) ?? -1.0
+  bytes.pack_float(unpacked + text.byte_len().float(), "binary64", "big") ?? b"fail"
+}
+
+# A refused callee (`lines`) crosses a hybrid boundary with a Float parameter and result.
+pure hybrid_float_scale(value: Float, text: Str) -> Result[Float, Error] {
+  let lines = text.lines().len()
+  Ok(value * lines.float() + 0.5)
+}
+
+pure case_hybrid_float_boundary(n: Int, text: Str) -> Result[Float, Error] {
+  let scaled = hybrid_float_scale(n.float() + 0.5, text) ?? -2.5
+  Ok(scaled + 1.25)
 }
 
 test test_module_calls {
@@ -1913,6 +1977,10 @@ test test_recursive_and_float_cases {
   assert weighted_name(float_weighted("ab")) == "ab"
   let row = case_hybrid_float_record(1, "ab")
   assert row.name == "ab" and row.weight == 1.5
+  assert case_float_round(2, "ab") == 4
+  assert case_float_round(-1, "ab") == 3
+  assert case_float_bytes(1, "a") == (bytes.pack_float(0.0, "binary64", "big") ?? b"")
+  assert case_hybrid_float_boundary(2, "a\nb")? == 6.75
   assert case_pattern_if(1, "ab") == 1 + 20
   assert case_pattern_if(3, "ab") == 5 + 3 + 2
   assert case_pattern_if(-1, "") == 5 + 20 + 40
