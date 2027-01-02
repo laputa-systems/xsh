@@ -261,10 +261,11 @@ pub(super) struct SemanticPools {
     signature_extra: Vec<u32>,
     shapes: Vec<IrRange>,
     shape_fields: Vec<Name>,
-    /// The materialized `Type` of each type id and its expanded node count,
-    /// filled on first materialization so verification reuses one tree and one
-    /// record field table per type instead of building another per check.
-    materialized_types: std::sync::OnceLock<Box<[std::sync::OnceLock<(Type, usize)>]>>,
+    /// The materialized `Type` of each type id, its expanded node count and
+    /// its tree height, filled on first materialization so verification and
+    /// runtime checks reuse one tree and one record field table per type
+    /// instead of building another per check.
+    materialized_types: std::sync::OnceLock<Box<[std::sync::OnceLock<(Type, usize, u16)>]>>,
 }
 
 impl Clone for SemanticPools {
@@ -374,6 +375,16 @@ impl SemanticPools {
             materialized_types: std::sync::OnceLock::new(),
         }, raw.symbols)
     }
+}
+
+/// The deepest level below `ty`, one per child relation.
+fn type_height(ty: &Type) -> usize {
+    let mut height = 0usize;
+    ty.for_each_child(|child| {
+        let below = 1 + type_height(child);
+        if below > height { height = below; }
+    });
+    height
 }
 
 impl SemanticPools {
@@ -1018,20 +1029,41 @@ impl SemanticPools {
         id: TypeId,
         budget: &mut TypeMaterializationBudget,
     ) -> Result<Type, IrVerifyError> {
+        self.to_type_cached(id, 0, budget)
+    }
+
+    /// Materializes `id` placed at `depth`, reusing a type already
+    /// materialized under any other parent. A cached type is charged its
+    /// expanded node count and checked for the same depth bound a fresh
+    /// expansion would enforce, so sharing changes neither the budget nor the
+    /// admitted types.
+    fn to_type_cached(
+        &self,
+        id: TypeId,
+        depth: usize,
+        budget: &mut TypeMaterializationBudget,
+    ) -> Result<Type, IrVerifyError> {
+        if depth > MAX_SEMANTIC_TYPE_DEPTH {
+            return Err(IrVerifyError::new("semantic type nesting is too deep"));
+        }
         let slots = self
             .materialized_types
             .get_or_init(|| (0..self.type_tags.len()).map(|_| std::sync::OnceLock::new()).collect());
         let Some(slot) = slots.get(id.index()) else {
-            return self.to_type_inner(id, 0, budget);
+            return self.to_type_inner(id, depth, budget);
         };
-        if let Some((ty, work)) = slot.get() {
+        if let Some((ty, work, height)) = slot.get() {
+            if depth.saturating_add(usize::from(*height)) > MAX_SEMANTIC_TYPE_DEPTH {
+                return Err(IrVerifyError::new("semantic type nesting is too deep"));
+            }
             budget.charge_expanded(*work)?;
             return Ok(ty.clone());
         }
         let start = budget.expanded_nodes;
-        let ty = self.to_type_inner(id, 0, budget)?;
+        let ty = self.to_type_inner(id, depth, budget)?;
         let work = budget.expanded_nodes - start;
-        let (stored, _) = slot.get_or_init(|| (ty, work));
+        let height = u16::try_from(type_height(&ty)).unwrap_or(u16::MAX);
+        let (stored, _, _) = slot.get_or_init(|| (ty, work, height));
         Ok(stored.clone())
     }
 
@@ -1209,7 +1241,7 @@ impl SemanticPools {
     ) -> Result<Type, IrVerifyError> {
         let id = TypeId::from_raw(raw)
             .ok_or_else(|| IrVerifyError::new("type child id is invalid"))?;
-        self.to_type_inner(id, depth + 1, budget)
+        self.to_type_cached(id, depth + 1, budget)
     }
 
     fn to_signature(
@@ -1240,7 +1272,7 @@ impl SemanticPools {
         for raw in payload[3 + effect_count..].as_chunks::<3>().0 {
             params.push(CallableParamType {
                 name: Name::from_symbol(Symbol::from_raw(raw[0])),
-                ty: self.to_type_inner(
+                ty: self.to_type_cached(
                     TypeId::from_raw(raw[1])
                         .ok_or_else(|| IrVerifyError::new("parameter type id is invalid"))?,
                     depth + 1,
@@ -1253,7 +1285,7 @@ impl SemanticPools {
         Ok(CallableType {
             params,
             return_ty: Box::new(
-                self.to_type_inner(
+                self.to_type_cached(
                     TypeId::from_raw(payload[0])
                         .ok_or_else(|| IrVerifyError::new("return type id is invalid"))?,
                     depth + 1,
@@ -2287,6 +2319,55 @@ mod tests {
             expected = Type::List(Box::new(expected));
         }
         assert_eq!(pools.to_type(inner).unwrap(), expected);
+    }
+
+    #[test]
+    fn materialized_child_type_is_reused_by_another_parent() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let mut pools = SemanticPools::default();
+            let mut builder = SemanticPoolBuilder::default();
+            let inner_ty = Type::Record(BTreeMap::from([
+                (Name::intern("a"), Type::Int),
+                (Name::intern("b"), Type::Str),
+            ]).into());
+            let inner = builder.intern_type(&mut pools, &inner_ty).unwrap();
+            let outer_ty = Type::List(Box::new(inner_ty.clone()));
+            let outer = builder.intern_type(&mut pools, &outer_ty).unwrap();
+            pools.verify().unwrap();
+            let cached_record = pools.to_type(inner).unwrap();
+            let list = pools.to_type(outer).unwrap();
+            let (Type::Record(cached_record), Type::List(item)) = (cached_record, list) else {
+                panic!("record and list expected");
+            };
+            let Type::Record(item_record) = item.as_ref() else {
+                panic!("list of record expected");
+            };
+            assert!(
+                crate::sema::types::Composite::ptr_eq(&item_record, &cached_record),
+                "materializing a list rebuilt its cached record instead of sharing it",
+            );
+        });
+    }
+
+    #[test]
+    fn cached_child_materialization_keeps_the_nesting_limit() {
+        let mut pools = SemanticPools::default();
+        pools.type_tags.push(TypeTag::Int);
+        pools.type_data.push(IrData::ZERO);
+        let mut inner = TypeId::new(0).unwrap();
+        for _ in 0..MAX_SEMANTIC_TYPE_DEPTH {
+            let id = TypeId::new(pools.type_tags.len()).unwrap();
+            pools.type_tags.push(TypeTag::List);
+            pools.type_data.push(IrData::new(inner.raw(), 0));
+            inner = id;
+        }
+        let outer = TypeId::new(pools.type_tags.len()).unwrap();
+        pools.type_tags.push(TypeTag::List);
+        pools.type_data.push(IrData::new(inner.raw(), 0));
+        pools.verify().unwrap();
+        assert!(pools.to_type(inner).is_ok(), "a chain at the nesting limit materializes");
+        let error = pools.to_type(outer).unwrap_err();
+        assert!(error.message.contains("type nesting"), "{}", error.message);
     }
 
     #[test]
