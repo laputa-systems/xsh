@@ -1021,6 +1021,73 @@ mod static_reuse_characterization_tests {
 }
 
 #[cfg(test)]
+mod real_stuff_observation_qualification {
+    use super::*;
+
+    // Deliberately excluded from ordinary unit runs; the dedicated checked
+    // full native-program driver must explicitly run this exact ignored test.
+    #[test]
+    #[ignore = "requires the independently pinned real Stuff checkout"]
+    fn actual_stuff_path_filter_package_witness() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let root = cwd.join(".work/native-program/stuff");
+        assert_eq!(root.canonicalize().expect("real Stuff checkout").as_os_str(), root.as_os_str());
+        let path = root.join("xsh/ci/path_filter.xsh");
+        let config = root.join(crate::project::PROJECT_CONFIG_FILE_NAME);
+        let table = root.join(".github/ci-changed-paths.txt");
+        // Exact pins derived before the candidate ran, from Git object bytes.
+        let script_digest = *blake3::Hash::from_hex("1798acffce68a30d57f26ef736e6b183b1c07639072d0271e79a5b41cc47ae76").expect("source pin").as_bytes();
+        let config_digest = *blake3::Hash::from_hex("a428370a164bcc535f497dc5c9d0e394b8f1184973d5f17c8207be6dc9f530ba").expect("config pin").as_bytes();
+        let verify_checkout_files = || {
+            for (file, len, sha) in [
+                (&path, 20740, "1c3ccefb776bc1cfdf48624a7e849b1351028c0083f41f90e5a9eccbb72a401f"),
+                (&config, 9527, "3b75a493f8a704636d167436289fa250a284815f6624820aaf73f28f96df2d2c"),
+                (&table, 2646, "8cb3f89231df299c59e6f7dd6ca671956fd534f39ca6344ca574a7bec18f83eb"),
+            ] {
+                let metadata = std::fs::symlink_metadata(file).expect("tracked input metadata");
+                assert!(metadata.is_file());
+                let bytes = std::fs::read(file).expect("tracked input");
+                assert_eq!(bytes.len(), len);
+                assert_eq!(observation_sha256(&bytes), sha);
+            }
+        };
+        verify_checkout_files();
+        let revision = std::env::var("XSH_SOURCE_REVISION").expect("tested source revision");
+        let expected_identity = format!("xsh-native-embedded-v1:{revision}");
+        let (observed, sidecar) = package_with_stuff_path_filter_observation(
+            &root, &cwd, config_digest, script_digest
+        ).expect("actual same-load Stuff package witness");
+        let record: StuffPathFilterObservation =
+            deser_json::from_str(std::str::from_utf8(&sidecar).expect("JSON")).expect("record");
+        assert_eq!(record.format, "xsh-native-stuff-path-filter-observation/1");
+        assert_eq!(record.authority, "none");
+        assert_eq!(record.kit_identity, "not-checked");
+        assert_eq!(record.runtime_eligibility, "not-checked");
+        assert_eq!(record.observed_proof_identity, expected_identity);
+        assert_eq!(record.selected_config_bytes, 9527);
+        assert_eq!(record.selected_config_blake3, observation_hex(&config_digest));
+        assert_eq!(record.source_digests.len(), 1);
+        assert_eq!(record.source_digests[0].blake3, observation_hex(&script_digest));
+        assert_eq!(record.manifest_hex.len(), 66);
+        assert_eq!(record.sources_sha256, observation_sha256(&observed.sources));
+        assert_eq!(record.image_sha256, observation_sha256(&observed.image));
+        assert_eq!(record.proof_sha256, observation_sha256(&observed.proof));
+        let plain = package(path.to_str().expect("absolute entry")).expect("ordinary package");
+        assert_eq!(observed.image, plain.image);
+        assert_eq!(observed.proof, plain.proof);
+        assert_eq!(observed.proof_identity, plain.proof_identity);
+        assert_eq!(observed.sources, plain.sources);
+        assert_eq!(format!("{:?}", observed.functions), format!("{:?}", plain.functions));
+        verify_checkout_files();
+        use std::io::Write;
+        let output = cwd.join(".work/native-program/real-stuff-observation.json");
+        let mut receipt = std::fs::OpenOptions::new().write(true).create_new(true)
+            .open(output).expect("new private observation receipt");
+        receipt.write_all(&sidecar).expect("write receipt");
+    }
+}
+
+#[cfg(test)]
 mod entry_observation_sidecar_tests {
     use super::*;
 

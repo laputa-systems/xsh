@@ -77,7 +77,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "native-compare-hybrid.txt", "native-compare-hybrid.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json", "native-feature-unit.stdout.txt", "native-feature-unit.stderr", "native-feature-unit.json", "native-cache-unit.stdout.txt", "native-cache-unit.stderr", "native-cache-unit.json", "native-manifest-unit.stdout.txt", "native-manifest-unit.stderr", "native-manifest-unit.json", "project-discovery-unit.stdout.txt", "project-discovery-unit.stderr", "project-discovery-unit.json", "static-reuse-characterization-unit.stdout.txt", "static-reuse-characterization-unit.stderr", "static-reuse-characterization-unit.json", "entry-observation-sidecar-unit.stdout.txt", "entry-observation-sidecar-unit.stderr", "entry-observation-sidecar-unit.json", "selected-entry-observation-unit.stdout.txt", "selected-entry-observation-unit.stderr", "selected-entry-observation-unit.json", "checker-phases-plain.stdout.txt", "checker-phases-plain.stderr", "checker-phases-observed.stdout.txt", "checker-phases-observed.stderr", "checker-phases-launch.json", "checker-phases.json", "checker-phases-qualification.json", "real-stuff-unit.stdout.txt", "real-stuff-unit.stderr", "real-stuff-unit.json", "real-stuff-observation.json", "real-stuff-observation-qualification.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   publish_result_files(fp"{work}/checker-module-phases", fp"{published}/checker-module-phases")
@@ -132,6 +132,82 @@ proc qualify_manifest_units(root: Path, work: Path, scratch: Path, revision: Str
     status: unit.status, expected, observed, running, summaries, passed,
     stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
   guard passed else { fail f"native-lex {unit_filter} unit gate must run and pass exactly its named tests" }
+}
+
+# Dedicated real consumer proof; no synthetic checkout and no launch.
+const REAL_STUFF_REVISION = "47be2c7c87abc2903bcb57471e8f65206eb3ee23"
+const REAL_STUFF_TEST = "runner::native_program::real_stuff_observation_qualification::actual_stuff_path_filter_package_witness"
+
+proc verify_real_stuff_checkout(stuff: Path, root: Path, scratch: Path) [fs, process, env, time, error] {
+  let git = ["git", "-c", f"safe.directory={stuff.display()}", "-C", stuff.display()]
+  guard fs.stat(stuff, follow_symlinks: false)?.kind == "dir" and
+    stuff.resolve()? == stuff and
+    output([@git, "rev-parse", "--show-toplevel"], root, scratch)? == stuff.display() and
+    output([@git, "rev-parse", "HEAD"], root, scratch)? == REAL_STUFF_REVISION and
+    output([@git, "status", "--porcelain=v1", "--untracked-files=all", "--ignored"], root, scratch)? == "" else {
+    fail "real Stuff qualification requires an exact clean pinned checkout"
+  }
+  for row in [
+    {path: "xsh/ci/path_filter.xsh", blob: "f372e11d784dd3c83f1b70132b493702dbf42ad5", size: "20740", sha: "1c3ccefb776bc1cfdf48624a7e849b1351028c0083f41f90e5a9eccbb72a401f"},
+    {path: "xsht-config.ini", blob: "19817f05405b6091616ffb233c646dbde7a2f230", size: "9527", sha: "3b75a493f8a704636d167436289fa250a284815f6624820aaf73f28f96df2d2c"},
+    {path: ".github/ci-changed-paths.txt", blob: "0f2e19cf77d344c20f18f1889641383a6f1219e5", size: "2646", sha: "8cb3f89231df299c59e6f7dd6ca671956fd534f39ca6344ca574a7bec18f83eb"},
+  ] {
+    let file = fp"{stuff}/{row.path}"
+    guard fs.stat(file, follow_symlinks: false)?.kind == "file" and file.resolve()? == file and
+      output([@git, "rev-parse", f"{REAL_STUFF_REVISION}:{row.path}"], root, scratch)? == row.blob and
+      output([@git, "cat-file", "-s", row.blob], root, scratch)? == row.size and
+      measure.sha256_file(file)? == row.sha else { fail f"real Stuff pin differs: {row.path}" }
+  }
+}
+
+proc qualify_real_stuff_observation(root: Path, work: Path, scratch: Path, revision: Str) [fs, process, env, time, error] {
+  let stuff = fp"{work}/stuff"
+  let observation = fp"{work}/real-stuff-observation.json"
+  verify_real_stuff_checkout(stuff, root, scratch)
+  guard !observation.exists(follow_symlinks: false) else { fail "real Stuff witness receipt already exists" }
+  let argv = [FORGE, "test", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--lib", "--features", "native-lex", "--", "--exact", REAL_STUFF_TEST, "--ignored", "--format", "pretty", "--test-threads=1"]
+  let unit = measure.launch(argv, root, {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}, ["XSH_MODULE_PATH"], 1800s, scratch)?
+  fp"{work}/real-stuff-unit.stdout.txt".write(unit.stdout)
+  fp"{work}/real-stuff-unit.stderr".write(unit.stderr)
+  let lines = (unit.stdout as Str).lines()
+  let expected = [f"test {REAL_STUFF_TEST} ... ok"]
+  let observed = lines |> where .starts_with("test ") and !.starts_with("test result: ") |> sort |> collect
+  let running = lines |> where .starts_with("running ") and (.ends_with(" test") or .ends_with(" tests")) |> collect
+  let summaries = lines |> where .starts_with("test result: ") |> collect
+  let passed = unit.status == 0 and running == ["running 1 test"] and observed == expected and summaries.len() == 1 and
+    summaries[0].starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;")
+  measure.write_json(fp"{work}/real-stuff-unit.json", {revision, stuff_revision: REAL_STUFF_REVISION, target: TARGET, profile: "verification", feature: "native-lex", argv,
+    status: unit.status, expected, observed, running, summaries, passed, stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
+  verify_real_stuff_checkout(stuff, root, scratch)
+  guard passed and observation.exists(follow_symlinks: false) and fs.stat(observation, follow_symlinks: false)?.kind == "file" else {
+    fail "real Stuff gate requires exactly one passing named test and its fresh observation receipt"
+  }
+  let raw = json.read(observation)?.require(Map[Any])?
+  let entry = fp"{stuff}/xsh/ci/path_filter.xsh".display()
+  let config = fp"{stuff}/xsht-config.ini".display()
+  let source = raw["source_digests"].require(List[Any])?
+  guard source.len() == 1 else { fail "real Stuff observation retained unexpected sources" }
+  let row = source[0].require(Map[Any])?
+  guard raw["format"].require(Str)? == "xsh-native-stuff-path-filter-observation/1" and
+    raw["authority"].require(Str)? == "none" and raw["kit_identity"].require(Str)? == "not-checked" and
+    raw["runtime_eligibility"].require(Str)? == "not-checked" and
+    raw["observed_proof_identity"].require(Str)? == f"xsh-native-embedded-v1:{revision}" and
+    raw["operand"].require(Str)? == entry and raw["canonical"].require(Str)? == entry and raw["importer"].require(Str)? == entry and
+    raw["cwd"].require(Str)? == root.display() and raw["project_root"].require(Str)? == stuff.display() and
+    raw["module_search"].require(Str)? == "observed-absent" and
+    raw["module_roots"].require(List[Str])? == [fp"{stuff}/xsh".display()] and
+    raw["project_config_observation"].require(Str)? == "selected same-read; two observed dual not-found; non-atomic historical evidence" and
+    raw["project_config_probes"].require(List[Str])? == [fp"{stuff}/xsh/ci/xsht-config.ini".display(), fp"{stuff}/xsh/xsht-config.ini".display(), config] and
+    raw["selected_config"].require(Str)? == config and raw["selected_config_bytes"].require(Int)? == 9527 and
+    raw["selected_config_blake3"].require(Str)? == "a428370a164bcc535f497dc5c9d0e394b8f1184973d5f17c8207be6dc9f530ba" and
+    row["name"].require(Str)? == entry and row["blake3"].require(Str)? == "1798acffce68a30d57f26ef736e6b183b1c07639072d0271e79a5b41cc47ae76" and
+    raw["manifest_hex"].require(Str)?.byte_len() == 66 else { fail "real Stuff observation identity or fixed scope differs" }
+  for name in ["manifest_sha256", "sources_sha256", "image_sha256", "proof_sha256"] {
+    guard raw[name].require(Str)?.byte_len() == 64 else { fail f"real Stuff missing {name}" }
+  }
+  measure.write_json(fp"{work}/real-stuff-observation-qualification.json", {
+    revision, stuff_revision: REAL_STUFF_REVISION, observation_sha256: measure.sha256_file(observation)?,
+    clean_checkout_before_and_after: true, named_test_passed: true, authority: "none"})
 }
 
 type CheckerClock = {
@@ -497,6 +573,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     qualify_manifest_units(root, work, scratch, revision, "runner::selected_entry_observation_tests", "selected-entry-observation-unit", [
       "runner::selected_entry_observation_tests::ordinary_selected_entry_observes_checked_arguments_and_refuses_other_routes",
     ])
+    qualify_real_stuff_observation(root, work, scratch, revision)
     for file in [native, interpreter] { verify_static(file, root, scratch) }
     let expected = f"({revision})"
     guard output([interpreter.display(), "--version"], root, scratch)?.ends_with(expected) else {
