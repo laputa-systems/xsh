@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-788"
+  },
+  "title": "consolidation_harness run_sample treats macOS kill_group EPERM after reaping as unresolved cleanup",
+  "priority": "P3",
+  "state": "open",
+  "problem": "dev/performance/consolidation_harness.xsh (~line 475) has the same ESRCH-only kill_group classification that XSH-785 fixed in dev/performance/frontend_run.xsh: after `process.kill_group(child.pid, \"KILL\")` it accepts only errno 3 (ESRCH) as gone and treats every other errno, including Darwin's EPERM for a group whose last member is exiting or whose id was reused after the leader was reaped, as a cleanup problem. It can fail the same way under load on macOS once the leader's status is held (`exited != null`). Found while fixing XSH-785 (#1956); not changed there because this module imports only siblings inside the container mount and needs its own test.",
+  "recommendation": "Mirror the XSH-785 classification: a pure helper that accepts ESRCH as gone and accepts EPERM only when the leader has been reaped (`exited != null`, status held), still failing closed for EPERM or other errnos before reaping; use named ESRCH/EPERM constants. Either share the classification from a sibling dev/performance module this harness may import, or duplicate the small pure helper locally if the mount forbids it. Add a unit test covering ESRCH both ways, EPERM after reaping -> gone, EPERM before reaping -> unresolved, and other errnos/null.",
+  "done_when": [
+    "consolidation_harness.kill_group cleanup treats EPERM as gone only when the group leader has already been reaped, and keeps failing closed before reaping.",
+    "A regression test in dev/tests or a dev test exercises the classification helper (ESRCH, EPERM after/before reaping, other errnos), and xsht check/lint/test pass for the changed files on sentry."
+  ],
+  "scope": [
+    "dev/performance",
+    "dev/tests"
+  ]
+}
