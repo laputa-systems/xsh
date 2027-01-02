@@ -1385,9 +1385,18 @@ impl<'e> Runtime<'e> {
         lowered_ops::lowered_method_value(list.0, "to_set", super::MethodArgs::new(), at.span()).map(V).map_err(Exit::fault)
     }
 
+    /// A binary operation on two runtime values: `Float` arithmetic, set union and the like.
+    pub fn value_binary(&self, op: BinaryOp, left: V, right: V, at: At) -> Result<V, Exit> {
+        lowered_ops::lowered_binary_value(op, left.0, right.0, at.span()).map(V).map_err(Exit::fault)
+    }
+
+    /// `value.float()`: an `Int` as a `Float`.
+    #[inline]
+    pub fn int_float(&self, value: i64) -> V { V::float(value as f64) }
+
     /// `left | right`, `left & right` and `left - right` on two sets.
     pub fn set_binary(&self, op: BinaryOp, left: V, right: V, at: At) -> Result<V, Exit> {
-        lowered_ops::lowered_binary_value(op, left.0, right.0, at.span()).map(V).map_err(Exit::fault)
+        self.value_binary(op, left, right, at)
     }
 
     fn set_method(&self, set: V, name: &str, argument: Option<V>, at: At) -> Result<V, Exit> {
@@ -1497,19 +1506,29 @@ impl<'e> Runtime<'e> {
         }
     }
 
-    /// A pure method of a `Path` value.
-    pub fn path_method(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
+    /// A pure method of a runtime value: `Path.display()`, `Float.sqrt()`, ...
+    pub fn value_method(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
         let args = args.into_iter().map(|arg| arg.0).collect();
         lowered_ops::lowered_method_value(receiver.to_owned().0, name, args, at.span()).map(V).map_err(Exit::fault)
     }
 
-    /// A `Result`-returning method of a `Path` value, raising its `Err`.
-    pub fn path_method_result(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
-        match self.path_method(receiver, name, args, at)?.0 {
+    /// A `Result`-returning method of a runtime value, raising its `Err`.
+    pub fn value_method_result(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
+        match self.value_method(receiver, name, args, at)?.0 {
             LoweredValue::ResultOk(inner) => Ok(V(*inner)),
             LoweredValue::ResultErr(error) => Err(Exit::raised(*error)),
             other => Ok(V(other)),
         }
+    }
+
+    /// A pure method of a `Path` value.
+    pub fn path_method(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
+        self.value_method(receiver, name, args, at)
+    }
+
+    /// A `Result`-returning method of a `Path` value, raising its `Err`.
+    pub fn path_method_result(&self, receiver: R<'_>, name: &str, args: Vec<V>, at: At) -> Result<V, Exit> {
+        self.value_method_result(receiver, name, args, at)
     }
 
     /// Whether leaving with this `Exit` makes a block leave with an error.
@@ -2078,6 +2097,8 @@ impl V {
     #[inline]
     pub fn int(value: i64) -> Self { Self(LoweredValue::Int(value)) }
     #[inline]
+    pub fn float(value: f64) -> Self { Self(LoweredValue::Float(crate::runtime::value::FloatValue::new(value))) }
+    #[inline]
     pub fn bool(value: bool) -> Self { Self(LoweredValue::Bool(value)) }
     #[inline]
     pub fn str(text: &str) -> Self { Self(LoweredValue::Str(text.into())) }
@@ -2452,6 +2473,14 @@ impl<'a> R<'a> {
     }
 
     #[inline]
+    pub fn float(self) -> f64 {
+        match self.borrowed() {
+            LoweredValue::Float(value) => value.0,
+            other => unreachable!("a checked Float, not {}", other.type_name()),
+        }
+    }
+
+    #[inline]
     pub fn to_owned(self) -> V { V(self.value().into_owned()) }
 }
 
@@ -2550,6 +2579,25 @@ fn default_value_reads_a_record_parameter_default() {
         let shape = runtime.shape(["name", "x"]);
         assert_eq!(shape.field(value.borrow(), 1, at).unwrap().int(), 1);
         assert_eq!(shape.field(value.borrow(), 0, at).unwrap().text(), "a");
+    });
+}
+
+#[test]
+fn float_values_compute_compare_and_round_with_the_evaluator() {
+    let mut program = Program::load("float.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let sum = runtime.value_binary(BinaryOp::Add, V::float(1.5), V::float(2.25), at).unwrap();
+        assert_eq!(sum.borrow().float(), 3.75);
+        let less = runtime.value_binary(BinaryOp::Lt, V::float(1.0), V::float(2.0), at).unwrap();
+        assert!(less.borrow().bool());
+        let sqrt = runtime.value_method(V::float(9.0).borrow(), "sqrt", Vec::new(), at).unwrap();
+        assert_eq!(sqrt.borrow().float(), 3.0);
+        let rounded = runtime.value_method_result(V::float(2.6).borrow(), "round", Vec::new(), at).unwrap();
+        assert_eq!(rounded.borrow().int(), 3);
+        assert_eq!(runtime.int_float(-2).borrow().float(), -2.0);
+        let negative_zero = V::float(f64::from_bits(0x8000_0000_0000_0000));
+        assert_eq!(negative_zero.borrow().float().to_bits(), 0x8000_0000_0000_0000);
     });
 }
 
