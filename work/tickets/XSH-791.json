@@ -1,1 +1,23 @@
-{"done_when":["The program above prints `true`, as a regression test.","A failure of this proof names the expression that caused it."],"kind":"ticket","priority":"P2","problem":"The checker accepts `held is Str` on a `Union[Str, Point]?`, then `xsht check` and `xsh` refuse the program with `err[compact.indexed-build]: ... ground producer value disagrees with its checked contract`, reported at 1:1. It needs the enum: with `type Point = {text: Str}` or a union of scalars the program runs. Found while porting Discover at 1f26b1897; not rechecked on 24f205798. Program, with ⏎ for a line break: `enum Kind: Str { ⏎ Year = \"year\", ⏎ } ⏎ type Point = {kind: Kind} ⏎ type Dated = {date: Union[Str, Point]? = null} ⏎ pure day_in(date: Dated) -> Str? { ⏎ let held = date.date ⏎ return null when held == null ⏎ return held when held is Str ⏎ null ⏎ } ⏎ let day = day_in(Dated(date: \"x\")) ⏎ let found = day != null ⏎ print f\"{found}\"`","recommendation":"Find why the ground producer proof derives another type for the narrowed value when a union member holds an enum field, and make both use the checked type. Report the narrowed expression's span rather than 1:1.","ref":{"id":"XSH-791","repo":"laputa-systems/xsh"},"scope":["src/runtime/eval/indexed/full"],"state":"open","title":"Narrowing a union that holds a record with an enum field fails to lower after the checker accepts it","version":2}
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-791"
+  },
+  "title": "net recv allocates a fresh 64 KiB buffer per call: ~90 GB in xnet's relay profile",
+  "priority": "P1",
+  "state": "open",
+  "problem": "xnet's 07c42cdad sampler profile (relay-xsh compiled adapter, 15,364/16,384 samples attributed) records 111.9 GB cumulative allocation; the three hot socket-drain functions hold 107.6 GB, of which about 90 GB is the runtime's per-call receive buffer. module_net_socket.rs nets_udp recv_from (~L804) does `vec![0; MAX_DATAGRAM]` with MAX_DATAGRAM = 1 << 16 on every call: 917,705 calls -> 60.1 GB; net_tcp_recv (~L284) does `vec![0; max_bytes]` with the adapter asking 65536: 459,345 calls -> 30.1 GB. Each read then copies into Bytes (`buffer[..count].into()`). xnet never reads more than 16 KiB per datagram. Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md; dev/n6/goodput/receipts/xsh-adapter-07c4/sampler/profile-table.txt.",
+  "recommendation": "Expose allocation-free receives. (a) `sock.recv_from_into(buf, timeout)` / `conn.recv_into(buf, max_bytes, timeout)` taking a caller-owned reusable buffer (a BytesBuf/ReceiveBuffer value, one allocation) and returning the received length plus sender. (b) Or a socket-owned scratch: `sock.recv_from_view(timeout)` returning a `Bytes` view valid until the next recv on that socket. Size the scratch from the socket or a `recv_buffer_bytes` option instead of a fixed 64 KiB vec per call. Keep the existing allocating forms unchanged for compatibility.",
+  "done_when": [
+    "net_udp_recv_from and net_tcp_recv no longer allocate a buffer per call: a repeated receive loop over N datagrams allocates zero per-call buffers once the caller buffer or socket scratch exists (verified by the mem_track counting allocator or the net profile).",
+    "New registry signatures and docs for recv_from_into / recv_into (and/or recv_from_view) with tests in tests/runtime covering partial datagrams, timeouts, closed sockets and buffer-too-small.",
+    "xnet's drain_wg / drain_underlay / relay_io receive path using the new call shows a measured drop in per-call allocation (xsht profile or XSH_NATIVE_PROFILE) compared with the 90 GB baseline."
+  ],
+  "scope": [
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "crates/xsh-registry/src/signature",
+    "tests/runtime"
+  ]
+}

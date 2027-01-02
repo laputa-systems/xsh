@@ -1,1 +1,23 @@
-{"done_when":["The program above prints `{\"x\":1,\"y\":\"a\"}`, as a regression test."],"kind":"ticket","priority":"P2","problem":"The checker accepts a bare record literal as the last expression of a procedure that returns `Result[Any, Error]`, and lowering refuses it with `err[compact.indexed-build]: ... ground record producer has no record contract`, reported at 1:1. Binding the literal to a name of type `Record` or `Map[Any]` first avoids it. Found while porting Discover at 1f26b1897; not rechecked on 24f205798. Program, with ⏎ for a line break: `proc give() -> Result[Any, Error] { ⏎ {x: 1, y: \"a\"} ⏎ } ⏎ let v = give()? ⏎ print json.encode(v)?`","recommendation":"Give the literal the record type the checker inferred before it is widened to Any.","ref":{"id":"XSH-792","repo":"laputa-systems/xsh"},"scope":["src/runtime/eval/indexed/full/verify_schemes/producers.rs"],"state":"open","title":"A record literal as the result of a Result[Any, Error] procedure fails to lower after the checker accepts it","version":2}
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-792"
+  },
+  "title": "net endpoints: typed SocketAddr value instead of host Str format per recv and resolve per send",
+  "priority": "P2",
+  "state": "open",
+  "problem": "net.recv_from returns `host: Str` (formatted from sender.ip().to_string() per datagram) and send_to(host: Str, port) calls resolve() on every send; net_udp_send_to also copies the payload with lowered_bytes_arg(...).to_vec(). xnet's wire format already stores endpoints as 4-byte addresses (identity.ipv4_bytes). In the 07c42cdad sampler profile, drain_wg (42.36 GB / 458,873 calls) and relay_io (33.97 GB / 459,345 calls) each build a host Str and a 3-key record per datagram. Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md ask 2.",
+  "recommendation": "Add an opaque SocketAddr value (IPv4/IPv6 address + port, Copy-sized) constructible once from bytes or text (e.g. net.address_from_bytes(bytes) / net.address(text)), returned by recv_from instead of host: Str (or alongside it), and accepted by send_to_addr(addr, data) without resolution. Provide address formatting only when the program asks for text. Keep host/port accessors for existing callers.",
+  "done_when": [
+    "Registry signatures and docs for the SocketAddr value, its constructor(s), recv_from's addr field and send_to_addr; api surface fixture regenerated.",
+    "Tests in tests/runtime: IPv4 and IPv6 round trip recv_from -> send_to_addr, malformed addr text/bytes rejected fail-closed, and a loopback send shows zero resolve() calls / zero host-string allocations per datagram in the mem_track allocation test."
+  ],
+  "scope": [
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "crates/xsh-registry/src/signature",
+    "src/modules/net",
+    "tests/runtime"
+  ]
+}

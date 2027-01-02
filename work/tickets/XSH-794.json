@@ -1,1 +1,24 @@
-{"done_when":["`xsht check` or `xsht lint` reports the program above at `inner()` and suggests `?`."],"kind":"ticket","priority":"P3","problem":"`Ok(inner())` in a procedure that returns `Result[Any, Error]` is accepted when `inner` returns a Result, where the author meant `inner()?`. The nested Result travels on as an Any and fails far away, for instance in `json.encode`. With any concrete type instead of Any the checker reports the missing `?`. Found while porting Discover at 1f26b1897; not rechecked on 24f205798. Program, with ⏎ for a line break: `pure inner() -> Result[Int, Error] { Ok(1) } ⏎ pure give() -> Result[Any, Error] { ⏎ Ok(inner()) ⏎ } ⏎ let v = give()? ⏎ print json.encode(v)?`","recommendation":"Lint or refuse the implicit widening of a Result to Any, and suggest `?`. An explicit annotation can keep it possible.","ref":{"id":"XSH-794","repo":"laputa-systems/xsh"},"scope":["src/sema/check"],"state":"open","title":"A Result placed in an Any value is not refused until it is encoded","version":2}
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-794"
+  },
+  "title": "borrowed Bytes.view and scatter-gather send/stream buffer for copy-free relay framing",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xnet's framing copies every frame several times: wire.encode_relay does bytes.concat([size, prefix, device, peer, payload]) = 1,748 B per Send frame, 272,146 frames; looplib.decode_stream slices and copies (data.slice(0,total)) and wire.decode_relay slices device/peer/payload again (344 B/frame) plus a Str per name; relay_process_rx copies the remaining rx per frame (session.rx.slice(consume, rest)) and relay_io does bytes.concat([session.rx, chunk]) per recv. The runtime already carries LoweredValue::BytesView but the language has no O(1) view. Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md ask 4.",
+  "recommendation": "Expose the runtime's existing BytesView as a language-level O(1) `bytes.view(start, len)` (and `.view(start, len)` on Bytes) accepted anywhere Bytes is accepted (send_to, send_some, concat, comparisons, byte_at). Add a growable stream buffer with consume (BytesBuf: append, view, consume(n)) for session.rx, and copy-free assembly: bytes.concat_into(buf, parts) or a scatter-gather send (sock.send_to_parts(addr, [parts]) / conn.send_some_parts([parts])) using writev/sendmsg iovec.",
+  "done_when": [
+    "Registry signatures and docs for Bytes.view, BytesBuf (append/view/consume) and the scatter-gather send; api surface fixture regenerated.",
+    "Tests in tests/runtime: a view equals its slice bytes and stays valid per its documented lifetime (heap Bytes); concat_into / send_to_parts produce identical bytes to the concat path; BytesBuf append/view/consume round trip with zero copies of retained bytes under the allocation-counting test.",
+    "The xnet relay encode/decode path uses the new primitives and its measured per-frame allocation drops from the 1,748 B/frame baseline (XSH profile before/after)."
+  ],
+  "scope": [
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "src/runtime/eval.rs",
+    "crates/xsh-registry/src/signature",
+    "tests/runtime"
+  ]
+}

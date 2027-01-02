@@ -1,1 +1,22 @@
-{"done_when":["The program above prints `1`, or its declaration is refused with a diagnostic about the name."],"kind":"ticket","priority":"P3","problem":"`record.require(T)` on a parameter `record: Map[Any]` is refused with `err[check.unknown-method]: unknown method \\`require\\` on Map[Any]`. The same program with the parameter named `given` runs, so the name changes what the method resolves to. Found while porting Discover at 1f26b1897; not rechecked on 24f205798. Program, with ⏎ for a line break: `type T = {a: Int} ⏎ pure make(record: Map[Any]) -> Result[T, Error] { ⏎ Ok(record.require(T)?) ⏎ } ⏎ let m: Map[Any] = {a: 1} ⏎ let t = make(m)? ⏎ print f\"{t.a}\"`","recommendation":"Resolve a method call by the receiver's binding before any meaning of the word `record`, or refuse the name at its declaration with a message that says so.","ref":{"id":"XSH-793","repo":"laputa-systems/xsh"},"scope":["src/sema/check"],"state":"open","title":"A parameter named record loses the methods of its type","version":2}
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-793"
+  },
+  "title": "batched datagram syscalls: recv_batch (recvmmsg) and send_batch (sendmmsg) on UDP sockets",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xnet's datapath drains up to DRAIN_BUDGET datagrams per readiness wake (drain_wg_nonblocking 458,873 calls; drain_underlay_nonblocking 458,832 calls) and bursts relay frames from 4 flows on send. Each recv_from/send_to is one syscall plus per-call buffer/record/timeout allocation (drain_wg 92.3 kB/call, relay_flush_tx 4.3 kB/call in the 07c42cdad sampler profile; all rows 111.9 GB). Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md ask 3.",
+  "recommendation": "Add batched datagram operations on UDP sockets backed by recvmmsg/sendmmsg: `sock.recv_batch(max: N, timeout)` returning a list of {data view, addr} entries (with the same buffer-reuse rules as recv_from_into/recv_from_view so draining N datagrams allocates once), and `sock.send_batch(list_of {addr, data})` returning the sent count (handling partial sends). Expose the same semantics on the runtime's lowered ops and registry.",
+  "done_when": [
+    "Registry signatures and docs for recv_batch and send_batch; implementation uses recvmmsg/sendmmsg where the platform provides them (Linux) and falls back to a loop elsewhere.",
+    "Tests in tests/runtime: batch of N loopback datagrams received in one call in order, timeout with an empty queue returns an empty batch without Err allocation, partial send_batch reports the count sent, and buffer/record reuse is verified by the allocation-counting test."
+  ],
+  "scope": [
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "crates/xsh-registry/src/signature",
+    "tests/runtime"
+  ]
+}
