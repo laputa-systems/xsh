@@ -17,3 +17,20 @@ index = "sparse+https://crates.17166969.xyz/current/registry/"
 # driver, which supplies both. The `xsh-test` image selects rust-lld through
 # its own CARGO_TARGET_*_LINKER environment, together with the sysroot
 # symlinks that make that choice work for host artifacts inside the image.
+
+# macOS builds need neither Xcode nor its command line tools. dev/darwin-ld links them, by default
+# with the lld that ships with Rust, against stubs of the system symbols that owned programs import. Buildlib's
+# `darwin-sdk` command writes sdk/. The deployment target matches `darwin_deployment_target`
+# in dev/context.xsh.
+[target.aarch64-apple-darwin]
+linker = "dev/darwin-ld"
+rustflags = ["-Clinker-flavor=ld64.lld", "-Clink-args=-platform_version macos 27.0 27.2"]
+
+# Zig compiles the C sources. The `cc` crate passes a target that Zig does not know, so the flags
+# name it again. They turn off a sanitizer whose runtime the stubs lack.
+[env]
+SDKROOT = { value = "sdk", relative = true, force = true }
+MACOSX_DEPLOYMENT_TARGET = "27.0"
+CC_aarch64_apple_darwin = "zig cc"
+AR_aarch64_apple_darwin = "zig ar"
+CFLAGS_aarch64_apple_darwin = "-target aarch64-macos.27.0 -mcpu=apple_m1 -fno-sanitize=undefined"

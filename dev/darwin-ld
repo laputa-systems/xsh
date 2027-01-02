@@ -1,0 +1,22 @@
+#!/bin/sh
+# Links macOS programs for rustc: with the pinned mold when buildlib or usr has installed it, and
+# otherwise with the lld that ships with Rust, which rustc puts on PATH. Mold is twice as fast.
+# XSH_DEV_LINKER=lld always takes lld; distribution builds set it. This is a shell script because
+# rustc needs a linker before an xsh exists.
+set -eu
+digest=012dd6ffd8c2370ad9b91dfa4738f8e9910287582d2c9116637cd0be70b5f8c7
+case ${XSH_DEV_LINKER-} in
+    lld) exec rust-lld "$@" ;;
+    '') ;;
+    *) printf 'darwin-ld: XSH_DEV_LINKER is %s; set lld or leave it unset\n' "$XSH_DEV_LINKER" >&2; exit 1 ;;
+esac
+mold=${XDG_CACHE_HOME:-${HOME-}/.cache}/laputa-tools/mold/$digest/bin/ld64.mold
+if [ ! -x "$mold" ]; then
+    found=$(readlink -f "$(command -v ld64.mold)" 2>/dev/null) || found=
+    case $found in
+        */"$digest"/bin/*) mold=${found%/*}/ld64.mold ;;
+        *) exec rust-lld "$@" ;;
+    esac
+fi
+[ "${1-}" != -flavor ] || shift 2
+exec "$mold" --threads=4 -w "$@"
