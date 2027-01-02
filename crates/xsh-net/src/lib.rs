@@ -36,6 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod http2;
 mod proxy;
+mod public_address;
 mod request_head;
 mod response_stream;
 mod rooted_download;
@@ -632,6 +633,9 @@ pub struct NetAgentKey {
     pub system_ca_file: Option<PathBuf>,
     /// The proxy settings of the caller's environment.
     pub proxy: ProxyEnvironment,
+    /// Connect to addresses of the public Internet only. It is part of the key
+    /// so that no such call reuses a connection made without the check.
+    pub public_only: bool,
     pub max_idle_per_host: usize,
     pub idle_timeout: Duration,
 }
@@ -741,6 +745,7 @@ pub struct NetCallOptions {
     pub ca_certificate: Option<PathBuf>,
     pub system_ca_file: Option<PathBuf>,
     pub proxy: ProxyEnvironment,
+    pub public_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -791,6 +796,14 @@ pub fn validate_upload(upload: &NetUpload) -> NetResult<()> {
 }
 
 pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetResult<NetAgent> {
+    agent_that_admits(key.public_only.then_some(public_address::is_public), key, executor)
+}
+
+fn agent_that_admits(
+    admits: Option<AddressCheck>,
+    key: &NetAgentKey,
+    executor: Arc<Executor<'static>>,
+) -> NetResult<NetAgent> {
     let trust = Arc::new(trust::TrustGuard::new(key)?);
     let tls_config = tls_config_for_key(key, Arc::clone(&trust))?;
     let proxy = Arc::new(key.proxy.clone());
@@ -799,6 +812,7 @@ pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetRes
         tls_config.clone(),
         Arc::clone(&trust),
         Arc::clone(&proxy),
+        admits,
         key.max_idle_per_host,
         key.idle_timeout,
         true,
@@ -808,6 +822,7 @@ pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetRes
         tls_config.clone(),
         Arc::clone(&trust),
         Arc::clone(&proxy),
+        admits,
         key.max_idle_per_host,
         key.idle_timeout,
         false,
@@ -823,7 +838,15 @@ struct GuardedClient {
     inner: H12Client<Full<Bytes>>,
     trust: Arc<trust::TrustGuard>,
     proxy: Arc<ProxyEnvironment>,
+    admits: Option<AddressCheck>,
     executor: Arc<Executor<'static>>,
+}
+
+/// Whether a request may connect to an address.
+type AddressCheck = fn(IpAddr) -> bool;
+
+fn unchecked_by_proxy() -> NetError {
+    NetError::new("net-private-address", "a proxy resolves the name, so public_only cannot check its address")
 }
 
 fn h12_client(
@@ -831,6 +854,7 @@ fn h12_client(
     mut tls_config: ClientConfig,
     trust: Arc<trust::TrustGuard>,
     proxy: Arc<ProxyEnvironment>,
+    admits: Option<AddressCheck>,
     max_idle_per_host: usize,
     idle_timeout: Duration,
     http1_only: bool,
@@ -839,7 +863,7 @@ fn h12_client(
         tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     }
     let connector = H12Connector::builder()
-        .tcp_dialer(ResolvedTcpDialer { proxy: Arc::clone(&proxy) })
+        .tcp_dialer(ResolvedTcpDialer { proxy: Arc::clone(&proxy), admits })
         .tls_config(tls_config)
         .build();
     let mut builder = H12Client::builder(h12_executor(Arc::clone(&executor)));
@@ -853,7 +877,7 @@ fn h12_client(
     if http1_only {
         builder.protocol(H12Protocol::Http1Only);
     }
-    GuardedClient { inner: builder.build(), trust, proxy, executor }
+    GuardedClient { inner: builder.build(), trust, proxy, admits, executor }
 }
 
 type H12Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -873,11 +897,13 @@ fn h12_executor(executor: Arc<Executor<'static>>) -> H12Executor {
 
 struct ResolvedTcpDialer {
     proxy: Arc<ProxyEnvironment>,
+    admits: Option<AddressCheck>,
 }
 
 impl TcpDialer for ResolvedTcpDialer {
     fn connect(&self, origin: http::Uri, options: H12RequestOptions) -> TcpDialFuture {
         let environment = Arc::clone(&self.proxy);
+        let admits = self.admits;
         Box::pin(async move {
             let host = origin
                 .host()
@@ -911,8 +937,9 @@ impl TcpDialer for ResolvedTcpDialer {
                 Ok(None)
             };
             let stream = match proxy {
+                Ok(Some(_)) if admits.is_some() => Err(unchecked_by_proxy()),
                 Ok(Some(proxy)) => proxy.tunnel(&host, port, options).await,
-                Ok(None) => proxy::dial(host, port, options.dns_timeout(), options.connect_timeout()).await,
+                Ok(None) => proxy::dial(host, port, admits, options.dns_timeout(), options.connect_timeout()).await,
                 Err(error) => Err(error),
             }
             .map_err(|error| -> h12tiny_client::DialError { Box::new(error) })?;
@@ -1085,6 +1112,9 @@ async fn h12_send(
     }
     let mut outgoing = h12_request(request)?;
     if !https && let Some(proxy) = client.proxy.proxy_for("http", &request.url.host)? {
+        if client.admits.is_some() {
+            return Err(unchecked_by_proxy());
+        }
         return proxy.forward(&request.url, outgoing, config, &client.executor).await;
     }
     // From here on the server reads the headers itself, through a tunnel or not,
@@ -2299,7 +2329,7 @@ mod download_publication_tests {
 
     fn agent(owner: &NetRuntimeOwner) -> NetAgent {
         make_agent(&NetAgentKey { pool: "download-test".into(), tls_verify: false,
-            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), max_idle_per_host: 1,
+            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), public_only: false, max_idle_per_host: 1,
             idle_timeout: Duration::from_secs(1) }, owner.executor()).unwrap()
     }
 
@@ -2659,7 +2689,7 @@ mod body_limit_tests {
 
     fn agent(owner: &NetRuntimeOwner) -> NetAgent {
         make_agent(&NetAgentKey { pool: "body-limit-test".into(), tls_verify: false,
-            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), max_idle_per_host: 1,
+            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), public_only: false, max_idle_per_host: 1,
             idle_timeout: Duration::from_secs(1) }, owner.executor()).unwrap()
     }
 
@@ -2770,5 +2800,59 @@ mod body_limit_tests {
         server.join().unwrap();
         owner.shutdown();
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod address_check_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn get(url: String) -> NetRequest {
+        NetRequest { method: "GET".into(), url, headers: Vec::new(), body: NetBody::Empty,
+            timeout: Some(Duration::from_secs(10)), dns_timeout: None, connect_timeout: None, tls_timeout: None,
+            headers_timeout: None, body_idle_timeout: None, redirects: 1, redirect_limit: RedirectLimit::Error,
+            fail_status: false, max_body_bytes: 1024, truncate_body: false }
+    }
+
+    fn key(proxy: ProxyEnvironment, public_only: bool) -> NetAgentKey {
+        NetAgentKey { pool: "address-check-test".into(), tls_verify: false, ca_certificate: None,
+            system_ca_file: None, proxy, public_only, max_idle_per_host: 1, idle_timeout: Duration::from_secs(1) }
+    }
+
+    fn outcome(owner: &mut NetRuntimeOwner, agent: NetAgent, url: String) -> NetResult<NetResponse> {
+        let operation = owner.submit_request(agent, get(url), NetProtocol::Auto).unwrap();
+        operation.try_receive(Duration::from_secs(10)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_redirect_is_checked_like_the_first_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            stream.read(&mut request).unwrap();
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2:{port}/\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        let first_only: AddressCheck = |address| address == IpAddr::from([127, 0, 0, 1]);
+        let agent = agent_that_admits(Some(first_only), &key(ProxyEnvironment::default(), true), owner.executor()).unwrap();
+        let error = outcome(&mut owner, agent, format!("http://127.0.0.1:{port}/")).unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error.kind, "net-private-address");
+        owner.shutdown();
+    }
+
+    #[test]
+    fn a_proxy_is_refused_because_it_resolves_the_name_itself() {
+        let proxy = ProxyEnvironment::read(|name| (name == "all_proxy").then(|| "http://127.0.0.1:9".to_string()));
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        for url in ["http://origin.test/", "https://origin.test/"] {
+            let agent = make_agent(&key(proxy.clone(), true), owner.executor()).unwrap();
+            let error = outcome(&mut owner, agent, url.to_string()).unwrap_err();
+            assert_eq!(error.kind, "net-private-address", "{url}: {}", error.message);
+        }
+        owner.shutdown();
     }
 }
