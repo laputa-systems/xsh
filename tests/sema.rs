@@ -941,6 +941,25 @@ fn has_code(output: &[Option<String>], code: &str) -> bool {
 }
 
 #[test]
+fn nested_record_mismatch_reports_distinct_fields() {
+    for (source, expected, actual) in [
+        ("let a = {id: 9, p: {s: true}}\nlet b = {id: 2, p: {n: 3}}\nlet l = [a, b]\n",
+            "{id: Int, p: {s: Bool}}", "{id: Int, p: {n: Int}}"),
+        ("let a = {id: 9, p: [{s: true}]}\nlet b = {id: 2, p: [{n: 3}]}\nlet l = [a, b]\n",
+            "{id: Int, p: List[{s: Bool}]}", "{id: Int, p: List[{n: Int}]}"),
+        ("let a = {id: 9, p: true}\nlet b = {id: 2, p: 3}\nlet l = [a, b]\n",
+            "{id: Int, p: Bool}", "{id: Int, p: Int}"),
+    ] {
+        let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let diagnostics = Checker::check_arena(&parsed.arena, source).diagnostics;
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code.map(|code| code.name()), Some("check.type-mismatch"));
+        assert_eq!(diagnostics[0].labels[0].message.as_deref(), Some(format!("expected {expected}, found {actual}").as_str()));
+    }
+}
+
+#[test]
 fn doc_only_module_does_not_attribute_orphan_docs_to_another_source() {
     use std::sync::Arc;
     use xsh::frontend::symbols::Name;
