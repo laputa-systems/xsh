@@ -41,6 +41,23 @@ pub(crate) fn percent_decode(text: &str, plus_as_space: bool) -> Result<Option<S
     String::from_utf8(output).map(Some)
 }
 
+pub(crate) fn percent_encode(text: &str, keep: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || "-._~".contains(ch) || keep.contains(ch) {
+            output.push(ch);
+            continue;
+        }
+        for &byte in ch.encode_utf8(&mut [0; 4]).as_bytes() {
+            output.push('%');
+            output.push(char::from(HEX[usize::from(byte >> 4)]));
+            output.push(char::from(HEX[usize::from(byte & 15)]));
+        }
+    }
+    output
+}
+
 // The fixed conversion and length modifier determine the C vararg type.
 // Caller code owns printf syntax, flags, padding and argument selection.
 pub(crate) fn format_number(value: f64, conversion: &str, precision: i64, span: Span) -> Result<String, RuntimeError> {

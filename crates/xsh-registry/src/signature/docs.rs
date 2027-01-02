@@ -3494,6 +3494,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Decodes one layer of %HH escapes, leaving malformed escapes literal. A literal plus becomes a space only with plus_as_space: true (form encoding). Invalid decoded UTF-8 returns an error.",
             &["text", "encoding", "url"],
         )),
+        ("Str", "percent_encode") => Some((
+            "Percent-escapes text for use inside a URL component.",
+            "Writes each UTF-8 byte as an uppercase %HH escape, except ASCII letters, digits, the unreserved characters - . _ ~ and every character listed in keep. A space becomes %20 and a percent sign %25, so percent_decode() returns the original text. Encode each path segment or query value on its own, before joining them.",
+            &["text", "encoding", "url"],
+        )),
         ("Bytes", "len") => Some((
             "Returns the number of bytes.",
             "The count is a pure snapshot and is not a character count.",

@@ -849,6 +849,7 @@ pub enum RuntimeOp {
     NetSocketClose,
     NetSocketCloseIfOpen,
     TextPercentDecode,
+    TextPercentEncode,
     FsLockIdentity,
     NetDownloadAt,
     SyntaxInspect,

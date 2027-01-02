@@ -1066,6 +1066,13 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     Value,
                     RuntimeOp::TextPercentDecode,
                 ),
+                method(
+                    "percent_encode",
+                    vec![default_param("keep", Type::Str)],
+                    Type::Str,
+                    Value,
+                    RuntimeOp::TextPercentEncode,
+                ),
             ]),
         },
         MethodReceiverSig {
