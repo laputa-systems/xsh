@@ -22,18 +22,20 @@ mod unsupported;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) use hv::{
     exited_fd, get_exec_time, get_reg, get_simd_reg, get_sys_reg, get_vtimer_mask,
-    get_vtimer_offset, gic_config, gic_create, gic_destroy, max_vcpu_count, page_size,
-    register_names, resume, set_pending_interrupt, set_reg, set_simd_reg, set_irq, set_spi,
-    set_sys_reg, set_vtimer_mask, set_vtimer_offset, stop, take_exit, vcpu_create, vcpu_destroy,
-    vm_create, vm_destroy, vm_map, vm_unmap,
+    get_vtimer_offset, gic_config, gic_create, gic_destroy, gic_get_distributor_reg, gic_get_icc_reg,
+    gic_get_redistributor_reg, gic_set_distributor_reg, gic_set_icc_reg, gic_set_redistributor_reg,
+    max_vcpu_count, page_size, register_names, resume, set_pending_interrupt, set_reg, set_simd_reg,
+    set_irq, set_spi, set_sys_reg, set_vtimer_mask, set_vtimer_offset, stop, take_exit, vcpu_create,
+    vcpu_destroy, vm_create, vm_destroy, vm_map, vm_unmap,
 };
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub(crate) use unsupported::{
     exited_fd, get_exec_time, get_reg, get_simd_reg, get_sys_reg, get_vtimer_mask,
-    get_vtimer_offset, gic_config, gic_create, gic_destroy, max_vcpu_count, page_size,
-    register_names, resume, set_pending_interrupt, set_reg, set_simd_reg, set_irq, set_spi,
-    set_sys_reg, set_vtimer_mask, set_vtimer_offset, stop, take_exit, vcpu_create, vcpu_destroy,
-    vm_create, vm_destroy, vm_map, vm_unmap,
+    get_vtimer_offset, gic_config, gic_create, gic_destroy, gic_get_distributor_reg, gic_get_icc_reg,
+    gic_get_redistributor_reg, gic_set_distributor_reg, gic_set_icc_reg, gic_set_redistributor_reg,
+    max_vcpu_count, page_size, register_names, resume, set_pending_interrupt, set_reg, set_simd_reg,
+    set_irq, set_spi, set_sys_reg, set_vtimer_mask, set_vtimer_offset, stop, take_exit, vcpu_create,
+    vcpu_destroy, vm_create, vm_destroy, vm_map, vm_unmap,
 };
 
 /// Which register set `hv_registers`, `hv_sys_registers` or `hv_simd_registers` lists.

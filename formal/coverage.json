@@ -2689,7 +2689,13 @@
         "DarwinHvGicCreate",
         "DarwinHvGicDestroy",
         "DarwinHvSetSpi",
-        "DarwinHvSetIrq"
+        "DarwinHvSetIrq",
+        "DarwinHvGicGetDistributorReg",
+        "DarwinHvGicSetDistributorReg",
+        "DarwinHvGicGetRedistributorReg",
+        "DarwinHvGicSetRedistributorReg",
+        "DarwinHvGicGetIccReg",
+        "DarwinHvGicSetIccReg"
       ]
     },
     "types.callable_contract": {
