@@ -20,7 +20,10 @@ pub(super) struct Changes {
 
 fn call(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     if cancellation_requested_signal().is_some() { return Err("git cancelled".into()); }
-    let argv = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
+    // Repository settings that ignore ctime or subsecond stat fields can hide
+    // same-size edits whose mtime was restored. Never reuse that evidence.
+    let argv = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+        "-c", "core.trustctime=true", "-c", "core.checkstat=default"]
         .into_iter().chain(args.iter().copied()).map(|arg| arg.as_bytes().to_owned()).collect();
     let env = std::env::vars_os()
         .filter(|(key, _)| !key.as_encoded_bytes().starts_with(b"GIT_"))
