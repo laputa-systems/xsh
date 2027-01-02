@@ -74,6 +74,24 @@ pub(crate) fn gic_create(vm: i64, distributor_base: i64, redistributor_base: i64
     unsupported!("hv_gic_create", vm: i64, distributor_base: i64, redistributor_base: i64)
 }
 pub(crate) fn gic_destroy(vm: i64) -> Result<(), Failure> { unsupported!("hv_gic_destroy", vm: i64) }
+pub(crate) fn gic_get_distributor_reg(reg: i64) -> Result<u64, Failure> {
+    unsupported!("hv_gic_get_distributor_reg", reg: i64)
+}
+pub(crate) fn gic_set_distributor_reg(reg: i64, value: u64) -> Result<(), Failure> {
+    unsupported!("hv_gic_set_distributor_reg", reg: i64, value: u64)
+}
+pub(crate) fn gic_get_redistributor_reg(vcpu: i64, reg: i64) -> Result<u64, Failure> {
+    unsupported!("hv_gic_get_redistributor_reg", vcpu: i64, reg: i64)
+}
+pub(crate) fn gic_set_redistributor_reg(vcpu: i64, reg: i64, value: u64) -> Result<(), Failure> {
+    unsupported!("hv_gic_set_redistributor_reg", vcpu: i64, reg: i64, value: u64)
+}
+pub(crate) fn gic_get_icc_reg(vcpu: i64, reg: i64) -> Result<u64, Failure> {
+    unsupported!("hv_gic_get_icc_reg", vcpu: i64, reg: i64)
+}
+pub(crate) fn gic_set_icc_reg(vcpu: i64, reg: i64, value: u64) -> Result<(), Failure> {
+    unsupported!("hv_gic_set_icc_reg", vcpu: i64, reg: i64, value: u64)
+}
 pub(crate) fn set_spi(vm: i64, intid: i64, level: bool) -> Result<(), Failure> {
     unsupported!("hv_set_spi", vm: i64, intid: i64, level: bool)
 }
@@ -136,6 +154,12 @@ mod tests {
         assert_eq!(get_exec_time(1).unwrap_err().kind, super::super::Kind::Unsupported);
         assert_eq!(gic_create(1, 0, 0).unwrap_err().kind, super::super::Kind::Unsupported);
         assert_eq!(gic_destroy(1).unwrap_err().kind, super::super::Kind::Unsupported);
+        assert_eq!(gic_get_distributor_reg(0).unwrap_err().kind, super::super::Kind::Unsupported);
+        assert_eq!(gic_set_distributor_reg(0, 1).unwrap_err().kind, super::super::Kind::Unsupported);
+        assert_eq!(gic_get_redistributor_reg(1, 0x10100).unwrap_err().kind, super::super::Kind::Unsupported);
+        assert_eq!(gic_set_redistributor_reg(1, 0x10100, 1).unwrap_err().kind, super::super::Kind::Unsupported);
+        assert_eq!(gic_get_icc_reg(1, 0xc230).unwrap_err().kind, super::super::Kind::Unsupported);
+        assert_eq!(gic_set_icc_reg(1, 0xc230, 1).unwrap_err().kind, super::super::Kind::Unsupported);
         assert_eq!(set_spi(1, 32, true).unwrap_err().kind, super::super::Kind::Unsupported);
         assert_eq!(set_irq(1, 32, true).unwrap_err().kind, super::super::Kind::Unsupported);
         assert_eq!(register_names(RegisterKind::General).unwrap_err().kind, super::super::Kind::Unsupported);

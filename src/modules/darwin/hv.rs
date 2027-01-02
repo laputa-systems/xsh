@@ -101,6 +101,12 @@ struct GicApi {
     config_set_redistributor_base: unsafe extern "C" fn(*mut c_void, u64) -> HvReturn,
     create: unsafe extern "C" fn(*mut c_void) -> HvReturn,
     set_spi: unsafe extern "C" fn(u32, bool) -> HvReturn,
+    get_distributor_reg: unsafe extern "C" fn(u16, *mut u64) -> HvReturn,
+    set_distributor_reg: unsafe extern "C" fn(u16, u64) -> HvReturn,
+    get_redistributor_reg: unsafe extern "C" fn(HvVcpu, u32, *mut u64) -> HvReturn,
+    set_redistributor_reg: unsafe extern "C" fn(HvVcpu, u32, u64) -> HvReturn,
+    get_icc_reg: unsafe extern "C" fn(HvVcpu, u16, *mut u64) -> HvReturn,
+    set_icc_reg: unsafe extern "C" fn(HvVcpu, u16, u64) -> HvReturn,
     get_distributor_size: unsafe extern "C" fn(*mut usize) -> HvReturn,
     get_distributor_base_alignment: unsafe extern "C" fn(*mut usize) -> HvReturn,
     get_redistributor_size: unsafe extern "C" fn(*mut usize) -> HvReturn,
@@ -132,6 +138,12 @@ fn gic_api() -> Option<&'static GicApi> {
             config_set_redistributor_base: entry!("hv_gic_config_set_redistributor_base", unsafe extern "C" fn(*mut c_void, u64) -> HvReturn),
             create: entry!("hv_gic_create", unsafe extern "C" fn(*mut c_void) -> HvReturn),
             set_spi: entry!("hv_gic_set_spi", unsafe extern "C" fn(u32, bool) -> HvReturn),
+            get_distributor_reg: entry!("hv_gic_get_distributor_reg", unsafe extern "C" fn(u16, *mut u64) -> HvReturn),
+            set_distributor_reg: entry!("hv_gic_set_distributor_reg", unsafe extern "C" fn(u16, u64) -> HvReturn),
+            get_redistributor_reg: entry!("hv_gic_get_redistributor_reg", unsafe extern "C" fn(HvVcpu, u32, *mut u64) -> HvReturn),
+            set_redistributor_reg: entry!("hv_gic_set_redistributor_reg", unsafe extern "C" fn(HvVcpu, u32, u64) -> HvReturn),
+            get_icc_reg: entry!("hv_gic_get_icc_reg", unsafe extern "C" fn(HvVcpu, u16, *mut u64) -> HvReturn),
+            set_icc_reg: entry!("hv_gic_set_icc_reg", unsafe extern "C" fn(HvVcpu, u16, u64) -> HvReturn),
             get_distributor_size: entry!("hv_gic_get_distributor_size", unsafe extern "C" fn(*mut usize) -> HvReturn),
             get_distributor_base_alignment: entry!("hv_gic_get_distributor_base_alignment", unsafe extern "C" fn(*mut usize) -> HvReturn),
             get_redistributor_size: entry!("hv_gic_get_redistributor_size", unsafe extern "C" fn(*mut usize) -> HvReturn),
@@ -258,7 +270,7 @@ struct VcpuState {
     exit: Option<Result<Exit, HvReturn>>,
     create_error: Option<HvReturn>,
     request: Option<Request>,
-    reply: Option<Result<Payload, HvReturn>>,
+    reply: Option<Result<Payload, Failure>>,
     finished: bool,
 }
 
@@ -288,6 +300,10 @@ enum Op {
     GetVtimerOffset,
     SetVtimerOffset(u64),
     GetExecTime,
+    GetGicRedistributorReg(u32),
+    SetGicRedistributorReg(u32, u64),
+    GetGicIccReg(u16),
+    SetGicIccReg(u16, u64),
     Destroy,
 }
 
@@ -333,11 +349,11 @@ fn exit_from_raw(exit: &RawExit) -> Exit {
     }
 }
 
-fn handled(code: HvReturn, payload: Payload) -> Result<Payload, HvReturn> {
-    if code == HV_SUCCESS { Ok(payload) } else { Err(code) }
+fn handled(code: HvReturn, payload: Payload) -> Result<Payload, Failure> {
+    if code == HV_SUCCESS { Ok(payload) } else { Err(frame_failure(code)) }
 }
 
-fn execute(id: HvVcpu, op: Op) -> Result<Payload, HvReturn> {
+fn execute(id: HvVcpu, op: Op) -> Result<Payload, Failure> {
     // SAFETY: every call runs on the vCPU's own thread while the vCPU exists
     // and is not running, and each pointer names a live stack local.
     unsafe {
@@ -377,6 +393,24 @@ fn execute(id: HvVcpu, op: Op) -> Result<Payload, HvReturn> {
             Op::GetExecTime => {
                 let mut time = 0u64;
                 handled(hv_vcpu_get_exec_time(id, &raw mut time), Payload::Int(time))
+            }
+            Op::GetGicRedistributorReg(reg) => {
+                let api = gic_api().ok_or_else(gic_unavailable)?;
+                let mut value = 0u64;
+                handled((api.get_redistributor_reg)(id, reg, &raw mut value), Payload::Int(value))
+            }
+            Op::SetGicRedistributorReg(reg, value) => {
+                let api = gic_api().ok_or_else(gic_unavailable)?;
+                handled((api.set_redistributor_reg)(id, reg, value), Payload::Unit)
+            }
+            Op::GetGicIccReg(reg) => {
+                let api = gic_api().ok_or_else(gic_unavailable)?;
+                let mut value = 0u64;
+                handled((api.get_icc_reg)(id, reg, &raw mut value), Payload::Int(value))
+            }
+            Op::SetGicIccReg(reg, value) => {
+                let api = gic_api().ok_or_else(gic_unavailable)?;
+                handled((api.set_icc_reg)(id, reg, value), Payload::Unit)
             }
             Op::Destroy => handled(hv_vcpu_destroy(id), Payload::Unit),
         }
@@ -471,10 +505,7 @@ impl VcpuShared {
             }
             state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
-        match state.reply.take().expect("the settled request keeps its reply") {
-            Ok(payload) => Ok(payload),
-            Err(code) => Err(frame_failure(code)),
-        }
+        state.reply.take().expect("the settled request keeps its reply")
     }
 }
 
@@ -1042,6 +1073,106 @@ pub(crate) fn gic_destroy(handle: i64) -> Result<(), Failure> {
     }
 }
 
+/// The GIC distributor register window and its 64-bit IROUTER range.
+const DISTRIBUTOR_REG_END: u32 = 0x10000;
+const IROUTER_REG_START: u32 = 0x6000;
+const IROUTER_REG_END: u32 = 0x8000;
+/// One redistributor frame: GICR RD_base and SGI_base.
+const REDISTRIBUTOR_REG_END: u32 = 0x20000;
+/// The `hv_gic_icc_reg_t` values of the ICC CPU-interface registers.
+const ICC_REGS: [u16; 9] = [0xc230, 0xc643, 0xc644, 0xc648, 0xc663, 0xc664, 0xc665, 0xc666, 0xc667];
+
+fn distributor_reg(reg: i64) -> Result<u16, Failure> {
+    let reg = u32::try_from(reg).map_err(|_| {
+        Failure::invalid(format!(
+            "the GIC distributor register {reg} is outside 0..{DISTRIBUTOR_REG_END:#x}"
+        ))
+    })?;
+    if reg >= DISTRIBUTOR_REG_END {
+        return Err(Failure::invalid(format!(
+            "the GIC distributor register {reg:#x} is outside 0..{DISTRIBUTOR_REG_END:#x}"
+        )));
+    }
+    let alignment = if (IROUTER_REG_START..IROUTER_REG_END).contains(&reg) { 8 } else { 4 };
+    if reg % alignment != 0 {
+        return Err(Failure::invalid(format!(
+            "the GIC distributor register {reg:#x} must be {alignment}-byte aligned"
+        )));
+    }
+    Ok(reg as u16)
+}
+
+fn redistributor_reg(reg: i64) -> Result<u32, Failure> {
+    let reg = u32::try_from(reg).map_err(|_| {
+        Failure::invalid(format!(
+            "the GIC redistributor register {reg} is outside the redistributor frame 0..{REDISTRIBUTOR_REG_END:#x}"
+        ))
+    })?;
+    if reg >= REDISTRIBUTOR_REG_END {
+        return Err(Failure::invalid(format!(
+            "the GIC redistributor register {reg:#x} is outside the redistributor frame 0..{REDISTRIBUTOR_REG_END:#x}"
+        )));
+    }
+    if reg % 4 != 0 {
+        return Err(Failure::invalid(format!(
+            "the GIC redistributor register {reg:#x} must be 4-byte aligned"
+        )));
+    }
+    Ok(reg)
+}
+
+fn icc_reg(reg: i64) -> Result<u16, Failure> {
+    let reg = u16::try_from(reg)
+        .map_err(|_| Failure::invalid(format!("the GIC ICC register {reg} is not a known ICC system register")))?;
+    if !ICC_REGS.contains(&reg) {
+        return Err(Failure::invalid(format!(
+            "the GIC ICC register {reg:#x} is not a known ICC system register"
+        )));
+    }
+    Ok(reg)
+}
+
+pub(crate) fn gic_get_distributor_reg(reg: i64) -> Result<u64, Failure> {
+    let reg = distributor_reg(reg)?;
+    let api = gic_api().ok_or_else(gic_unavailable)?;
+    let mut value = 0u64;
+    // SAFETY: the pointer names a live local the framework writes on success.
+    checked(unsafe { (api.get_distributor_reg)(reg, &raw mut value) })?;
+    Ok(value)
+}
+
+pub(crate) fn gic_set_distributor_reg(reg: i64, value: u64) -> Result<(), Failure> {
+    let reg = distributor_reg(reg)?;
+    let api = gic_api().ok_or_else(gic_unavailable)?;
+    // SAFETY: the GIC v3 entry points were resolved and the register offset is
+    // inside the distributor window.
+    checked(unsafe { (api.set_distributor_reg)(reg, value) })
+}
+
+pub(crate) fn gic_get_redistributor_reg(handle: i64, reg: i64) -> Result<u64, Failure> {
+    let vcpu = lookup_vcpu(handle)?;
+    let reg = redistributor_reg(reg)?;
+    Ok(payload_int(vcpu.shared.request(Op::GetGicRedistributorReg(reg))?))
+}
+
+pub(crate) fn gic_set_redistributor_reg(handle: i64, reg: i64, value: u64) -> Result<(), Failure> {
+    let vcpu = lookup_vcpu(handle)?;
+    let reg = redistributor_reg(reg)?;
+    vcpu.shared.request(Op::SetGicRedistributorReg(reg, value)).map(|_| ())
+}
+
+pub(crate) fn gic_get_icc_reg(handle: i64, reg: i64) -> Result<u64, Failure> {
+    let vcpu = lookup_vcpu(handle)?;
+    let reg = icc_reg(reg)?;
+    Ok(payload_int(vcpu.shared.request(Op::GetGicIccReg(reg))?))
+}
+
+pub(crate) fn gic_set_icc_reg(handle: i64, reg: i64, value: u64) -> Result<(), Failure> {
+    let vcpu = lookup_vcpu(handle)?;
+    let reg = icc_reg(reg)?;
+    vcpu.shared.request(Op::SetGicIccReg(reg, value)).map(|_| ())
+}
+
 fn set_spi_line(handle: i64, intid: i64, level: bool) -> Result<(), Failure> {
     let vm = lookup_vm(handle)?;
     let api = gic_api().ok_or_else(gic_unavailable)?;
@@ -1107,6 +1238,10 @@ mod tests {
         assert_eq!(darwin::get_exec_time(unknown).unwrap_err().kind, Kind::Invalid);
         assert_eq!(darwin::gic_create(unknown, 0, 0).unwrap_err().kind, Kind::Invalid);
         assert_eq!(darwin::gic_destroy(unknown).unwrap_err().kind, Kind::Invalid);
+        assert_eq!(darwin::gic_get_redistributor_reg(unknown, 0x10100).unwrap_err().kind, Kind::Invalid);
+        assert_eq!(darwin::gic_set_redistributor_reg(unknown, 0x10100, 1).unwrap_err().kind, Kind::Invalid);
+        assert_eq!(darwin::gic_get_icc_reg(unknown, 0xc230).unwrap_err().kind, Kind::Invalid);
+        assert_eq!(darwin::gic_set_icc_reg(unknown, 0xc230, 1).unwrap_err().kind, Kind::Invalid);
         assert_eq!(darwin::set_spi(unknown, 32, true).unwrap_err().kind, Kind::Invalid);
         assert_eq!(darwin::set_irq(unknown, 32, true).unwrap_err().kind, Kind::Invalid);
         assert_eq!(darwin::vm_unmap(unknown, 0, 16384).unwrap_err().kind, Kind::Invalid);
@@ -1141,6 +1276,32 @@ mod tests {
         assert_eq!(gic_base("base", 0x1000, 65536).unwrap_err().kind, Kind::Invalid);
         assert_eq!(gic_base("base", 0x20000000, 65536).unwrap(), 0x20000000);
         assert_eq!(gic_base("base", -65536, 65536).unwrap_err().kind, Kind::Invalid);
+    }
+
+    #[test]
+    fn gic_register_arguments_are_checked_before_the_framework() {
+        assert_eq!(distributor_reg(0x0000).unwrap(), 0x0000);
+        assert_eq!(distributor_reg(0x0100).unwrap(), 0x0100);
+        assert_eq!(distributor_reg(0x6000).unwrap(), 0x6000);
+        assert_eq!(distributor_reg(0x7ff8).unwrap(), 0x7ff8);
+        assert_eq!(distributor_reg(0xfffc).unwrap(), 0xfffc);
+        for reg in [-1, 0x10000, 0x0001, 0x6004, 0x7ffc, 0x100000000] {
+            assert_eq!(distributor_reg(reg).unwrap_err().kind, Kind::Invalid, "{reg:#x}");
+        }
+        assert_eq!(redistributor_reg(0x0008).unwrap(), 0x0008);
+        assert_eq!(redistributor_reg(0x10100).unwrap(), 0x10100);
+        assert_eq!(redistributor_reg(0x1fffc).unwrap(), 0x1fffc);
+        for reg in [-1, 0x20000, 0x10002, 0x100000000] {
+            assert_eq!(redistributor_reg(reg).unwrap_err().kind, Kind::Invalid, "{reg:#x}");
+        }
+        for reg in [0xc665, 0xc664, 0xc666, 0xc667, 0xc230, 0xc643, 0xc663, 0xc644, 0xc648] {
+            assert_eq!(icc_reg(reg).unwrap(), reg as u16);
+        }
+        for reg in [-1, 0, 0xc65b, 0xe64d, 0x1c230] {
+            assert_eq!(icc_reg(reg).unwrap_err().kind, Kind::Invalid, "{reg:#x}");
+        }
+        assert_eq!(darwin::gic_get_distributor_reg(0x10000).unwrap_err().kind, Kind::Invalid);
+        assert_eq!(darwin::gic_set_distributor_reg(0x6004, 0).unwrap_err().kind, Kind::Invalid);
     }
 
     #[test]

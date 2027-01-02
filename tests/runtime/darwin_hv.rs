@@ -98,6 +98,37 @@ fn extract_text(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn signed_xsh(directory: &Path) -> Option<PathBuf> {
+    // A copy of xsh signed with the hypervisor entitlement: hv_vm_create needs
+    // com.apple.security.hypervisor in the executable's code signature.
+    let xsh = directory.join("xsh");
+    std::fs::copy(crate::test_binary::checked(env!("CARGO_BIN_EXE_xsh")), &xsh).expect("copy xsh");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&xsh, std::fs::Permissions::from_mode(0o755)).expect("make xsh executable");
+    }
+    let plist = directory.join("hv.entitlements");
+    std::fs::write(&plist, ENTITLEMENTS).expect("write entitlements");
+    let signed = Command::new("codesign")
+        .args(["-s", "-", "--force", "--entitlements"])
+        .arg(&plist)
+        .arg(&xsh)
+        .output();
+    match signed {
+        Ok(output) if output.status.success() => Some(xsh),
+        Ok(output) => {
+            eprintln!("codesign refused the test binary: {}", String::from_utf8_lossy(&output.stderr));
+            None
+        }
+        Err(error) => {
+            eprintln!("codesign is unavailable: {error}");
+            None
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn darwin_hv_boots_the_xvmm_probe_guest() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -121,31 +152,7 @@ fn darwin_hv_boots_the_xvmm_probe_guest() {
 
     // A copy of xsh signed with the hypervisor entitlement: hv_vm_create needs
     // com.apple.security.hypervisor in the executable's code signature.
-    let xsh = directory.path().join("xsh");
-    std::fs::copy(crate::test_binary::checked(env!("CARGO_BIN_EXE_xsh")), &xsh).expect("copy xsh");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&xsh, std::fs::Permissions::from_mode(0o755)).expect("make xsh executable");
-    }
-    let plist = directory.path().join("hv.entitlements");
-    std::fs::write(&plist, ENTITLEMENTS).expect("write entitlements");
-    let signed = Command::new("codesign")
-        .args(["-s", "-", "--force", "--entitlements"])
-        .arg(&plist)
-        .arg(&xsh)
-        .output();
-    match signed {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            eprintln!("codesign refused the test binary: {}", String::from_utf8_lossy(&output.stderr));
-            return;
-        }
-        Err(error) => {
-            eprintln!("codesign is unavailable: {error}");
-            return;
-        }
-    }
+    let Some(xsh) = signed_xsh(directory.path()) else { return };
 
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime/darwin-hv-probe.xsh");
     let output_path = directory.path().join("serial.txt");
@@ -175,4 +182,28 @@ fn darwin_hv_boots_the_xvmm_probe_guest() {
 fn darwin_hv_boots_the_xvmm_probe_guest() {
     // The module fails closed with HvError.Unsupported here; the probe guest
     // runs only on Apple Silicon.
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn darwin_hv_gic_registers_round_trip() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let Some(xsh) = signed_xsh(directory.path()) else { return };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime/darwin-hv-gic.xsh");
+    let run = Command::new(&xsh).arg(&script).output().expect("run the GIC fixture");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    if run.status.code() == Some(77) {
+        eprintln!("darwin.hv GIC is unavailable on this host or binary: {stdout}{stderr}");
+        return;
+    }
+    assert!(run.status.success(), "the GIC fixture failed: {stdout}\n{stderr}");
+    assert!(stdout.contains("gic-ok"), "the GIC fixture did not finish: {stdout}");
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn darwin_hv_gic_registers_round_trip() {
+    // The module fails closed with HvError.Unsupported here; GIC v3 state
+    // exists only on Apple Silicon.
 }

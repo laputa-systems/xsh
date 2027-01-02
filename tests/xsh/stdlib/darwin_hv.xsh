@@ -12,6 +12,13 @@ const CODE = 16384
 const BASE = 1048576
 const CPSR_EL1H = 965
 const EXCEPTION_SYNDROME_HVC64 = 1509949440
+const GICD_CTLR = 0
+const GICD_IROUTER32 = 24832
+const GICR_ISENABLER0 = 65792
+const GICR_ISENABLER0_PPI27 = 134217728
+const ICC_PMR_EL1 = 49712
+const ICC_PMR_MAX = 240
+const ICC_SRE_EL1 = 50789
 
 enum Capability { Ready, Denied, Unsupported, Busy }
 
@@ -74,6 +81,28 @@ test test_hv_surface_without_a_vm {
     Err(.Unsupported {..}) => {}
     Err(other) => { test.fail(f"unexpected hv_gic_config error {other.message}") }
   }
+  # GIC register arguments fail closed before the framework, with or without
+  # a VM; a host without the capability reports Unsupported instead.
+  match darwin.hv_gic_get_distributor_reg(65536) {
+    Err(.Invalid {..}) | Err(.Unsupported {..}) => {}
+    Err(other) => { test.fail(f"unexpected out-of-range distributor register error {other.message}") }
+    Ok(_) => { test.fail("an out-of-range distributor register was accepted") }
+  }
+  match darwin.hv_gic_set_distributor_reg(24580, 0) {
+    Err(.Invalid {..}) | Err(.Unsupported {..}) => {}
+    Err(other) => { test.fail(f"unexpected misaligned IROUTER error {other.message}") }
+    Ok(_) => { test.fail("a misaligned IROUTER register was accepted") }
+  }
+  match darwin.hv_gic_get_redistributor_reg(2147483, GICR_ISENABLER0) {
+    Err(.Invalid {..}) | Err(.Unsupported {..}) => {}
+    Err(other) => { test.fail(f"unexpected unknown vCPU error {other.message}") }
+    Ok(_) => { test.fail("an unknown vCPU handle was accepted") }
+  }
+  match darwin.hv_gic_set_icc_reg(2147483, ICC_PMR_EL1, 0) {
+    Err(.Invalid {..}) | Err(.Unsupported {..}) => {}
+    Err(other) => { test.fail(f"unexpected unknown vCPU error {other.message}") }
+    Ok(_) => { test.fail("an unknown vCPU handle was accepted") }
+  }
   match darwin.hv_registers() {
     Ok(names) => {
       assert names.len() == 35
@@ -132,7 +161,25 @@ test test_hv_guest_registers_and_mapping { |ctx|
   test.error_kind(darwin.hv_vm_unmap(vm, BASE, 4096), "HvError.Invalid")
   test.error_kind(darwin.hv_vm_unmap(vm, BASE + CODE, CODE), "HvError.Invalid")
 
+  # The GIC v3 device must be created before any vCPU; skip its state checks
+  # on a host that reports no GIC v3 device.
+  let has_gic = match darwin.hv_gic_config() {
+    Ok(_) => {
+      darwin.hv_gic_create(vm, 536870912, 553648128)
+      true
+    }
+    Err(.Unsupported {..}) => false
+    Err(other) => {
+      test.fail(f"unexpected hv_gic_config error {other.message}")
+      false
+    }
+  }
   let vcpu = darwin.hv_vcpu_create(vm)?
+  # Hypervisor.framework resolves the vCPU's redistributor through the affinity
+  # in MPIDR_EL1; until it is set, redistributor access is denied.
+  if has_gic {
+    darwin.hv_set_sys_reg(vcpu, .MpidrEl1, 2147483648)
+  }
   let exited = darwin.hv_exited(vcpu)?
   darwin.hv_set_reg(vcpu, .PC, BASE)
   darwin.hv_set_reg(vcpu, .CPSR, CPSR_EL1H)
@@ -179,7 +226,44 @@ test test_hv_guest_registers_and_mapping { |ctx|
   darwin.hv_set_vtimer_offset(vcpu, 4096)
   assert darwin.hv_get_vtimer_offset(vcpu)? == 4096
   assert darwin.hv_get_exec_time(vcpu)? >= 0
-  darwin.hv_set_pending_interrupt(vcpu, .Irq, false)
+  # With a GIC, pending lines are driven by hv_set_spi and the guest's GIC
+  # registers; the direct pending-interrupt call reports Unsupported.
+  if has_gic {
+    match darwin.hv_set_pending_interrupt(vcpu, .Irq, false) {
+      Ok(_) | Err(.Unsupported {..}) => {}
+      Err(other) => { test.fail(f"unexpected hv_set_pending_interrupt error {other.message}") }
+    }
+  } else {
+    darwin.hv_set_pending_interrupt(vcpu, .Irq, false)
+  }
+
+  # GIC v3 state: read, write and read back a distributor, redistributor and
+  # ICC register of the created GIC and vCPU.
+  if has_gic {
+    let ctlr = darwin.hv_gic_get_distributor_reg(GICD_CTLR)?
+    darwin.hv_gic_set_distributor_reg(GICD_CTLR, ctlr)
+    assert darwin.hv_gic_get_distributor_reg(GICD_CTLR)? == ctlr
+    let router = darwin.hv_gic_get_distributor_reg(GICD_IROUTER32)?
+    let routed = router.word_xor(4294967296)
+    darwin.hv_gic_set_distributor_reg(GICD_IROUTER32, routed)
+    assert darwin.hv_gic_get_distributor_reg(GICD_IROUTER32)? == routed
+    darwin.hv_gic_set_distributor_reg(GICD_IROUTER32, router)
+    assert darwin.hv_gic_get_distributor_reg(GICD_IROUTER32)? == router
+    let enabled = darwin.hv_gic_get_redistributor_reg(vcpu, GICR_ISENABLER0)?
+    let with_timer = enabled.word_or(GICR_ISENABLER0_PPI27)
+    darwin.hv_gic_set_redistributor_reg(vcpu, GICR_ISENABLER0, with_timer)
+    assert darwin.hv_gic_get_redistributor_reg(vcpu, GICR_ISENABLER0)? == with_timer
+    let pmr = darwin.hv_gic_get_icc_reg(vcpu, ICC_PMR_EL1)?
+    darwin.hv_gic_set_icc_reg(vcpu, ICC_PMR_EL1, ICC_PMR_MAX)
+    assert darwin.hv_gic_get_icc_reg(vcpu, ICC_PMR_EL1)? == ICC_PMR_MAX
+    darwin.hv_gic_set_icc_reg(vcpu, ICC_PMR_EL1, pmr)
+    assert darwin.hv_gic_get_icc_reg(vcpu, ICC_PMR_EL1)? == pmr
+    # Writes to read-only ICC registers surface the framework's refusal.
+    match darwin.hv_gic_set_icc_reg(vcpu, ICC_SRE_EL1, 1) {
+      Ok(_) | Err(.Invalid {..}) | Err(.Unsupported {..}) => {}
+      Err(other) => { test.fail(f"unexpected read-only ICC write error {other.message}") }
+    }
+  }
 
   # Teardown: destroying the vCPU closes its handle and its exit descriptor;
   # unmapping releases the pin so the mapping closes.
