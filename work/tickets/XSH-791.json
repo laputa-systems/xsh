@@ -5,16 +5,19 @@
     "repo": "laputa-systems/xsh",
     "id": "XSH-791"
   },
-  "title": "An empty list literal passed to linux.run_confined passes check but fails to run",
-  "priority": "P2",
+  "title": "net recv allocates a fresh 64 KiB buffer per call: ~90 GB in xnet's relay profile",
+  "priority": "P1",
   "state": "open",
-  "problem": "`linux.run_confined(cmd, read: [p\"/\"], write: [])` passes `xsht check`, then the run stops before the first statement with `compact.indexed-build: indexed IR could not encode full_ir_verification: ground list producer has no item contract`. It was reproduced with the call inside a proc, on releases `086ec50a` and `05cec99b` and on two builds of master from 2027-01-01. The value `let nowhere: List[Path] = []` passed as `write: nowhere` works. Laputa's `packages/linux/confine.xsh` uses that form. Where: `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, the `ExprView::List` arm; `src/runtime/eval/indexed/full/verify_schemes.rs:6781`.",
-  "recommendation": "Record the parameter's declared item type for an empty list literal in a native call, as an annotated binding does, and keep the verifier's refusal. Add a case beside the indexed-build tests that runs the call, because `xsht check` does not reach this stage. Then look for other native functions whose list parameter accepts an empty literal.",
+  "problem": "xnet's 07c42cdad sampler profile (relay-xsh compiled adapter, 15,364/16,384 samples attributed) records 111.9 GB cumulative allocation; the three hot socket-drain functions hold 107.6 GB, of which about 90 GB is the runtime's per-call receive buffer. module_net_socket.rs nets_udp recv_from (~L804) does `vec![0; MAX_DATAGRAM]` with MAX_DATAGRAM = 1 << 16 on every call: 917,705 calls -> 60.1 GB; net_tcp_recv (~L284) does `vec![0; max_bytes]` with the adapter asking 65536: 459,345 calls -> 30.1 GB. Each read then copies into Bytes (`buffer[..count].into()`). xnet never reads more than 16 KiB per datagram. Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md; dev/n6/goodput/receipts/xsh-adapter-07c4/sampler/profile-table.txt.",
+  "recommendation": "Expose allocation-free receives. (a) `sock.recv_from_into(buf, timeout)` / `conn.recv_into(buf, max_bytes, timeout)` taking a caller-owned reusable buffer (a BytesBuf/ReceiveBuffer value, one allocation) and returning the received length plus sender. (b) Or a socket-owned scratch: `sock.recv_from_view(timeout)` returning a `Bytes` view valid until the next recv on that socket. Size the scratch from the socket or a `recv_buffer_bytes` option instead of a fixed 64 KiB vec per call. Keep the existing allocating forms unchanged for compatibility.",
   "done_when": [
-    "A program that passes `[]` for each list parameter of linux.run_confined and process.with_confinement runs.",
-    "The verifier still refuses a forged list that has no item type."
+    "net_udp_recv_from and net_tcp_recv no longer allocate a buffer per call: a repeated receive loop over N datagrams allocates zero per-call buffers once the caller buffer or socket scratch exists (verified by the mem_track counting allocator or the net profile).",
+    "New registry signatures and docs for recv_from_into / recv_into (and/or recv_from_view) with tests in tests/runtime covering partial datagrams, timeouts, closed sockets and buffer-too-small.",
+    "xnet's drain_wg / drain_underlay / relay_io receive path using the new call shows a measured drop in per-call allocation (xsht profile or XSH_NATIVE_PROFILE) compared with the 90 GB baseline."
   ],
   "scope": [
-    "src/runtime/eval/indexed"
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "crates/xsh-registry/src/signature",
+    "tests/runtime"
   ]
 }

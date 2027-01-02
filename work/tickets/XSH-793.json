@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsh",
+    "id": "XSH-793"
+  },
+  "title": "batched datagram syscalls: recv_batch (recvmmsg) and send_batch (sendmmsg) on UDP sockets",
+  "priority": "P2",
+  "state": "open",
+  "problem": "xnet's datapath drains up to DRAIN_BUDGET datagrams per readiness wake (drain_wg_nonblocking 458,873 calls; drain_underlay_nonblocking 458,832 calls) and bursts relay frames from 4 flows on send. Each recv_from/send_to is one syscall plus per-call buffer/record/timeout allocation (drain_wg 92.3 kB/call, relay_flush_tx 4.3 kB/call in the 07c42cdad sampler profile; all rows 111.9 GB). Evidence: xnet PR #64 docs/xsh-net-alloc-asks.md ask 3.",
+  "recommendation": "Add batched datagram operations on UDP sockets backed by recvmmsg/sendmmsg: `sock.recv_batch(max: N, timeout)` returning a list of {data view, addr} entries (with the same buffer-reuse rules as recv_from_into/recv_from_view so draining N datagrams allocates once), and `sock.send_batch(list_of {addr, data})` returning the sent count (handling partial sends). Expose the same semantics on the runtime's lowered ops and registry.",
+  "done_when": [
+    "Registry signatures and docs for recv_batch and send_batch; implementation uses recvmmsg/sendmmsg where the platform provides them (Linux) and falls back to a loop elsewhere.",
+    "Tests in tests/runtime: batch of N loopback datagrams received in one call in order, timeout with an empty queue returns an empty batch without Err allocation, partial send_batch reports the count sent, and buffer/record reuse is verified by the allocation-counting test."
+  ],
+  "scope": [
+    "src/runtime/eval/lowered_run/module_net_socket.rs",
+    "crates/xsh-registry/src/signature",
+    "tests/runtime"
+  ]
+}
