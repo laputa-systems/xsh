@@ -13,8 +13,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags};
@@ -379,6 +379,9 @@ impl TestRunLedger {
 }
 
 const EXACT_IDS_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Preparing a module keeps its compiled form alive until the worker discards
+/// the entry's cases, so concurrent preparations multiply discovery memory.
+const PREPARE_DISCOVERY_WORKERS: usize = 4;
 
 fn read_exact_ids_file(path: &Path) -> Result<String, String> {
     read_manifest(path, "exact IDs file")
@@ -524,7 +527,12 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()
     };
-    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files, !options.list && !options.list_json, command_start.map(|_| &mut phases)) {
+    let prepare_micros = command_start.map(|_| Arc::new(AtomicU64::new(0)));
+    // Ordinary execution checks names here and prepares each file lazily at
+    // run time; listings and single-file workers validate preparation once.
+    let discover_prepare = options.list || options.list_json || options.worker_directory.is_some();
+    let retain_prepared = options.worker_directory.is_some();
+    match discover_native_tests(&test_roots, &configs, &selection, options.progress, discover_prepare, retain_prepared, prepare_micros.clone(), command_start.map(|_| &mut phases)) {
         Ok(native) => cases.extend(native),
         Err(NativeTestDiscoveryError::Cancelled) => {
             return native_cancellation_output()
@@ -817,6 +825,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
         if let Some(start) = command_start {
             phases.elapsed_us = start.elapsed().as_micros() as u64;
         }
+        if let Some(micros) = &prepare_micros {
+            phases.prepare_worker_us += micros.load(Ordering::Relaxed);
+        }
         let result = run.finish(&options, status == 0, phases);
         if let Some(output) = native_cancellation_output() {
             status = output.status;
@@ -881,7 +892,7 @@ where F: FnMut(TestRunEvent) -> bool {
             if cancellation_requested_signal().is_some() { break; }
             let id = case.id().to_owned();
             if !on_event(TestRunEvent::Started(id.clone(), 0, Instant::now())) { break; }
-            let outcome = run_test_case(case, index, run_id, options, route_witness, &stopped);
+            let outcome = run_test_case(case, index, run_id, options, route_witness, &stopped)?;
             if !on_event(TestRunEvent::Finished(id, outcome)) { break; }
         }
         return Ok(());
@@ -952,6 +963,7 @@ where F: FnMut(TestRunEvent) -> bool {
     let options = Arc::new(options.clone());
     let route_witness = Arc::new(route_witness.cloned());
     let run_id = Arc::new(run_id.to_owned());
+    let fatal = Arc::new(Mutex::new(None::<String>));
     let mut workers = Vec::new();
     let mut failure = None;
     // With an event file, a queued start isn't enough: an abort in the
@@ -970,6 +982,7 @@ where F: FnMut(TestRunEvent) -> bool {
         let route_witness = Arc::clone(&route_witness);
         let run_id = Arc::clone(&run_id);
         let worker_stopped = Arc::clone(&stopped);
+        let fatal = Arc::clone(&fatal);
         match std::thread::Builder::new().name(format!("xsht-test-worker-{worker}")).spawn(move || {
             loop {
                 let work = {
@@ -987,7 +1000,17 @@ where F: FnMut(TestRunEvent) -> bool {
                 let id = case.id().to_owned();
                 if tx.send(TestRunEvent::Started(id.clone(), worker, Instant::now())).is_err() { break; }
                 if let Some(reply) = &admitted && reply.recv() != Ok(true) { break; }
-                let outcome = run_test_case(case, index, &run_id, &options, route_witness.as_ref().as_ref(), &worker_stopped);
+                let outcome = match run_test_case(case, index, &run_id, &options, route_witness.as_ref().as_ref(), &worker_stopped) {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        let mut slot = fatal.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        slot.get_or_insert(error);
+                        drop(slot);
+                        worker_stopped.store(true, Ordering::Release);
+                        queue.1.notify_all();
+                        break;
+                    }
+                };
                 if tx.send(TestRunEvent::Finished(id, outcome)).is_err() { break; }
             }
         }) {
@@ -1022,6 +1045,9 @@ where F: FnMut(TestRunEvent) -> bool {
     }
     for worker in workers {
         if let Err(panic) = worker.join() { failure.get_or_insert_with(|| format!("native test worker panicked: {}", test_panic_message(panic))); }
+    }
+    if let Some(error) = fatal.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+        return Err(error);
     }
     failure.map_or(Ok(()), Err)
 }
@@ -1058,6 +1084,9 @@ struct TestFileQueue {
 struct ParallelTestQueue {
     files: Vec<TestFileQueue>,
     ready_files: VecDeque<usize>,
+    waiting_files: VecDeque<usize>,
+    open_files: usize,
+    window: usize,
     pending: usize,
     active: usize,
     per_file_limit: usize,
@@ -1091,18 +1120,19 @@ impl ParallelTestQueue {
             .iter()
             .map(|file| file.cases.len())
             .sum();
+        let mut order: Vec<_> = (0..files.len()).collect();
+        order.sort_by_key(|&index| std::cmp::Reverse(files[index].cases.len().max(255)));
         let mut queue = Self {
             files,
             ready_files: VecDeque::new(),
+            waiting_files: order.into(),
+            open_files: 0,
+            window: jobs.max(1),
             pending,
             active: 0,
             per_file_limit: (jobs / 2).clamp(8, 16),
         };
-        let mut order: Vec<_> = (0..queue.files.len()).collect();
-        order.sort_by_key(|&index| std::cmp::Reverse(queue.files[index].cases.len().max(255)));
-        for file_index in order {
-            queue.enqueue_if_ready(file_index);
-        }
+        queue.open_waiting();
         queue
     }
 
@@ -1126,7 +1156,22 @@ impl ParallelTestQueue {
         debug_assert!(file.active > 0);
         file.active -= 1;
         self.active -= 1;
-        self.enqueue_if_ready(file_index);
+        if file.cases.is_empty() && file.active == 0 {
+            self.open_files -= 1;
+            self.open_waiting();
+        } else {
+            self.enqueue_if_ready(file_index);
+        }
+    }
+
+    /// Keep at most one file per worker open, so each worker's lazily prepared
+    /// module is released before the next file's module is prepared.
+    fn open_waiting(&mut self) {
+        while self.open_files < self.window {
+            let Some(file_index) = self.waiting_files.pop_front() else { break };
+            self.open_files += 1;
+            self.enqueue_if_ready(file_index);
+        }
     }
 
     fn enqueue_if_ready(&mut self, file_index: usize) {
@@ -1148,15 +1193,31 @@ impl ParallelTestQueue {
 
 enum TestCase {
     Native(NativeTestCase),
-    /// A checked test whose prepared program is not retained by discovery.
-    Listed { id: String, file: String, inputs: Option<impact::Inputs> },
+    /// A checked test whose prepared program is held lazily per source file.
+    Listed {
+        id: String,
+        file: String,
+        inputs: Option<impact::Inputs>,
+        name: String,
+        has_ctx: bool,
+        module_path: Option<Arc<OsString>>,
+        prepare: Option<Arc<LazyNativeFile>>,
+    },
     Invalid { id: String, file: String, message: String },
 }
 
 impl TestCase {
     fn without_prepared(self) -> Self {
         match self {
-            Self::Native(case) => Self::Listed { id: case.id, file: case.file, inputs: case.inputs },
+            Self::Native(case) => Self::Listed {
+                id: case.id,
+                file: case.file,
+                inputs: case.inputs,
+                name: case.name,
+                has_ctx: case.has_ctx,
+                module_path: case.module_path,
+                prepare: None,
+            },
             other => other,
         }
     }
@@ -1430,6 +1491,71 @@ struct NativeTestFile {
     child_module_path: Option<Arc<OsString>>,
 }
 
+struct LazyNativeFile {
+    file: Arc<NativeTestFile>,
+    prepared: OnceLock<Result<Arc<PreparedTestProgram>, String>>,
+    prepare_micros: Option<Arc<AtomicU64>>,
+}
+
+impl LazyNativeFile {
+    fn new(file: Arc<NativeTestFile>, prepare_micros: Option<Arc<AtomicU64>>) -> Self {
+        Self { file, prepared: OnceLock::new(), prepare_micros }
+    }
+
+    /// Load, check and prepare this source file once for every case it owns.
+    fn prepared(&self) -> Result<Arc<PreparedTestProgram>, String> {
+        self.prepared
+            .get_or_init(|| {
+                let started = Instant::now();
+                let prepared = prepare_native_test_file(&self.file);
+                if let Some(micros) = &self.prepare_micros {
+                    micros.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+                }
+                prepared
+            })
+            .clone()
+    }
+}
+
+fn prepare_native_test_file(file: &NativeTestFile) -> Result<Arc<PreparedTestProgram>, String> {
+    let file_name = file.path.to_string_lossy().into_owned();
+    let bytes = fs::read(&file.path).map_err(|err| format!("failed to read test file: {err}"))?;
+    let inputs = vec![ArenaEntryInput {
+        path: Some(file.path.clone()),
+        file: file_name,
+        bytes,
+        module_roots: file.module_roots.clone(),
+    }];
+    let workspace = parse_load_entries_shared_arena_only_with_cancellation(inputs, || {
+        cancellation_requested_signal().is_some()
+    })
+    .map_err(|LoadCancelled| "test preparation cancelled".to_string())?;
+    let entry = workspace
+        .entries
+        .first()
+        .ok_or_else(|| "native test file produced no loaded entry".to_string())?;
+    if !entry.diagnostics.is_empty() {
+        return Err(DiagnosticRenderer::new().render(&entry.diagnostics, &workspace.sources));
+    }
+    let session = CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
+    let view = session.view_for_root(entry.statements, entry.source_id);
+    let checked = session.check_view(&view, CheckOptions::for_execution());
+    if !checked.diagnostics.is_empty() {
+        return Err(DiagnosticRenderer::new().render(&checked.diagnostics, &workspace.sources));
+    }
+    let program = view.program();
+    let declarations = Checker::compact_declarations(program, checked);
+    let module_path = file.child_module_path.clone();
+    Evaluator::new_with_shared_sources(Vec::new(), Arc::clone(&workspace.sources))
+        .with_module_roots(file.module_roots.clone())
+        .with_native_test_host(Arc::new(move |request| {
+            native_test_host(request, module_path.as_deref())
+        }))
+        .prepare_test_program_for_view(&view, entry.source_id, declarations)
+        .map(Arc::new)
+        .map_err(|diagnostic| DiagnosticRenderer::new().render(&[diagnostic], &workspace.sources))
+}
+
 enum NativeTestDiscoveryError {
     Cancelled,
     Failure(String),
@@ -1442,6 +1568,7 @@ fn discover_native_tests(
     progress: bool,
     prepare: bool,
     retain_prepared: bool,
+    prepare_micros: Option<Arc<AtomicU64>>,
     phases: Option<&mut impact::Phases>,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
     if progress {
@@ -1471,11 +1598,11 @@ fn discover_native_tests(
             .map_err(NativeTestDiscoveryError::Failure)?;
         let module_roots = FileToolConfig::new(nearest_config).module_roots();
         let child_module_path = child_module_path(&module_roots);
-        test_files.push(NativeTestFile {
+        test_files.push(Arc::new(NativeTestFile {
             path: file,
             module_roots,
             child_module_path,
-        });
+        }));
     }
     if test_files.is_empty() {
         if progress {
@@ -1539,7 +1666,7 @@ fn discover_native_tests(
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
-        .min(32)
+        .min(if prepare { PREPARE_DISCOVERY_WORKERS } else { 32 })
         .min(total);
     let next_entry = AtomicUsize::new(0);
     if progress {
@@ -1549,12 +1676,13 @@ fn discover_native_tests(
         let (report_tx, report_rx) = crossbeam_channel::unbounded();
         for _ in 0..worker_count {
             let report_tx = report_tx.clone();
-            let (workspace, session, files, entry_file_indices, next_entry) = (
+            let (workspace, session, files, entry_file_indices, next_entry, prepare_micros) = (
                 &workspace,
                 &session,
                 &test_files,
                 &entry_file_indices,
                 &next_entry,
+                &prepare_micros,
             );
             std::thread::Builder::new()
                 .name("xsht-test-discover".to_string())
@@ -1576,6 +1704,7 @@ fn discover_native_tests(
                         &files[file_index],
                         selection,
                         prepare,
+                        prepare_micros.as_ref().map(Arc::clone),
                         check_start.map(|_| &mut times),
                     );
                     // Listings still prepare and validate each selected module, but
@@ -1644,9 +1773,10 @@ fn discover_native_test_entry(
     workspace: &xsh::frontend::load::LoadedArenaWorkspace,
     session: &CheckSession,
     entry: &xsh::frontend::load::LoadedArenaEntry,
-    file: &NativeTestFile,
+    file: &Arc<NativeTestFile>,
     selection: &NativeTestSelection<'_>,
     prepare: bool,
+    prepare_micros: Option<Arc<AtomicU64>>,
     mut times: Option<&mut EntryTimes>,
 ) -> Vec<TestCase> {
     let file_name = file.path.to_string_lossy().into_owned();
@@ -1706,6 +1836,9 @@ fn discover_native_test_entry(
     let check_start = times.as_ref().map(|_| Instant::now());
     let view = session.view_for_root(statements, entry.source_id);
     let checked = session.check_view(&view, CheckOptions::for_execution());
+    // The checked output owns the facts this entry needs; keeping the entry's
+    // module record in the shared session would hold every file's checked form.
+    session.release_root_record(entry.source_id);
     if let (Some(times), Some(start)) = (times.as_mut(), check_start) {
         times.check_us = start.elapsed().as_micros() as u64;
     }
@@ -1748,11 +1881,20 @@ fn discover_native_test_entry(
         return cases;
     }
     if !prepare {
-        return matching_tests.into_iter().map(|(id, _, def_id, inputs)| {
-            let file = file_name.clone();
+        let lazy = Arc::new(LazyNativeFile::new(Arc::clone(file), prepare_micros));
+        return matching_tests.into_iter().map(|(id, name, def_id, inputs)| {
+            let case_file = file_name.clone();
             match native_test_signature_uses_ctx(program, def_id) {
-                Ok(_) => TestCase::Listed { id, file, inputs },
-                Err(message) => TestCase::Invalid { id, file, message },
+                Ok(has_ctx) => TestCase::Listed {
+                    id,
+                    file: case_file,
+                    inputs,
+                    name,
+                    has_ctx,
+                    module_path: file.child_module_path.clone(),
+                    prepare: Some(Arc::clone(&lazy)),
+                },
+                Err(message) => TestCase::Invalid { id, file: case_file, message },
             }
         }).collect();
     }
@@ -1822,13 +1964,40 @@ fn run_test_case(
     options: &TestOptions,
     route_witness: Option<&RouteWitnessConfig>,
     stopped: &Arc<AtomicBool>,
-) -> TestOutcome {
+) -> Result<TestOutcome, String> {
     let started = Instant::now();
     let mut outcome = match case {
         TestCase::Native(case) => {
             run_native_test_with_timeout(case, index, run_id, options, route_witness, stopped)
         }
-        TestCase::Listed { .. } => unreachable!("a listed test runs in the process of its file"),
+        TestCase::Listed { id, file, inputs, name, has_ctx, module_path, prepare } => {
+            let Some(prepare) = prepare else {
+                unreachable!("a listed test runs in the process of its file");
+            };
+            match prepare.prepared() {
+                Ok(prepared) => run_native_test_with_timeout(
+                    NativeTestCase { inputs, id, file, name, prepared, has_ctx, module_path },
+                    index,
+                    run_id,
+                    options,
+                    route_witness,
+                    stopped,
+                ),
+                Err(message) => {
+                    if !options.exact_ids.is_empty() {
+                        return Err(format!("invalid selected native test module {id}:\n{message}"));
+                    }
+                    TestOutcome {
+                        kind: TestOutcomeKind::Failed(message),
+                        duration: Duration::ZERO,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        coverage_trace: None,
+                        cleanup_error: None,
+                    }
+                }
+            }
+        }
         TestCase::Invalid { message, .. } => TestOutcome {
             kind: TestOutcomeKind::Failed(message),
             duration: Duration::ZERO,
@@ -1839,7 +2008,7 @@ fn run_test_case(
         },
     };
     outcome.duration = started.elapsed();
-    outcome
+    Ok(outcome)
 }
 
 const TIMED_OUT_TEST_GRACE: Duration = Duration::from_secs(5);
@@ -3470,7 +3639,7 @@ mod tests {
         let mut options = runner_options();
         options.exact_ids = vec![format!("{}::one", first.display()), format!("{}::two", first.display()), format!("{}::three", second.display())];
         let selection = super::NativeTestSelection::new(&options).unwrap();
-        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true, true, None).unwrap_or_else(|_| panic!("selected native discovery failed"));
+        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true, true, None, None).unwrap_or_else(|_| panic!("selected native discovery failed"));
         assert_eq!(cases.len(), 3);
         let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
         for case in cases {
@@ -3494,7 +3663,7 @@ mod tests {
         let roots = [root.path().to_owned()];
         let selection = super::NativeTestSelection::All;
         let discover = |retain_prepared| super::discover_native_tests(
-            &roots, &super::ConfigCache::default(), &selection, false, true, retain_prepared, None,
+            &roots, &super::ConfigCache::default(), &selection, false, true, retain_prepared, None, None,
         ).unwrap_or_else(|_| panic!("native discovery failed"));
         let native = discover(true);
         let weak: Vec<_> = native.iter().filter_map(|case| match case {
@@ -3517,6 +3686,67 @@ mod tests {
                 _ => panic!("listing must have the same validated identities and diagnostics"),
             }
         }
+    }
+
+    #[test]
+    fn execution_discovery_defers_preparation_and_releases_it_with_each_file() {
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let root = tempfile::TempDir::new_in(scratch).unwrap();
+        for name in ["first", "second"] {
+            std::fs::write(
+                root.path().join(format!("{name}.xsh")),
+                "test one { |_| assert true }\ntest two { |_| assert true }\n",
+            ).unwrap();
+        }
+        let roots = [root.path().to_owned()];
+        let selection = super::NativeTestSelection::All;
+        let cases = super::discover_native_tests(
+            &roots, &super::ConfigCache::default(), &selection, false, false, false, None, None,
+        ).unwrap_or_else(|_| panic!("native discovery failed"));
+        assert_eq!(cases.len(), 4);
+        // Discovery checked each file's names without compiling any module.
+        assert!(cases.iter().all(|case| matches!(case, super::TestCase::Listed { prepare: Some(_), .. })));
+        let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
+        let mut weak = Vec::new();
+        for case in &cases {
+            let super::TestCase::Listed { file, prepare: Some(prepare), .. } = case else {
+                panic!("execution discovery must leave every valid test lazy");
+            };
+            let prepared = prepare.prepared().unwrap_or_else(|error| panic!("prepare failed: {error}"));
+            if let Some(previous) = modules.get(file) {
+                assert!(std::sync::Arc::ptr_eq(previous, &prepared));
+            } else {
+                weak.push((file.clone(), std::sync::Arc::downgrade(&prepared)));
+                modules.insert(file.clone(), prepared);
+            }
+        }
+        assert_eq!(modules.len(), 2);
+        let programs = modules.values().collect::<Vec<_>>();
+        assert!(!std::sync::Arc::ptr_eq(programs[0], programs[1]));
+        assert!(cases.iter().all(|case| match case {
+            super::TestCase::Listed { prepare: Some(prepare), .. } =>
+                prepare.prepared().is_ok_and(|program| modules.values().any(|known| std::sync::Arc::ptr_eq(known, &program))),
+            _ => false,
+        }));
+        drop(modules);
+        drop(cases);
+        assert!(weak.iter().all(|(_, program)| program.upgrade().is_none()), "prepared modules were retained after their cases dropped");
+    }
+
+    #[test]
+    fn parallel_queue_opens_at_most_one_file_per_worker() {
+        let cases = vec![
+            invalid_case("a.xsh::a"),
+            invalid_case("b.xsh::b"),
+            invalid_case("c.xsh::c"),
+        ];
+        let mut queue = ParallelTestQueue::new(cases, 2);
+        assert_eq!(queue.take_next().unwrap().2.id(), "a.xsh::a");
+        assert_eq!(queue.take_next().unwrap().2.id(), "b.xsh::b");
+        assert!(queue.take_next().is_none());
+        queue.finish(0);
+        assert_eq!(queue.take_next().unwrap().2.id(), "c.xsh::c");
     }
 
     #[test]
