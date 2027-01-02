@@ -3299,6 +3299,12 @@ fn darwin_module() -> ModuleSig {
         ("hv_gic_destroy", sig(vec![param("vm", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvGicDestroy)),
         ("hv_set_spi", sig(vec![param("vm", Type::Int), param("intid", Type::Int), param("level", Type::Bool)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetSpi)),
         ("hv_set_irq", sig(vec![param("vm", Type::Int), param("intid", Type::Int), param("level", Type::Bool)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvSetIrq)),
+        ("hv_gic_get_distributor_reg", sig(vec![param("reg", Type::Int)], hv_result(Type::Int), false, RuntimeOp::DarwinHvGicGetDistributorReg)),
+        ("hv_gic_set_distributor_reg", sig(vec![param("reg", Type::Int), param("value", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvGicSetDistributorReg)),
+        ("hv_gic_get_redistributor_reg", sig(vec![param("vcpu", Type::Int), param("reg", Type::Int)], hv_result(Type::Int), false, RuntimeOp::DarwinHvGicGetRedistributorReg)),
+        ("hv_gic_set_redistributor_reg", sig(vec![param("vcpu", Type::Int), param("reg", Type::Int), param("value", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvGicSetRedistributorReg)),
+        ("hv_gic_get_icc_reg", sig(vec![param("vcpu", Type::Int), param("reg", Type::Int)], hv_result(Type::Int), false, RuntimeOp::DarwinHvGicGetIccReg)),
+        ("hv_gic_set_icc_reg", sig(vec![param("vcpu", Type::Int), param("reg", Type::Int), param("value", Type::Int)], hv_result(Type::Unit), false, RuntimeOp::DarwinHvGicSetIccReg)),
     ])
 }
 

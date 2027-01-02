@@ -8467,7 +8467,13 @@ impl Evaluator {
                 | RuntimeOp::DarwinHvGicCreate
                 | RuntimeOp::DarwinHvGicDestroy
                 | RuntimeOp::DarwinHvSetSpi
-                | RuntimeOp::DarwinHvSetIrq => return self.eval_lowered_darwin_hv(op, values, span),
+                | RuntimeOp::DarwinHvSetIrq
+                | RuntimeOp::DarwinHvGicGetDistributorReg
+                | RuntimeOp::DarwinHvGicSetDistributorReg
+                | RuntimeOp::DarwinHvGicGetRedistributorReg
+                | RuntimeOp::DarwinHvGicSetRedistributorReg
+                | RuntimeOp::DarwinHvGicGetIccReg
+                | RuntimeOp::DarwinHvGicSetIccReg => return self.eval_lowered_darwin_hv(op, values, span),
             callable; RuntimeOp::SqliteOpen | RuntimeOp::SqliteMemory => return self.eval_lowered_sqlite_open(op, values, span),
             callable; RuntimeOp::SqliteExecute | RuntimeOp::SqliteQuery | RuntimeOp::SqliteBegin | RuntimeOp::SqliteCommit | RuntimeOp::SqliteRollback | RuntimeOp::SqliteInTransaction | RuntimeOp::SqliteClose | RuntimeOp::SqliteCloseIfOpen => return self.eval_lowered_sqlite_call(op, values, span),
             callable; RuntimeOp::NetRequest if values.len() == 1 => return self.eval_lowered_net_request_values(values, span),
