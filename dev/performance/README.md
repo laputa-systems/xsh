@@ -18,6 +18,25 @@ Git history at `d03e90f45`.
 The [workload and oracle matrix](MATRIX.md) maps production activities to
 workloads, checks, held-out cases, and gaps. Run `xsh dev/performance/cli/matrix.xsh -- --check` to check local references.
 
+## Affected-test selection on Stuff
+
+Measured on 2027-01-02 with a release `xsht` on x86-64 musl, 8 jobs, over Stuff at
+`c8f13f84d` (2,033 tests, one of which was removed first because it cannot pass in a clone).
+Each row is the range of two or three runs of `xsht test`.
+
+| Run | Tests run | Wall time |
+| --- | ---: | ---: |
+| Full run | 2,033 | 50.5 to 56.2 s |
+| `--record-impact` | 2,033 | 51.9 s (one run) |
+| `--affected`, unchanged tree | 2,033 | 47.4 s |
+| `--affected`, edit to `xsh/repomod/topics.xsh` | 1,390 | 47.9 to 51.3 s |
+| `--affected`, edit to `xsh/fleet/github.xsh` | 1,638 | 48.2 to 50.9 s |
+
+Selection missed no failure and saves no useful time there. Tests longer than 5 s take about half
+of the 258 s of test time; they start the whole fleet command line, so nearly every edit selects
+them, and the slowest ones set the wall time. Shortening those tests helps both kinds of run. Do
+not use `--affected` as a CI gate.
+
 ## Owned containers
 
 `owned_containers.xsh` labels each container with an owner and stage, writes a
