@@ -2639,13 +2639,13 @@ impl Translator<'_> {
                     let key = self.value(index, &Ty::Int)?;
                     format!("{{ let key = {key}; rt.int_at(base.borrow(), key, {})?{part} }}", at(*span))
                 }
-                other => return refuse(format!("an index into {other:?}")),
+                other => return refuse(format!("an index into a computed value of {}", described(other))),
             },
             Expr::FromEnd { distance, at: span, .. } => match &ty {
                 Ty::List(_) => format!("rt.from_end(base.borrow(), {distance}, {})?{part}", at(*span)),
-                other => return refuse(format!("an index into {other:?}")),
+                other => return refuse(format!("an index from the end of a computed value of {}", described(other))),
             },
-            _ => return refuse("an index into a value that nothing holds"),
+            _ => unreachable!("an index, a field or an index from the end"),
         };
         Ok(format!("{{ let base = {base}; let element = {element}; element }}"))
     }

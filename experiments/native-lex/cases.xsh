@@ -2556,6 +2556,60 @@ pure case_operand_method(n: Int, text: Str) -> List[Str] {
   [lowered, joined, split, cut]
 }
 
+# --- index into a computed temporary ---------------------------------------
+
+pure temporary_list_result(n: Int) -> Result[List[Int]] {
+  return Err(Case.Failed(message: "none", code: n)) when n > 0
+  Ok([n, n + 1])
+}
+
+# A coalesce temporary is not a place: its index and from-end base read from
+# the materialized value, with the interpreter's range and key errors.
+pure case_index_temporary(n: Int, text: Str) -> List[Int] {
+  let maybe: List[Int]? = if n > 0 { [n, n + 1, n + 2] } else { null }
+  let fallback = [10, 20, 30]
+  let position = if n >= 0 and n < 3 { n } else { 0 }
+  let picked = (maybe ?? fallback)[position]
+  let last = (maybe ?? fallback)[-1]
+  let earlier = (maybe ?? fallback)[-2]
+  let block_last = (if n > 0 { [n, n + 1] } else { [7, 8] })[-1]
+  var text_map: Map[Int] = {}
+  text_map["a"] = if n > 0 { n } else { 10 }
+  let keyed: Map[Int]? = if n > 0 { text_map } else { null }
+  let mapped = (keyed ?? text_map)["a"]
+  var int_map: Map[Int, Int] = {}
+  let map_key = if n > 0 { n } else { 5 }
+  int_map[map_key] = if n > 0 { n } else { 15 }
+  let indexed: Map[Int, Int]? = if n > 0 { int_map } else { null }
+  let int_mapped = (indexed ?? int_map)[map_key]
+  let empty: List[Int]? = if n > 0 { [text.byte_len()] } else { null }
+  let filled = (empty ?? [0])[0]
+  let from_result = (temporary_list_result(n) ?? [10, 20])[if n > 0 { 0 } else { 1 }]
+  let result_last = (temporary_list_result(n) ?? [10, 20])[-1]
+  let maybe_words: List[Str]? = if n > 0 { ["ab", text] } else { null }
+  let word = (maybe_words ?? ["xy", "z"])[0].byte_len()
+  let last_word = (maybe_words ?? ["xy", "z"])[-1].byte_len()
+  let maybe_flags: List[Bool]? = if n > 0 { [true] } else { null }
+  let flag = if (maybe_flags ?? [false])[0] { 1 } else { 0 }
+  let matrix: List[List[Int]]? = if n > 0 { [[n], [n + 1]] } else { null }
+  let cell = (matrix ?? [[7], [8]])[position][0]
+  let cell_last = (matrix ?? [[7], [8]])[-1][0]
+  [picked, last, earlier, block_last, mapped, int_mapped, filled, from_result, result_last, word, last_word, flag, cell, cell_last]
+}
+
+# An empty fallback or an out-of-range temporary index fails with the
+# interpreter's index-out-of-range error at the same span.
+pure case_index_temporary_fault(n: Int, text: Str) -> Int {
+  let optional: List[Int]? = if n == 0 { null } else { [n] }
+  let index = if n > 0 { text.byte_len() } else { n }
+  (optional ?? [])[index]
+}
+
+pure case_index_temporary_result_fault(n: Int, text: Str) -> Int {
+  let _ = text
+  (temporary_list_result(n) ?? [])[0]
+}
+
 # --- Set operations ---------------------------------------------------------
 
 pure case_set_ops(n: Int, text: Str) -> List[Int] {
@@ -2630,6 +2684,16 @@ pure outcome_relay(n: Int) -> Result[Int, OutcomeError] {
 pure case_enum_error(n: Int, text: Str) -> Result[List[Int], OutcomeError] {
   let value = outcome_relay(n)?
   Ok([value, text.byte_len()])
+}
+
+test test_index_temporary_admission {
+  assert case_index_temporary(1, "ab") == [2, 3, 2, 2, 1, 1, 2, 10, 20, 2, 2, 1, 2, 2]
+  assert case_index_temporary(-1, "ab") == [10, 30, 20, 8, 10, 15, 0, 0, 0, 2, 1, 0, 7, 8]
+  assert case_index_temporary_fault(1, "") == 1
+  assert case_index_temporary_fault(3, "") == 3
+  assert case_index_temporary_fault(7, "") == 7
+  assert case_index_temporary_result_fault(0, "") == 0
+  assert case_index_temporary_result_fault(-3, "") == -3
 }
 
 test test_operand_and_set_admission {
