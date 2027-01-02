@@ -7,7 +7,7 @@
   },
   "title": "frontend_run invoke reports CleanupUnresolved when macOS kill_group returns EPERM after the leader was reaped",
   "priority": "P2",
-  "state": "open",
+  "state": "closed",
   "problem": "The Darwin release test run of M_fix (07c42cdad, job 164777473096, 2027-01-02T23:42Z) failed once with `dev/tests/test-frontend-cases.xsh::test_invoke_reports_effects_status_and_exactly_the_given_environment` -> `FrontendError.CleanupUnresolved: process-group cleanup unresolved for 45700; status=3; stdout=b'value|unset|...'; stderr=b'oops': permission denied` (17825 passed, 1 failed; the same test passed in earlier Darwin runs and on Linux). `dev/performance/frontend_run.xsh::invoke` calls `process.kill_group(child.pid, \"KILL\")` after it has already waited for the child (`process.wait_timeout([child], WAIT_SLICE)` / the return-code path) and ignores only errno 3 (ESRCH); on macOS the kill of an already-reaped group leader raced with PID reuse or returned EPERM (`permission denied`), which sets `problem` and turns a clean status-3 exit into CleanupUnresolved. Intermittent, load-dependent.",
   "recommendation": "In `dev/performance/frontend_run.xsh::invoke`, treat EPERM from `process.kill_group(child.pid, \"KILL\")` the same as ESRCH when the leader has already been reaped (we hold its status), or kill the process group before reaping the leader (a `kill(-pgid)` before the final wait). Keep the quarantine resolution path unchanged: when the group may still exist, keep failing closed. A small fix for a later PR.",
   "done_when": [
@@ -17,5 +17,10 @@
   "scope": [
     "dev/performance",
     "dev/tests"
-  ]
+  ],
+  "resolution": "done",
+  "completion": {
+    "revision": "66e31fc0dd18e4f46cafed0069feb0894ee1d31d",
+    "verified": "PR #1956 (head 66e31fc0dd18e4f46cafed0069feb0894ee1d31d, branch fix/xsh-785-kill-group-eperm) on sentry macOS arm64. Cause: frontend_run.invoke treated any kill_group errno other than ESRCH as unresolved cleanup; Darwin can return EPERM after the leader was reaped. Fix: pure helper group_cleanup_problem(errno, message, leader_reaped) treats ESRCH as gone and EPERM as gone once the leader status is held (waited != null); before reaping, EPERM and other errors still set problem and return CleanupUnresolved, leaving the quarantine path fail-closed. Named ESRCH/EPERM constants; group_gone uses ESRCH. A deterministic runtime EPERM repro is not constructible on sentry, so the regression is a helper unit test dev/tests/test-frontend-cases.xsh::test_group_cleanup_treats_eperm_as_gone_only_after_the_leader_is_reaped (fails under mutation removing the EPERM-after-reap branch; passes restored). Tests: xsht test dev/tests/test-frontend-cases.xsh 15 passed, 0 failed, 0 skipped; xsht check on both files exit 0; xsht lint no new findings (pre-existing unused-export warnings and empty-sentinel notes in imported dev modules remain)."
+  }
 }

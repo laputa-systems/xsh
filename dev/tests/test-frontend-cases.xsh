@@ -157,6 +157,19 @@ test test_frontend_sampler_rejects_wrong_phase_output_as_failure {
   assert failed_check(effects)
 }
 
+test test_group_cleanup_treats_eperm_as_gone_only_after_the_leader_is_reaped {
+  # ESRCH says no process of the group is left, with or without the status.
+  assert frontend.group_cleanup_problem(3, "process does not exist", leader_reaped: true) == null
+  assert frontend.group_cleanup_problem(3, "process does not exist", leader_reaped: false) == null
+  # Darwin can report EPERM for a group whose last member is exiting; once we
+  # hold the leader's status, the group we created is gone.
+  assert frontend.group_cleanup_problem(1, "permission denied", leader_reaped: true) == null
+  # Before the leader is reaped the group may still exist, so fail closed.
+  assert frontend.group_cleanup_problem(1, "permission denied", leader_reaped: false) == "permission denied"
+  assert frontend.group_cleanup_problem(22, "invalid argument", leader_reaped: true) == "invalid argument"
+  assert frontend.group_cleanup_problem(null, "process-kill failed", leader_reaped: true) == "process-kill failed"
+}
+
 test test_invoke_reports_effects_status_and_exactly_the_given_environment { |ctx|
   let cwd = test.temp_dir(ctx, name: "effects")?
   fp"{cwd}/kept".write("kept\n")
