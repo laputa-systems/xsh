@@ -56,6 +56,7 @@ pub(crate) struct NetAgentKey {
     pub(crate) ca_certificate: Option<PathBuf>,
     pub(crate) system_ca_file: Option<PathBuf>,
     pub(crate) proxy: ProxyEnvironment,
+    pub(crate) public_only: bool,
     pub(crate) max_idle_per_host: usize,
     pub(crate) idle_timeout: Duration,
 }
@@ -175,6 +176,7 @@ pub(crate) struct NetCallOptions {
     pub(crate) ca_certificate: Option<PathBuf>,
     pub(crate) system_ca_file: Option<PathBuf>,
     pub(crate) proxy: ProxyEnvironment,
+    pub(crate) public_only: bool,
 }
 
 #[cfg(feature = "net")]
@@ -490,7 +492,7 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-timeout" | "net-headers-timeout" | "net-tls-timeout" | "net-body-idle-timeout" => {
             "Timeout"
         }
-        "net-connect" | "net-proxy" => "Connect",
+        "net-connect" | "net-proxy" | "net-private-address" => "Connect",
         "net-tls" => "Tls",
         "net-hardware" => "Hardware",
         "net-certificate" => "Certificate",

@@ -3,11 +3,11 @@
 ##! Correctness and timing both use the same revision-matched static interpreter and the actual Cargo alias.
 
 use performance.measure
+use native_stuff_input as stuff_input
 
 const FORGE = "/opt/forge/bin/forge"
 const TARGET = "x86_64-unknown-linux-musl"
 const XSH = "/opt/xsh/xsh"
-const REAL_STUFF_REVISION = "47be2c7c87abc2903bcb57471e8f65206eb3ee23"
 const REAL_STUFF_TEST = "runner::native_program::real_stuff_observation_qualification::actual_stuff_path_filter_package_witness"
 
 proc checked(argv: List[Str]) [process, error, io] {
@@ -102,7 +102,7 @@ export proc publish_evidence(work: Path) [fs, error] {
     "caught-hard-local-interp", "caught-hard-local-native", "caught-hard-nested-interp", "caught-hard-nested-native",
     @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
   ]
-  for scope in ["inventory", "interruptions", "scanner", "width", "ratchets", "timing"] {
+  for scope in ["inventory", "interruptions", "scanner", "width", "ratchets", "timing", "stuff"] {
     let source = fp"{work}/qualify-{scope}"
     continue unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
     let dest = fp"{published}/qualify-{scope}"
@@ -137,32 +137,10 @@ proc qualify_manifest_units(root: Path, work: Path, scratch: Path, revision: Str
 }
 
 # Dedicated real consumer proof; no synthetic checkout and no launch.
-proc verify_real_stuff_checkout(stuff: Path, root: Path, scratch: Path) [fs, process, env, time, error] {
-  let git = ["git", "-c", f"safe.directory={stuff}", "-C", stuff.display()]
-  guard fs.stat(stuff, follow_symlinks: false)?.kind == "dir" and
-    stuff.resolve()? == stuff and
-    output([@git, "rev-parse", "--show-toplevel"], root, scratch)? == stuff.display() and
-    output([@git, "rev-parse", "HEAD"], root, scratch)? == REAL_STUFF_REVISION and
-    output([@git, "status", "--porcelain=v1", "--untracked-files=all", "--ignored"], root, scratch)? == "" else {
-    fail "real Stuff qualification requires an exact clean pinned checkout"
-  }
-  for row in [
-    {path: "xsh/ci/path_filter.xsh", blob: "f372e11d784dd3c83f1b70132b493702dbf42ad5", size: "20740", sha: "1c3ccefb776bc1cfdf48624a7e849b1351028c0083f41f90e5a9eccbb72a401f"},
-    {path: "xsht-config.ini", blob: "19817f05405b6091616ffb233c646dbde7a2f230", size: "9527", sha: "3b75a493f8a704636d167436289fa250a284815f6624820aaf73f28f96df2d2c"},
-    {path: ".github/ci-changed-paths.txt", blob: "0f2e19cf77d344c20f18f1889641383a6f1219e5", size: "2646", sha: "8cb3f89231df299c59e6f7dd6ca671956fd534f39ca6344ca574a7bec18f83eb"},
-  ] {
-    let file = fp"{stuff}/{row.path}"
-    guard fs.stat(file, follow_symlinks: false)?.kind == "file" and file.resolve()? == file and
-      output([@git, "rev-parse", f"{REAL_STUFF_REVISION}:{row.path}"], root, scratch)? == row.blob and
-      output([@git, "cat-file", "-s", row.blob], root, scratch)? == row.size and
-      measure.sha256_file(file)? == row.sha else { fail f"real Stuff pin differs: {row.path}" }
-  }
-}
-
 proc qualify_real_stuff_observation(root: Path, work: Path, scratch: Path, revision: Str) [fs, process, env, time, error] {
   let stuff = fp"{work}/stuff"
   let observation = fp"{work}/real-stuff-observation.json"
-  verify_real_stuff_checkout(stuff, root, scratch)
+  stuff_input.verify(stuff, root, scratch)
   guard !observation.exists(follow_symlinks: false) else { fail "real Stuff witness receipt already exists" }
   let argv = [FORGE, "test", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--lib", "--features", "native-lex", "--", "--exact", REAL_STUFF_TEST, "--ignored", "--format", "pretty", "--test-threads=1"]
   let unit = measure.launch(argv, root, {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}, ["XSH_MODULE_PATH"], 1800s, scratch)?
@@ -175,9 +153,9 @@ proc qualify_real_stuff_observation(root: Path, work: Path, scratch: Path, revis
   let summaries = lines |> where .starts_with("test result: ") |> collect
   let passed = unit.status == 0 and running == ["running 1 test"] and observed == expected and summaries.len() == 1 and
     summaries[0].starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;")
-  measure.write_json(fp"{work}/real-stuff-unit.json", {revision, stuff_revision: REAL_STUFF_REVISION, target: TARGET, profile: "verification", feature: "native-lex", argv,
+  measure.write_json(fp"{work}/real-stuff-unit.json", {revision, stuff_revision: stuff_input.REVISION, target: TARGET, profile: "verification", feature: "native-lex", argv,
     status: unit.status, expected, observed, running, summaries, passed, stdout_sha256: unit.stdout.sha256().hex(), stderr_sha256: unit.stderr.sha256().hex()})
-  verify_real_stuff_checkout(stuff, root, scratch)
+  stuff_input.verify(stuff, root, scratch)
   guard passed and observation.exists(follow_symlinks: false) and fs.stat(observation, follow_symlinks: false)?.kind == "file" else {
     fail "real Stuff gate requires exactly one passing named test and its fresh observation receipt"
   }
@@ -205,7 +183,7 @@ proc qualify_real_stuff_observation(root: Path, work: Path, scratch: Path, revis
     guard raw[name].require(Str)?.byte_len() == 64 else { fail f"real Stuff missing {name}" }
   }
   measure.write_json(fp"{work}/real-stuff-observation-qualification.json", {
-    revision, stuff_revision: REAL_STUFF_REVISION, observation_sha256: measure.sha256_file(observation)?,
+    revision, stuff_revision: stuff_input.REVISION, observation_sha256: measure.sha256_file(observation)?,
     clean_checkout_before_and_after: true, named_test_passed: true, authority: "none"})
 }
 
@@ -464,10 +442,10 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     let root = fs.cwd()?
     let work = fp"{root}/.work/native-program"
     tempdir scratch at fp"{work}/host-identity-scratch" {
-      verify_real_stuff_checkout(fp"{work}/stuff", root, scratch)
+      stuff_input.verify(fp"{work}/stuff", root, scratch)
       let identity = fp"{work}/identity.txt"
       guard fs.stat(identity, follow_symlinks: false)?.kind == "file" else { fail "missing native program identity receipt" }
-      let line = f"real_stuff_revision={REAL_STUFF_REVISION}"
+      let line = f"real_stuff_revision={stuff_input.REVISION}"
       identity.write_atomic(identity.read_text()? + line + "\n")
       print $line
     }
@@ -642,13 +620,14 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     }
     measure.write_json(fp"{work}/runtime-identity.json", identity)
     let input = fp"{work}/real-xsh.json"
-    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "width", "ratchets"] } else { ["inventory", "interruptions", "scanner", "width"] }
+    let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "scanner", "width", "ratchets"] } else { ["inventory", "interruptions", "scanner", "width", "stuff"] }
     var failed = false
     for scope in scopes {
       let dest = fp"{work}/qualify-{scope}"
       private_work(dest)
       let argv = [XSH, "dev/ci_native_program.xsh", "--", "correctness", "--scope", scope, "--work", dest.display(), "--interpreter", interpreter.display(), "--cargo", cargo.display(), "--inventory", input.display(), "--xts", fp"{work}/xts".display()]
-      let command = argv.require(NonEmpty[Str])?
+      let complete = if scope == "stuff" { [@argv, "--stuff", fp"{work}/stuff".display()] } else { argv }
+      let command = complete.require(NonEmpty[Str])?
       let status = run.status @command ?
       print f"whole-program {scope}: {status.shell_code()?}"
       failed = failed or !status.ok

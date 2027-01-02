@@ -197,7 +197,7 @@ impl Proxy {
     }
 
     async fn connect(&self, dns_timeout: Option<Duration>, connect_timeout: Option<Duration>) -> NetResult<Socket> {
-        dial(self.host.clone(), self.port, dns_timeout, connect_timeout).await.map_err(|error| {
+        dial(self.host.clone(), self.port, None, dns_timeout, connect_timeout).await.map_err(|error| {
             NetError::new(error.kind, format!("proxy {}: {}", self.address(), error.message))
         })
     }
@@ -337,20 +337,29 @@ fn percent_decoded(text: &str) -> Vec<u8> {
     decoded
 }
 
-/// Resolves `host` and connects to it, each within its own limit.
+/// Resolves `host` and connects to it, each within its own limit. Only the
+/// addresses that `admits` allows are tried, and the connection goes to the
+/// address that was checked.
 pub(crate) async fn dial(
     host: String,
     port: u16,
+    admits: Option<crate::AddressCheck>,
     dns_timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
 ) -> NetResult<Socket> {
-    let addresses: Vec<SocketAddr> = async_with_timeout_kind(
+    let mut addresses: Vec<SocketAddr> = async_with_timeout_kind(
         dns_timeout,
         "net-dns-timeout",
         "DNS resolution timed out",
-        async_resolve_socket_addrs(host, port, AddressFamily::Any),
+        async_resolve_socket_addrs(host.clone(), port, AddressFamily::Any),
     )
     .await?;
+    if let Some(admits) = admits {
+        addresses.retain(|address| admits(address.ip()));
+        if addresses.is_empty() {
+            return Err(NetError::new("net-private-address", format!("{host} has no public address")));
+        }
+    }
     async_with_timeout_kind(
         connect_timeout,
         "net-connect-timeout",
@@ -492,6 +501,7 @@ mod tests {
             tls_verify: false,
             ca_certificate: None,
             system_ca_file: None,
+            public_only: false,
             proxy: environment(&[("http_proxy", &format!("http://user:hunter2@127.0.0.1:{port}"))]),
             max_idle_per_host: 1,
             idle_timeout: second,

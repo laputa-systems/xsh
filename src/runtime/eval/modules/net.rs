@@ -45,6 +45,7 @@ impl Evaluator {
             ca_certificate: options.ca_certificate.clone(),
             system_ca_file: options.system_ca_file.clone(),
             proxy: options.proxy.clone(),
+            public_only: options.public_only,
             max_idle_per_host: pool.max_idle_per_host,
             idle_timeout: pool.idle_timeout,
         };
@@ -84,6 +85,7 @@ impl Evaluator {
             proxy: net::ProxyEnvironment::read(|name| {
                 self.env.get_owned(name.as_bytes()).map(|value| String::from_utf8_lossy(&value).into_owned())
             }),
+            public_only: record_bool(record, "public_only", false, span)?,
         })
     }
 

@@ -211,6 +211,24 @@ test test_net_redirect_limit_return_hands_back_the_redirect { |ctx|
   assert outcome(net.request({method: "GET", url: f"{fixture.base}/status/404", redirect_limit: "return", fail_status: true})) == "status-404"
 }
 
+test test_net_public_only_refuses_a_loopback_server { |ctx|
+  let server = start_server(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let url = f"{fixture.base}/file"
+  let by_name = url.replace("127.0.0.1", with: "localhost")
+
+  # The open connection in the pool is not one that the check has passed.
+  assert outcome(net.request({method: "GET", url: url})) == "ok-200"
+  test.error_kind(net.request({method: "GET", url: url, public_only: true}), "net-private-address")
+  test.error_kind(net.request({method: "GET", url: by_name, public_only: true}), "net-private-address")
+  assert outcome(net.request({method: "GET", url: by_name, public_only: true})) == "connect"
+
+  let dest = fp"{test.temp_dir(ctx, name: "download")?}/file"
+  test.error_kind(net.download({url: url, dest: dest, public_only: true}), "net-private-address")
+  assert ! dest.exists()?
+}
+
 test test_net_response_reports_the_effective_url_and_redirect_count { |ctx|
   let server = start_server(ctx)?
   guard let fixture = server else { test.skip(SKIP); return }
