@@ -524,7 +524,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()
     };
-    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files, command_start.map(|_| &mut phases)) {
+    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files, !options.list && !options.list_json, command_start.map(|_| &mut phases)) {
         Ok(native) => cases.extend(native),
         Err(NativeTestDiscoveryError::Cancelled) => {
             return native_cancellation_output()
@@ -1148,12 +1148,19 @@ impl ParallelTestQueue {
 
 enum TestCase {
     Native(NativeTestCase),
-    /// A checked test whose file only its own process prepares.
+    /// A checked test whose prepared program is not retained by discovery.
     Listed { id: String, file: String, inputs: Option<impact::Inputs> },
     Invalid { id: String, file: String, message: String },
 }
 
 impl TestCase {
+    fn without_prepared(self) -> Self {
+        match self {
+            Self::Native(case) => Self::Listed { id: case.id, file: case.file, inputs: case.inputs },
+            other => other,
+        }
+    }
+
     fn id(&self) -> &str {
         match self {
             Self::Native(case) => &case.id,
@@ -1434,6 +1441,7 @@ fn discover_native_tests(
     selection: &NativeTestSelection<'_>,
     progress: bool,
     prepare: bool,
+    retain_prepared: bool,
     phases: Option<&mut impact::Phases>,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
     if progress {
@@ -1570,6 +1578,11 @@ fn discover_native_tests(
                         prepare,
                         check_start.map(|_| &mut times),
                     );
+                    // Listings still prepare and validate each selected module, but
+                    // must not hold every compiled form until discovery completes.
+                    let cases = if retain_prepared { cases } else {
+                        cases.into_iter().map(TestCase::without_prepared).collect()
+                    };
                     if report_tx.send((file_index, cases, times)).is_err() {
                         break;
                     }
@@ -3457,7 +3470,7 @@ mod tests {
         let mut options = runner_options();
         options.exact_ids = vec![format!("{}::one", first.display()), format!("{}::two", first.display()), format!("{}::three", second.display())];
         let selection = super::NativeTestSelection::new(&options).unwrap();
-        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true, None).unwrap_or_else(|_| panic!("selected native discovery failed"));
+        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true, true, None).unwrap_or_else(|_| panic!("selected native discovery failed"));
         assert_eq!(cases.len(), 3);
         let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
         for case in cases {
@@ -3468,6 +3481,42 @@ mod tests {
         assert_eq!(modules.len(), 2);
         let programs = modules.values().collect::<Vec<_>>();
         assert!(!std::sync::Arc::ptr_eq(programs[0], programs[1]));
+    }
+
+    #[test]
+    fn listing_validates_but_does_not_retain_prepared_programs() {
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let root = tempfile::TempDir::new_in(scratch).unwrap();
+        std::fs::write(root.path().join("first.xsh"), "test one { |_| }\ntest two { |_| }\n").unwrap();
+        std::fs::write(root.path().join("second.xsh"), "test three { |_| }\n").unwrap();
+        std::fs::write(root.path().join("broken.xsh"), "test broken { this is invalid").unwrap();
+        let roots = [root.path().to_owned()];
+        let selection = super::NativeTestSelection::All;
+        let discover = |retain_prepared| super::discover_native_tests(
+            &roots, &super::ConfigCache::default(), &selection, false, true, retain_prepared, None,
+        ).unwrap_or_else(|_| panic!("native discovery failed"));
+        let native = discover(true);
+        let weak: Vec<_> = native.iter().filter_map(|case| match case {
+            super::TestCase::Native(case) => Some(std::sync::Arc::downgrade(&case.prepared)),
+            _ => None,
+        }).collect();
+        assert_eq!(weak.len(), 3);
+        assert!(weak.iter().all(|program| program.upgrade().is_some()));
+        let stripped: Vec<_> = native.into_iter().map(super::TestCase::without_prepared).collect();
+        assert!(weak.iter().all(|program| program.upgrade().is_none()));
+        let listed = discover(false);
+        assert_eq!(listed.len(), 4);
+        assert_eq!(stripped.len(), listed.len());
+        for (expected, actual) in stripped.iter().zip(&listed) {
+            assert_eq!(expected.id(), actual.id());
+            assert_eq!(expected.file(), actual.file());
+            match (expected, actual) {
+                (super::TestCase::Listed { .. }, super::TestCase::Listed { .. }) => {}
+                (super::TestCase::Invalid { message: a, .. }, super::TestCase::Invalid { message: b, .. }) => assert_eq!(a, b),
+                _ => panic!("listing must have the same validated identities and diagnostics"),
+            }
+        }
     }
 
     #[test]
