@@ -174,7 +174,7 @@ impl RecordSpread {
     }
 
     pub fn finish(self) -> Result<V, Exit> {
-        lowered_run::indexed_run::finish_leading_spread(self.base, self.overrides, self.span)
+        lowered_run::indexed_run::finish_leading_spread(self.base, self.overrides, self.span, None)
             .map(V)
             .map_err(Exit::fault)
     }
