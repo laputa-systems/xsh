@@ -20,7 +20,7 @@ use super::{
     SourceMap, statement_matches, ExternalScopes, ProgramLinks, Symbol, size_of, SignatureId,
     IrFunctionId, FullSchemeId, ScriptTail, FullDriverTag, CheckedPatternVariantKind, schema,
     FullPatternFieldType, LoweredTagValue, FullCallableContract, FullCheckedExprPurpose,
-    ExecutableOwner, ImmediateRows, IrVerifyError,
+    ExecutableOwner, ImmediateRows, IrVerifyError, LazyIdentities,
 };
 use crate::runtime::eval::indexed::semantic::{RawSemanticTables, TypeTag};
 use crate::runtime::eval::PreparedConstantOrigin;
@@ -496,6 +496,7 @@ impl RawFullProgram {
             traceback_names: DecodedRows::default(),
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
+            lazy_identities: LazyIdentities::default(),
             links: ProgramLinks::default(),
             shared_strings: super::SharedStringCache::default(),
             #[cfg(feature = "native-lex")]
