@@ -229,6 +229,22 @@ test test_gh_auth_status_checks_only_selected_host { |ctx|
   assert fixture.log.read_text()? == "GET /user\nGET /invalid/user\nGET /echo/user\n"
 }
 
+test test_gh_auth_token_selects_only_matching_host { |ctx|
+  let fixture = github_fixture(ctx)?
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let base = fixture.base
+  let host = github.host(github.client(base, null)?)?
+  let cli = fp"{ctx.core_dir}/gh.xsh"
+  let selected = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_TOKEN=dummy-public GH_ENTERPRISE_TOKEN=dummy-enterprise ${ctx.xsh_bin} $cli -- auth token --hostname $host
+  assert selected.status.ok, selected.stderr
+  assert selected.stdout == "dummy-enterprise\n" and selected.stderr == ""
+  let wrong = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN=dummy-enterprise ${ctx.xsh_bin} $cli -- auth token --hostname github.com
+  assert !wrong.status.ok and wrong.stdout == "" and "dummy-enterprise" not in wrong.stderr
+  let missing = run.capture --text GH_HOST="" GITHUB_API_URL=$base GH_ENTERPRISE_TOKEN="" GITHUB_ENTERPRISE_TOKEN="" ${ctx.xsh_bin} $cli -- auth token
+  assert !missing.status.ok and missing.stdout == ""
+  assert !fixture.log.exists()?
+}
+
 test test_gh_queue_reconciles_only_the_qualified_head { |ctx|
   let fixture = github_fixture(ctx)?
   defer fixture.handle.cancel(kill_after: 100ms)
