@@ -311,6 +311,28 @@ proc produce(p: Paths, pin: Str) {
   output(pins)
 }
 
+# Compiles the structural ratchets with the kit, and accepts the program only when it agrees with the interpreter.
+proc ratchets(p: Paths) {
+  let image = (p.inputs / "image").read_text()?.trim()
+  let descriptor = p.handoff / "descriptor.json"
+  let programs = p.host / "programs"
+  let proof = p.host / "ratchets-proof"
+  programs.mkdir()
+  proof.mkdir()
+  proof.chmod(0o700)
+  checked(["sudo", "chown", "root:root", programs.display()])
+  checked(["docker", "run", "--rm", "--init", "--network", "none", "--platform", "linux/amd64", "--cap-drop", "ALL",
+    "--security-opt", "no-new-privileges", @mount(p.host / "producer/work/kit", "/kit", true),
+    @mount(descriptor, "/descriptor.json", true), @mount(p.source, "/checkout", true), @mount(programs, "/programs", false),
+    @mount(p.inputs / "forge", "/opt/forge", true), @mount(p.inputs / "crabc", "/opt/crabc", true),
+    @mount(p.inputs / "xsh", BOOT, true), "-e", "XSH_PREPARED_CACHE=off", "-e", "LC_ALL=C", "-w", "/checkout", image,
+    BOOT, "dev/build_native_ratchets.xsh", "--", "/kit", "/descriptor.json", file_hash(descriptor)?, "/checkout", "/programs"])
+  checked(["sudo", "chown", "-R", f"{capture(["id", "-u"])?.trim()}:{capture(["id", "-g"])?.trim()}", programs.display()])
+  checked([(p.inputs / "xsh").display(), (p.source / "dev/ci_native_program.xsh").display(), "--", "built-ratchets",
+    "--repo", p.source.display(), "--work", proof.display(), "--interpreter", (p.inputs / "xsh").display(),
+    "--program", (programs / f"ratchets-{TRIPLE}").display()])
+}
+
 ## Name the immutable attempt-specific transport.
 export pure artifact_name(pin: Str, run_id: Str, attempt: Str) -> Result[Str, Error] {
   guard revision(pin) and rx"^[1-9][0-9]*$".matches(run_id) and rx"^[1-9][0-9]*$".matches(attempt) else {
@@ -341,11 +363,12 @@ proc main(...args: List[Str]) {
   match args {
     ["prepare"] => { prepare(paths()?, checked_revision()?)? }
     ["produce"] => { produce(paths()?, checked_revision()?)? }
+    ["ratchets"] => { ratchets(paths()?)? }
     ["name"] => { output(f"name={artifact_name(checked_revision()?, e"GITHUB_RUN_ID"?, e"GITHUB_RUN_ATTEMPT"?)?}\n")? }
     ["receipts"] => { receipts(paths()?)? }
     ["container-produce", pin, crabc_sha, crabc_size, crabc_revision, envelope] => {
       container_produce(pin, crabc_sha, crabc_size, crabc_revision, envelope)?
     }
-    else => fail "expected prepare, produce, name, receipts or container-produce"
+    else => fail "expected prepare, produce, ratchets, name, receipts or container-produce"
   }
 }

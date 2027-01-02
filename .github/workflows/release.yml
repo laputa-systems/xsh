@@ -282,7 +282,11 @@ jobs:
         run: $XSH_RUN source/experiments/native-kit/install.xsh -- "$HANDOFF" "$DESCRIPTOR" kit/work kit/installed.json
       - name: Stage the release assets
         run: $XSH_RUN source/dev/release_native_kit.xsh -- "$HANDOFF" "$DESCRIPTOR" "$RELEASE_TAG" kit/installed.json kit/assets
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ needs.native-kit.outputs.ratchets }}
+          path: kit/programs
       - name: Upload the assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" kit/assets/* --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$RELEASE_TAG" kit/assets/* kit/programs/* --repo "$GITHUB_REPOSITORY"
