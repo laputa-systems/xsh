@@ -11,7 +11,7 @@ use super::semantic::{SemanticPools, TypeTag};
 use super::{IrVerifyError, TypeId};
 use super::super::lowered_run::CheckedRecord;
 use crate::runtime::eval::type_view::ValueView;
-use crate::runtime::eval::LoweredValue;
+use crate::runtime::eval::{LoweredValue, RecordFieldLookup};
 use crate::runtime::value::Value;
 use crate::sema::types::{CallableKind, Type};
 use crate::sema::validated::{IntRange, Validation};
@@ -218,6 +218,14 @@ fn remember_accepted_value_at(value: ValueView<'_>, semantic: &SemanticPools, id
                 remember_accepted(store, id, Arc::as_ptr(fields) as *const (Name, LoweredValue) as usize, CheckedRecord::Indexed(Arc::downgrade(fields)));
             }
             let Ok((names, types)) = semantic.record_fields(id) else { return; };
+            if let ValueView::Lowered(LoweredValue::RecordVec(fields)) = value {
+                let lookup = RecordFieldLookup::new(fields);
+                for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
+                    let (Some(child), Some(field)) = (TypeId::from_raw(raw), lookup.get(name)) else { continue; };
+                    remember_accepted_value_at(ValueView::Lowered(field), semantic, child, store, depth + 1);
+                }
+                return;
+            }
             for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
                 let (Some(child), Some(field)) = (TypeId::from_raw(raw), value.field(name)) else { continue; };
                 remember_accepted_value_at(field, semantic, child, store, depth + 1);
@@ -559,9 +567,8 @@ impl SemanticFit<'_> {
                         remember_accepted(store, id, address, CheckedRecord::Indexed(Arc::downgrade(fields)));
                     }
                 };
-                if let ValueView::Lowered(LoweredValue::RecordVec(fields)) = value
-                    && let Some(accepted) = self.record_fits_fields(fields, names, types, depth)?
-                {
+                if let ValueView::Lowered(LoweredValue::RecordVec(fields)) = value {
+                    let accepted = self.record_fits_fields(fields, names, types, depth)?;
                     if accepted && !self.unsupported.get() {
                         remember(shared);
                     }
@@ -659,44 +666,58 @@ impl SemanticFit<'_> {
         })
     }
 
-    /// Whether a compact record fits a record type by walking both `Name`
-    /// ordered field sequences together, so a wide record costs its own field
-    /// count instead of a scan per type field. `None` asks the caller for the
-    /// per-field scan: the record holds its fields in another order.
+    /// Whether a compact record fits a record type. A record in the type's
+    /// own field order is walked positionally, a `Name` ordered one by
+    /// merging it with the type's names, and any other order through a
+    /// [`RecordFieldLookup`], so a wide record costs its own field count
+    /// instead of a scan per type field.
     fn record_fits_fields(
         &self,
         fields: &[(Name, LoweredValue)],
         names: &[Name],
         types: &[u32],
         depth: usize,
-    ) -> Result<Option<bool>, IrVerifyError> {
+    ) -> Result<bool, IrVerifyError> {
         if fields.len() == names.len()
             && fields.iter().zip(names).all(|((held, _), name)| held == name)
         {
             for ((_, value), raw) in fields.iter().zip(types.iter().copied()) {
                 let field_type = self.child(raw)?;
                 if !self.element_fits(ValueView::Lowered(value), field_type, depth + 1)? {
-                    return Ok(Some(false));
+                    return Ok(false);
                 }
             }
-            return Ok(Some(true));
+            return Ok(true);
         }
-        let mut next = 0usize;
-        for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
-            while next < fields.len() && fields[next].0 < name {
+        let lookup = RecordFieldLookup::new(fields);
+        if lookup.is_ascending() {
+            // Both sequences are `Name` ordered, so one pass walks them
+            // together and names the field the record lacks where they part.
+            let mut next = 0usize;
+            for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
+                while next < fields.len() && fields[next].0 < name {
+                    next += 1;
+                }
+                let Some((held, value)) = fields.get(next) else { return Ok(false); };
+                if *held != name {
+                    return Ok(false);
+                }
+                let field_type = self.child(raw)?;
+                if !self.element_fits(ValueView::Lowered(value), field_type, depth + 1)? {
+                    return Ok(false);
+                }
                 next += 1;
             }
-            let Some((held, value)) = fields.get(next) else { return Ok(Some(false)); };
-            if *held != name {
-                return Ok(None);
-            }
-            let field_type = self.child(raw)?;
-            if !self.element_fits(ValueView::Lowered(value), field_type, depth + 1)? {
-                return Ok(Some(false));
-            }
-            next += 1;
+            return Ok(true);
         }
-        Ok(Some(true))
+        for (name, raw) in names.iter().copied().zip(types.iter().copied()) {
+            let field_type = self.child(raw)?;
+            let Some(value) = lookup.get(name) else { return Ok(false); };
+            if !self.element_fits(ValueView::Lowered(value), field_type, depth + 1)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Answers a `SharedList` from its accepted entry. `None` asks the caller
@@ -960,6 +981,61 @@ mod tests {
             let mut wrong = values;
             wrong[185].1 = LoweredValue::Bool(false);
             assert_eq!(record_fits(&ty, wrong), Some(false));
+        });
+    }
+
+    #[test]
+    fn records_outside_name_order_take_the_scan_answers() {
+        let owner = SymbolOwner::new();
+        owner.with_current(|| {
+            // Ten fields are enough for the record check to index an unsorted
+            // record instead of scanning it per type field.
+            let names: Vec<Name> = (0..10).map(|index| Name::intern(format!("field_{index:02}"))).collect();
+            let ty = record_type(&names.iter().map(|name| (*name, Type::Int)).collect::<Vec<_>>());
+            let values: Vec<(Name, LoweredValue)> = names.iter().map(|name| (*name, LoweredValue::Int(1))).collect();
+            let mut reversed = values.clone();
+            reversed.reverse();
+            assert_eq!(record_fits(&ty, reversed.clone()), Some(true));
+            // An extra field anywhere still fits.
+            let mut extra = reversed.clone();
+            extra.push((Name::intern("field_99"), LoweredValue::Bool(true)));
+            assert_eq!(record_fits(&ty, extra), Some(true));
+            // A missing type field rejects, whether the record is in name
+            // order or not.
+            let mut missing = reversed.clone();
+            missing.retain(|(name, _)| *name != names[5]);
+            assert_eq!(record_fits(&ty, missing), Some(false));
+            let sorted_missing = values.iter().cloned().filter(|(name, _)| *name != names[5]).collect::<Vec<_>>();
+            assert_eq!(record_fits(&ty, sorted_missing), Some(false));
+            // A repeated field name is checked at its first position, as a
+            // scan over the record finds it.
+            let mut shadowed = reversed.clone();
+            let first = shadowed.iter().position(|(name, _)| *name == names[5]).unwrap();
+            shadowed.insert(first, (names[5], LoweredValue::Str("x".into())));
+            assert_eq!(record_fits(&ty, shadowed), Some(false));
+            let mut trailing = reversed;
+            trailing.push((names[5], LoweredValue::Str("x".into())));
+            assert_eq!(record_fits(&ty, trailing), Some(true));
+        });
+    }
+
+    #[test]
+    fn sorted_records_with_an_extra_or_wrong_middle_field() {
+        let owner = SymbolOwner::new();
+        owner.with_current(|| {
+            let names: Vec<Name> = (0..10).map(|index| Name::intern(format!("field_{index:02}"))).collect();
+            let ty = record_type(&names.iter().map(|name| (*name, Type::Int)).collect::<Vec<_>>());
+            let mut values: Vec<(Name, LoweredValue)> = names.iter().map(|name| (*name, LoweredValue::Int(1))).collect();
+            values.push((Name::intern("field_05b"), LoweredValue::Str("x".into())));
+            values.sort_unstable_by_key(|(name, _)| *name);
+            assert_eq!(record_fits(&ty, values.clone()), Some(true));
+            // A wrong field in a record whose order differs from the type's
+            // still rejects.
+            let mut reversed = values;
+            reversed.reverse();
+            let index = reversed.iter().position(|(name, _)| *name == names[7]).unwrap();
+            reversed[index].1 = LoweredValue::Bool(false);
+            assert_eq!(record_fits(&ty, reversed), Some(false));
         });
     }
 
