@@ -53,12 +53,13 @@ pub enum Ty {
 fn module_handle(name: &str) -> bool {
     matches!(name,
         "FsRoot" | "FsLock" | "FsFile" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket"
-        | "HttpStream" | "Http2Connection" | "ProcessHandle" | "NetJob" | "SshSession" | "SharedMap")
+        | "HttpStream" | "Http2Connection" | "ProcessHandle" | "NetJob" | "SshSession" | "SharedMap"
+        | "Tensor")
 }
 
 /// Whether a handle type has a defined lowered ABI for parameters, results and boundaries.
 fn adopted_handle(name: &str) -> bool {
-    matches!(name, "FsRoot" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket")
+    matches!(name, "FsRoot" | "SqliteDb" | "TcpListener" | "TcpConnection" | "UdpSocket" | "Tensor")
 }
 
 /// Whether a leaf `Other` type is a value with a lowered ABI across compiled code.
@@ -543,6 +544,14 @@ fn unsupported_module_type(ty: &Type) -> Option<String> {
         Type::Module(_) | Type::DynamicModule => Some("a module".into()),
         Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_) => Some("a callable".into()),
         Type::Unknown | Type::Invalid | Type::Inference(_) | Type::BuiltinParameter(_) => Some("an unknown type".into()),
+        // A type this tree does not name, such as one a host module adds, crosses a module
+        // call only when its spelling is an adopted opaque handle; any other type fails closed
+        // under its own name, so an unlisted type never silently becomes a plain value.
+        #[allow(unreachable_patterns)]
+        other => {
+            let name = other.annotation_source().unwrap_or_else(|| format!("{other:?}"));
+            if adopted_handle(&name) { None } else { Some(name) }
+        }
     }
 }
 
@@ -1660,4 +1669,32 @@ pub(super) fn functions(program: &FullProgram) -> Result<Vec<Function>, String> 
     let _symbols = program.symbol_owner().enter();
     let count = program.function_identities().map_err(|error| error.message.to_string())?.len();
     (0..count).map(|index| function(program, index).map_err(|error| format!("function {index}: {}", error.message))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ADOPTED_HANDLES: [&str; 6] = ["FsRoot", "SqliteDb", "TcpListener", "TcpConnection", "UdpSocket", "Tensor"];
+    const REFUSED_HANDLES: [&str; 8] = [
+        "FsFile", "FsLock", "SharedMap", "SshSession", "ProcessHandle", "NetJob", "HttpStream", "Http2Connection",
+    ];
+
+    #[test]
+    fn adopted_handles_cross_compiled_boundaries() {
+        for name in ADOPTED_HANDLES {
+            let ty = Ty::Other(name.into());
+            assert!(ty.value_abi(), "{name} has no value ABI");
+            assert_eq!(ty.missing_handle_abi(), None, "{name} is reported as a refused handle");
+        }
+    }
+
+    #[test]
+    fn other_handles_stay_refused() {
+        for name in REFUSED_HANDLES {
+            let ty = Ty::Other(name.into());
+            assert!(!ty.value_abi(), "{name} was admitted");
+            assert_eq!(ty.missing_handle_abi(), Some(name));
+        }
+    }
 }

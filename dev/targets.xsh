@@ -186,9 +186,8 @@ export pure resolve(triple: Str) -> Result[Target, Error] {
         "-C",
         "target-cpu=apple-m1",
       ],
-      cpu_cflags: [
-        "-mcpu=apple-m1",
-      ],
+      # .cargo/config.toml holds the C flags, because Zig compiles the C sources on every macOS build.
+      cpu_cflags: [],
       static_musl: false,
     }
     else => Err(TargetError.Unsupported(target: triple))
@@ -312,12 +311,7 @@ export pure distribution_env(
   if target.os == "darwin" and target.arch == "aarch64" {
     return {
       MACOSX_DEPLOYMENT_TARGET: deployment_target,
-      CFLAGS_aarch64_apple_darwin: ([
-        inherited_cflags.trim(),
-        target.cpu_cflags.join(" "),
-      ]
-        |> where . != ""
-        |> collect()).join(" "),
+      XSH_DEV_LINKER: "lld",
       CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: darwin_rustflags(target, inherited_rustflags),
     }
   }
