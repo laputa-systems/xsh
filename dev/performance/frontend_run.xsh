@@ -35,6 +35,11 @@ const CLEANUP_WAIT = 5s
 # returns, so the runner waits in slices to stay cancellable.
 const WAIT_SLICE = 50ms
 
+# The `kill(2)` errnos that matter to group cleanup: no such process and not
+# permitted.
+const ESRCH = 3
+const EPERM = 1
+
 ## Why a frontend run did not pass. `Failure` is a check that failed: the run
 ## exits 1. `CleanupUnresolved` is a process whose cleanup could not be proven,
 ## with its status when one was observed.
@@ -88,6 +93,18 @@ export pure changes(before: Map[Str], after: Map[Str]) -> Map[Str] {
 
 type LaunchQuarantine = {file: Path, fence: leases.Quarantine}
 
+## Why a failed `kill_group(pgid, ...)` leaves cleanup unresolved, or null when
+## the group is gone. ESRCH means no member of the group is left. Darwin can
+## also report EPERM for a group whose last member is exiting, or for an id
+## reused by another user's process; once the leader has been reaped (we hold
+## its status), the group we created is gone either way. Before the leader is
+## reaped the group may still exist, so EPERM and other errors stay unresolved.
+export pure group_cleanup_problem(errno: Int?, message: Str, leader_reaped: Bool) -> Str? {
+  return null when errno == ESRCH
+  return null when errno == EPERM and leader_reaped
+  message
+}
+
 # Whether no process of group `pgid` is left, zombies included, within the
 # cleanup wait.
 proc group_gone(pgid: Int) [process, time, error] -> Result[Bool] {
@@ -95,7 +112,7 @@ proc group_gone(pgid: Int) [process, time, error] -> Result[Bool] {
   while time.monotonic()? < deadline {
     match process.kill_group(pgid, "0") {
       Ok(_) => time.sleep(10ms)
-      Err(failure) => return Ok((failure.errno ?? 0) == 3)
+      Err(failure) => return Ok((failure.errno ?? 0) == ESRCH)
     }
   }
 
@@ -172,7 +189,11 @@ export proc invoke(argv: List[Str], cwd: Path, environment: Map[Str], timeout_se
   var problem = null
   match process.kill_group(child.pid, "KILL") {
     Ok(_) => {}
-    Err(failure) => { if (failure.errno ?? 0) != 3 { problem = failure.message } }
+    Err(failure) => {
+      if let cause = group_cleanup_problem(failure.errno, failure.message, leader_reaped: waited != null) {
+        problem = cause
+      }
+    }
   }
 
   var status = null
